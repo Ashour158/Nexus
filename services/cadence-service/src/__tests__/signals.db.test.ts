@@ -16,6 +16,28 @@ if (url) {
   }
 }
 
+it.skipIf(!url)('finds, resumes and archives paused cadences without sending anything', async () => {
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID();
+  const service = createCadencesService(db);
+  try {
+    const { id } = await service.createCadence(tenantId, { name: 'Waiting', objectType: 'CONTACT',
+      steps: [{ position: 0, type: 'WAIT' }], isActive: false });
+    expect(await service.listCadences(tenantId)).toMatchObject([{ id, isActive: false, archivedAt: null }]);
+    expect(await service.listCadences(randomUUID())).toEqual([]);
+    await service.updateCadence(tenantId, id, { isActive: true });
+    expect(await service.listCadences(tenantId)).toMatchObject([{ id, isActive: true }]);
+    expect(await service.getAnalytics(tenantId, id)).toMatchObject({
+      totalEnrollments: 0, perStep: [{ type: 'WAIT', emailExecutions: 0 }],
+    });
+    await service.deleteCadence(tenantId, id);
+    expect(await service.listCadences(tenantId)).toMatchObject([{ isActive: false, archivedAt: expect.any(Date) }]);
+  } finally {
+    await db.cadenceTemplate.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+});
+
 it.skipIf(!url)('counts large cohorts, repeated executions and variants without double-counting reach', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });
   const tenantId = randomUUID(), cadenceId = randomUUID();

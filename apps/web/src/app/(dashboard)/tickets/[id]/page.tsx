@@ -1,7 +1,7 @@
 'use client';
 
 import { RecordTab } from '@/components/layout/record-tabs';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Lock, MessageSquare, History as HistoryIcon } from 'lucide-react';
@@ -64,6 +64,16 @@ function TicketDetailPageContent() {
   const assign = useAssignTicket();
 
   const ticket = ticketQuery.data;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!ticket || ticket.slaPausedAt || ticket.resolvedAt) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticket]);
+
+  const overdue = !!ticket && !ticket.resolvedAt && !ticket.slaPausedAt &&
+    ((!ticket.firstRespondedAt && !!ticket.firstResponseDueAt && Date.parse(ticket.firstResponseDueAt) < clock) ||
+     (!!ticket.resolutionDueAt && Date.parse(ticket.resolutionDueAt) < clock));
 
   if (ticketQuery.isLoading) {
     return (
@@ -124,7 +134,7 @@ function TicketDetailPageContent() {
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <TicketStatusPill status={ticket.status} />
               <TicketPriorityPill priority={ticket.priority} />
-              <SlaBreachBadge breached={ticket.slaBreached} />
+              <SlaBreachBadge breached={ticket.slaBreached || overdue} />
             </div>
           </div>
 
@@ -281,9 +291,7 @@ function TicketDetailPageContent() {
               value={!ticket.firstResponseDueAt && !ticket.resolutionDueAt ? 'No policy applied'
                 : ticket.slaBreached ? <SlaBreachBadge breached />
                 : ticket.resolvedAt ? 'Completed' : ticket.slaPausedAt ? 'Paused'
-                : ((!ticket.firstRespondedAt && ticket.firstResponseDueAt && Date.parse(ticket.firstResponseDueAt) < Date.now()) ||
-                  (ticket.resolutionDueAt && Date.parse(ticket.resolutionDueAt) < Date.now()))
-                  ? 'Overdue' : <span className="text-success">On track</span>}
+                : overdue ? 'Overdue' : <span className="text-success">On track</span>}
             />
           </InfoCard>
 

@@ -1,5 +1,6 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
+import type { Ticket } from '../../../../node_modules/.prisma/ticket-client/index.js';
 import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
 import { computeDueDate, getBusinessHoursConfig, resumeDeadline } from '../lib/business-hours.js';
@@ -106,7 +107,7 @@ export function createTicketsService(
           notificationType,
           title,
           body,
-          actionUrl: `/support/tickets/${entityId}`,
+          actionUrl: `/tickets/${entityId}`,
           entityType: 'ticket',
           entityId,
           metadata,
@@ -115,6 +116,60 @@ export function createTicketsService(
       .catch((err) =>
         console.warn(`[tickets] notification ${notificationType} publish failed:`, (err as Error)?.message)
       );
+  }
+
+  // Capture each deadline once, even if a reply or resolution beats the sweep.
+  // All writers claim the same row version before appending history.
+  function missed(t: Ticket, at: Date) {
+    if (t.slaPausedAt || t.resolvedAt) return null;
+    const firstResponseBreached = !t.firstResponseBreached && !t.firstRespondedAt &&
+      !!t.firstResponseDueAt && t.firstResponseDueAt < at;
+    const resolutionBreached = !t.resolutionBreached && !!t.resolutionDueAt && t.resolutionDueAt < at;
+    if (!firstResponseBreached && !resolutionBreached) return null;
+    const breachType = firstResponseBreached ? 'first_response' : 'resolution';
+    const flags = { slaBreached: true, ...(firstResponseBreached && { firstResponseBreached }),
+      ...(resolutionBreached && { resolutionBreached }) };
+    return { ...t, breachType, firstResponseBreached, resolutionBreached, flags };
+  }
+
+  type Miss = NonNullable<ReturnType<typeof missed>>;
+  async function recordMiss(tx: Pick<TicketPrisma, 'ticketEvent'>, t: Miss) {
+    for (const [breachType, dueAt] of [
+      ['first_response', t.firstResponseBreached && t.firstResponseDueAt],
+      ['resolution', t.resolutionBreached && t.resolutionDueAt],
+    ] as const) {
+      if (dueAt) await tx.ticketEvent.create({
+        data: { tenantId: t.tenantId, ticketId: t.id, type: 'sla_breached', actorId: null,
+          data: { breachType, dueAt: dueAt.toISOString(), firstResponseBreached: t.firstResponseBreached, resolutionBreached: t.resolutionBreached } },
+      });
+    }
+  }
+
+  async function notifyMiss(tenantId: string, t: Miss) {
+    try {
+      await emit(tenantId, 'ticket.sla.breached', {
+        ticketId: t.id,
+        number: t.number,
+        breachType: t.breachType,
+        firstResponseBreached: t.firstResponseBreached,
+        resolutionBreached: t.resolutionBreached,
+        firstResponseDueAt: t.firstResponseDueAt,
+        resolutionDueAt: t.resolutionDueAt,
+        assigneeId: t.assigneeId,
+      });
+      // Escalation: nudge the assignee so the breach is actioned.
+      await requestNotification(
+        tenantId,
+        t.assigneeId ?? '',
+        'ticket.sla.breached',
+        `SLA breached: ${t.number}`,
+        `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,
+        t.id,
+        { breachType: t.breachType, number: t.number, priority: t.priority }
+      );
+    } catch (err) {
+      console.warn('[tickets.sla] post-commit side effect failed:', (err as Error)?.message);
+    }
   }
 
   /** Append an immutable history row. */
@@ -392,8 +447,8 @@ export function createTicketsService(
 
       // A priority change re-derives SLA targets from the matching policy,
       // honouring the ticket's already-stamped entitlement tier and keeping
-      // due-date math business-hours aware. Recomputing due dates also clears a
-      // prior breach flag so the fresh clock can be re-evaluated by the poller.
+      // due-date math business-hours aware. Never erase a missed deadline.
+      const breach = missed(existing, new Date());
       let slaFields: Record<string, unknown> = {};
       if (patch.priority && patch.priority !== existing.priority) {
         const policy = await resolveSlaPolicy(
@@ -405,19 +460,17 @@ export function createTicketsService(
           const { firstResponseDueAt, resolutionDueAt } = dueDates(policy, existing.createdAt);
           slaFields = {
             slaPolicyId: policy.id,
-            firstResponseDueAt,
-            resolutionDueAt,
-            slaBreached: false,
-            firstResponseBreached: false,
-            resolutionBreached: false,
+            ...(existing.firstRespondedAt || existing.firstResponseBreached || breach?.firstResponseBreached ? {} : { firstResponseDueAt }),
+            ...(existing.resolvedAt || existing.resolutionBreached || breach?.resolutionBreached ? {} : { resolutionDueAt }),
           };
         }
       }
 
       const updated = await prisma.$transaction(async (tx) => {
         const t = await tx.ticket.update({
-          where: { id },
+          where: { id, tenantId, updatedAt: existing.updatedAt },
           data: {
+            ...breach?.flags,
             subject: patch.subject,
             description: patch.description,
             priority: patch.priority as any,
@@ -430,10 +483,12 @@ export function createTicketsService(
             ...slaFields,
           },
         });
+        if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'updated', actorId, { fields: Object.keys(patch) });
         return t;
       });
 
+      if (breach) await notifyMiss(tenantId, breach);
       await emit(tenantId, 'ticket.updated', { ticketId: id, fields: Object.keys(patch) });
       return updated;
     },
@@ -621,7 +676,8 @@ export function createTicketsService(
       }
       const reopen = isReopen(from, to);
       const now = new Date();
-      const data: Record<string, unknown> = { status: to as any };
+      const breach = missed(existing, now);
+      const data: Record<string, unknown> = { status: to as any, ...breach?.flags };
       // PENDING means waiting on the customer. Internal ON_HOLD still counts.
       if (to === 'PENDING') data.slaPausedAt = now;
       if (existing.slaPausedAt && to !== 'PENDING') {
@@ -654,6 +710,7 @@ export function createTicketsService(
       let surveyToken: string | null = null;
       const updated = await prisma.$transaction(async (tx) => {
         const t = await tx.ticket.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data });
+        if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen,
           ...(completing ? { disposition, resolution, resolverId: actorId, assigneeId: existing.assigneeId } : {}),
         });
@@ -674,6 +731,7 @@ export function createTicketsService(
         return t;
       });
 
+      if (breach) await notifyMiss(tenantId, breach);
       await emit(tenantId, 'ticket.status_changed', { ticketId: id, from, to });
       if (surveyToken) {
         await emit(tenantId, 'ticket.csat.requested', {
@@ -708,6 +766,7 @@ export function createTicketsService(
       const ticket = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!ticket) return null;
 
+      let breach: Miss | null = null;
       const saved = await prisma.$transaction(async (tx) => {
         const comment = await tx.ticketComment.create({
           data: { tenantId, ticketId: id, authorId, body, isInternal },
@@ -715,10 +774,13 @@ export function createTicketsService(
         // First public (agent) response stamps firstRespondedAt.
         const stampFirstResponse = !isInternal && !ticket.firstRespondedAt;
         if (stampFirstResponse) {
-          await tx.ticket.updateMany({
-            where: { id, tenantId, firstRespondedAt: null },
-            data: { firstRespondedAt: comment.createdAt },
+          breach = missed(ticket, comment.createdAt);
+          const claim = await tx.ticket.updateMany({
+            where: { id, tenantId, updatedAt: ticket.updatedAt, firstRespondedAt: null },
+            data: { firstRespondedAt: comment.createdAt, ...breach?.flags },
           });
+          if (claim?.count === 0) throw new BusinessRuleError('Ticket changed. Refresh before replying.');
+          if (breach) await recordMiss(tx, breach);
         }
         await record(tx as any, tenantId, id, 'comment_added', authorId, {
           commentId: comment.id,
@@ -727,6 +789,7 @@ export function createTicketsService(
         return comment;
       });
 
+      if (breach) await notifyMiss(tenantId, breach);
       // Only public replies may trigger customer-facing automation. Publishing
       // metadata is not evidence that a delivery was queued or acknowledged.
       if (!isInternal) {
@@ -873,7 +936,7 @@ export function createTicketsService(
      * read, the false->true claim and the ticketEvent row all run inside the same
      * transaction with the same tenant set, so they commit or roll back together.
      * Split apart, a claim could commit without its event and the event would be
-     * lost for good, because the scan filters slaBreached:false and the claim only
+     * lost for good, because the scan filters individual missed deadlines and the claim only
      * proceeds on the flip.
      *
      * Scoping is set once: runInTenantScope issues the RLS setting
@@ -899,17 +962,7 @@ export function createTicketsService(
       for (const row of tenants) {
         const tenantId = row.tenant_id;
         const now = new Date();
-        const flaggedHere: Array<{
-          id: string;
-          number: string;
-          priority: string;
-          assigneeId: string | null;
-          breachType: string;
-          firstResponseBreached: boolean;
-          resolutionBreached: boolean;
-          firstResponseDueAt: Date | null;
-          resolutionDueAt: Date | null;
-        }> = [];
+        const flaggedHere: Miss[] = [];
 
         await runInTenantScope({ tenantId }, () =>
             prisma.$transaction(async (tx) => {
@@ -917,11 +970,10 @@ export function createTicketsService(
                 where: {
                   tenantId,
                   deletedAt: null,
-                  slaBreached: false,
                   slaPausedAt: null, status: { notIn: ['RESOLVED' as any, 'CLOSED' as any] },
                   OR: [
-                    { firstRespondedAt: null, firstResponseDueAt: { lt: now } },
-                    { resolvedAt: null, resolutionDueAt: { lt: now } },
+                    { firstResponseBreached: false, firstRespondedAt: null, firstResponseDueAt: { lt: now } },
+                    { resolutionBreached: false, resolvedAt: null, resolutionDueAt: { lt: now } },
                   ],
                 },
                 take: PER_TENANT_LIMIT,
@@ -929,74 +981,24 @@ export function createTicketsService(
               });
 
               for (const t of candidates) {
-                const firstResponseBreached =
-                  !!t.firstResponseDueAt && !t.firstRespondedAt && t.firstResponseDueAt.getTime() < now.getTime();
-                const resolutionBreached =
-                  !!t.resolutionDueAt && !t.resolvedAt && t.resolutionDueAt.getTime() < now.getTime();
-                if (!firstResponseBreached && !resolutionBreached) continue;
-
-                // Idempotent claim: only the update that flips slaBreached
-                // false->true proceeds, so overlapping sweeps can't double-escalate.
+                const breach = missed(t, now);
+                if (!breach) continue;
                 const claim = await tx.ticket.updateMany({
-                  where: { id: t.id, tenantId, slaBreached: false, slaPausedAt: null, updatedAt: t.updatedAt },
-                  data: { slaBreached: true, firstResponseBreached, resolutionBreached },
+                  where: { id: t.id, tenantId, slaPausedAt: null, updatedAt: t.updatedAt,
+                    ...(breach.firstResponseBreached && { firstResponseBreached: false }),
+                    ...(breach.resolutionBreached && { resolutionBreached: false }) },
+                  data: breach.flags,
                 });
-                if (claim.count === 0) continue;
-
-                const breachType = firstResponseBreached ? 'first_response' : 'resolution';
-                await tx.ticketEvent.create({
-                  data: {
-                    tenantId,
-                    ticketId: t.id,
-                    type: 'sla_breached',
-                    actorId: null,
-                    data: { breachType, firstResponseBreached, resolutionBreached } as any,
-                  },
-                });
-
-                flaggedHere.push({
-                  id: t.id,
-                  number: t.number,
-                  priority: t.priority,
-                  assigneeId: t.assigneeId,
-                  breachType,
-                  firstResponseBreached,
-                  resolutionBreached,
-                  firstResponseDueAt: t.firstResponseDueAt,
-                  resolutionDueAt: t.resolutionDueAt,
-                });
+                if (!claim.count) continue;
+                await recordMiss(tx, breach);
+                flaggedHere.push(breach);
               }
             })
         );
 
         // After commit: a failed publish must not roll back a flag that is
         // already durable and idempotent.
-        for (const t of flaggedHere) {
-          try {
-            await emit(tenantId, 'ticket.sla.breached', {
-              ticketId: t.id,
-              number: t.number,
-              breachType: t.breachType,
-              firstResponseBreached: t.firstResponseBreached,
-              resolutionBreached: t.resolutionBreached,
-              firstResponseDueAt: t.firstResponseDueAt,
-              resolutionDueAt: t.resolutionDueAt,
-              assigneeId: t.assigneeId,
-            });
-            // Escalation: nudge the assignee so the breach is actioned.
-            await requestNotification(
-              tenantId,
-              t.assigneeId ?? '',
-              'ticket.sla.breached',
-              `SLA breached: ${t.number}`,
-              `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,
-              t.id,
-              { breachType: t.breachType, number: t.number, priority: t.priority }
-            );
-          } catch (err) {
-            console.warn('[tickets.sla] post-commit side effect failed:', (err as Error)?.message);
-          }
-        }
+        for (const t of flaggedHere) await notifyMiss(tenantId, t);
 
         flagged += flaggedHere.length;
       }

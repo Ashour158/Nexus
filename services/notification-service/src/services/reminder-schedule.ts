@@ -117,7 +117,7 @@ export async function scanTenant(deps: Deps, tenantId: string, now: Date) {
     // A reassignment, reschedule or cancellation can revoke our lease while loading preferences.
     if (!await db.reminderSchedule.findFirst({ where: { ...where, nextCheck: claim }, select: { version: true } })) continue;
     const result = await policies.dispatchReminder({
-      tenantId, userId, reminderKey, entityType: source, entityId: sourceId, actionUrl: row.actionUrl ?? undefined,
+      tenantId, userId, reminderKey, entityType: source, entityId: sourceId, actionUrl: source === 'Ticket' ? `/tickets/${encodeURIComponent(sourceId)}` : row.actionUrl ?? undefined,
       variables: { ...variables, leadTime: String(Math.max(0, Math.ceil((dueAt.getTime() - now.getTime()) / minute))) },
       userGlobalPrefs, dispatcher, now,
       dedupKey: JSON.stringify([source, sourceId, reminderKey, userId, dueAt.getTime(), lastSentAt?.getTime() ?? 0]),

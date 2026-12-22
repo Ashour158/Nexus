@@ -14,8 +14,8 @@ type Person = {
   customFields?: { language?: unknown; preferredLanguage?: unknown }; status?: string;
   doNotContact?: boolean; doNotEmail?: boolean; gdprConsent?: boolean; isActive?: boolean; convertedAt?: string;
 };
-type Segment = { language?: string; ownerId: string; location: string; product: string; consent: boolean; entityType: MemberEntity };
-const initial: Segment = { language: '', ownerId: '', location: '', product: '', consent: true, entityType: 'CONTACT' };
+type Segment = { language?: string; ownerId: string; location: string; product: string; entityType: MemberEntity };
+const initial: Segment = { language: '', ownerId: '', location: '', product: '', entityType: 'CONTACT' };
 const field = 'mt-1 w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm';
 const normalized = (value?: string | null) => value?.trim().toLowerCase() || '';
 
@@ -40,7 +40,7 @@ export function selectAudience(people: Person[], segment: Segment, existing: Cam
     if (email.length > 254 || !/^[^@\s.]+(?:\.[^@\s.]+)*@[^@\s.]+(?:\.[^@\s.]+)+$/.test(email)) { reasons.invalid++; continue; }
     if (counts.get(email) !== 1) { reasons.ambiguous++; continue; }
     if (person.convertedAt || person.status === 'CONVERTED' || person.isActive === false) { reasons.inactive++; continue; }
-    if (person.doNotEmail || person.doNotContact || (segment.consent && person.gdprConsent !== true)) { reasons.consent++; continue; }
+    if (person.doNotEmail || person.doNotContact) { reasons.consent++; continue; }
     if (seen.has(email) || identities.has(person.id)) { reasons.existing++; continue; }
     members.push({ entityType: segment.entityType, entityId: person.id, email });
     seen.add(email);
@@ -79,17 +79,20 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
           if (page >= batch.totalPages || (!batch.totalPages && batch.data.length < 100)) break;
         }
       }
-      const selection = selectAudience(people, single ? { ...initial, entityType: segment.entityType, consent: segment.consent } : segment,
+      const selection = selectAudience(people, single ? { ...initial, entityType: segment.entityType } : segment,
         existing, single ? [] : emails.split(/[,\n]/).map(normalized).filter(Boolean));
       const blocked = new Set<string>();
-      for (let i = 0; i < selection.members.length; i += 5000) {
-        const excluded = await apiClients.campaigns.post<string[]>('/campaigns/' + campaignId + '/members/exclusions',
-          { emails: selection.members.slice(i, i + 5000).map(m => m.email) });
-        excluded.forEach(email => blocked.add(email));
+      const denied = new Set<string>();
+      for (let i = 0; i < selection.members.length; i += 100) {
+        const excluded = await apiClients.campaigns.post<{ denied: string[]; suppressed: string[] }>('/campaigns/' + campaignId + '/members/exclusions',
+          { members: selection.members.slice(i, i + 100) });
+        excluded.denied.forEach(email => denied.add(email));
+        excluded.suppressed.forEach(email => blocked.add(email));
       }
-      const members = selection.members.filter(m => !blocked.has(m.email));
-      const suppressed = selection.members.length - members.length;
-      setPreview({ members, reasons: { ...selection.reasons, suppressed }, excluded: selection.excluded + suppressed });
+      const members = selection.members.filter(m => !blocked.has(m.email) && !denied.has(m.email));
+      const removed = selection.members.length - members.length;
+      setPreview({ members, reasons: { ...selection.reasons, consent: selection.reasons.consent + denied.size,
+        suppressed: removed - denied.size }, excluded: selection.excluded + removed });
     } catch { notify.error('Unable to verify this audience. Retry the preview.'); }
     finally { setLoading(false); }
   }
@@ -109,8 +112,7 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
           edit({ entityType: e.target.value as MemberEntity }); setEntityId('');
         }}><option value="CONTACT">Contacts</option><option value="LEAD">Leads</option></select>
       </label>
-      <label className="flex gap-2"><input type="checkbox" checked={segment.consent} onChange={e => edit({ consent: e.target.checked })} />
-        Require recorded GDPR consent</label>
+      <p>Only people with verified email consent can be added.</p>
       <RecordPicker key={segment.entityType} field={contact ? 'contactId' : 'leadId'} value={entityId}
         onChange={id => { setEntityId(id); setPreview(undefined); }} />
       <Button variant="secondary" disabled={!entityId} onClick={() => void review(true)}>Preview one member</Button>
@@ -138,7 +140,7 @@ export function AudienceBuilder({ campaignId, existing }: { campaignId: string; 
       </details>
       {loading && <p role="status">Checking CRM records and exclusions…</p>}
       {preview && <div className="space-y-2 border-t border-outline-variant pt-3" aria-live="polite">
-        <p>{preview.members.length} to add · {preview.excluded} excluded</p>
+        <p>{preview.members.length + preview.excluded - preview.reasons.missing} matched · {preview.members.length} eligible · {preview.excluded - preview.reasons.missing} excluded</p>
         <ul className="grid grid-cols-2 gap-1 text-xs">
           {Object.entries(preview.reasons).map(([reason, n]) => <li key={reason}>{n} {({
             invalid: 'invalid addresses', ambiguous: 'ambiguous addresses', inactive: 'inactive or converted',

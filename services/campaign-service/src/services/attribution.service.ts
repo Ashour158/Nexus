@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 
@@ -21,6 +22,23 @@ export interface AttributionInput {
  * number.
  */
 export function createAttributionService(prisma: CampaignPrisma) {
+  // Historical corrections could spoof source or overwrite an automatic row.
+  // Only the transaction that consumed deal.won records this conversion receipt.
+  async function verified(tenantId: string, campaignId: string) {
+    const where = { tenantId, campaignId };
+    const [rows, receipts] = await Promise.all([
+      prisma.campaignAttribution.findMany({ where, orderBy: { attributedAt: 'desc' } }),
+      prisma.campaignEvent.findMany({ where: { ...where, type: 'converted' }, select: { id: true, data: true } }),
+    ]);
+    const proof = new Map(receipts.map(event => [event.id, event.data]));
+    return rows.flatMap(row => {
+      const key = createHash('sha256').update(JSON.stringify([tenantId, 'won', row.dealId])).digest('hex');
+      const data = proof.get(key) as { dealId?: string; amount?: string; currency?: string } | undefined;
+      if (!data || data.dealId !== row.dealId || !data.currency || !/^[A-Z]{3}$/.test(data.currency) ||
+        !data.amount || !/^\d+(\.\d+)?$/.test(data.amount)) return [];
+      return [{ ...row, amount: data.amount, currency: data.currency, source: 'deal.won' }];
+    });
+  }
   return {
     async record(tenantId: string, input: AttributionInput) {
       const amount = Number(input.amount);
@@ -30,38 +48,13 @@ export function createAttributionService(prisma: CampaignPrisma) {
       const campaign = await prisma.campaign.findFirst({ where: { tenantId, id: input.campaignId, deletedAt: null } });
       if (!campaign) throw new NotFoundError('Campaign');
 
-      return prisma.campaignAttribution.upsert({
-        where: { tenantId_campaignId_dealId: { tenantId, campaignId: input.campaignId, dealId: input.dealId } },
-        create: {
-          tenantId,
-          campaignId: input.campaignId,
-          dealId: input.dealId,
-          contactId: input.contactId ?? null,
-          amount: amount as any,
-          currency: input.currency ?? 'USD',
-          model: input.model ?? 'LAST_TOUCH',
-          source: input.source ?? 'manual',
-        },
-        update: {
-          amount: amount as any,
-          currency: input.currency ?? 'USD',
-          contactId: input.contactId ?? null,
-        },
-      });
+      throw new BusinessRuleError('Manual revenue credits are disabled. Only verified won deals are counted.');
     },
 
     async list(tenantId: string, campaignId: string, page: number, limit: number) {
-      const where = { tenantId, campaignId };
-      const [total, rows] = await Promise.all([
-        prisma.campaignAttribution.count({ where }),
-        prisma.campaignAttribution.findMany({
-          where,
-          orderBy: { attributedAt: 'desc' },
-          skip: (page - 1) * limit,
-          take: limit,
-        }),
-      ]);
-      return { items: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+      const rows = await verified(tenantId, campaignId);
+      const total = rows.length;
+      return { items: rows.slice((page - 1) * limit, page * limit), pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
     },
 
     /** The number a campaign carries: deals won, revenue, and how many members converted. */
@@ -70,7 +63,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
       if (!campaign) throw new NotFoundError('Campaign');
 
       const [rows, memberCount, convertedCount] = await Promise.all([
-        prisma.campaignAttribution.findMany({ where: { tenantId, campaignId } }),
+        verified(tenantId, campaignId),
         prisma.campaignMember.count({ where: { tenantId, campaignId } }),
         prisma.campaignMember.count({ where: { tenantId, campaignId, status: 'CONVERTED' } }),
       ]);
@@ -106,7 +99,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
       });
       const out = [];
       for (const campaign of campaigns) {
-        const rows = await prisma.campaignAttribution.findMany({ where: { tenantId, campaignId: campaign.id } });
+        const rows = await verified(tenantId, campaign.id);
         const revenue = rows.reduce((sum, row) => sum + Number(row.amount), 0);
         out.push({
           campaignId: campaign.id,

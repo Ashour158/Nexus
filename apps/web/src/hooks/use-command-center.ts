@@ -77,6 +77,12 @@ export const ccKeys = {
   enrollments: (id: string) => [...ccKeys.all, 'enrollments', id] as const,
 };
 
+export function journeyItems<T>(response: T[] | { items?: T[] } | null | undefined): T[] {
+  if (Array.isArray(response)) return response;
+  if (Array.isArray(response?.items)) return response.items;
+  throw new Error('The journey service returned an invalid list. Please try again.');
+}
+
 export function useJourneys() {
   return useQuery<Journey[]>({
     queryKey: ccKeys.journeys(),
@@ -85,14 +91,14 @@ export function useJourneys() {
     queryFn: () =>
       api
         .get<Journey[] | { items?: Journey[] }>('/journeys')
-        .then((d) => (Array.isArray(d) ? d : d?.items ?? [])),
+        .then(journeyItems<Journey>),
   });
 }
 
 export function useJourney(journeyId: string | undefined) {
   return useQuery<Journey>({
     queryKey: ccKeys.journey(journeyId ?? ''),
-    queryFn: () => api.get<Journey>(`/journeys/${journeyId}`),
+    queryFn: () => api.get<Journey>(`/journeys/${journeyId}`).then(journey => ({ ...journey, steps: journeyItems<JourneyStep>(journey.steps ?? []) })),
     enabled: Boolean(journeyId),
   });
 }
@@ -149,7 +155,7 @@ export function useArchiveJourney() {
 export function useJourneyEnrollments(journeyId: string | undefined) {
   return useQuery<JourneyEnrollment[]>({
     queryKey: ccKeys.enrollments(journeyId ?? ''),
-    queryFn: () => api.get<JourneyEnrollment[]>(`/journeys/${journeyId}/enrollments`),
+    queryFn: () => api.get<JourneyEnrollment[] | { items?: JourneyEnrollment[] }>(`/journeys/${journeyId}/enrollments`).then(journeyItems<JourneyEnrollment>),
     enabled: Boolean(journeyId),
   });
 }

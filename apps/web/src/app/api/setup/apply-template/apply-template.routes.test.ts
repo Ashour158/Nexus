@@ -26,10 +26,19 @@ function fakeServices(store: Store) {
     const json = (payload: unknown, status = 200) =>
       new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
     const path = url.pathname;
+    if (method === 'GET') {
+      if (path === '/api/v1/pipelines') return json({ data: store.pipelines });
+      if (path === '/api/v1/custom-modules/capacity') return json({ data: { allowed: true, mode: 'hard', used: 1, limit: 10 } });
+      if (path === '/api/v1/custom-modules') return json({ data: store.modules });
+      if (path === '/api/v1/saved-reports') return json({ data: store.reports });
+      const moduleId = path.split('/')[4];
+      if (path.endsWith('/fields')) return json({ data: store.modules.find(m => m.id === moduleId)?.fields });
+    }
 
     if (path === '/api/v1/pipelines' && method === 'POST') {
       const pipeline = {
         id: `pipe-${store.pipelines.length + 1}`,
+        currency: body.currency,
         name: body.name,
         stages: (body.stages ?? []).map((s: Record<string, unknown>, i: number) => ({
           id: `stage-${i + 1}`,
@@ -41,7 +50,7 @@ function fakeServices(store: Store) {
     }
 
     if (path === '/api/v1/custom-modules' && method === 'POST') {
-      const recordType = { id: `mod-${store.modules.length + 1}`, name: body.name, fields: [] as Array<Record<string, unknown>> };
+      const recordType = { ...body, id: `mod-${store.modules.length + 1}`, name: body.apiName, fields: [] as Array<Record<string, unknown>> };
       store.modules.push(recordType);
       return json({ success: true, data: { id: recordType.id, name: recordType.name } }, 201);
     }
@@ -50,12 +59,12 @@ function fakeServices(store: Store) {
     if (fieldMatch && method === 'POST') {
       const recordType = store.modules.find((m) => m.id === fieldMatch[1]);
       if (!recordType) return json({ success: false, error: { message: 'module missing' } }, 404);
-      recordType.fields.push(body);
+      recordType.fields.push({ ...body, id: `field-${recordType.fields.length + 1}` });
       return json({ success: true, data: { id: `field-${recordType.fields.length}`, ...body } }, 201);
     }
 
     if (path === '/api/v1/saved-reports' && method === 'POST') {
-      store.reports.push(body);
+      store.reports.push({ ...body, id: `report-${store.reports.length + 1}` });
       return json({ success: true, data: { id: `report-${store.reports.length}`, ...body } }, 201);
     }
 
@@ -111,13 +120,19 @@ describe('setup templates', () => {
       expect(store.modules).toHaveLength(template.modules.length);
       for (const [index, module] of template.modules.entries()) {
         expect(store.modules[index].name).toBe(module.name);
-        expect(store.modules[index].fields.map((f) => f.name)).toEqual(
+        expect(store.modules[index].fields.map((f) => f.apiName)).toEqual(
           module.fields.map((f) => f.name)
         );
       }
 
       expect(store.reports.map((r) => r.name)).toEqual(template.reports.map((r) => r.name));
 
+      for (const [index, report] of template.reports.entries()) {
+        expect(store.reports[index]).toMatchObject({
+          objectType: report.entity === 'custom' ? 'custom:mod-1' : report.entity,
+          columns: [report.groupBy, report.metric], groupBy: report.groupBy,
+        });
+      }
       expect(payload.data.created).toMatchObject({
         pipeline: 1,
         stages: template.pipeline.stages.length,
@@ -126,6 +141,11 @@ describe('setup templates', () => {
         reports: template.reports.length,
       });
       expect(payload.data.steps.every((s) => s.status === 'created')).toBe(true);
+      const retry = await route.POST(post(template.id));
+      expect((await retry.json()).data.steps.every((s: {status: string}) => s.status === 'reused')).toBe(true);
+      expect(store.pipelines).toHaveLength(1);
+      expect(store.modules).toHaveLength(template.modules.length);
+      expect(store.reports).toHaveLength(template.reports.length);
     });
   }
 
@@ -139,13 +159,40 @@ describe('setup templates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('resumes the prior regulated pipeline only when every stage still matches', async () => {
+    const store = emptyStore();
+    const base = fakeServices(store);
+    const template = getSetupTemplate('regulated')!;
+    await base('http://localhost/api/v1/pipelines', { method: 'POST', body: JSON.stringify(template.pipeline) });
+    vi.stubGlobal('fetch', base);
+    const route = await import('./route');
+    expect((await route.POST(post('regulated'))).status).toBe(201);
+    expect(store.pipelines).toHaveLength(1);
+    expect(store.modules[0].fields).toHaveLength(5);
+    expect(store.reports).toHaveLength(2);
+    store.pipelines[0].stages[0].name = 'Local override';
+    expect((await route.POST(post('regulated'))).status).toBe(502);
+    expect(store.pipelines[0].stages[0].name).toBe('Local override');
+  });
+
+  it('does not create a pipeline or any records without plan capacity', async () => {
+    const store = emptyStore();
+    const base = fakeServices(store);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith('/capacity') ? Response.json({ data: { allowed: false, used: 1, limit: 1, mode: 'hard' } }) : base(input, init)));
+    const route = await import('./route');
+    const result = await route.POST(post('regulated'));
+    expect(result.status).toBe(502);
+    expect(store).toEqual(emptyStore());
+  });
+
   it('reports the failing step and what it already created', async () => {
     const store = emptyStore();
     const base = fakeServices(store);
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).includes('/saved-reports')) {
+        if (String(input).includes('/saved-reports') && init?.method === 'POST') {
           return new Response(JSON.stringify({ success: false, error: { message: 'report engine down' } }), {
             status: 500,
             headers: { 'content-type': 'application/json' },
@@ -163,9 +210,14 @@ describe('setup templates', () => {
       data: { created: Record<string, number>; steps: Array<{ step: string; status: string }> };
     };
     expect(payload.error.message).toContain('report');
-    // The pipeline and module work that did land is reported, not hidden.
-    expect(payload.data.created.pipeline).toBe(1);
+    // No active pipeline until controls are in place.
+    expect(payload.data.created.pipeline).toBe(0);
     expect(payload.data.created.modules).toBe(getSetupTemplate('services')!.modules.length);
     expect(payload.data.created.reports).toBe(0);
+    vi.stubGlobal('fetch', base);
+    expect((await route.POST(post('services'))).status).toBe(201);
+    expect(store.modules).toHaveLength(1);
+    expect(store.pipelines).toHaveLength(1);
+    expect(store.reports).toHaveLength(2);
   });
 });

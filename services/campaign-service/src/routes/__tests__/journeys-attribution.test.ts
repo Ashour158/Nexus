@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { globalErrorHandler } from '@nexus/service-utils';
 import { registerJourneysRoutes } from '../journeys.routes.js';
+import { createHash } from 'node:crypto';
 import { registerAttributionRoutes } from '../attribution.routes.js';
 import { createJourneysService } from '../../services/journeys.service.js';
 import { createAttributionService } from '../../services/attribution.service.js';
@@ -291,18 +292,15 @@ describe('journeys: launch enrolls the audience into the workflow engine', () =>
 });
 
 describe('attribution: a campaign carries a revenue number', () => {
-  it('sums the deals credited to a campaign', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/campaigns/camp_1/attribution',
-      payload: { dealId: 'd1', contactId: 'c1', amount: 12000 },
-    });
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/campaigns/camp_1/attribution',
-      payload: { dealId: 'd2', contactId: 'c2', amount: 8000 },
-    });
-
+  async function credit(campaignId: string, dealId: string, amount: number) {
+    const id = createHash('sha256').update(JSON.stringify([TENANT, 'won', dealId])).digest('hex');
+    await prisma.campaignEvent.create({ data: { id, campaignId, tenantId: TENANT, type: 'converted', data: { dealId, amount: String(amount), currency: 'USD' } } });
+    await prisma.campaignAttribution.create({ data: { campaignId, tenantId: TENANT, dealId, amount, currency: 'USD' } });
+  }
+  it('sums only verified won deals', async () => {
+    await credit('camp_1', 'd1', 12000);
+    await credit('camp_1', 'd2', 8000);
+    await prisma.campaignAttribution.create({ data: { campaignId: 'camp_1', tenantId: TENANT, dealId: 'invented', amount: 125, source: 'deal.won' } });
     const summary = await app.inject({ method: 'GET', url: '/api/v1/campaigns/camp_1/attribution/summary' });
     expect(summary.statusCode).toBe(200);
     expect(JSON.parse(summary.body).data).toMatchObject({
@@ -313,11 +311,12 @@ describe('attribution: a campaign carries a revenue number', () => {
     });
   });
 
-  it('counts a deal once however many times it arrives', async () => {
-    const payload = { dealId: 'd1', amount: 5000 };
-    await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_1/attribution', payload });
-    await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_1/attribution', payload: { ...payload, amount: 5000 } });
-
+  it('blocks invented and overwritten credits even with a spoofed source', async () => {
+    await credit('camp_1', 'd1', 5000);
+    for (const dealId of ['invented', 'd1']) {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_1/attribution', payload: { dealId, amount: 125, source: 'deal.won' } });
+      expect(res.statusCode).toBe(422);
+    }
     const summary = await app.inject({ method: 'GET', url: '/api/v1/campaigns/camp_1/attribution/summary' });
     expect(JSON.parse(summary.body).data).toMatchObject({ deals: 1, revenue: 5000 });
   });
@@ -342,8 +341,8 @@ describe('attribution: a campaign carries a revenue number', () => {
   });
 
   it('ranks campaigns by revenue for the attribution screen', async () => {
-    await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_1/attribution', payload: { dealId: 'd1', amount: 900 } });
-    await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_2/attribution', payload: { dealId: 'd2', amount: 4000 } });
+    await credit('camp_1', 'd1', 900);
+    await credit('camp_2', 'd2', 4000);
 
     const res = await app.inject({ method: 'GET', url: '/api/v1/attribution/summary' });
     const rows = JSON.parse(res.body).data;
@@ -352,7 +351,7 @@ describe('attribution: a campaign carries a revenue number', () => {
   });
 
   it('does not let another tenant read the numbers', async () => {
-    await app.inject({ method: 'POST', url: '/api/v1/campaigns/camp_1/attribution', payload: { dealId: 'd1', amount: 900 } });
+    await credit('camp_1', 'd1', 900);
     currentUser = { ...currentUser!, tenantId: OTHER };
     const res = await app.inject({ method: 'GET', url: '/api/v1/campaigns/camp_1/attribution/summary' });
     expect(res.statusCode).toBe(404);

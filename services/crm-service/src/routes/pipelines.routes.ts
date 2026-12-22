@@ -52,6 +52,9 @@ export async function registerPipelinesRoutes(
         { preHandler: picker },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
+          if ((request.query as { setup?: string }).setup === 'true' && !canConfigurePipelines(jwt)) {
+            return pipelineAdmin(request, reply);
+          }
           if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ)) {
             const rows = await prisma.pipeline.findMany({
               where: { tenantId: jwt.tenantId, isActive: true, deletedAt: null },

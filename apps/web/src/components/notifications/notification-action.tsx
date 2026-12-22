@@ -11,7 +11,7 @@ export function recordPath(value?: string | null, origin?: string) {
   try {
     const url = new URL(value, origin);
     if (url.origin !== origin || url.username || url.password || /^\/(?:\/|api(?:\/|$)|bff(?:\/|$)|_next(?:\/|$))/i.test(url.pathname)) return null;
-    return url.pathname + url.search + url.hash;
+    return url.pathname.replace(/^\/support\/tickets\/(?=[\w-]+$)/, '/tickets/') + url.search + url.hash;
   } catch {
     return null;
   }
@@ -25,7 +25,9 @@ export function NotificationAction({ item, onRead, onDetail, onFollow, children,
   children: ReactNode;
   className: string;
 }) {
-  const href = recordPath(item.actionUrl, typeof window !== 'undefined' ? window.location.origin : undefined);
+  const target = item.actionUrl === '/tickets' && item.entityType?.toLowerCase() === 'ticket' &&
+    item.entityId && /^[\w-]+$/.test(item.entityId) ? '/tickets/' + item.entityId : item.actionUrl;
+  const href = recordPath(target, typeof window !== 'undefined' ? window.location.origin : undefined);
   const read = () => { if (!item.isRead) onRead(); };
   return href ? (
     <Link href={href} prefetch={false} onClick={() => { read(); onFollow?.(); }} className={className}>{children}</Link>

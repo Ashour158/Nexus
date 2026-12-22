@@ -5,7 +5,6 @@ import { DollarSign, Percent, Target } from 'lucide-react';
 import {
   useAttributionSummary,
   useCampaignAttribution,
-  useRecordAttribution,
 } from '@/hooks/use-marketing';
 import {
   CRMCard,
@@ -24,12 +23,6 @@ export default function AttributionPage() {
   const summary = useAttributionSummary();
   const [selected, setSelected] = useState<string | null>(null);
   const detail = useCampaignAttribution(selected);
-  const record = useRecordAttribution();
-
-  const [campaignId, setCampaignId] = useState('');
-  const [dealId, setDealId] = useState('');
-  const [amount, setAmount] = useState('');
-
   const rows = useMemo(() => summary.data ?? [], [summary.data]);
   const totals = useMemo(
     () => ({
@@ -47,7 +40,7 @@ export default function AttributionPage() {
         icon={Target}
         eyebrow="Marketing"
         title="Attribution"
-        description="The revenue each campaign is credited with, from deals won by people it reached."
+        description="Verified won deals are credited to the last eligible campaign click. Manual credits are disabled."
       />
 
       <CRMMetricGrid>
@@ -65,7 +58,7 @@ export default function AttributionPage() {
         {summary.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
         {summary.error && <CRMErrorState description={(summary.error as Error).message} />}
         {summary.data && rows.length === 0 && (
-          <CRMEmptyState icon={Target} title="No campaigns yet" description="Create a campaign and credit a won deal to it." />
+          <CRMEmptyState icon={Target} title="No campaigns yet" description="Credit is automatic after a verified deal win following a campaign click." />
         )}
         {rows.length > 0 && (
           <CRMTableShell>
@@ -97,48 +90,7 @@ export default function AttributionPage() {
         )}
       </CRMCard>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <CRMCard title="Credit a won deal" description="For backfill or a manual correction.">
-          <div className="space-y-3">
-            <input
-              className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm font-mono text-xs"
-              placeholder="campaign id"
-              value={campaignId}
-              onChange={(e) => setCampaignId(e.target.value)}
-            />
-            <input
-              className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm font-mono text-xs"
-              placeholder="deal id"
-              value={dealId}
-              onChange={(e) => setDealId(e.target.value)}
-            />
-            <input
-              className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
-              placeholder="amount"
-              inputMode="decimal"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-            />
-            <button
-              className="rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-50"
-              disabled={!campaignId.trim() || !dealId.trim() || !amount.trim() || record.isPending}
-              onClick={() =>
-                record.mutate(
-                  {
-                    campaignId: campaignId.trim(),
-                    dealId: dealId.trim(),
-                    amount: Number(amount),
-                  },
-                  { onSuccess: () => { setDealId(''); setAmount(''); } }
-                )
-              }
-            >
-              Credit deal
-            </button>
-            {record.error && <p className="text-sm text-red-600">{record.error.message}</p>}
-          </div>
-        </CRMCard>
-
+      <div>
         <CRMCard title="Campaign detail" description={detail.data ? detail.data.campaignName : 'Pick a campaign'}>
           {detail.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
           {detail.error && <CRMErrorState description={(detail.error as Error).message} />}

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { describeTemplate, getSetupTemplate, type SetupTemplate } from '@/config/setup-templates';
+import { describeTemplate, getSetupTemplate, type SetupTemplate, type TemplateField } from '@/config/setup-templates';
 
 /**
  * Applies one industry setup template to the caller's tenant.
@@ -21,7 +21,7 @@ const REPORTING_SERVICE = process.env.REPORTING_SERVICE_URL || 'http://localhost
 
 interface StepResult {
   step: string;
-  status: 'created' | 'failed';
+  status: 'created' | 'reused' | 'failed';
   id?: string;
   error?: string;
 }
@@ -121,69 +121,105 @@ export async function POST(req: NextRequest) {
     );
   };
 
-  // 1. Pipeline (stages inline, as CreatePipelineSchema expects).
-  const pipelineRes = await call(`${CRM_SERVICE}/api/v1/pipelines`, {
-    method: 'POST',
-    headers: h,
-    body: {
-      name: template.pipeline.name,
-      currency: template.pipeline.currency,
-      stages: template.pipeline.stages,
-    },
-  });
-  if (!pipelineRes.ok) return fail('pipeline', messageOf(pipelineRes.body) ?? `HTTP ${pipelineRes.status}`);
-  const pipelineId = idOf(pipelineRes.body);
-  manifest.steps.push({ step: 'pipeline', status: 'created', id: pipelineId });
-  manifest.created.pipeline += 1;
-  manifest.created.stages += template.pipeline.stages.length;
-
-  // 2. Custom record types and their fields.
-  // `module` is the CommonJS global inside a Next route file; the record type from
-  // the template is a `recordType` here (@next/next/no-assign-module-variable).
-  for (const recordType of template.modules) {
-    const moduleRes = await call(`${METADATA_SERVICE}/api/v1/custom-modules`, {
-      method: 'POST',
-      headers: h,
-      body: {
-        name: recordType.name,
-        label: recordType.label,
-        pluralLabel: recordType.pluralLabel,
-      },
-    });
-    if (!moduleRes.ok) return fail(`module:${recordType.name}`, messageOf(moduleRes.body) ?? `HTTP ${moduleRes.status}`);
-    const moduleId = idOf(moduleRes.body);
-    manifest.steps.push({ step: `module:${recordType.name}`, status: 'created', id: moduleId });
-    manifest.created.modules += 1;
-
-    for (const field of recordType.fields) {
-      const fieldRes = await call(
-        `${METADATA_SERVICE}/api/v1/custom-modules/${moduleId}/fields`,
-        { method: 'POST', headers: h, body: field }
-      );
-      if (!fieldRes.ok) {
-        return fail(`field:${recordType.name}.${field.name}`, messageOf(fieldRes.body) ?? `HTTP ${fieldRes.status}`);
-      }
-      manifest.steps.push({ step: `field:${recordType.name}.${field.name}`, status: 'created' });
-      manifest.created.fields += 1;
-    }
+  // Inspect existing records first. A name alone is never proof of a match.
+  // Install the pipeline last, so a failed field or report cannot open sales.
+  const pipelines = CRM_SERVICE + '/api/v1/pipelines';
+  const modules = METADATA_SERVICE + '/api/v1/custom-modules';
+  const reports = REPORTING_SERVICE + '/api/v1/saved-reports';
+  type Row = Record<string, unknown> & { id: string };
+  const fieldType: Record<TemplateField['type'], string> = {
+    select: 'PICKLIST', textarea: 'TEXT', text: 'TEXT', date: 'DATE', number: 'NUMBER', checkbox: 'BOOLEAN',
+  };
+  let step = 'preflight';
+  async function list(url: string): Promise<Row[]> {
+    const res = await call(url, { method: 'GET', headers: h });
+    const rows = (res.body as {data?: unknown})?.data;
+    if (!res.ok || !Array.isArray(rows)) throw new Error(messageOf(res.body) ?? 'Cannot inspect existing records.');
+    return rows;
   }
-
-  // 3. The reports the template promises.
-  for (const report of template.reports) {
-    const reportRes = await call(`${REPORTING_SERVICE}/api/v1/saved-reports`, {
-      method: 'POST',
-      headers: h,
-      body: {
-        name: report.name,
-        description: report.description,
-        entity: report.entity,
-        ...(report.groupBy ? { groupBy: report.groupBy } : {}),
-        ...(report.metric ? { metric: report.metric } : {}),
-      },
-    });
-    if (!reportRes.ok) return fail(`report:${report.name}`, messageOf(reportRes.body) ?? `HTTP ${reportRes.status}`);
-    manifest.steps.push({ step: `report:${report.name}`, status: 'created', id: idOf(reportRes.body) });
-    manifest.created.reports += 1;
+  function match(rows: Row[], spec: Record<string, unknown>, key: string) {
+    const matches = rows.filter(row => row[key] === spec[key]);
+    if (!matches.length) return;
+    if (matches.length > 1 || !matches[0].id ||
+        Object.entries(spec).some(([k, v]) => JSON.stringify(matches[0][k]) !== JSON.stringify(v))) {
+      throw new Error('An existing record named ' + spec[key] + ' differs from this template. Review before continuing.');
+    }
+    return matches[0].id;
+  }
+  async function ensure(url: string, body: Record<string, unknown>, existing?: string) {
+    if (existing) {
+      manifest.steps.push({ step, status: 'reused', id: existing });
+      return existing;
+    }
+    const res = await call(url, { method: 'POST', headers: h, body });
+    const id = idOf(res.body);
+    if (!res.ok || !id) throw new Error(messageOf(res.body) ?? 'Could not verify this step.');
+    manifest.steps.push({ step, status: 'created', id });
+    return id;
+  }
+  try {
+    step = 'pipeline preflight';
+    const pipe = await list(pipelines + '?setup=true');
+    const stages = (rows: Array<{name: string; order: number; probability: number; isWon?: boolean; isLost?: boolean}>) =>
+      rows.map(s => ({ name: s.name, order: s.order, probability: s.probability, isWon: !!s.isWon, isLost: !!s.isLost }));
+    const pipelineId = match(pipe.map(row => ({ ...row, stages: stages((row.stages ?? []) as typeof template.pipeline.stages) })),
+      { ...template.pipeline, stages: stages(template.pipeline.stages) }, 'name');
+    step = 'module preflight';
+    const types = await list(modules);
+    step = 'report preflight';
+    const saved = await list(reports);
+    const needed = template.modules.filter(mod => !types.some(row => row.apiName === mod.name)).length;
+    if (needed > 0) {
+      step = 'record type capacity';
+      const response = await call(modules + '/capacity', { method: 'GET', headers: h });
+      const capacity = (response.body as {data?: {allowed: boolean; mode: string; used: number; limit: number}})?.data;
+      if (!response.ok || !capacity || !['hard', 'soft'].includes(capacity.mode) ||
+          !Number.isFinite(capacity.limit) || !Number.isFinite(capacity.used)) {
+        throw new Error('Unable to verify plan capacity. Retry before applying the template.');
+      }
+      if (capacity.mode === 'hard' && (!capacity.allowed || capacity.limit - capacity.used < needed)) {
+        throw new Error('Your plan needs room for ' + needed + ' additional record types. Review plan limits before retrying.');
+      }
+    }
+    const moduleIds: string[] = [];
+    for (const recordType of template.modules) {
+      step = 'module:' + recordType.name;
+      const spec = { apiName: recordType.name, label: recordType.label, pluralLabel: recordType.pluralLabel, isActive: true };
+      const found = match(types, spec, 'apiName');
+      const id = await ensure(modules, spec, found);
+      moduleIds.push(id);
+      if (!found) manifest.created.modules++;
+      const url = modules + '/' + encodeURIComponent(id) + '/fields';
+      const existing = found ? await list(url) : [];
+      const fields = recordType.fields.map(({ name, label, type, options, required }) => {
+        const body = { apiName: name, label, type: fieldType[type], required: !!required, ...(options && { options }) };
+        return { body, prior: match(existing, body, 'apiName') };
+      });
+      for (const { body, prior } of fields) {
+        step = 'field:' + recordType.name + '.' + body.apiName;
+        await ensure(url, body, prior);
+        if (!prior) manifest.created.fields++;
+      }
+    }
+    for (const report of template.reports) {
+      step = 'report:' + report.name;
+      // Grouped results contain the key and aggregate, never raw row fields.
+      const columns = [report.groupBy, report.metric];
+      const spec = { name: report.name, description: report.description,
+        objectType: report.entity === 'custom' ? 'custom:' + moduleIds[0] : report.entity,
+        columns, filters: [], groupBy: report.groupBy, sortBy: report.groupBy, isShared: true };
+      const found = match(saved, spec, 'name');
+      await ensure(reports, spec, found);
+      if (!found) manifest.created.reports++;
+    }
+    step = 'pipeline';
+    await ensure(pipelines, { ...template.pipeline }, pipelineId);
+    if (!pipelineId) {
+      manifest.created.pipeline++;
+      manifest.created.stages += template.pipeline.stages.length;
+    }
+  } catch (error) {
+    return fail(step, error instanceof Error ? error.message : 'Setup could not finish. Retry to resume.');
   }
 
   return NextResponse.json(

@@ -22,7 +22,7 @@ module.exports = async function operations({ actors, base, id }) {
   await marketing.getByText('Draft for review', { exact: true }).first().waitFor();
   await marketing.getByText(/Before sending, add audience/).waitFor();
   await marketing.goto(base + '/campaigns/journeys');
-  await marketing.getByLabel('Campaign', { exact: true }).getByRole('option', { name }).waitFor({ state: 'attached' });
+  await marketing.getByRole('combobox', { name: 'Campaign', exact: true }).getByRole('option', { name }).waitFor({ state: 'attached' });
   await marketing.getByLabel('Active workflow journey').waitFor();
   await marketing.getByLabel('Audience segment').waitFor();
   assert(await button(marketing, 'Create journey').isDisabled());

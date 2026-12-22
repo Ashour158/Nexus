@@ -1,0 +1,36 @@
+diff --git a/dist/esm/interfaces/repeat-options.d.ts b/dist/esm/interfaces/repeat-options.d.ts
+--- a/dist/esm/interfaces/repeat-options.d.ts
++++ b/dist/esm/interfaces/repeat-options.d.ts
+@@ -1,1 +1,1 @@
+-import { ParserOptions } from 'cron-parser';
++import { CronExpressionOptions as ParserOptions } from 'cron-parser';
+diff --git a/dist/esm/classes/repeat.js b/dist/esm/classes/repeat.js
+--- a/dist/esm/classes/repeat.js
++++ b/dist/esm/classes/repeat.js
+@@ -2,1 +2,1 @@
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
+@@ -186,1 +186,1 @@
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
+diff --git a/dist/esm/classes/job-scheduler.js b/dist/esm/classes/job-scheduler.js
+--- a/dist/esm/classes/job-scheduler.js
++++ b/dist/esm/classes/job-scheduler.js
+@@ -2,1 +2,1 @@
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
+@@ -251,1 +251,1 @@
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
+diff --git a/dist/cjs/classes/repeat.js b/dist/cjs/classes/repeat.js
+--- a/dist/cjs/classes/repeat.js
++++ b/dist/cjs/classes/repeat.js
+@@ -190,1 +190,1 @@
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
+diff --git a/dist/cjs/classes/job-scheduler.js b/dist/cjs/classes/job-scheduler.js
+--- a/dist/cjs/classes/job-scheduler.js
++++ b/dist/cjs/classes/job-scheduler.js
+@@ -255,1 +255,1 @@
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse(pattern, Object.assign(Object.assign({}, opts), { currentDate }));

@@ -1,5 +1,5 @@
 import { resolveAudience, type Actor } from './report-audience.js';
-import cronParser from 'cron-parser';
+import { CronExpressionParser } from 'cron-parser';
 import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 import { executeReport, type ReportObjectType } from './report-engine.js';
@@ -21,7 +21,7 @@ const SCHEDULE_QUERY_TIMEOUT_MS = 15000;
  */
 export function computeNextRun(cronExpr: string, from: Date): Date {
   try {
-    const it = cronParser.parseExpression(cronExpr, { currentDate: from });
+    const it = CronExpressionParser.parse(cronExpr, { currentDate: from });
     return it.next().toDate();
   } catch {
     const fallback = new Date(from);
@@ -39,7 +39,7 @@ export function computeNextRun(cronExpr: string, from: Date): Date {
  */
 export function isValidCron(cronExpr: string): boolean {
   try {
-    cronParser.parseExpression(cronExpr);
+    CronExpressionParser.parse(cronExpr);
     return true;
   } catch {
     return false;

@@ -39,6 +39,7 @@
   },
   "pnpm": {
     "overrides": {
+      "simple-plist>plist": "5.0.1",
       "@expo/fingerprint>minimatch": "11.0.10",
       "js-yaml@4": "4.3.2",
       "@xmldom/xmldom@0.8": "^0.8.15",

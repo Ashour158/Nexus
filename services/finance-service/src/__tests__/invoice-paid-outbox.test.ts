@@ -50,7 +50,8 @@ const seed = (id: string) =>
 describe('invoice.paid goes through the outbox', () => {
   beforeAll(async () => {
     if (!URL) throw new Error('FINANCE_TEST_DATABASE_URL is not set');
-    await raw.$executeRawUnsafe(`DELETE FROM "OutboxMessage"`);
+    // Parallel order tests commit their own events in this database.
+    await raw.outboxMessage.deleteMany({ where: { tenantId: TENANT } });
     await raw.$executeRawUnsafe(`DELETE FROM "Payment" WHERE "tenantId" = '${TENANT}'`);
     await raw.$executeRawUnsafe(`DELETE FROM "Invoice" WHERE "tenantId" = '${TENANT}'`);
     // Deterministic fault injection for assertion 3: a payment carrying the
@@ -58,7 +59,7 @@ describe('invoice.paid goes through the outbox', () => {
     await raw.$executeRawUnsafe(`
       CREATE OR REPLACE FUNCTION outbox_test_boom() RETURNS trigger AS $$
       BEGIN
-        IF NEW.reference = 'boom' THEN RAISE EXCEPTION 'injected payment failure'; END IF;
+        IF NEW."tenantId" = '${TENANT}' AND NEW.reference = 'boom' THEN RAISE EXCEPTION 'injected payment failure'; END IF;
         RETURN NEW;
       END; $$ LANGUAGE plpgsql;
     `);

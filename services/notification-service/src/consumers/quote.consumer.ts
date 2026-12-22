@@ -1,3 +1,4 @@
+import { callInternalService } from '@nexus/service-utils';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { InAppChannel } from '../channels/in-app.channel.js';
 import type { EmailChannel } from '../channels/email.channel.js';
@@ -62,45 +63,22 @@ async function fanOutSmsPush(
   ]);
 }
 
-async function resolveDealOwner(
-  tenantId: string,
-  dealId: string
-): Promise<{ ownerId?: string; email?: string; phone?: string; deviceToken?: string } | null> {
-  const base = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001/api/v1';
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5_000);
-    const res = (await fetch(`${base}/deals/${dealId}`, {
-      headers: {
-        'x-internal-service': 'notification-service',
-        'x-tenant-id': tenantId,
-      },
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer))) as unknown as {
-      ok: boolean;
-      json: () => Promise<unknown>;
-    };
-    if (!res.ok) return null;
-    const json = (await res.json()) as { data?: unknown };
-    const body = (json.data ?? json) as {
-      ownerId?: string;
-      owner?: {
-        email?: string;
-        phone?: string;
-        phoneNumber?: string;
-        deviceToken?: string;
-        pushToken?: string;
-      };
-    };
-    return {
-      ownerId: body?.ownerId,
-      email: body?.owner?.email,
-      phone: body?.owner?.phone ?? body?.owner?.phoneNumber,
-      deviceToken: body?.owner?.deviceToken ?? body?.owner?.pushToken,
-    };
-  } catch {
-    return null;
-  }
+function label(payload: object) {
+  const number = (payload as { quoteNumber?: unknown }).quoteNumber;
+  return typeof number === 'string' && number.trim() ? 'Quote ' + number.trim() : 'Quote';
+}
+
+async function resolveDealOwner(tenantId: string, dealId: string) {
+  const { data: info } = await callInternalService<{
+    data?: { ownerId?: string; email?: string; phone?: string; deviceToken?: string };
+  }>({
+    service: 'crm-service', baseUrl: (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/api\/v1\/?$/, ''),
+    path: '/api/v1/internal/deals/' + encodeURIComponent(dealId) + '/owner',
+    method: 'GET', tenantId, timeoutMs: 5000,
+  });
+  // A transient owner lookup failure must retry instead of acknowledging a lost notification.
+  if (!info?.ownerId) throw new Error('Deal owner unavailable');
+  return { ...info, ownerId: info.ownerId };
 }
 
 /**
@@ -114,9 +92,8 @@ export async function startQuoteConsumer(
   consumer.on('quote.sent', tenantBound('quote.sent', async (event) => {
     if (event.type !== 'quote.sent') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
-    if (!info?.ownerId) return;
     const title = 'Quote sent';
-    const body = `Quote ${event.payload.quoteId} was sent to the customer (${event.payload.recipientEmail ?? 'no email'}).`;
+    const body = `${label(event.payload)} was sent to the customer (${event.payload.recipientEmail ?? 'no email'}).`;
     await deps.inApp.send({
       eventId: event.eventId,
       tenantId: event.tenantId,
@@ -133,9 +110,8 @@ export async function startQuoteConsumer(
   consumer.on('quote.accepted', tenantBound('quote.accepted', async (event) => {
     if (event.type !== 'quote.accepted') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
-    if (!info?.ownerId) return;
     const title = '✅ Quote accepted';
-    const body = `Customer accepted quote ${event.payload.quoteId} for ${event.payload.total} ${event.payload.currency}.`;
+    const body = `${label(event.payload)} was accepted for ${event.payload.total} ${event.payload.currency}.`;
     await deps.inApp.send({
       eventId: event.eventId,
       tenantId: event.tenantId,
@@ -172,9 +148,8 @@ export async function startQuoteConsumer(
   consumer.on('quote.rejected', tenantBound('quote.rejected', async (event) => {
     if (event.type !== 'quote.rejected') return;
     const info = await resolveDealOwner(event.tenantId, event.payload.dealId);
-    if (!info?.ownerId) return;
     const title = 'Quote rejected';
-    const body = `Customer rejected quote ${event.payload.quoteId}: ${event.payload.reason}.`;
+    const body = `${label(event.payload)} was declined. ${event.payload.reason}`;
     await deps.inApp.send({
       eventId: event.eventId,
       tenantId: event.tenantId,

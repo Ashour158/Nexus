@@ -1,3 +1,4 @@
+import { policyFor, policyId, policyTrigger, policySchema } from '../services/commercial-policy.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -26,10 +27,26 @@ export async function registerQuoteAutomationRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.get('/quotes/config/acceptance', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (req) =>
+        ({ success: true, data: await policyFor(prisma, (req.user as JwtPayload).tenantId) }));
+
+      r.put('/quotes/config/acceptance', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (req) => {
+        const { tenantId, sub } = req.user as JwtPayload;
+        const actions = policySchema.parse(req.body);
+        const id = policyId(tenantId);
+        const conditions = { configuredBy: sub };
+        await prisma.quoteAutomationRule.upsert({
+          where: { id, tenantId },
+          create: { id, tenantId, name: 'Commercial milestones', trigger: policyTrigger, actions, conditions },
+          update: { actions, conditions },
+        });
+        return { success: true, data: actions };
+      });
+
       r.get('/quote-automation-rules', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const rows = await prisma.quoteAutomationRule.findMany({
-          where: { tenantId: jwt.tenantId },
+          where: { tenantId: jwt.tenantId, trigger: { not: policyTrigger } },
           orderBy: { createdAt: 'desc' },
         });
         return reply.send({ success: true, data: rows });

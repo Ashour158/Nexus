@@ -19,6 +19,20 @@ function tenantIdFromRequest(req: FastifyRequest): string | null {
 export async function registerInternalReportingRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
     async (r) => {
+      // Internal projection deliberately exposes only the current salesperson's id.
+      r.get('/internal/deals/:id/owner', async (req, reply) => {
+        if (!verifyServiceToken(req)) return reply.code(401).send({ success: false });
+        const tenantId = tenantIdFromRequest(req);
+        const { id } = req.params as { id: string };
+        if (!tenantId || !id) return reply.code(400).send({ success: false });
+        const data = await prisma.deal.findFirst({
+          where: { tenantId, id, deletedAt: null },
+          select: { ownerId: true },
+        });
+        if (!data) return reply.code(404).send({ success: false });
+        return reply.send({ success: true, data });
+      });
+
       /** Deal rows for funnel, snapshots, — filter by tenant + dates. */
       r.get('/internal/reporting/deals', async (req, reply) => {
         if (!verifyServiceToken(req)) return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });

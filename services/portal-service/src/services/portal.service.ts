@@ -100,8 +100,9 @@ function serviceHeaders(tenantId: string) {
   return { 'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '', 'x-tenant-id': tenantId };
 }
 
-async function readQuote(tenantId: string, id: string): Promise<QuoteSnapshot | null> {
-  const url = serviceFor() + '/api/v1/internal/quotes/' + encodeURIComponent(id);
+async function readQuote(tenantId: string, id: string, ownerId?: string): Promise<QuoteSnapshot | null> {
+  const url = serviceFor() + '/api/v1/internal/quotes/' + encodeURIComponent(id)
+    + (ownerId ? '?ownedBy=' + encodeURIComponent(ownerId) : '');
   try {
     const response = await fetch(url, { headers: serviceHeaders(tenantId), signal: AbortSignal.timeout(8000) });
     if (!response.ok) return null;
@@ -224,10 +225,11 @@ export function createPortalService(
       entityType: EntityType,
       entityId: string,
       createdBy: string,
-      expiresInDays: number
+      expiresInDays: number,
+      ownOnly = false
     ) {
       if (entityType !== 'QUOTE') throw new BusinessRuleError('Only quotes can be shared by link.');
-      const quote = await readQuote(tenantId, entityId);
+      const quote = await readQuote(tenantId, entityId, ownOnly ? createdBy : undefined);
       if (!quote || !['SENT', 'VIEWED'].includes(quote.status) || quote.version < 1 ||
           [quote.expiresAt, quote.validUntil].some(date => date && !(Date.parse(date) > Date.now()))) {
         throw new BusinessRuleError('Select a current sent quote before sharing.');

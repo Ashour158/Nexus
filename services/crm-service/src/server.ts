@@ -69,7 +69,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'GDPR consumer failed to start; continuing without GDPR stream');
     return null;
   });
-  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma).catch((err) => {
+  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma, producer).catch((err) => {
     app.log.warn({ err }, 'Finance timeline consumer failed to start; continuing without finance timeline projection');
     return null;
   });

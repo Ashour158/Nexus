@@ -1,5 +1,6 @@
 'use client';
 
+import { CommercialMilestones } from './commercial-milestones';
 import { LayoutDesigner } from './layout-designer';
 import { importWord } from './quote-layout';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
@@ -199,6 +200,8 @@ export default function QuoteAutomationPage(): JSX.Element {
         <h1 className="text-2xl font-semibold text-on-surface">Quote Automation & Templates</h1>
         <p className="mt-1 text-sm text-on-surface-variant">Set up repeatable sales actions and reusable customer documents.</p>
       </header>
+
+      <CommercialMilestones />
 
       <section className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <form onSubmit={submitRule} className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">

@@ -1,0 +1,78 @@
+scenario,surface,field,expected,actual,match,evidence
+RECON,Opportunity,gross,10000,not shown separately,not shown,shots/finance-deal1.png
+RECON,Opportunity,discount,2500,25% line,not shown,shots/finance-deal1.png
+RECON,Opportunity,net,7500,7500,yes,shots/finance-deal1.png
+RECON,Opportunity,tax,750,no tax field,not shown,shots/finance-deal1.png
+RECON,Opportunity,total,8250,no total with tax,not shown,shots/finance-deal1.png
+RECON,Quote page,gross,10000,10000,yes,shots/finance-q1-page.png
+RECON,Quote page,discount,2500,2500,yes,shots/finance-q1-page.png
+RECON,Quote page,net,7500,line total 7500,not shown,shots/finance-q1-page.png
+RECON,Quote page,tax,750,750,yes,shots/finance-q1-page.png
+RECON,Quote page,total,8250,8250,yes,shots/finance-q1-page.png
+RECON,Approval request,gross,10000,10000,yes,shots/finance-approval-qC.png
+RECON,Approval request,discount,2500,2500,yes,shots/finance-approval-qC.png
+RECON,Approval request,net,7500,not shown,not shown,shots/finance-approval-qC.png
+RECON,Approval request,tax,750,not shown,not shown,shots/finance-approval-qC.png
+RECON,Approval request,total,8250,8250,yes,shots/finance-approval-qC.png
+RECON,Customer portal,gross,10000,10000,yes,shots/finance-portal-q1.png
+RECON,Customer portal,discount,2500,2500,yes,shots/finance-portal-q1.png
+RECON,Customer portal,net,7500,line total 7500,not shown,shots/finance-portal-q1.png
+RECON,Customer portal,tax,750,750,yes,shots/finance-portal-q1.png
+RECON,Customer portal,total,8250,8250,yes,shots/finance-portal-q1.png
+RECON,Quote PDF,gross,10000,10000,yes,shots/finance-pdf-quote-package-1.png
+RECON,Quote PDF,discount,2500,2500,yes,shots/finance-pdf-quote-package-1.png
+RECON,Quote PDF,net,7500,line total 7500,not shown,shots/finance-pdf-quote-package-1.png
+RECON,Quote PDF,tax,750,750,yes,shots/finance-pdf-quote-package-1.png
+RECON,Quote PDF,total,8250,8250,yes,shots/finance-pdf-quote-package-1.png
+RECON,Order ORD-2026-00001,gross,10000,10000,yes,shots/finance-order1.png
+RECON,Order ORD-2026-00001,discount,2500,2500,yes,shots/finance-order1.png
+RECON,Order ORD-2026-00001,net,7500,7500,yes,shots/finance-order1.png
+RECON,Order ORD-2026-00001,tax,750,750,yes,shots/finance-order1.png
+RECON,Order ORD-2026-00001,total,8250,8250,yes,shots/finance-order1.png
+RECON,Invoice INV-2026-000001,gross,10000,10000,yes,shots/finance-inv1-draft.png
+RECON,Invoice INV-2026-000001,discount,2500,2500,yes,shots/finance-inv1-draft.png
+RECON,Invoice INV-2026-000001,net,7500,7500,yes,shots/finance-inv1-draft.png
+RECON,Invoice INV-2026-000001,tax,750,750,yes,shots/finance-inv1-draft.png
+RECON,Invoice INV-2026-000001,total,8250,8250,yes,shots/finance-inv1-draft.png
+RECON,Invoice PDF,gross,10000,10000,yes,shots/finance-pdf-invoice-1.png
+RECON,Invoice PDF,discount,2500,2500,yes,shots/finance-pdf-invoice-1.png
+RECON,Invoice PDF,net,7500,line total 7500,not shown,shots/finance-pdf-invoice-1.png
+RECON,Invoice PDF,tax,750,750,yes,shots/finance-pdf-invoice-1.png
+RECON,Invoice PDF,total,8250,8250,yes,shots/finance-pdf-invoice-1.png
+RECON,Tax source,configured 10% used,yes,cannot be shown: unconfigured fallback is also 10%,no,shots/finance-q-notax-cpq.png
+RECON,Invoice list,collected after full payment,8250,8250,yes,shots/finance-invoices-after.png
+RECON,Invoice list,outstanding after 3000 paid,5250,5250,yes,shots/finance-rep-invoices.png
+RECON,Finance report: Monthly Invoices Issued,billed,8250,report unavailable,no,shots/finance-rb-Monthly.png
+RECON,Reports,won value (net),7500,7500,yes,shots/finance-mgr-reports.png
+RECON,Sales reports,won value,7500,empty (503),no,shots/finance-mgr-reports-sales12.png
+RECON,Executive dashboard default view,won value,7500,KWD 0,no,shots/finance-mgr-dashboard-executive.png
+RECON,Executive dashboard USD view,won value,7500,7500,yes,shots/finance-mgr-usd-dashboard-executive.png
+RECON,Forecast (gulfmgr),won value,7500,7500,yes,shots/finance-mgr-forecast.png
+RECON,Commission on a separate $7500 deal at 5%,commission,375,375,yes,shots/finance-commission-fin.png
+RECON,Commission report,commission,375,0 rows,no,shots/finance-rb-Commission.png
+T1 rounding 3x45.50 + 7x320.75 less automatic 5%,Quote,net,2262.66,2262.66,yes,shots/finance-qT1-page.png
+T1,Order,sum of lines equals net,2262.66,2262.67,no,shots/finance-credit-hold.png
+T1,Order,tax,226.27,226.27,yes,shots/finance-credit-hold.png
+T1,Order,total,2488.93,2488.93,yes,shots/finance-credit-hold.png
+T1,Invoice,line 1 discount (order shows 6.82),6.82,6.83,no,shots/finance-inv-markpaid.png
+T2 mixed taxable,Quote and order,tax on taxable line only,95,95,yes,shots/finance-order-schedule.png
+T2,Quote and order,total,1425,1425,yes,shots/finance-order-schedule.png
+T2,Milestone invoice 50%,total,712.5,712.5,yes,shots/finance-inv2-credited.png
+T2,Milestone invoice 50%,tax rate shown,10% and 0% lines,7.14285714% blended (API),no,shots/finance-inv2-credited.png
+"T4 tier 50 x 100, tier price 80",Quote,net / tax / total,4000 / 400 / 4400,4000 / 400 / 4400,yes,shots/finance-qT4-page.png
+T5 stacking 5% then prepaid 2%,Quote,net / total,931 / 1024.10,931 / 1024.10,yes (multiplicative; discount itself was not requested),shots/finance-qT5-page.png
+T5b document discount 150 (API-ASSISTED),Quote,discount / tax / total,150 / 85 / 935,150 / 85 / 935,yes (replaces automatic discounts),finance/kwdtouch.js output
+T6 KWD 1000.125,Deal,amount,1000.125,1000.13,no,shots/finance-fx-before-gulfmgr-deals.png
+T7 KW 5% on 950,Quote,tax,47.5,95,no,shots/finance-kw-tax-repro-cpq.png
+T8 EGP 360.75 x10 on USD,Quote,USD gross,converted or blocked,3607.5,no,shots/finance-egp-on-usd-cpq.png
+T8,Order,net + tax = total,3769.83,3769.84,no,shots/finance-qEGP-page.png
+T9 tax inclusive,Tax settings,option,available,not found in UI,not tested,shots/finance-tax-config.png
+Scenario 6 KWD,Pipeline analytics before rate,handling,"convert, separate or exclude with notice","1 KWD = 1 USD: 1,905,000.13",no,shots/finance-fx-before-gulfmgr-pipeline-analytics.png
+Scenario 6 KWD,Pipeline analytics 10 min after 3.25 rate,handling,"convert, separate or exclude with notice","still 1:1: 1,965,000.13",no,shots/finance-fx-after-analytics.png
+Scenario 6 KWD,Forecast before rate,handling,"convert, separate or exclude with notice",excluded with notice,yes,shots/finance-fx-before-gulfmgr-forecast.png
+Scenario 6 KWD,Forecast after rate,handling,"convert, separate or exclude with notice","converted at once: +3,250.42",yes,shots/finance-fx-after-forecast.png
+Scenario 6 KWD,Report builder after rate,handling,"convert, separate or exclude with notice","converted: 1,967,250.42",yes,shots/finance-rb-Pipeline.png
+Scenario 6 KWD,Reports page,handling,"convert, separate or exclude with notice",separate by currency,yes,shots/finance-mgr-reports.png
+Scenario 6 KWD,Dashboards,handling,"convert, separate or exclude with notice",separate by currency but wrong default,partial,shots/finance-mgr-dashboard-sales.png
+Scenario 6 KWD,"Receivables, contracts, orders, commission",handling,"convert, separate or exclude with notice",USD records only: not exercised,not tested,shots/finance-fx-before-fin2-invoices.png
+Scenario 6 KWD,Account totals,handling,"convert, separate or exclude with notice",account page showed no money total; Finance sees 0 accounts,not tested,shots/finance-fx-before-gulfmgr-accounts.png

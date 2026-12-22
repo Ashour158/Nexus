@@ -34,3 +34,7 @@
 - DEA-007 retest inconclusive (no request seen on the second try). To write up: LEAD-003, a library file linked to an account is missing from its Documents tab.
 - DECISION: the user chose to publish the audit files to the public repository. Still waiting for admin live tests; final reports to follow.
 - PR #419: Tests job failed once on a chance match (timestamp .145Z against /Denied|145/ in services/reporting-service/test/distribution-access.test.ts). Re-run requested once.
+- admin finished: 44 issues. On 07280b37: ADM-001, 008, 029, 032 fixed; 002, 014, 015 changed; most other P1s still present. New P1: ADM-033, 036, 038, 043 (033 and 043 single trial). UXD-005 cause traced by admin to hydration-gate.tsx refusing the token-renewal redirect.
+- Codex report on PR #428 compared: 15 match, 6 partly, 15 new to us (M04, 07, 08, 10, 11, 12, 18, 23, 25, 26, 27, 28, 31, 34, 36). To add to the final report, credited.
+- NEXT: retest 27 P1s not yet checked on 07280b37, verify ADM-033, 036, 038, 043, then write deliverables A to L.
+- Final P1 retests logged. Fixed: MCS-002. Still present: UXD-002, UXD-007, FIN-007, FIN-009 to 013, DAT-013, DAT-015, DAT-020, FRT-004, DEA-006, MCS-007. DEA-007 and DEA-008 not reproduced. Deliverables A to L, score (46/100) and decision (LIMITED PILOT ONLY) written. The interim register was replaced by the final one.

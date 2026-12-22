@@ -1,15 +1,26 @@
-# Nexus CRM audit, 2026-12-22 (interim)
+# Nexus CRM commercial readiness audit, 2026-12-22
 
-**This is not the final report.** Scores, roadmap and the go-live decision are not written yet, and admin testing is still running.
+**Decision: LIMITED PILOT ONLY. Score: 46 out of 100. Eight critical issues are fully open and two are partly fixed.**
 
-| File | Contents |
+Start with the [executive summary](A-executive-summary.md).
+
+| | Report |
 |---|---|
-| `interim-issues.xlsx` | 213 issues as reported, with a P0 and P1 tab |
-| `interim-issues.csv` | The same issues as plain text |
-| `PROGRESS.md` | Working log |
+| A | [Executive summary](A-executive-summary.md) |
+| B | Coverage matrix: [Excel](B-coverage-matrix.xlsx), [CSV](B-coverage-matrix.csv) |
+| C | Issue register: [Excel](C-issue-register.xlsx), [CSV](C-issue-register.csv) |
+| D | [Persona feedback](D-persona-feedback.md) |
+| E | [Business process](E-business-process.md) |
+| F | [Financial reconciliation](F-financial-reconciliation.md): [Excel](F-financial-reconciliation.xlsx), [CSV](F-financial-reconciliation.csv) |
+| G | [UI and UX](G-ui-ux.md) |
+| H | [Competitive gaps](H-competitive-gap-analysis.md) and [sources](H-competitor-research.md) |
+| I | [Data governance](I-data-governance.md) |
+| J | [Intelligence and automation](J-intelligence-automation.md) |
+| K | [Roadmap](K-roadmap.md) |
+| L | [Go-live checklist](L-go-live-checklist.md) |
+| | [Score, 20 answers and decision](score-and-final-answers.md) |
+| | [Test records and limits](records-and-limits.md) |
 
-- Issues were first found on build `f810dcda`. The "Status on new release" column is for build `07280b37`; 147 issues have not been retested on it.
-- Duplicates are not merged yet. BIX-017 is withdrawn.
-- "Lead check" shows which issues were reproduced a second time.
-- Testers are AI agents using made-up companies and data in separate test workspaces. No existing customer workspace was used.
-- Internal record IDs are masked.
+- Judged on staging build `07280b37`. Most issues were first found on `f810dcda`; the register shows the current status of each.
+- All testers were AI agents using synthetic data in their own workspaces.
+- Internal record ids and email addresses are masked. `PROGRESS.md` is the working log.

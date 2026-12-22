@@ -17,6 +17,7 @@ export * from './effect-probes.js';
 export * from './env.js';
 export * from './rbac.js';
 export * from './entitlement.js';
+export * from './commercial-access.js';
 export * from './errors.js';
 export * from './validation.js';
 export * from './swagger.js';

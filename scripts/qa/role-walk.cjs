@@ -72,6 +72,7 @@ const assert = require('node:assert/strict');
       MARKETING: 'Marketing',
       READ_ONLY: 'Business overview',
     };
+    const destinations = {};
     const actors = { SUPER_ADMIN: { p, token } };
     for (const [role, title] of Object.entries(views)) {
       step = role;
@@ -122,7 +123,7 @@ const assert = require('node:assert/strict');
       }
       await go('/dashboard');
       step = role;
-      console.log(role, await p.locator('main h1').first().innerText());
+      console.log('Checking role dashboard', role);
       await p.getByRole('heading', { name: title, exact: true }).first().waitFor();
       const nav = p.getByRole('navigation', { name: 'Workspace actions' });
       const destination = {
@@ -136,6 +137,7 @@ const assert = require('node:assert/strict');
         READ_ONLY: '/accounts',
       }[role];
       const link = nav.locator('a[href="' + destination + '"]');
+      destinations[role] = destination;
       await link.click();
       await p.waitForURL(base + destination);
       await p.locator('main h1,main h2').first().waitFor();
@@ -150,9 +152,36 @@ const assert = require('node:assert/strict');
     }
     step = 'First sale';
     await require('./first-sale.cjs')({ actors, b, base, id });
+    // Each isolated browser context exercises the Arabic locale at phone width.
+    // Change only the locale cookie, never the tenant or another actor's settings.
+    for (const [role, actor] of Object.entries(actors)) {
+      step = role + ' narrow RTL keyboard';
+      p = actor.p;
+      await p.setViewportSize({ width: 390, height: 844 });
+      await p.context().addCookies([{ name: 'NEXUS_LOCALE', value: 'ar', url: base + '/' }]);
+      await p.goto(base + '/dashboard');
+      await p.locator('html[lang="ar"][dir="rtl"]').waitFor({ state: 'attached' });
+      const target = p.getByRole('navigation', { name: 'Workspace actions' })
+        .locator('a[href="' + destinations[role] + '"]');
+      await target.waitFor();
+      await target.focus();
+      await p.keyboard.press('Shift+Tab');
+      await p.keyboard.press('Tab');
+      assert(await target.evaluate(el => document.activeElement === el), 'Keyboard focus did not return');
+      const bounds = await target.boundingBox();
+      assert(bounds && bounds.width > 0 && bounds.x >= -1 && bounds.x + bounds.width <= 391,
+        'Workspace action clipped on a narrow screen');
+      await p.keyboard.press('Enter');
+      await p.waitForURL(base + destinations[role]);
+      await p.locator('main h1, main h2').first().waitFor();
+      assert.equal(await p.locator('html').getAttribute('dir'), 'rtl');
+      console.log('Verified narrow RTL keyboard navigation', role);
+    }
     console.log('PASS');
   } catch (e) {
-    console.log('failure', step, e.name, e.message.split('\n')[0].slice(0, 95));
+    // Raw Playwright errors can include a buyer's bearer link, PII or the entire DOM.
+    const source = e.stack?.match(/(role-walk|first-sale)\.cjs:\d+/)?.[0];
+    console.log('failure', step, e.name, source ?? 'browser action');
     process.exitCode = 1;
   } finally {
     await b.close();

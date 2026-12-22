@@ -17,7 +17,7 @@ import {
   createSession,
   hashRefreshToken,
   listWorkspacesForEmail,
-  loginWithKeycloak,
+  loginWithKeycloak, loginWithPassword,
   refreshTokens,
   revokeSession,
 } from './session-auth.js';
@@ -271,6 +271,16 @@ describe('loginWithKeycloak tenant binding', () => {
     expect(prisma.tenant.findUnique).toHaveBeenCalledWith({ where: { slug: 'acme-gulf' } });
     expect(prisma.tenant.findFirst).not.toHaveBeenCalled();
     expect('accessToken' in result).toBe(true);
+  });
+
+  it('denies new local and SSO login while a suspended identity awaits synchronization', async () => {
+    prisma.user.findFirst.mockResolvedValueOnce(null);
+    await expect(loginWithPassword(keyStore, prisma, request, USER.email, 'test-only', {})).rejects.toThrow();
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({isActive:true})}));
+    vi.mocked(verifyKeycloakAccessToken).mockResolvedValueOnce({sub:'kc_1',email:USER.email,tenant_id:'acme-gulf'} as never);
+    prisma.user.upsert.mockResolvedValueOnce({...USER,isActive:false});
+    await expect(loginWithKeycloak(keyStore,prisma,request,'kc-token',{})).rejects.toThrow('suspended');
+    expect(prisma.session.create).not.toHaveBeenCalled();
   });
 
   it('refuses a suspended workspace', async () => {

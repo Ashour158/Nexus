@@ -15,6 +15,7 @@ export interface UserRef {
   lastName: string;
   email: string;
   isActive: boolean;
+  identitySyncPending?: boolean;
   /**
    * Flattened role list for UI gating/display. The auth service returns roles
    * as `userRoles: [{ role: { id, name } }]`; `useUsers` normalizes that into

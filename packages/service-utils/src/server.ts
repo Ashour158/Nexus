@@ -1,3 +1,4 @@
+import { checkUserAccess } from './user-access.js';
 import { checkCommercialAccess } from './commercial-access.js';
 import { createdReference, recordSources, registerReference } from './record-reference.js';
 import Fastify, { type FastifyInstance, type RawServerDefault } from 'fastify';
@@ -499,6 +500,18 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
       const ctx = request.requestContext as { set: (key: string, value: string) => void };
       ctx.set('tenantId', payload.tenantId);
       ctx.set('userId', payload.sub);
+      // Only the auth-service signs user grants, now carrying accessVersion.
+      // JWKS also accepts prior RS256 sessions until their access token expires.
+      // Legacy HMAC service principals have no membership at auth-service.
+      if (config.name !== 'auth-service' && (jwksUrl || 'accessVersion' in payload || 'type' in payload)) {
+        try {
+          if (!(await checkUserAccess(payload, request.headers.authorization))) {
+            return reply.code(401).send({success:false,error:{code:'SESSION_REVOKED',message:'Please sign in again.',requestId:request.id}});
+          }
+        } catch {
+          return reply.code(503).send({success:false,error:{code:'SERVICE_UNAVAILABLE',message:'Account status unavailable.',requestId:request.id}});
+        }
+      }
     } catch {
       return reply.code(401).send({
         success: false,

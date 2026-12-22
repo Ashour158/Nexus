@@ -685,6 +685,19 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
   const def = CATALOG[dataset];
   if (perRecord === undefined || perRecord === false) {
     // Rebuilding current state must never manufacture extra activity in event reports.
+    // Legacy sent/paid events omitted currency and were ingested as USD.
+    // Use the immutable creation currency for history too. A missing creation
+    // yields an empty code and fails conversion instead of implying USD.
+    if (dataset === 'invoices') {
+      return `(
+        SELECT e.tenant_id, e.invoice_id, e.account_id, e.status, e.event_type,
+               e.total, e.occurred_at, e.base_amount, e.base_currency,
+               argMaxIf(e.currency, e.occurred_at, e.event_type = 'invoice.created')
+                 OVER (PARTITION BY e.tenant_id, e.invoice_id) AS currency
+        FROM invoice_events AS e
+        WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != ''
+      ) AS events`;
+    }
     return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
   }
   if (perRecord !== true) throw new SpecError('perRecord must be boolean');

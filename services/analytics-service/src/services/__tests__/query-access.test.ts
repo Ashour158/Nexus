@@ -72,3 +72,19 @@ it('denies unscoped legacy read-only deal and revenue queries', () => {
     expect(()=>requireDatasetAccess({roles:['READ_ONLY'],permissions:['deals:read']} as JwtPayload,{dataset})).toThrow();
   }
 });
+
+it('recovers the immutable invoice currency from creation for legacy issuance history', async () => {
+  const query = vi.fn().mockResolvedValue({ json: async () => [] });
+  const service = createQueryAnalyticsService({ query } as never);
+  const spec = {
+    dataset: 'invoices', nativeCurrency: 'AED', perRecord: false,
+    measures: [{ field: 'total', agg: 'sum' }], filters: [{ field: 'event_type', op: 'eq', value: 'invoice.sent' }],
+  };
+  await service.runReport('tenant', spec);
+  const { query: sql, query_params: params } = query.mock.calls[0][0];
+  expect(sql).toContain("argMaxIf(e.currency, e.occurred_at, e.event_type = 'invoice.created')");
+  expect(sql).toContain('OVER (PARTITION BY e.tenant_id, e.invoice_id) AS currency');
+  expect(sql).toContain('WHERE e.tenant_id = {tenantId:String}');
+  expect(sql).toContain('currency = {nativeCurrency:String}');
+  expect(params).toMatchObject({ nativeCurrency: 'AED', tenantId: 'tenant' });
+});

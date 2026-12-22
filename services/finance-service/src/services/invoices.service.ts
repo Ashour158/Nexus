@@ -522,7 +522,7 @@ export function createInvoicesService(
         await outbox.schedule(tx as never, {
           topic: TOPICS.INVOICES, tenantId, aggregateId: id, correlationId: 'invoice.sent:' + id,
           headers: { eventType: 'invoice.sent', source: 'finance-service', tenantId },
-          payload: { invoiceId: id, accountId: updated.accountId, total: new Decimal(amount).toNumber(),
+          payload: { invoiceId: id, accountId: updated.accountId, currency: updated.currency, total: new Decimal(amount).toNumber(),
             issuedAt: issuedAt.toISOString(), sentAt: sentAt.toISOString() },
         });
         return updated;

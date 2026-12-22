@@ -232,6 +232,14 @@ describe('line-item totals rounding', () => {
 });
 
 describe('invoice issuance evidence', () => {
+  it('publishes the invoice currency alongside the issued amount for analytics', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ currency: 'AED' }));
+    await service.sendInvoice(TENANT, 'inv_1');
+    const event = JSON.stringify(prisma.$executeRaw.mock.calls).replaceAll('\\', '');
+    expect(event).toContain('invoice.sent');
+    expect(event).toContain('"currency":"AED"');
+    expect(event).toContain('"total":114');
+  });
   it('timestamps first send without replacing an earlier issue time', async () => {
     const issuedAt = new Date('2026-01-01T12:00:00Z');
     const { service } = serviceFor(invoiceRow({ issuedAt, submissionState: 'CLEARED' }));

@@ -54,7 +54,7 @@ export const BASE_URLS: Record<string, string> = {
       : bff('notification', 'http://localhost:3003/api/v1')),
   search: process.env.NEXT_PUBLIC_SEARCH_URL ?? bff('search', 'http://localhost:3006/api/v1/search'),
   storage:
-    process.env.NEXT_PUBLIC_STORAGE_URL ?? bff('storage', 'http://localhost:3010/api/v1/storage'),
+    process.env.NEXT_PUBLIC_STORAGE_URL ?? bff('storage', 'http://localhost:3010/api/v1'),
   integration:
     process.env.NEXT_PUBLIC_INTEGRATION_URL ?? bff('integration', 'http://localhost:3012/api/v1'),
   tickets:

@@ -95,13 +95,15 @@ export async function registerInvoicesRoutes(
           }
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.INVOICES.CREATE);
+          let created = false;
           const invoice = await invoices.createInvoiceFromOrder(
             jwt.tenantId,
             id,
             parsed.data,
-            jwt.sub
+            jwt.sub,
+            () => {created = true;}
           );
-          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.code(created ? 201 : 200).send({success:true,data:{...invoice,...balances(invoice),reused:!created,enabledProviders:enabledProviders()}});
         }
       );
 

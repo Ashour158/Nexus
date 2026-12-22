@@ -31,8 +31,13 @@ export function createStore() {
   let seq = 0;
   const nextId = () => `c${String(++seq).padStart(24, '0')}`;
 
-  const matches = (row: Row, where: Record<string, unknown> = {}) =>
+  const matches = (row: Row, where: Record<string, unknown> = {}): boolean =>
     Object.entries(where).every(([k, v]) => {
+      if (k === 'AND' || k === 'OR') {
+        const clauses = Array.isArray(v) ? v : [v];
+        const test = (clause: Record<string, unknown>) => matches(row, clause);
+        return k === 'AND' ? clauses.every(test) : clauses.some(test);
+      }
       // Prisma treats a missing column and an explicit null the same way for
       // filters like `{ deletedAt: null }`; so must this store, or every
       // soft-delete-scoped read comes back empty for a harness reason and

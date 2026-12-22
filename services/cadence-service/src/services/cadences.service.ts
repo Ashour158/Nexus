@@ -6,7 +6,7 @@ export function createCadencesService(prisma: CadencePrisma) {
   return {
     async listCadences(tenantId: string) {
       const rows = await prisma.cadenceTemplate.findMany({
-        where: { tenantId, isActive: true },
+        where: { tenantId },
         include: { _count: { select: { steps: true, enrollments: true } } },
         orderBy: { createdAt: 'desc' },
       });
@@ -93,7 +93,10 @@ export function createCadencesService(prisma: CadencePrisma) {
     ) {
       const existing = await prisma.cadenceTemplate.findFirst({ where: { tenantId, id } });
       if (!existing) return null;
-      return prisma.cadenceTemplate.update({ where: { id }, data: input });
+      return prisma.cadenceTemplate.update({
+        where: { id, tenantId },
+        data: { ...input, ...(input.isActive === true && { archivedAt: null }) },
+      });
     },
 
     async deleteCadence(tenantId: string, id: string) {
@@ -101,7 +104,7 @@ export function createCadencesService(prisma: CadencePrisma) {
       if (!existing) return null;
       return prisma.cadenceTemplate.update({
         where: { id },
-        data: { isActive: false },
+        data: { isActive: false, archivedAt: new Date() },
       });
     },
 

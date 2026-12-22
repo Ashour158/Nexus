@@ -14,9 +14,10 @@ import type { CrmPrisma } from '../prisma.js';
 
 export type AssignmentModule = 'lead' | 'deal' | 'account' | 'contact';
 
-interface ResolvedAssignment {
+export interface ResolvedAssignment {
   userId: string;
   ruleId: string;
+  strategy: string;
 }
 
 /** Shallow AND-equality match of a criteria object against the record. */
@@ -102,7 +103,8 @@ export async function resolveAssignment(
   tenantId: string,
   module: AssignmentModule,
   recordData: Record<string, unknown>,
-  preview=false
+  preview=false,
+  eligible?: ReadonlySet<string>
 ): Promise<ResolvedAssignment | null> {
   try {
     const rules = await prisma.assignmentRule.findMany({
@@ -111,20 +113,21 @@ export async function resolveAssignment(
       orderBy: { createdAt: 'asc' },
     });
     if (rules.length === 0) return null;
+    if (eligible) for (const rule of rules) rule.assigneePool = rule.assigneePool.filter(id => eligible.has(id));
 
     // CRITERIA rules first — pick the first whose criteria matches the record.
     for (const rule of rules) {
       if (rule.strategy !== 'CRITERIA') continue;
       if (!criteriaMatches(rule.criteria, recordData)) continue;
       const userId = await pickFromRule(prisma, tenantId, module, rule,preview);
-      if (userId) return { userId, ruleId: rule.id };
+      if (userId) return { userId, ruleId: rule.id, strategy: rule.strategy };
     }
 
     // Then the first non-criteria active rule.
     for (const rule of rules) {
       if (rule.strategy === 'CRITERIA') continue;
       const userId = await pickFromRule(prisma, tenantId, module, rule,preview);
-      if (userId) return { userId, ruleId: rule.id };
+      if (userId) return { userId, ruleId: rule.id, strategy: rule.strategy };
     }
 
     return null;

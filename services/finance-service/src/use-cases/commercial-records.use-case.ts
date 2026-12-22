@@ -3123,13 +3123,18 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               },
             },
           });
-          await tx.quote.update({
+          const converted = await tx.quote.update({
             where: {
               id: quote.id, tenantId, status: quote.status, version: quote.version,
               approvalRequired: quote.approvalRequired, approvalStatus: quote.approvalStatus,
             },
             data: { status: 'CONVERTED', version: { increment: 1 } },
           });
+          await tx.quoteRevision.create({ data: {
+            tenantId, quoteId: quote.id, version:converted.version, status:converted.status,
+            reason:'quote.converted_to_order', createdById:actor(ctx).userId,
+            snapshot:jsonSafe({...converted, orderNumber:created.orderNumber}),
+          }});
           // RR-H9: consume promo redemptions atomically as part of the commit. A
           // capped promo throws here and rolls the whole conversion back.
           await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);

@@ -136,6 +136,7 @@ export async function loginWithKeycloak(
     },
   }));
 
+  if (!user.isActive) throw new UnauthorizedError('Account suspended');
   // Check MFA
   return runInTenantScope({ tenantId: tenant.id }, () => finalizeSession(keyStore, prisma, user, meta));
 }
@@ -450,6 +451,7 @@ async function finalizeSession(
     where: { id: user.id },
     include: { userRoles: { include: { role: true } } },
   });
+  if (withRoles?.isActive === false) throw new UnauthorizedError('Account suspended');
   if (!withRoles) throw new NotFoundError('User', user.id);
 
   let roles = withRoles.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role);
@@ -483,7 +485,7 @@ async function finalizeSession(
     ...(user.mustChangePassword ? { passwordChangeOnly: true } : {}),
   };
 
-  const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
+  const accessToken = await keyStore.sign({ ...payload, accessVersion: withRoles.accessVersion ?? 0 } as Record<string, unknown>, {
     expiresIn: accessExpiresIn(),
   });
 
@@ -578,7 +580,7 @@ export async function refreshTokens(
     const member = await prisma.user.findUnique({
       where: { id: account.id, tenantId: account.tenantId },
       select: {
-        isActive: true, email: true, mustChangePassword: true,
+        isActive: true, email: true, accessVersion: true, mustChangePassword: true,
         userRoles: { select: { role: { select: { name: true, permissions: true } } } },
       },
     });
@@ -614,7 +616,7 @@ export async function refreshTokens(
       permissions,
     };
 
-    const accessToken = await keyStore.sign({ ...payload } as Record<string, unknown>, {
+    const accessToken = await keyStore.sign({ ...payload, accessVersion: member.accessVersion ?? 0 } as Record<string, unknown>, {
       expiresIn: accessExpiresIn(),
     });
 

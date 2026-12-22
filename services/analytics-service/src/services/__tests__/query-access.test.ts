@@ -41,3 +41,16 @@ it('refuses incomplete monetary results when the exchange rate is missing', asyn
     snapshot.mockRestore();
   }
 });
+
+it('binds native deal totals to a single currency without requiring conversion', async () => {
+  const query = vi.fn().mockResolvedValue({ json: async () => [{ total: '19500' }] });
+  const engine = createQueryAnalyticsService({ query } as never);
+  const spec = { dataset: 'deals', perRecord: true, nativeCurrency: 'EGP', measures: [{field: 'amount', agg: 'sum', alias:'total'}] };
+  expect(await engine.runReport('tenant',spec)).toMatchObject({baseCurrency:'EGP',rows:[{total:19500}]});
+  const sent = query.mock.calls[0][0];
+  expect(sent.query).toContain('currency = {nativeCurrency:String}');
+  expect(sent.query).toContain('sum(amount)');
+  expect(sent.query_params).toMatchObject({tenantId:'tenant',nativeCurrency:'EGP'});
+  await expect(engine.runReport('tenant',{...spec,nativeCurrency:'ANYTHING'})).rejects.toThrow('Native reports');
+  expect(query).toHaveBeenCalledTimes(1);
+});

@@ -158,7 +158,9 @@ export default function AdminFlagsPage() {
                   <p className="text-xs text-on-surface-variant">{flag.rollout}%</p>
                 </div>
               </div>
-              <p className="mt-2 text-xs text-on-surface-variant">Last modified by {flag.modifiedBy} at {new Date(flag.modifiedAt).toLocaleString()}</p>
+              <p className="mt-2 text-xs text-on-surface-variant">{Date.parse(flag.modifiedAt) > 0
+                ? <>Last modified by {flag.modifiedBy} at {new Date(flag.modifiedAt).toLocaleString()}</>
+                : flag.modifiedBy === 'system' ? 'System default · No change date recorded' : 'Change date unknown'}</p>
             </div>
           ))}
         </div>

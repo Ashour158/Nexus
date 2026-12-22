@@ -82,8 +82,8 @@ export function support(rows: Ticket[], now: number): Priority[] {
     const first = reply !== undefined && (resolve === undefined || reply <= resolve);
     const deadline = first ? reply : resolve;
     const rank = deadline !== undefined && deadline < now ? 4 :
-      t.priority === 'URGENT' || (deadline !== undefined && deadline <= now + 3600000) ? 3 :
-      !t.assigneeId || t.priority === 'HIGH' ? 2 : 1;
+      !t.assigneeId || t.priority === 'URGENT' || (deadline !== undefined && deadline <= now + 3600000) ? 3 :
+      t.priority === 'HIGH' ? 2 : 1;
     return { title: t.subject, href: '/tickets/' + t.id, deadline, rank,
       reason: due(t.priority + (first ? ' · First response' : resolve ? ' · Resolution' : ''), deadline, now),
       action: !t.assigneeId ? 'Assign an owner' : first ? 'Send a first response' : 'Review the resolution plan' };
@@ -111,7 +111,7 @@ export function launches(rows: Campaign[], now: number): Priority[] {
       reason: due(r.status + (empty ? ' · Empty audience' : ''), deadline, now),
       action: missed ? 'Check launch history before retrying' : empty ? 'Review the target segment' :
         r.status === 'RUNNING' ? 'Check delivery and engagement' : 'Verify audience and content',
-      rank: missed ? 4 : deadline !== undefined && (empty || deadline <= now + day) ? 3 : empty || r.status === 'PAUSED' ? 2 : 1 };
+      rank: missed ? 4 : empty || (deadline !== undefined && deadline <= now + day) ? 3 : r.status === 'PAUSED' ? 2 : 1 };
   });
 }
 

@@ -260,13 +260,15 @@ describeWithDb('internal workspace provisioning (real HTTP)', CRM_DB_URL, () => 
       'Proposal',
       'Negotiation',
       'Closed Won',
+      'Closed Lost',
     ]);
     // The stages are ordered and carry the fields a deal must have to enter them.
-    expect(pipeline.stages.map((s) => s.order)).toEqual([0, 1, 2, 3, 4]);
+    expect(pipeline.stages.map((s) => s.order)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(pipeline.stages[0].requiredFields).toEqual(['amount', 'expectedCloseDate']);
     expect(pipeline.stages[4].requiredFields).toEqual(['amount']);
+    expect(pipeline.stages[5]).toMatchObject({ name: 'Closed Lost', isLost: true, probability: 0 });
 
-    expect(await counts(TENANT_C)).toEqual({ pipelines: 1, stages: 5, accounts: 0, contacts: 0, deals: 0 });
+    expect(await counts(TENANT_C)).toEqual({ pipelines: 1, stages: 6, accounts: 0, contacts: 0, deals: 0 });
   }, 60_000);
 
   it('converges on a retry that arrives after the pipeline but before the samples', async () => {

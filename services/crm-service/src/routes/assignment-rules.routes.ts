@@ -4,7 +4,8 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
-import { resolveAssignment, assignForRule, type AssignmentModule } from '../lib/assignment.js';
+import { previewLeadRoute, leadDirectory, validatePool } from '../lib/lead-routing.js';
+import { assignForRule, type AssignmentModule } from '../lib/assignment.js';
 import { loadRecordForAccess, type SharingModule } from '../lib/sharing.js';
 
 const IdParam = z.object({ id: z.string().cuid() });
@@ -86,7 +87,7 @@ export async function registerAssignmentRulesRoutes(
           const { module } = request.query as { module?: string };
           if((request.query as {preview?:string}).preview==='lead'){
             const {country,industry}=z.object({country:z.string().max(100).optional(),industry:z.string().max(100).optional()}).parse(request.query);
-            const route=await resolveAssignment(prisma,jwt.tenantId,'lead',{country,industry},true);
+            const route=await previewLeadRoute(prisma,jwt.tenantId,{country,industry},await leadDirectory(request.headers.authorization));
             return reply.header('Cache-Control','no-store').send({success:true,data:{owner:route?.userId??null}});
           }
           const rows = await prisma.assignmentRule.findMany({
@@ -105,6 +106,7 @@ export async function registerAssignmentRulesRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const b = parsed.data;
+          if (b.module === 'lead' && b.isActive !== false) await validatePool(prisma, jwt.tenantId, request.headers.authorization, b.assigneePool);
           const row = await prisma.assignmentRule.create({
             data: {
               tenantId: jwt.tenantId,
@@ -130,6 +132,9 @@ export async function registerAssignmentRulesRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const existing = await prisma.assignmentRule.findFirst({ where: { id, tenantId: jwt.tenantId } });
           if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
+          if (existing.module === 'lead' && (parsed.data.isActive ?? existing.isActive)) {
+            await validatePool(prisma, jwt.tenantId, request.headers.authorization, parsed.data.assigneePool ?? existing.assigneePool);
+          }
           const { criteria, ...rest } = parsed.data;
           const row = await prisma.assignmentRule.update({
             where: { id },

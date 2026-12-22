@@ -14,14 +14,22 @@ export async function approvedAddress(tenantId: string, kind: 'CONTACT' | 'LEAD'
 
 // Validate before acquiring campaign locks. Fail the entire import if any
 // recipient is ineligible, and re-check again at the delivery boundary.
-export async function checkAudience(tenantId: string, members: MemberInput[]) {
+export async function ineligibleAddresses(tenantId: string, members: MemberInput[]) {
+  const blocked: string[] = [];
   for (let start = 0; start < members.length; start += 4) {
     const eligible = await Promise.all(members.slice(start, start + 4).map(async member => {
       const email = await approvedAddress(tenantId, member.entityType, member.entityId);
       return !!email && email === member.email.trim().toLowerCase();
     }));
-    if (!eligible.every(Boolean)) {
+    eligible.forEach((ok, index) => {
+      if (!ok) blocked.push(members[start + index].email.trim().toLowerCase());
+    });
+  }
+  return blocked;
+}
+
+export async function checkAudience(tenantId: string, members: MemberInput[]) {
+  if ((await ineligibleAddresses(tenantId, members)).length) {
       throw new NexusError('AUDIENCE_INELIGIBLE', 'Remove recipients without a matching address and verified email permission.', 422);
-    }
   }
 }

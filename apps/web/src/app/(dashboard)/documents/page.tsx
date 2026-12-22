@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { File, FileText, Grid2X2, List, Sheet, Loader2 } from 'lucide-react';
 import { DocumentUpload } from '@/components/documents/DocumentUpload';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { formatDate } from '@/lib/format';
 import {
   CRMEmptyState,
@@ -43,8 +44,12 @@ export default function DocumentsPage() {
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [entityTypeFilter, setEntityTypeFilter] = useState('');
 
-  const { data, isLoading, refetch } = useQuery<FileRecord[]>({
-    queryKey: ['documents', 'library', entityTypeFilter],
+  const canRead = useAuthStore(s=>s.hasPermission('settings:read'));
+  const canUpload = useAuthStore(s=>s.hasPermission('settings:update'));
+  const tenant = useAuthStore(s=>s.tenantId);
+  const { data, isLoading, refetch, isError } = useQuery<FileRecord[]>({
+    queryKey: ['documents', 'library', tenant, entityTypeFilter],
+    enabled: canRead,
     queryFn: () =>
       apiClients.storage.get<FileRecord[]>(
         `/files${entityTypeFilter ? `?entityType=${entityTypeFilter}` : ''}`
@@ -93,9 +98,9 @@ export default function DocumentsPage() {
         </div>
       </CRMToolbar>
 
-      <DocumentUpload />
+      {canUpload && <DocumentUpload />}
 
-      {isLoading ? (
+      {!canRead ? <p>Workspace file access requires administrator permission.</p> : isError ? <p role="alert">Documents could not be loaded. Refresh to retry.</p> : isLoading ? (
         <div className="flex h-40 items-center justify-center">
           <Loader2 className="h-6 w-6 animate-spin text-on-surface-variant" />
         </div>
@@ -117,7 +122,7 @@ export default function DocumentsPage() {
                 {fileIcon(d.mimeType)}
               </div>
               <p className="mt-2 text-sm font-medium truncate">{d.filename}</p>
-              <p className="text-xs text-on-surface-variant">{d.entityType} · {d.entityId}</p>
+              <p className="text-xs text-on-surface-variant">{d.entityType}</p>
               <p className="text-xs text-on-surface-variant">{formatBytes(d.sizeBytes)} · {formatDate(d.createdAt)}</p>
             </Link>
           ))}
@@ -143,7 +148,7 @@ export default function DocumentsPage() {
                     </Link>
                   </td>
                   <td className="px-3 py-2 text-on-surface-variant">{d.mimeType}</td>
-                  <td className="px-3 py-2 text-on-surface-variant">{d.entityType} / {d.entityId}</td>
+                  <td className="px-3 py-2 text-on-surface-variant">{d.entityType}</td>
                   <td className="px-3 py-2">{formatBytes(d.sizeBytes)}</td>
                   <td className="px-3 py-2">{formatDate(d.createdAt)}</td>
                 </tr>

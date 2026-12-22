@@ -1,0 +1,1 @@
+ALTER TABLE "CadenceTemplate" ADD COLUMN IF NOT EXISTS "archivedAt" TIMESTAMP(3);

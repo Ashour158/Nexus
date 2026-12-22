@@ -39,7 +39,8 @@ describe('role workspaces', () => {
   it('uses the next unmet SLA and excludes closed cases', () => {
     const rows = [{ subject:'A', status:'OPEN', firstResponseDueAt: today, firstRespondedAt:today, resolutionDueAt:'2026-12-23' },
       { subject:'B', status:'OPEN', firstResponseDueAt:today }, { subject:'C', status:'CLOSED' }] as Ticket[];
-    expect(support(rows, now).sort(order).map(x => x.rank)).toEqual([4,2]);
+    expect(support(rows, now).sort(order).map(x => x.rank)).toEqual([4,3]);
+    expect(support([{ ...rows[0], assigneeId: 'owner' }] as Ticket[], now)[0].rank).toBeLessThan(3);
   });
   it('never recommends chasing a settled invoice', () => {
     const rows = [{ status:'SENT', dueDate:'2026-12-20', outstandingAmount:'40' }, { status:'PARTIAL', outstandingAmount:'0' }, { status:'VOID' }] as Invoice[];
@@ -47,6 +48,7 @@ describe('role workspaces', () => {
   });
   it('flags missed launches before empty drafts without suggesting a resend', () => {
     const rows = [{ status:'SCHEDULED', scheduledAt:today }, { status:'DRAFT', memberCount:0 }, { status:'COMPLETED' }] as Campaign[];
-    expect(launches(rows, now).sort(order).map(x => x.rank)).toEqual([4,2]);
+    expect(launches(rows, now).sort(order).map(x => x.rank)).toEqual([4,3]);
+    expect(launches([{ ...rows[1], memberCount: 1 }] as Campaign[], now)[0].rank).toBeLessThan(3);
   });
 });

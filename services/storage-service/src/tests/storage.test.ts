@@ -9,6 +9,7 @@ const harness = vi.hoisted(() => {
   };
   const storagePrisma = {
     fileAttachment: {
+      findFirst: vi.fn(),
       findMany: vi.fn().mockResolvedValue([
         {
           id: 'file_1',
@@ -101,6 +102,18 @@ describe('storage-service', () => {
     });
     expect(harness.prismaHealth.$queryRaw).toHaveBeenCalled();
     expect(harness.ensureBucket).toHaveBeenCalledWith(harness.minio, 'nexus-files');
+  });
+
+  it('uses the stored document and scopes metadata by tenant', async () => {
+    const app = harness.state.app!;
+    const token = (app as any).jwt.sign({ sub: 'user_1', tenantId: 'tenant_1', permissions: ['*'], roles: ['ADMIN'] });
+    const fetch = () => app.inject({ method: 'GET', url: '/api/v1/files/file_1', headers: { authorization: 'Bearer ' + token } });
+    const lookup = harness.storagePrisma.fileAttachment.findFirst;
+    lookup.mockResolvedValueOnce({ id: 'file_1', filename: 'actual.txt', sizeBytes: 14 }).mockResolvedValueOnce(null);
+    const response = await fetch();
+    expect(response.json()).toMatchObject({ data: { filename: 'actual.txt', sizeBytes: 14 } });
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant_1', id: 'file_1' } }));
+    expect((await fetch()).statusCode).toBe(404);
   });
 
   it('lists files for an authenticated tenant', async () => {

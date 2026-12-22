@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 
 import {
-  checkDatabase,
+  checkDatabase, publishAccessState,
   createService,
   globalErrorHandler,
   optionalEnv,
@@ -174,6 +174,7 @@ app.get('/.well-known/jwks.json', async (_request, reply) => {
 app.addHook('preHandler', async (request, reply) => {
   const user = (request as any).user as { tenantId?: string } | undefined;
   if (!user?.tenantId) return; // unauthenticated routes — skip IP check
+  if (request.routeOptions.url === '/api/v1/auth/session-state') return;
   try {
     const ip = request.ip;
     const result = await isIpAllowed(prisma, user.tenantId, ip);
@@ -193,6 +194,26 @@ app.addHook('preHandler', async (request) => {
   if (typeof tenantId === 'string' && tenantId) {
     enterTenantScope({ tenantId, userId: user?.sub });
   }
+});
+
+app.addHook('preHandler', async (request, reply) => {
+  const member = request.user as { sub: string; tenantId: string; accessVersion?: number; email?: string; type?: string } | undefined;
+  if (!member) return;
+  if (member.type === 'mfa_challenge' || member.type === 'refresh') return reply.code(401).send();
+  if (member.accessVersion === undefined && !member.email) return;
+  if (!member.sub || !member.tenantId) return reply.code(401).send();
+  const row = await scopedPrisma.user.findFirst({
+    where: { id: member.sub, tenantId: member.tenantId, isActive:true, tenant:{ isActive:true } },
+    select: { accessVersion:true }
+  });
+  if (!row || row.accessVersion !== (member.accessVersion ?? 0)) {
+    return reply.code(401).send({success:false,error:{code:'SESSION_REVOKED',message:'Please sign in again.',requestId:request.id}});
+  }
+  await publishAccessState(member,true).catch(() => request.log.warn('Access cache unavailable'));
+});
+app.get('/api/v1/auth/session-state', async (request,reply) => {
+  if (!(request.user as {sub?:string})?.sub) return reply.code(401).send();
+  return reply.header('Cache-Control','no-store').code(204).send();
 });
 
 await registerAllRoutes(app, scopedPrisma, producer, keyStore, unifiedAudit);

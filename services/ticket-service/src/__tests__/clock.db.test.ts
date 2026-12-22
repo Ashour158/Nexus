@@ -46,6 +46,15 @@ it.skipIf(!url)('holds the customer clock, cancels warnings, reopens and escalat
     expect((await service.transition(tenantId, ticket.id, 'rep', 'OPEN'))?.reopenCount).toBe(1);
     vi.setSystemTime(new Date('2026-12-22T15:46:00Z'));
     expect(await service.evaluateSlaBreaches()).toBe(1);
+    const late = await service.createTicket(tenantId, 'rep', { subject: 'Late', assigneeId: 'rep' });
+    await db.ticket.update({ where: { id: late.id }, data: {
+      firstResponseDueAt: new Date('2020-01-01'), resolutionDueAt: new Date('2020-01-02'),
+    } });
+    await service.addComment(tenantId, late.id, 'rep', 'Investigating', false);
+    expect(await service.transition(tenantId, late.id, 'rep', 'RESOLVED', 'ANSWERED', 'Answered directly'))
+      .toMatchObject({ firstResponseBreached: true, resolutionBreached: true, slaBreached: true });
+    await service.transition(tenantId, late.id, 'rep', 'OPEN');
+    expect(await db.ticketEvent.count({ where: { tenantId, ticketId: late.id, type: 'sla_breached' } })).toBe(2);
     expect(await service.evaluateSlaBreaches()).toBe(0);
   } finally {
     vi.useRealTimers();

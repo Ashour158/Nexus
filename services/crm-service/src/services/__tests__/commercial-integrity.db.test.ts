@@ -151,15 +151,38 @@ it.skipIf(!url)('releases one assignment across conversion retries, reassignment
     await check(0, 1);
     await service.deleteLead(tenantId, second.id);
     await check(0, 0);
-    await service.restoreLead(tenantId, second.id);
+    const archived = await service.archivedLeads({ tenantId, deletedAt: { not: null } }, { roles: ['ADMIN'] }, 1, 100);
+    expect(archived).toMatchObject({ total: 1, data: [{ id: second.id }] });
+    await expect(service.restoreLead(randomUUID(), second.id)).rejects.toThrow();
+    await expect(service.restoreLead(tenantId, second.id, reps[0].userId)).rejects.toThrow();
+    const recovered = await service.restoreLead(tenantId, second.id, reps[1].userId);
+    expect(recovered).toMatchObject({ ownerId: reps[1].userId, deletedAt: null });
     await check(0, 1);
     await service.updateLead(tenantId, second.id, { status: 'UNQUALIFIED' });
     await check(0, 0);
     const explicit = await capture('Manual', 'manual');
     expect(explicit.assignedTo).toBe(reps[1].id);
     await check(0, 1);
+
+    const members = [randomUUID(), randomUUID()];
+    const rotation = await db.assignmentRule.create({ data: {
+      tenantId, module: 'lead', name: 'Auto', strategy: 'ROUND_ROBIN', assigneePool: members,
+    } });
+    await db.validationRule.create({data: {
+      tenantId, objectType: 'lead', name: 'Qualify', condition: {field:'status',operator:'eq',value:'NEW'},
+      requirement: { requiredFields: ['industry'] }, errorMessage: 'Industry required',
+    }});
+    const register = (index: number, valid = true) => service.createLead(tenantId, {
+      firstName: 'Buyer', lastName: String(index), ownerId, assignmentMode: 'auto',
+      directory: new Set(members), tags: [], customFields: {}, source: 'MANUAL', rating: 'COLD',
+      ...(valid ? {industry:'Healthcare'} : {}),
+    }, true);
+    await expect(register(0, false)).rejects.toThrow();
+    const rotated = await Promise.all(Array.from({length:6}, (_,index) => register(index)));
+    expect(members.map(id => rotated.filter(row => row.ownerId === id).length)).toEqual([3,3]);
+    expect((await db.assignmentRule.findUniqueOrThrow({ where: { id: rotation.id } })).cursor).toBe(6);
   } finally {
-    for (const table of [db.leadRoutingEvent, db.lead, db.salesRep, db.territory, db.user, db.fieldChangeLog,
+    for (const table of [db.assignmentRule, db.validationRule, db.leadRoutingEvent, db.lead, db.salesRep, db.territory, db.user, db.fieldChangeLog,
       db.contact, db.account, db.idempotencyKey]) {
       await (table as unknown as typeof db.activity).deleteMany({ where: { tenantId } });
     }

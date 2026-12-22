@@ -38,6 +38,7 @@ describe('Pilot record policy', () => {
     expect(await resolveAssignment(db, 'tenant', 'lead', {}, true)).toEqual({
       userId: 'second',
       ruleId: 'rule',
+      strategy: 'ROUND_ROBIN',
     });
     expect(update).not.toHaveBeenCalled();
     await resolveAssignment(db, 'tenant', 'lead', {});

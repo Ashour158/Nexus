@@ -72,6 +72,7 @@ export function useUploadDocument() {
       });
     },
     onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({queryKey:['documents','library']});
       qc.invalidateQueries({
         queryKey: documentKeys.list(vars.entityType, vars.entityId),
       });
@@ -88,6 +89,7 @@ export function useDeleteDocument() {
   return useMutation<void, Error, { id: string; entityType: string; entityId: string }>({
     mutationFn: ({ id }) => apiClients.storage.delete<void>(`/files/${id}`),
     onSuccess: (_d, vars) => {
+      void qc.invalidateQueries({queryKey:['documents','library']});
       qc.removeQueries({ queryKey: documentKeys.detail(vars.id) });
       qc.invalidateQueries({
         queryKey: documentKeys.list(vars.entityType, vars.entityId),

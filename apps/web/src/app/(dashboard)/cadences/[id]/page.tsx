@@ -303,7 +303,7 @@ export default function CadenceBuilderPage() {
 
   return (
     <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {!isNew && <CadenceReceipts id={id} />}
+      {!isNew && steps.some(step => step.type === 'email') && <CadenceReceipts id={id} />}
       <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
         <h2 className="text-sm font-semibold text-on-surface">Step timeline</h2>
         {steps.map((step, idx) => (
@@ -389,10 +389,7 @@ export default function CadenceBuilderPage() {
         </button>
       </aside>
 
-      <section className="lg:col-span-12 rounded-xl border border-outline-variant bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold text-on-surface">Metrics panel</h2>
-        <table className="min-w-full text-sm"><thead className="text-start text-xs uppercase tracking-wide text-on-surface-variant"><tr><th className="px-2 py-2">Step</th><th className="px-2 py-2">Sent</th><th className="px-2 py-2">Opened</th><th className="px-2 py-2">Clicked</th><th className="px-2 py-2">Replied</th><th className="px-2 py-2">Unsubscribed</th></tr></thead><tbody>{steps.map((s, i) => <tr key={s.id} className="border-t border-outline-variant"><td className="px-2 py-2">Step {i + 1} � {s.type}</td><td className="px-2 py-2">{120 - i * 8}</td><td className="px-2 py-2">{70 - i * 6}</td><td className="px-2 py-2">{34 - i * 3}</td><td className="px-2 py-2">{18 - i * 2}</td><td className="px-2 py-2">{Math.max(0, 5 - i)}</td></tr>)}{steps.length===0?<tr><td colSpan={6} className="px-2 py-4 text-center text-on-surface-variant">No steps yet.</td></tr>:null}</tbody></table>
-      </section>
+
     </main>
   );
 }

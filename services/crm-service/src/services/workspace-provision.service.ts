@@ -68,7 +68,7 @@ export type ProvisionOutcome =
 /**
  * What a brand-new workspace starts with.
  *
- * One sales pipeline with five stages, each carrying the fields a deal must have
+ * One sales pipeline with six stages, each carrying the fields a deal must have
  * before it may enter that stage. Samples are opt-in through an explicit spec. Live signups must not post invented revenue.
  *
  * This is a default, not a template system. A caller that wants something else
@@ -86,6 +86,7 @@ export const DEFAULT_WORKSPACE_SPEC: Omit<ProvisionSpec, 'ownerId'> = {
       { name: 'Proposal', order: 2, probability: 50, rottenDays: 10, color: '#a78bfa', requiredFields: ['amount', 'expectedCloseDate', 'accountId'] },
       { name: 'Negotiation', order: 3, probability: 75, rottenDays: 7, color: '#fbbf24', requiredFields: ['amount', 'expectedCloseDate', 'accountId'] },
       { name: 'Closed Won', order: 4, probability: 100, rottenDays: 0, color: '#34d399', requiredFields: ['amount'], isWon: true },
+      { name: 'Closed Lost', order: 5, probability: 0, rottenDays: 0, color: '#dc5963', requiredFields: [], isLost: true },
     ],
   },
 };

@@ -35,7 +35,7 @@ interface TemplateSummary {
 
 interface Manifest {
   templateId: string;
-  steps: Array<{ step: string; status: 'created' | 'failed'; id?: string; error?: string }>;
+  steps: Array<{ step: string; status: 'created' | 'reused' | 'failed'; id?: string; error?: string }>;
   created: { pipeline: number; stages: number; modules: number; fields: number; reports: number };
   template?: { id: string; name: string; nameAr: string };
   summary?: string[];
@@ -209,7 +209,7 @@ export default function SetupPage() {
         <section className="mt-6 rounded-xl border border-outline-variant bg-surface p-4" aria-live="polite">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-on-surface">
             <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
-            Created in this tenant
+            {failure ? 'Setup incomplete. Retry to resume.' : 'Setup complete. Newly created records'}
           </h2>
           <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
             {(
@@ -230,22 +230,22 @@ export default function SetupPage() {
           <ul className="mt-3 max-h-56 space-y-1 overflow-y-auto text-xs text-on-surface-variant">
             {result.steps.map((step) => (
               <li key={step.step} className="flex items-center gap-2">
-                {step.status === 'created' ? (
+                {step.status !== 'failed' ? (
                   <CheckCircle2 className="h-3 w-3 text-success" aria-hidden="true" />
                 ) : (
                   <Loader2 className="h-3 w-3 text-error" aria-hidden="true" />
                 )}
-                <span className="font-mono">{step.step}</span>
+                <span className="font-mono">{step.step}</span> {step.status === 'reused' ? 'Already configured' : ''}
                 {step.error ? <span className="text-error">— {step.error}</span> : null}
               </li>
             ))}
           </ul>
-          <Link
+          {!failure && <Link
             href="/deals"
             className="mt-4 inline-block text-sm font-semibold text-primary underline-offset-4 hover:underline"
           >
             Open the pipeline
-          </Link>
+          </Link>}
         </section>
       ) : null}
     </main>

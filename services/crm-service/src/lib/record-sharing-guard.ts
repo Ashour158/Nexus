@@ -116,7 +116,12 @@ export function recordSharingGuard(prisma: CrmPrisma) {
     // A missing parent is a 404 in the same shape the record routes answer, and a
     // load failure is a 500 - never an allow. This is the branch where a guard
     // quietly becomes decoration.
-    const record = await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
+    // Only the restore command must read an archived parent. Keep the same
+    // tenant/sharing checks and leave all other subresources active-only.
+    const restoringLead = request.method === 'POST' && /^(?:\/api\/v1)?\/leads\/:id\/restore\/?$/.test(pattern);
+    const record = restoringLead
+      ? await prisma.lead.findFirst({ where: { tenantId: jwt.tenantId, id, deletedAt: { not: null } } })
+      : await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
     if (!record) {
       void reply.code(404).send({
         success: false,
@@ -131,7 +136,7 @@ export function recordSharingGuard(prisma: CrmPrisma) {
       jwt,
       module as never,
       record as unknown as Record<string, unknown>,
-      'read',
+      restoringLead ? 'write' : 'read',
       record.ownerId && record.ownerId !== jwt.sub
         ? new Set(await resolveTeamMemberIds(jwt.sub, request.headers?.authorization, jwt.tenantId))
         : undefined

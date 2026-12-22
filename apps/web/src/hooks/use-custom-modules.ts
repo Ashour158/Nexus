@@ -386,3 +386,11 @@ export function evaluateFormula(formula: string, record: Record<string, unknown>
   // unwraps `data`, so this resolves to `{ ok, value, error? }`.
   return api.post<FormulaEvalResult>('/formula/evaluate', { formula, record });
 }
+
+export function useModuleCapacity() {
+  return useQuery({
+    queryKey: [...moduleKeys.modules(), 'capacity'],
+    queryFn: () => api.get<{ allowed: boolean; used: number; limit: number }>('/custom-modules/capacity'),
+    retry: false,
+  });
+}

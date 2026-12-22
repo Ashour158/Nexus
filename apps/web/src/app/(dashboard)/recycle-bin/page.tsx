@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -31,7 +32,17 @@ export default function RecycleBinPage() {
   const queryClient = useQueryClient();
   const { confirm, ConfirmDialog } = useConfirm();
 
-  const { data, isLoading } = useQuery({
+  const [page, setPage] = useState(1);
+  const canRecover = useAuthStore(s => s.hasPermission('leads:read') && s.hasPermission('leads:update'));
+  const showLeads = !moduleFilter || moduleFilter === 'leads';
+  const archived = useQuery({
+    enabled: showLeads && canRecover,
+    queryKey: ['recycle-bin', 'lead-archive', page],
+    queryFn: () => apiClients.crm.get<{ data: {id: string; firstName?: string; lastName?: string; deletedByName?: string; deletedAt: string}[]; total: number }>(
+      '/leads', { params: { archived: 'true', page, limit: 100 } }),
+  });
+  const { data, isLoading, isError } = useQuery({
+    enabled: moduleFilter !== 'leads',
     queryKey: ['recycle-bin', moduleFilter],
     queryFn: () =>
       apiClients.data.get<{ data: RecycleItem[]; total: number }>(
@@ -41,9 +52,12 @@ export default function RecycleBinPage() {
   });
 
   const restoreMutation = useMutation({
-    mutationFn: (id: string) => apiClients.data.post(`/recycle/${id}/restore`, {}),
+    mutationFn: (item: RecycleItem) => item.module === 'leads'
+      ? apiClients.crm.post(`/leads/${item.recordId}/restore`, {})
+      : apiClients.data.post(`/recycle/${item.id}/restore`, {}),
     onSuccess: () => {
       notify.success('Item restored');
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
       queryClient.invalidateQueries({ queryKey: ['recycle-bin'] });
     },
     onError: (err: Error) => notify.error('Restore failed', err.message),
@@ -58,7 +72,14 @@ export default function RecycleBinPage() {
     onError: (err: Error) => notify.error('Delete failed', err.message),
   });
 
-  const items = data?.data ?? [];
+  const items: RecycleItem[] = [
+    ...(showLeads && canRecover ? archived.data?.data ?? [] : []).map(row => ({
+      id: row.id, recordId: row.id, module: 'leads', recordSnapshot: row, deletedBy: row.deletedByName || 'Unknown',
+      deletedAt: row.deletedAt, expiresAt: '',
+    })),
+    ...(data?.data ?? []).filter(row => !/^leads?$/i.test(row.module)),
+  ];
+  const unavailable = (showLeads && (archived.isError || !canRecover)) || isError;
 
   return (
     <CRMModuleShell>
@@ -67,14 +88,14 @@ export default function RecycleBinPage() {
         title="Recycle Bin"
         badges={<div className="flex items-center gap-2 text-sm text-on-surface-variant">
           <AlertTriangle className="h-4 w-4" />
-          Items are permanently deleted after 30 days
+          Archived leads remain recoverable. Other items expire after 30 days.
         </div>}
       />
 
       <CRMToolbar>
         <CRMFilterPills
           value={moduleFilter}
-          onChange={setModuleFilter}
+          onChange={value => { setPage(1); setModuleFilter(value); }}
           options={[
             { value: '', label: 'All' },
             ...['leads', 'contacts', 'accounts', 'deals'].map((value) => ({
@@ -85,10 +106,16 @@ export default function RecycleBinPage() {
         />
       </CRMToolbar>
 
-      {isLoading ? (
+      {unavailable && <p role="alert">{isError ? 'Some records could not be loaded. Refresh and try again.' : canRecover ? 'Archived leads could not be loaded. Refresh and try again.' : 'Lead recovery requires lead read and update access.'}</p>}
+      {showLeads && (page > 1 || (archived.data?.total ?? 0) > 100) && <div className="flex gap-4">
+        <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+        Archived leads, page {page}
+        <button disabled={page * 100 >= (archived.data?.total ?? 0)} onClick={() => setPage(page + 1)}>Next</button>
+      </div>}
+      {isLoading || archived.isLoading ? (
         <p className="text-sm text-on-surface-variant">Loading…</p>
       ) : items.length === 0 ? (
-        <CRMEmptyState icon={Trash2} title="Recycle bin is empty" />
+        !unavailable && <CRMEmptyState icon={Trash2} title="Recycle bin is empty" />
       ) : (
         <CRMTableShell>
           <table className="w-full text-sm">
@@ -108,24 +135,22 @@ export default function RecycleBinPage() {
                   <td className="px-4 py-3 capitalize">{item.module}</td>
                   <td className="px-4 py-3">
                     {(item.recordSnapshot.name as string) ??
-                      (item.recordSnapshot.firstName as string)
-                        ? `${item.recordSnapshot.firstName} ${item.recordSnapshot.lastName}`
-                        : item.recordId}
+                      ([item.recordSnapshot.firstName, item.recordSnapshot.lastName].filter(Boolean).join(' ') || item.recordId)}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs">{item.deletedBy.slice(0, 8)}</td>
+                  <td className="px-4 py-3 font-mono text-xs">{item.module === 'leads' ? item.deletedBy : item.deletedBy.slice(0, 8)}</td>
                   <td className="px-4 py-3 text-on-surface-variant">{formatDateTime(item.deletedAt)}</td>
-                  <td className="px-4 py-3 text-on-surface-variant">{formatDateTime(item.expiresAt)}</td>
+                  <td className="px-4 py-3 text-on-surface-variant">{item.expiresAt ? formatDateTime(item.expiresAt) : '—'}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex justify-end gap-2">
                       <button
-                        onClick={() => restoreMutation.mutate(item.id)}
+                        onClick={() => restoreMutation.mutate(item)}
                         disabled={restoreMutation.isPending}
                         className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs hover:bg-surface-container-low"
                         title="Restore"
                       >
                         <RefreshCw className="h-3 w-3" /> Restore
                       </button>
-                      <button
+                      {item.module !== 'leads' && <button
                         onClick={async () => {
                           if (await confirm('Permanently delete this item?', 'Delete Permanently')) {
                             purgeMutation.mutate(item.id);
@@ -136,7 +161,7 @@ export default function RecycleBinPage() {
                         title="Delete forever"
                       >
                         <Trash2 className="h-3 w-3" /> Delete
-                      </button>
+                      </button>}
                     </div>
                   </td>
                 </tr>

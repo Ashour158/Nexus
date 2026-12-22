@@ -42,11 +42,11 @@ export default function JourneyEditorPage() {
   const params = useParams<{ journeyId: string }>();
   const journeyId = params.journeyId;
 
-  const { data: journey, isLoading } = useJourney(journeyId);
+  const { data: journey, isLoading, isError } = useJourney(journeyId);
   const updateJourney = useUpdateJourney(journeyId);
   const activate = useActivateJourney();
   const archive = useArchiveJourney();
-  const { data: enrollments } = useJourneyEnrollments(journeyId);
+  const { data: enrollments, isError: enrollmentError } = useJourneyEnrollments(journeyId);
   const enroll = useEnrollInJourney(journeyId);
 
   const [draft, setDraft] = useState<Journey | null>(null);
@@ -56,6 +56,7 @@ export default function JourneyEditorPage() {
     if (journey) setDraft(journey);
   }, [journey]);
 
+  if (isError) return <p role="alert">Unable to load this journey safely. Reload to try again.</p>;
   if (isLoading || !draft) {
     return (
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -92,7 +93,7 @@ export default function JourneyEditorPage() {
     try {
       await updateJourney.mutateAsync({
         name: draft.name,
-        description: draft.description,
+        description: draft.description ?? undefined,
         entryTrigger: draft.entryTrigger,
         steps: draft.steps,
       });
@@ -205,7 +206,7 @@ export default function JourneyEditorPage() {
           </div>
           <Button variant="secondary" size="sm" onClick={handleEnroll} isLoading={enroll.isPending}>Enroll</Button>
         </div>
-        {!enrollments || enrollments.length === 0 ? (
+        {enrollmentError ? <p role="alert">Unable to load enrollments. Reload to try again.</p> : !enrollments || enrollments.length === 0 ? (
           <p className="text-sm text-on-surface-variant">No enrollments yet.</p>
         ) : (
           <ul className="divide-y divide-outline-variant text-sm">

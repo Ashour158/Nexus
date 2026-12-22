@@ -371,12 +371,17 @@ export function createExportService(_prisma: DataPrisma) {
         rows = selected;
       }
 
+      // CRM leads currently have an immutable ID but no persisted sequence
+      // code. Use the same stable reference in CSV and workbook projections.
+      if (module === 'leads') {
+        rows = rows.map(row => ({ ...row, code: row.code ?? (row.id ? 'LEAD-' + row.id : null) }));
+      }
       if (format === 'json') {
         const projected =
           columns && columns.length > 0
             ? rows.map((row) => {
                 const out: Record<string, unknown> = {};
-                for (const c of columns) out[c] = row[c];
+                for (const c of columns) out[c] = row[c] ?? null;
                 return out;
               })
             : rows;

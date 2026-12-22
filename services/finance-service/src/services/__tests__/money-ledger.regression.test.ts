@@ -262,10 +262,12 @@ describe('money ledger regression protection', () => {
     };
     const service = createInvoicesService(prisma as never, kafka as never);
 
+    const onCreated = vi.fn();
     const [first, second] = await Promise.all([
-      service.createInvoiceFromOrder(TENANT, 'order-1'),
-      service.createInvoiceFromOrder(TENANT, 'order-1'),
+      service.createInvoiceFromOrder(TENANT, 'order-1', {}, 'actor', onCreated),
+      service.createInvoiceFromOrder(TENANT, 'order-1', {}, 'actor', onCreated),
     ]);
+    expect(onCreated).toHaveBeenCalledTimes(1);
 
     expect(create).toHaveBeenCalledTimes(1);
     expect(second.id).toBe(first.id);

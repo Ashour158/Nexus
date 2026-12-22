@@ -119,6 +119,7 @@ export async function registerMfaRoutes(
 
         // Issue full session tokens
         const user = outcome.user;
+        if (user.isActive === false) throw new UnauthorizedError('Account suspended');
 
         const { resolveUserPermissions } = await import('../lib/permissions.js');
         const { roleNames, permissions } = resolveUserPermissions(
@@ -144,7 +145,7 @@ export async function registerMfaRoutes(
         const jwtPayload = {
           sub: user.id,
           tenantId: user.tenantId,
-          email: user.email,
+          email: user.email, accessVersion: user.accessVersion ?? 0,
           roles: roleNames,
           permissions,
         };

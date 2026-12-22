@@ -16,6 +16,8 @@ export interface NotificationItem {
   title: string;
   body: string;
   actionUrl?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
   isRead: boolean;
   createdAt: string;
 }

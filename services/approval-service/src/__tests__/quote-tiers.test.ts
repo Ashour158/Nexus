@@ -1,3 +1,4 @@
+import {resolveRoleApprover} from '../services/approver-resolver.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createRequestsService } from '../services/requests.service.js';
 
@@ -17,6 +18,19 @@ function approval(actors: string[]) {
 }
 
 describe('Quote workflow binding', () => {
+  it('routes by owner in multi-manager workspaces and rejects an outsider',async()=>{
+    vi.stubEnv('INTERNAL_SERVICE_TOKEN','test');
+    const managers:Record<string,string>={rep1:'east',rep2:'west',rep3:'outsider'};
+    vi.stubGlobal('fetch',vi.fn(async(address:string)=>{
+      const path=new URL(address).pathname;
+      return Response.json({data:path.endsWith('/by-role')?{userIds:['west','east']}:{managerId:managers[path.split('/').at(-2)!]}});
+    }));
+    try {
+      for(const [user,manager] of Object.entries(managers)){
+        expect(await resolveRoleApprover('t','SALES_MANAGER',[user],user)).toBe(manager==='outsider'?null:manager);
+      }
+    } finally {vi.unstubAllEnvs();vi.unstubAllGlobals()}
+  });
   it('refuses an insufficient, duplicated or incorrectly assigned decision chain', async () => {
     await expect(approval(['mgr'])()).rejects.toThrow('levels');
     await expect(approval(['mgr', 'mgr'])()).rejects.toThrow('independent');

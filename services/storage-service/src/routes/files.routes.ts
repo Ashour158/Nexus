@@ -96,6 +96,23 @@ export async function registerFilesRoutes(
         }
       );
 
+      r.get('/files/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+        const {id} = z.object({id:z.string().min(1)}).parse(request.params);
+        const data = await files.metadata((request.user as JwtPayload).tenantId, id);
+        return reply.header('Cache-Control','private, no-store').send({ success:true, data });
+      });
+
+      r.get('/files/:id/content', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+        const {id} = z.object({id:z.string().min(1)}).parse(request.params);
+        const file = await files.download((request.user as JwtPayload).tenantId, id);
+        const name = encodeURIComponent(file.filename).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+        return reply.type('application/octet-stream')
+          .header('Cache-Control','private, no-store')
+          .header('X-Content-Type-Options','nosniff')
+          .header('Content-Disposition', "attachment; filename*=UTF-8''" + name)
+          .send(file.stream);
+      });
+
       r.get(
         '/files/:id/download-url',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },

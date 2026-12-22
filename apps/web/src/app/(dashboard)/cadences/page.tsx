@@ -26,6 +26,7 @@ type Cadence = {
   stepCount?: number;
   enrollmentCount?: number;
   isActive: boolean;
+  archivedAt?: string | null;
   description?: string | null;
 };
 
@@ -35,6 +36,7 @@ export default function CadencesPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [objectType, setObjectType] = useState<'CONTACT' | 'LEAD'>('CONTACT');
+  const [status, setStatus] = useState('ALL');
   const [filter, setFilter] = useState<'ALL' | 'CONTACT' | 'LEAD'>('ALL');
 
   const cadences = useQuery({
@@ -74,8 +76,9 @@ export default function CadencesPage() {
 
   const rows = useMemo(() => cadences.data ?? [], [cadences.data]);
   const filteredRows = useMemo(
-    () => rows.filter((row) => filter === 'ALL' || row.objectType === filter),
-    [filter, rows]
+    () => rows.filter((row) => (filter === 'ALL' || row.objectType === filter) &&
+      (status === 'ALL' || status === (row.archivedAt ? 'Archived' : row.isActive ? 'Active' : 'Paused'))),
+    [filter, rows, status]
   );
   const active = useMemo(() => rows.filter((row) => row.isActive).length, [rows]);
   const enrollments = useMemo(() => rows.reduce((sum, row) => sum + (row.enrollmentCount ?? 0), 0), [rows]);
@@ -157,6 +160,10 @@ export default function CadencesPage() {
       </CRMToolbar>
 
       <div className="flex flex-wrap gap-2">
+        <select aria-label="Cadence status" value={status} onChange={event => setStatus(event.target.value)} className="rounded-lg border border-outline-variant bg-surface px-3 text-sm">
+          <option value="ALL">All statuses</option>
+          <option>Active</option><option>Paused</option><option>Archived</option>
+        </select>
         {(['ALL', 'CONTACT', 'LEAD'] as const).map((item) => (
           <button
             key={item}
@@ -201,7 +208,7 @@ export default function CadencesPage() {
                   <td className="px-5 py-4 text-on-surface-variant">{row.stepCount ?? 0}</td>
                   <td className="px-5 py-4 text-on-surface-variant">{row.enrollmentCount ?? 0}</td>
                   <td className="px-5 py-4">
-                    <CRMStatusBadge tone={row.isActive ? 'emerald' : 'slate'}>{row.isActive ? 'Active' : 'Paused'}</CRMStatusBadge>
+                    <CRMStatusBadge tone={row.isActive ? 'emerald' : 'slate'}>{row.archivedAt ? 'Archived' : row.isActive ? 'Active' : 'Paused'}</CRMStatusBadge>
                   </td>
                   <td className="px-5 py-4 text-right">
                     <div className="inline-flex gap-2">
@@ -211,14 +218,15 @@ export default function CadencesPage() {
                         className="inline-flex items-center gap-2 rounded-lg border border-outline-variant bg-surface px-3 py-2 text-xs font-bold text-on-surface hover:bg-surface-container-low"
                       >
                         <PauseCircle className="h-4 w-4" />
-                        {row.isActive ? 'Pause' : 'Resume'}
+                        {row.archivedAt ? 'Restore and resume' : row.isActive ? 'Pause' : 'Resume'}
                       </button>
                       <button
                         type="button"
+                        disabled={Boolean(row.archivedAt)}
                         onClick={() => remove.mutate(row.id)}
                         className="rounded-lg border border-error/30 bg-surface px-3 py-2 text-xs font-bold text-error hover:bg-error-container"
                       >
-                        Delete
+                        Archive
                       </button>
                     </div>
                   </td>

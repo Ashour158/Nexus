@@ -170,7 +170,7 @@ function LeadDetailPageContent() {
     identity: Boolean(lead.email || lead.phone),
     companyFit: Boolean(lead.company && leadRecord.industry),
     routing: Boolean(lead.ownerId && !leadRecord.needsAssignment),
-    consent: !leadRecord.doNotContact,
+    consent: leadRecord.gdprConsent === true && !leadRecord.doNotContact,
   };
   const isReady = readiness.identity && readiness.routing && readiness.consent;
 

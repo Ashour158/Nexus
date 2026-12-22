@@ -12,6 +12,7 @@ export * from './prisma-tenant.js';
 export * from './ambient-transaction.js';
 export * from './request-context.js';
 export * from './redis.js';
+export * from './user-access.js';
 export * from './health.js';
 export * from './effect-probes.js';
 export * from './env.js';

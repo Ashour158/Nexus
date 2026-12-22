@@ -21,7 +21,8 @@ function serviceToken(): string | undefined {
 export async function resolveRoleApprover(
   tenantId: string,
   role: string,
-  exclude: string[] = []
+  exclude: string[] = [],
+  salesOwner?:string
 ): Promise<string | null> {
   const token = serviceToken();
   if (!token || !role) return null;
@@ -37,7 +38,14 @@ export async function resolveRoleApprover(
       data?: { userIds?: unknown; users?: Array<{ id?: unknown }> };
     };
     const ids = body?.data?.userIds;
-    if (Array.isArray(ids)) return ids.find(id => typeof id === 'string' && !exclude.includes(id)) ?? null;
+    if (Array.isArray(ids)) {
+      const eligible = ids.filter((id):id is string=>typeof id === 'string' && !exclude.includes(id));
+      if (role === 'SALES_MANAGER' && salesOwner && eligible.length > 1) {
+        const manager = await resolveManager(tenantId,salesOwner);
+        return manager && eligible.includes(manager) ? manager : null;
+      }
+      return eligible[0] ?? null;
+    }
     const users = body?.data?.users;
     if (Array.isArray(users) && typeof users[0]?.id === 'string') {
       return users[0].id as string;

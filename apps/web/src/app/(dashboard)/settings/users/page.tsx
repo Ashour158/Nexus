@@ -122,7 +122,8 @@ export default function SettingsUsersPage(): JSX.Element {
   const [inviteRoleId, setInviteRoleId] = useState('');
   const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
 
-  const usersQuery = useUsers({ search, limit: 100 });
+  const [active,setActive] = useState(true);
+  const usersQuery = useUsers({ search, limit: 100, isActive:active });
   const rolesQuery = useRoles();
   const [invitationNotice, setInvitationNotice] = useState('');
   const inviteUser = useSendInvitation();
@@ -160,6 +161,13 @@ export default function SettingsUsersPage(): JSX.Element {
       </header>
 
       <section className="rounded-lg border border-outline-variant bg-surface p-4">
+        <div className="flex items-center gap-4 pb-3">
+          <select aria-label="Account status" value={active?'active':'inactive'} onChange={e=>setActive(e.target.value==='active')}>
+            <option value="active">Active users</option>
+            <option value="inactive">Suspended users</option>
+          </select>
+          <a className="underline" href="/settings/data-privacy">Transfer CRM ownership</a>
+        </div>
         <div className="max-w-md">
           <Input
             placeholder="Search users by name or email..."
@@ -213,7 +221,7 @@ export default function SettingsUsersPage(): JSX.Element {
                         u.isActive ? 'bg-success-container text-on-success-container' : 'bg-surface-container-high text-on-surface'
                       }`}
                     >
-                      {u.isActive ? 'active' : 'inactive'}
+                      {u.isActive ? 'active' : u.identitySyncPending ? 'Suspended locally · identity sync pending' : 'inactive'}
                     </span>
                   </td>
                   <td className="px-3 py-2">{u.lastLoginAt ? formatDateTime(u.lastLoginAt) : '—'}</td>
@@ -224,14 +232,14 @@ export default function SettingsUsersPage(): JSX.Element {
                         variant="secondary"
                         onClick={() => {
                           const next = !u.isActive;
-                          if (next) {
+                          if (next && !u.identitySyncPending) {
                             updateUser.mutate({ id: u.id, data: { isActive: true } });
                           } else {
-                            deactivateUser.mutate(u.id);
+                            deactivateUser.mutate(u.id, {onSuccess:()=>setActive(false)});
                           }
                         }}
                       >
-                        {u.isActive ? 'Deactivate' : 'Activate'}
+                        {u.isActive ? 'Deactivate' : u.identitySyncPending ? 'Retry identity sync' : 'Activate'}
                       </Button>
                       <Button
                         type="button"

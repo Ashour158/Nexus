@@ -91,7 +91,7 @@ export const resolvers = {
           return { user: row, mfaConfig: config };
         }
       );
-      if (!user) throw new Error('INVALID_CREDENTIALS');
+      if (!user || user.isActive === false || user.tenant?.isActive === false || user.mustChangePassword) throw new Error('INVALID_CREDENTIALS');
       if (mfaConfig?.enabledAt) {
         const mfaToken = await ctx.keyStore.sign(
           { sub: user.id, type: 'mfa_challenge', tenantId: user.tenantId },
@@ -100,7 +100,7 @@ export const resolvers = {
         return { mfaRequired: true, mfaToken, accessToken: '', refreshToken: '', user: mapUser(user), expiresIn: 0 };
       }
 
-      const accessToken = await ctx.keyStore.sign({ sub: user.id, tenantId: user.tenantId, email: user.email, role: user.userRoles[0]?.role.name ?? 'user' }, { expiresIn: '15m' });
+      const accessToken = await ctx.keyStore.sign({ sub: user.id, tenantId: user.tenantId, email: user.email, accessVersion: user.accessVersion ?? 0, role: user.userRoles[0]?.role.name ?? 'user' }, { expiresIn: '15m' });
       const refreshToken = await ctx.keyStore.sign({ sub: user.id, type: 'refresh' }, { expiresIn: '7d' });
       return { accessToken, refreshToken, user: mapUser(user), expiresIn: 900 };
     },
@@ -123,13 +123,14 @@ export const resolvers = {
     async updateUser(_parent: unknown, { id, input }: { id: string; input: Record<string, unknown> }, ctx: GraphQLContext) {
       if (!ctx.tenantId) throw new Error('TENANT_REQUIRED');
       const data = input as { firstName?: string; lastName?: string; roleId?: string; isActive?: boolean };
+      if (data.isActive !== undefined) throw new Error('Use user management to change access');
       const existing = await ctx.prisma.user.findUnique({
         where: { id_tenantId: { id, tenantId: ctx.tenantId } },
       });
       if (!existing) throw new Error('USER_NOT_FOUND');
       const user = await ctx.prisma.user.update({
         where: { id_tenantId: { id, tenantId: ctx.tenantId } },
-        data: { firstName: data.firstName, lastName: data.lastName, isActive: data.isActive },
+        data: { firstName: data.firstName, lastName: data.lastName },
         include: { tenant: true, userRoles: { include: { role: true } } },
       });
       ctx.loaders.userLoader.clear(id).prime(id, user);

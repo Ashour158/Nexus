@@ -1,4 +1,5 @@
 'use client';
+import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
 
 import Link from 'next/link';
@@ -132,6 +133,7 @@ type ValidationRule = {
 const ownerColors = ['bg-primary-container text-primary', 'bg-tertiary-container text-tertiary', 'bg-warning-container text-warning'];
 
 export default function ContactsPage(): ReactElement {
+  const pluralName = useTerm('termContacts', 'Contacts');
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const currentUserId = useAuthStore((s) => s.userId);
   const { confirm, ConfirmDialog } = useConfirm();
@@ -399,7 +401,7 @@ export default function ContactsPage(): ReactElement {
       <CRMPageHeader
         eyebrow="Relationships"
         icon={Users}
-        title="Contacts"
+        title={pluralName}
         description="Manage contact details, ownership and communication preferences."
         actions={
           <>
@@ -438,7 +440,7 @@ export default function ContactsPage(): ReactElement {
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
               >
                 <Plus className="h-4 w-4" />
-                Create New Contact
+                Create New {pluralName.replace(/s$/i, '')}
               </button>
             ) : null}
           </>
@@ -576,7 +578,7 @@ export default function ContactsPage(): ReactElement {
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
                   >
                     <Plus className="h-4 w-4" />
-                    Create New Contact
+                    Create New {pluralName.replace(/s$/i, '')}
                   </button>
                 ) : undefined
               }

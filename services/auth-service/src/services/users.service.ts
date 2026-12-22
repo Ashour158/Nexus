@@ -1,6 +1,6 @@
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
-  BusinessRuleError,
+  BusinessRuleError, publishAccessState,
   ConflictError,
   NotFoundError,
 } from '@nexus/service-utils';
@@ -234,7 +234,7 @@ export function createUsersService(prisma: AuthPrisma) {
         data,
         ...SAFE_USER_ARGS,
       });
-      return updated;
+      return stripHash(updated);
     },
 
     /**
@@ -297,19 +297,52 @@ export function createUsersService(prisma: AuthPrisma) {
       if (!row) {
         throw new NotFoundError('User', id);
       }
-      if (!row.keycloakId.startsWith('pending:')) {
-        await setKeycloakRealmUserEnabled(row.keycloakId, false);
-      }
-      // Callback form: on the tenant-scoped client an array of delegate calls
-      // commits each element before the batch is rejected, which here would
-      // deactivate the user and leave the sessions alive (A10).
-      await prisma.$transaction(async (tx) => {
-        await tx.user.update({
+      const external = !/^(local|pending):/.test(row.keycloakId);
+      // Commit local suspension first. A remote identity outage cannot leave a
+      // usable refresh token or block the local administrator's decision.
+      const version = await prisma.$transaction(async tx => {
+        const member = await tx.user.update({
           where: { id_tenantId: { id, tenantId } },
-          data: { isActive: false },
+          data: { isActive: false, accessVersion: { increment: 1 }, identitySyncPending: external },
+          select: {accessVersion:true},
         });
         await tx.session.deleteMany({ where: { userId: id } });
+        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'SUSPEND',resource:'User',resourceId:id,newValue:{identitySyncPending:external}}});
+        return member.accessVersion;
       });
+      await publishAccessState({tenantId,sub:id,accessVersion:version},false,true).catch(() => undefined);
+      if (!external) return;
+      try {
+        await setKeycloakRealmUserEnabled(row.keycloakId, false);
+      } catch {
+        // Durable retry via the inactive users view, including after a restart.
+        return;
+      }
+      await prisma.$transaction(async tx => {
+        const applied = await tx.user.updateMany({
+          where:{id,tenantId,isActive:false,accessVersion:version},
+          data:{identitySyncPending:false},
+        });
+        if (applied.count) await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'IDENTITY_SYNCED',resource:'User',resourceId:id,newValue:{enabled:false}}});
+      });
+    },
+
+    async activateUser(tenantId:string,id:string,actorUserId:string) {
+      const row = await getUserById(tenantId,id);
+      if (row.identitySyncPending) throw new BusinessRuleError('Retry identity synchronization before reactivation.');
+      if (row.isActive) return row;
+      if (!/^(local|pending):/.test(row.keycloakId)) await setKeycloakRealmUserEnabled(row.keycloakId,true);
+      const updated = await prisma.$transaction(async tx=>{
+        const member = await tx.user.update({
+          where:{id_tenantId:{id,tenantId},accessVersion:row.accessVersion,isActive:false},
+          data:{isActive:true,accessVersion:{increment:1}},
+          ...SAFE_USER_ARGS,
+        });
+        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'ACTIVATE',resource:'User',resourceId:id}});
+        return member;
+      });
+      await publishAccessState({tenantId,sub:id,accessVersion:updated.accessVersion},true,true).catch(()=>undefined);
+      return stripHash(updated);
     },
 
     /**

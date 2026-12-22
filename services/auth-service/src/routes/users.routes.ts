@@ -33,23 +33,29 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forApproval } = UserListQuerySchema.extend({ forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
+        const { page, limit, search, userId, forApproval, forLead } = UserListQuerySchema.extend({ forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
         const where = {
           tenantId, isActive: true, ...(userId ? { id: userId } : {}),
           ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
             [field]: { contains: search, mode: 'insensitive' as const },
           })) } : {}),
         };
-        if (forApproval) {
-          if (!checkPermission(permissions ?? [], PERMISSIONS.APPROVALS.DELEGATE)) return reply.code(403).send({ success: false });
+        if (forLead && forApproval) return reply.code(400).send({ success: false });
+        if (forApproval || forLead) {
+          if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
+            .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });
+          if (forApproval && !checkPermission(permissions ?? [], PERMISSIONS.APPROVALS.DELEGATE)) return reply.code(403).send({ success: false });
           const candidates = await prisma.user.findMany({
             where, orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
             select: { id: true, firstName: true, lastName: true, isActive: true,
               userRoles: { select: { role: { select: { tenantId: true, name: true, permissions: true } } } } },
           });
-          const eligible = candidates.filter(user => checkPermission(resolveUserPermissions(
-            user.userRoles.map(link => link.role).filter(role => role.tenantId === tenantId)
-          ).permissions, PERMISSIONS.APPROVALS.DECIDE)).map(({id, firstName, lastName, isActive}) => ({ id, firstName, lastName, isActive }));
+          const eligible = candidates.filter(user => {
+            const grants = resolveUserPermissions(user.userRoles.map(link => link.role).filter(role => role.tenantId === tenantId)).permissions;
+            return forLead
+              ? checkPermission(grants, PERMISSIONS.LEADS.READ) && checkPermission(grants, PERMISSIONS.LEADS.UPDATE)
+              : checkPermission(grants, PERMISSIONS.APPROVALS.DECIDE);
+          }).map(({id, firstName, lastName, isActive}) => ({ id, firstName, lastName, isActive }));
           const total = eligible.length;
           return reply.send({ success: true, data: { data: eligible.slice((page-1)*limit, page*limit), total, page, limit, totalPages: Math.ceil(total / limit) } });
         }
@@ -204,7 +210,11 @@ export async function registerUsersRoutes(
         { preHandler: requirePermission(PERMISSIONS.USERS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateUserSchema.safeParse(request.body);
+          if (z.object({isActive:z.literal(true)}).strict().safeParse(request.body).success) {
+            const actor = request.user as JwtPayload;
+            return reply.send({success:true,data:await users.activateUser(actor.tenantId,id,actor.sub)});
+          }
+          const parsed = UpdateUserSchema.strict().safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -244,7 +254,8 @@ export async function registerUsersRoutes(
               userAgent: request.headers['user-agent'],
             },
           });
-          return reply.send({ success: true, data: { id, deactivated: true } });
+          const member = await users.getUserById(jwt.tenantId,id);
+          return reply.send({success:true,data:{id,deactivated:true,identitySyncPending:member.identitySyncPending}});
         }
       );
 

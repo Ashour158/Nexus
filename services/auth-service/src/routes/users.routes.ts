@@ -204,7 +204,11 @@ export async function registerUsersRoutes(
         { preHandler: requirePermission(PERMISSIONS.USERS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateUserSchema.safeParse(request.body);
+          if (z.object({isActive:z.literal(true)}).strict().safeParse(request.body).success) {
+            const actor = request.user as JwtPayload;
+            return reply.send({success:true,data:await users.activateUser(actor.tenantId,id,actor.sub)});
+          }
+          const parsed = UpdateUserSchema.strict().safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -244,7 +248,8 @@ export async function registerUsersRoutes(
               userAgent: request.headers['user-agent'],
             },
           });
-          return reply.send({ success: true, data: { id, deactivated: true } });
+          const member = await users.getUserById(jwt.tenantId,id);
+          return reply.send({success:true,data:{id,deactivated:true,identitySyncPending:member.identitySyncPending}});
         }
       );
 

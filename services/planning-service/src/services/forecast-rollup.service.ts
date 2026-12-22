@@ -111,7 +111,8 @@ export function normalizeDealEvent(
   // A replay retains the original producer timestamp. Do not let user-editable
   // names, labels or amounts on new business suppress legitimate revenue.
   if (type === 'deal.created' && eventTimestamp && Date.parse(eventTimestamp) < Date.UTC(2026, 11, 22, 12) &&
-      payload.source === 'nexus:sample' && Array.isArray(payload.tags) && payload.tags.includes('nexus:sample') &&
+      // The legacy outbox replaced the CRM source field with the service name.
+      (payload.source === 'nexus:sample' || payload.source === 'crm-service') && Array.isArray(payload.tags) && payload.tags.includes('nexus:sample') &&
       payload.currency === 'USD' && payload.status === 'OPEN' &&
       ((payload.name === 'Northwind renewal' && Number(payload.amount) === 48000) ||
        (payload.name === 'Northwind expansion' && Number(payload.amount) === 9000) ||

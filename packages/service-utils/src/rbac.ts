@@ -45,6 +45,7 @@ export const PERMISSIONS = {
     UPDATE: 'activities:update',
     DELETE: 'activities:delete',
   },
+  APPROVALS: { READ: 'approvals:read', DECIDE: 'approvals:decide', DELEGATE: 'approvals:delegate' },
   NOTES: {
     READ: 'notes:read',
     CREATE: 'notes:create',
@@ -142,6 +143,8 @@ export const PERMISSIONS = {
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
   SUPER_ADMIN: ['*'],
   ADMIN: [
+    'approvals:*',
+    'notes:*',
     'users:*',
     'settings:*',
     'audit:read',
@@ -169,6 +172,13 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:*',
   ],
   SALES_MANAGER: [
+    'templates:read',
+    'mailboxes:manage',
+    'approvals:read',
+    'approvals:decide',
+    'approvals:delegate',
+    'notes:read',
+    'notes:create',
     'blueprints:read',
     'blueprints:transition',
     // Notifications are per-user, not per-record: every role reads and marks its own.
@@ -214,6 +224,13 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   SALES_REP: [
+    'templates:read',
+    'mailboxes:manage',
+    'approvals:read',
+    'notes:read',
+    'notes:create',
+    'reports:read:own',
+    'commission:read',
     'commission:dispute',
     'blueprints:read',
     'blueprints:transition',
@@ -248,6 +265,11 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'knowledge:read',
   ],
   FINANCE: [
+    'templates:read',
+    'mailboxes:manage',
+    'approvals:read',
+    'approvals:decide',
+    'approvals:delegate',
     // Notifications are per-user, not per-record: every role reads and marks its own.
     'notifications:read',
     'notifications:update',

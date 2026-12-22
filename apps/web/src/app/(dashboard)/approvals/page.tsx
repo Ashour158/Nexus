@@ -118,7 +118,20 @@ function initials(value: string | undefined): string {
     .join('');
 }
 
+import { useUsers } from '@/hooks/use-users';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 export default function ApprovalsPage() {
+  const allowed = useAuthStore(s => s.hasPermission('approvals:read'));
+  return allowed ? <ApprovalWorkspace /> : <PermissionDenied permission="approvals:read" />;
+}
+
+function ApprovalWorkspace() {
+  const directory = useUsers().data?.data ?? [];
+  const person = (id: string) => {
+    const member = directory.find(item => item.id === id);
+    return member ? [member.firstName, member.lastName].join(' ') : 'Workspace member';
+  };
   const qc = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -126,7 +139,7 @@ export default function ApprovalsPage() {
   const isAdmin = roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
 
   const [view, setView] = useState<View>('inbox');
-  const [scope, setScope] = useState<Scope>('MINE');
+  const [scope, setScope] = useState<Scope>(hasPermission('approvals:decide') ? 'MINE' : 'ALL');
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -286,7 +299,7 @@ export default function ApprovalsPage() {
                                 </div>
                                 <div className="min-w-0">
                                   <p className="truncate font-bold text-on-surface">{row.module}</p>
-                                  <p className="mt-0.5 font-mono text-xs text-on-surface-variant">{row.recordId}</p>
+                                  <p className="mt-0.5 font-mono text-xs text-on-surface-variant">{String(row.data?.quoteReference ?? row.module)}</p>
                                 </div>
                               </div>
                             </td>
@@ -294,7 +307,7 @@ export default function ApprovalsPage() {
                               <p className="font-bold text-on-surface">{money(data.dealValue)}</p>
                               <p className="text-xs text-on-surface-variant">Discount {discount(data.requestedDiscountPercent)}</p>
                             </td>
-                            <td className="px-5 py-4 font-medium text-on-surface">{row.requestedBy}</td>
+                            <td className="px-5 py-4 font-medium text-on-surface">{person(row.requestedBy)}</td>
                             <td className="px-5 py-4 text-on-surface-variant">L{row.currentStep}</td>
                             <td className="px-5 py-4 text-on-surface-variant">{formatDate(row.createdAt)}</td>
                             <td className="px-5 py-4">
@@ -352,7 +365,7 @@ export default function ApprovalsPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate font-bold text-on-surface">{row.module}</p>
-                        <p className="mt-1 truncate font-mono text-xs text-on-surface-variant">{row.recordId}</p>
+                        <p className="mt-1 truncate font-mono text-xs text-on-surface-variant">{String(row.data?.quoteReference ?? row.module)}</p>
                       </div>
                       <CRMStatusBadge tone={statusTone(row.status)} className="shrink-0 text-[10px]">
                         {row.status}

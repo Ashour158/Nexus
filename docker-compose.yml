@@ -494,6 +494,8 @@ services:
     ports:
       - '127.0.0.1:3003:3003'
     environment:
+      CRM_SERVICE_URL: http://crm-service:3001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
@@ -848,6 +850,7 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      AUTH_SERVICE_URL: http://auth-service:3000
       PORT: '3014'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_approval
       # No SWEEPER_DATABASE_URL here, and it should not come back: this service's

@@ -6,6 +6,7 @@ import type { SalesDeal } from './sales-model';
 type Link = [label: string, path: string, permission: string];
 interface Workspace { title: string; source: 'tickets' | 'campaigns' | 'invoices' | 'deals' | 'users' | 'none'; links: Link[] }
 
+const approvals: Link = ['Approvals', '/approvals', 'approvals:read'];
 const sales: Link = ['Sales dashboard', '/dashboard/sales', 'deals:read'];
 const analytics: Link = ['Analytics', '/analytics', 'analytics:read'];
 const accounts: Link = ['Companies', '/accounts', 'accounts:read'];
@@ -24,13 +25,13 @@ export const workspaces = {
     ['Audit log', '/settings/audit', 'audit:read'], sales,
   ] },
   SALES_MANAGER: { title: 'Sales management', source: 'deals', links: [
-    sales, pipeline, ['Forecast', '/forecast', 'deals:read'], quotes, analytics,
+    sales, approvals, pipeline, ['Forecast', '/forecast', 'deals:read'], quotes, analytics,
   ] },
   SALES_REP: { title: 'Personal sales', source: 'deals', links: [
-    tasks, ['Leads', '/leads', 'leads:read'], pipeline, quotes, sales,
+    tasks, approvals, ['Leads', '/leads', 'leads:read'], pipeline, quotes, sales,
   ] },
   FINANCE: { title: 'Finance', source: 'invoices', links: [
-    ['Invoices', '/invoices', 'invoices:read'], quotes, ['Contracts', '/contracts', 'contracts:read'],
+    approvals, ['Invoices', '/invoices', 'invoices:read'], quotes, ['Contracts', '/contracts', 'contracts:read'],
     ['Products', '/products', 'products:read'], ['Commission', '/commission', 'commission:read'],
   ] },
   CUSTOMER_SUCCESS: { title: 'Customer success', source: 'tickets', links: [

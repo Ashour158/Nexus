@@ -34,10 +34,12 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
   const tenantOf = (request: unknown) => (request as { user: { tenantId: string } }).user.tenantId;
   const userOf = (request: unknown) => (request as { user: { tenantId: string; sub: string; permissions?: string[] } }).user;
 
+  // Sellers can read their own statements. The tenant-wide plan catalog and
+  // its nested compensation rules belong to the management tab only.
   // ── Plans + nested rules ────────────────────────────────────────────────
   app.get(
     '/api/v1/commission/plans',
-    { preHandler: requirePermission(PERMISSIONS.COMMISSION.READ) },
+    { preHandler: requirePermission(PERMISSIONS.COMMISSION.MANAGE) },
     async (request, reply) => {
       return reply.send({ success: true, data: await commission.listPlans(tenantOf(request)) });
     },
@@ -45,7 +47,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
 
   app.get(
     '/api/v1/commission/plans/:id',
-    { preHandler: requirePermission(PERMISSIONS.COMMISSION.READ) },
+    { preHandler: requirePermission(PERMISSIONS.COMMISSION.MANAGE) },
     async (request, reply) => {
       const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
       const plan = await commission.getPlan(tenantOf(request), id);

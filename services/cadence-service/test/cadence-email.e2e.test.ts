@@ -184,7 +184,7 @@ describe('cadence email step end to end', () => {
       phone: '+201000000001',
       mobile: null,
       isActive: true,
-      consents: [],
+      consents: [{ channel: 'EMAIL', status: 'GRANTED', grantedAt: new Date(), source: 'TEST', expiresAt: null, withdrawnAt: null }],
       doNotEmail: false,
       doNotCall: false,
       deletedAt: null,
@@ -199,6 +199,7 @@ describe('cadence email step end to end', () => {
       convertedAt: null,
       status: 'NEW',
       doNotContact: false,
+      gdprConsent: true, gdprConsentAt: new Date(),
       deletedAt: null,
     });
 
@@ -299,6 +300,7 @@ describe('cadence email step end to end', () => {
     await queue().processQueue();
     expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('QUEUED');
     const contact = rig.crmPrisma.contact.rows.find((row: Row) => row.id === 'con_ada');
+    const original = contact.consents;
     try {
       if (reason === 'consent withdrawn') {
         contact.consents = [{ channel: 'EMAIL', status: 'WITHDRAWN', withdrawnAt: new Date(), expiresAt: null }];
@@ -309,7 +311,21 @@ describe('cadence email step end to end', () => {
       expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('SUPPRESSED');
       expect(rig.sent).toHaveLength(0);
     } finally {
-      contact.consents = [];
+      contact.consents = original;
+    }
+  });
+
+  it('stops delivery when a lead for the same address opts out after enrollment', async () => {
+    rig.seedStep({ objectId: 'con_ada' });
+    await queue().processQueue();
+    expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('QUEUED');
+    rig.crmPrisma.lead.rows.push({ id: 'blocked', tenantId: TENANT, email: ' ADA@example.com ', doNotContact: true });
+    try {
+      expect((await rig.outbox.processQueue(TENANT)).sent).toBe(0);
+      expect(rig.commPrisma.commOutbox.rows[0]?.status).toBe('SUPPRESSED');
+      expect(rig.sent).toHaveLength(0);
+    } finally {
+      rig.crmPrisma.lead.rows.pop();
     }
   });
 

@@ -11,7 +11,7 @@ export interface MemberInput {
   email: string;
 }
 
-export function createMembersService(prisma: CampaignPrisma, producer: NexusProducer) {
+export function createMembersService(prisma: CampaignPrisma, producer: NexusProducer, checkAudience?: (tenantId: string, members: MemberInput[]) => Promise<void>) {
   async function editable(tx: Pick<CampaignPrisma, '$queryRaw' | 'campaign'>, tenantId: string, campaignId: string) {
     await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${campaignId} AND "tenantId"=${tenantId} FOR UPDATE`;
     const campaign = await tx.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
@@ -40,6 +40,14 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
     // (tenantId, campaignId, entityType, entityId) via skipDuplicates and
     // returns how many rows were actually inserted.
     async add(tenantId: string, campaignId: string, members: MemberInput[]) {
+      if (checkAudience) {
+        await checkAudience(tenantId, members);
+        const excluded = await prisma.campaignMember.findFirst({ where: {
+          tenantId, email: { in: members.map(m => m.email.trim().toLowerCase()), mode: 'insensitive' },
+          OR: [{ unsubscribedAt: { not: null } }, { bouncedAt: { not: null } }],
+        }, select: { id: true } });
+        if (excluded) throw new NexusError('AUDIENCE_INELIGIBLE', 'Remove unsubscribed or bounced recipients.', 422);
+      }
       const result = await prisma.$transaction(async tx => {
         if (!await editable(tx, tenantId, campaignId)) return null;
         const current = await tx.campaignMember.findMany({ where: { tenantId, campaignId }, select: { email: true, entityType: true, entityId: true } });

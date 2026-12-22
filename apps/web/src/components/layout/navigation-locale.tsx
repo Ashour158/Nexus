@@ -1,11 +1,13 @@
 'use client';
 
 import { createContext, useContext } from 'react';
+import workspaceArabic from '@/i18n/workspace-ar.json';
 import arabic from '../../../messages/ar.json';
 
 export const NavigationLocale = createContext('en');
 
 const labels: Record<string, string> = {
+  ...workspaceArabic,
   ...arabic.nav,
   Sales: 'المبيعات', Customer: 'العملاء', Quoting: 'عروض الأسعار',
   'Product & Revenue': 'المنتجات والإيرادات', 'Analytics & Reporting': 'التحليلات والتقارير',
@@ -53,6 +55,20 @@ export function useNavLabel() {
   return (label: string, href?: string) => {
     if (locale !== 'ar') return label;
     const path = href?.slice(1) ?? '';
-    return labels[label] ?? labels[path] ?? labels[path.split('/').at(-1) ?? ''] ?? label;
+    for (const key of [label, path, path.split('/').at(-1) ?? '']) {
+      if (Object.hasOwn(labels, key)) return labels[key];
+    }
+    return label;
   };
+}
+
+// Shared primitives accept icons or rich children as well as translatable copy.
+export function useWorkspaceLabel() {
+  const translate = useNavLabel();
+  function label(value: string): string;
+  function label<T>(value: T): T | string;
+  function label<T>(value: T): T | string {
+    return typeof value === 'string' ? translate(value) : value;
+  }
+  return label;
 }

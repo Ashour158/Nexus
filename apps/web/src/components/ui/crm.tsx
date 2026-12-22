@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import type { ComponentType, ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
@@ -89,18 +90,19 @@ export function CRMPageHeader({
   actions?: ReactNode;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <section className={cn('crm-header', className)}>
       <div className="flex flex-wrap items-center gap-3">
         {Icon && <span className="crm-object"><Icon className="h-5 w-5" /></span>}
         <div className="min-w-0 flex-1 basis-48">
-          {eyebrow && <p className="text-xs font-medium text-on-surface-variant">{eyebrow}</p>}
-          <h1 className="break-words text-3xl font-semibold tracking-tight">{title}</h1>
+          {eyebrow && <p className="text-xs font-medium text-on-surface-variant">{uiLabel(eyebrow)}</p>}
+          <h1 className="break-words text-3xl font-semibold tracking-tight">{uiLabel(title)}</h1>
         </div>
         {badges}
         {actions && <div className="crm-actions flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {description && <p className="mt-1 text-sm text-on-surface-variant">{description}</p>}
+      {description && <p className="mt-1 text-sm text-on-surface-variant">{uiLabel(description)}</p>}
       {metrics && <div className="crm-metrics">{metrics}</div>}
     </section>
   );
@@ -121,13 +123,14 @@ export function CRMCard({
   actions?: ReactNode;
   padded?: boolean;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <section className={cn('crm-panel rounded-xl border border-outline-variant bg-surface', className)}>
       {title || description || actions ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant px-4 py-3">
           <div>
-            {title ? <h2 className="text-base font-semibold text-on-surface">{title}</h2> : null}
-            {description ? <p className="mt-1 text-sm text-on-surface-variant">{description}</p> : null}
+            {title ? <h2 className="text-base font-semibold text-on-surface">{uiLabel(title)}</h2> : null}
+            {description ? <p className="mt-1 text-sm text-on-surface-variant">{uiLabel(description)}</p> : null}
           </div>
           {actions}
         </div>
@@ -154,6 +157,7 @@ export function CRMMetricCard({
   note?: string;
   tone?: Tone;
 }) {
+  const uiLabel = useWorkspaceLabel();
   const toneClass = toneClasses[tone];
   return (
     <div className="crm-metric rounded-lg border border-outline-variant bg-surface p-3">
@@ -161,7 +165,7 @@ export function CRMMetricCard({
         <Icon className="h-4 w-4" />
       </div>
       <p className="text-lg font-semibold text-on-surface">{value}</p>
-      <p className="text-xs font-medium text-on-surface-variant">{label}</p>
+      <p className="text-xs font-medium text-on-surface-variant">{uiLabel(label)}</p>
       {note ? <p className="mt-1 text-xs text-on-surface-variant">{note}</p> : null}
     </div>
   );
@@ -186,6 +190,7 @@ export function CRMSegmentedControl<T extends string>({
   onChange: (value: T) => void;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className={cn('inline-flex max-w-full overflow-x-auto', className)}>
       {options.map((option) => {
@@ -203,7 +208,7 @@ export function CRMSegmentedControl<T extends string>({
             )}
           >
             {Icon ? <Icon className="h-4 w-4" /> : null}
-            {option.label}
+            {uiLabel(option.label)}
           </button>
         );
       })}
@@ -222,6 +227,7 @@ export function CRMFilterPills<T extends string>({
   onChange: (value: T) => void;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className={cn('flex flex-wrap gap-2', className)}>
       {options.map((option) => (
@@ -237,7 +243,7 @@ export function CRMFilterPills<T extends string>({
               : 'border border-outline-variant bg-surface text-on-surface-variant hover:border-primary/40 hover:bg-primary-container hover:text-on-primary-container'
           )}
         >
-          {option.label}
+          {uiLabel(option.label)}
         </button>
       ))}
     </div>
@@ -282,11 +288,12 @@ export function CRMEmptyState({
   action?: ReactNode;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className={cn('crm-empty px-5 py-10 text-center', className)}>
       {Icon ? <Icon className="mx-auto h-8 w-8 text-outline" /> : null}
-      <h3 className="mt-3 text-sm font-bold text-on-surface">{title}</h3>
-      {description ? <p className="mt-1 text-sm text-on-surface-variant">{description}</p> : null}
+      <h3 className="mt-3 text-sm font-bold text-on-surface">{uiLabel(title)}</h3>
+      {description ? <p className="mt-1 text-sm text-on-surface-variant">{uiLabel(description)}</p> : null}
       {action ? <div className="mt-5 flex justify-center">{action}</div> : null}
     </div>
   );
@@ -301,10 +308,11 @@ export function CRMErrorState({
   description?: string;
   action?: ReactNode;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className="rounded-xl border border-error/30 bg-error-container p-6 text-on-error-container">
-      <h3 className="text-sm font-bold">{title}</h3>
-      {description ? <p className="mt-1 text-sm text-on-error-container/80">{description}</p> : null}
+      <h3 className="text-sm font-bold">{uiLabel(title)}</h3>
+      {description ? <p className="mt-1 text-sm text-on-error-container/80">{uiLabel(description)}</p> : null}
       {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );
@@ -317,7 +325,8 @@ export function CRMActivityTimeline({
   items: Array<{ id: string; title: string; meta: string; description?: string; tone?: Tone }>;
   empty?: string;
 }) {
-  if (items.length === 0) return <p className="text-sm text-on-surface-variant">{empty}</p>;
+  const uiLabel = useWorkspaceLabel();
+  if (items.length === 0) return <p className="text-sm text-on-surface-variant">{uiLabel(empty)}</p>;
 
   return (
     <div className="relative space-y-4 ps-6">
@@ -346,7 +355,8 @@ export function CRMDocumentList({
   documents: Array<{ id: string; name: string; type?: string; meta?: string; action?: ReactNode }>;
   empty?: string;
 }) {
-  if (documents.length === 0) return <p className="text-sm text-on-surface-variant">{empty}</p>;
+  const uiLabel = useWorkspaceLabel();
+  if (documents.length === 0) return <p className="text-sm text-on-surface-variant">{uiLabel(empty)}</p>;
 
   return (
     <div className="divide-y divide-outline-variant rounded-lg border border-outline-variant bg-surface">
@@ -376,10 +386,11 @@ export function CRMSidePanel({
   children: ReactNode;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <aside className={cn('rounded-xl border border-outline-variant bg-surface p-5 shadow-card', className)}>
-      <h2 className="text-lg font-bold text-on-surface">{title}</h2>
-      {description ? <p className="mt-1 text-sm leading-6 text-on-surface-variant">{description}</p> : null}
+      <h2 className="text-lg font-bold text-on-surface">{uiLabel(title)}</h2>
+      {description ? <p className="mt-1 text-sm leading-6 text-on-surface-variant">{uiLabel(description)}</p> : null}
       <div className="mt-5">{children}</div>
     </aside>
   );
@@ -396,11 +407,12 @@ export function CRMFormSection({
   children: ReactNode;
   className?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className={cn('rounded-xl border border-outline-variant bg-surface p-5 shadow-card', className)}>
       <div className="border-b border-outline-variant pb-4">
-        <h2 className="text-lg font-bold text-on-surface">{title}</h2>
-        {description ? <p className="mt-1 text-sm leading-6 text-on-surface-variant">{description}</p> : null}
+        <h2 className="text-lg font-bold text-on-surface">{uiLabel(title)}</h2>
+        {description ? <p className="mt-1 text-sm leading-6 text-on-surface-variant">{uiLabel(description)}</p> : null}
       </div>
       <div className="mt-5 grid gap-4">{children}</div>
     </div>

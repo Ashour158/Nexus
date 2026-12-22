@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
 
@@ -133,6 +134,7 @@ type ValidationRule = {
 const ownerColors = ['bg-primary-container text-primary', 'bg-tertiary-container text-tertiary', 'bg-warning-container text-warning'];
 
 export default function ContactsPage(): ReactElement {
+  const uiLabel = useWorkspaceLabel();
   const pluralName = useTerm('termContacts', 'Contacts');
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const currentUserId = useAuthStore((s) => s.userId);
@@ -399,10 +401,10 @@ export default function ContactsPage(): ReactElement {
   return (
     <CRMModuleShell className="space-y-6">
       <CRMPageHeader
-        eyebrow="Relationships"
+        eyebrow={uiLabel("Relationships")}
         icon={Users}
-        title={pluralName}
-        description="Manage contact details, ownership and communication preferences."
+        title={uiLabel(pluralName)}
+        description={uiLabel("Manage contact details, ownership and communication preferences.")}
         actions={
           <>
             <button
@@ -411,12 +413,12 @@ export default function ContactsPage(): ReactElement {
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
             >
               <Upload className="h-4 w-4" />
-              Import
+              {uiLabel("Import")}
             </button>
             <ExportButton module="contacts" visible={contacts} selectedIds={selectedIds} />
             {canManageDuplicates && (
               <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium" href="/contacts/duplicates">
-                Duplicates
+                {uiLabel("Duplicates")}
               </Link>
             )}
             <SavedViewsControl
@@ -440,7 +442,7 @@ export default function ContactsPage(): ReactElement {
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
               >
                 <Plus className="h-4 w-4" />
-                Create New {pluralName.replace(/s$/i, '')}
+                {uiLabel('Create New ' + pluralName.replace(/s$/i, ''))}
               </button>
             ) : null}
           </>
@@ -449,27 +451,27 @@ export default function ContactsPage(): ReactElement {
           <CRMMetricGrid>
             <CRMMetricCard
               icon={Users}
-              label="Total contacts"
+              label={uiLabel("Total contacts")}
               value={stats.total.toLocaleString()}
               note={`${stats.newThisWeek} added this week`}
             />
             <CRMMetricCard
               icon={TrendingUp}
-              label="Active"
+              label={uiLabel("Active")}
               value={stats.active.toLocaleString()}
               note="ready for engagement"
               tone="emerald"
             />
             <CRMMetricCard
               icon={Mail}
-              label="Email coverage"
+              label={uiLabel("Email coverage")}
               value={stats.withEmail}
               note="reachable records"
               tone="amber"
             />
             <CRMMetricCard
               icon={ShieldCheck}
-              label="Consent rate"
+              label={uiLabel("Consent rate")}
               value={`${stats.consentRate}%`}
               note="GDPR consent captured"
               tone="orange"
@@ -479,18 +481,18 @@ export default function ContactsPage(): ReactElement {
       />
 
       <details className="rounded-lg border border-outline-variant bg-surface">
-        <summary className="cursor-pointer px-4 py-2 font-medium text-on-surface-variant">Regional breakdown</summary>
+        <summary className="cursor-pointer px-4 py-2 font-medium text-on-surface-variant">{uiLabel("Regional breakdown")}</summary>
         <CRMCard
           className="border-0 shadow-none"
-          description="Where the contacts in the current view are located."
+          description={uiLabel("Where the contacts in the current view are located.")}
           actions={
             <Link href="/accounts/map" className="text-sm font-bold text-primary hover:underline">
-              View detailed map
+              {uiLabel("View detailed map")}
             </Link>
           }
         >
           {countryBreakdown.length === 0 ? (
-            <p className="text-sm text-on-surface-variant">No location data on the contacts in this view.</p>
+            <p className="text-sm text-on-surface-variant">{uiLabel("No location data on the contacts in this view.")}</p>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
               {countryBreakdown.map((row) => (
@@ -521,36 +523,36 @@ export default function ContactsPage(): ReactElement {
               setPage(1);
               setSearch(event.target.value);
             }}
-            aria-label="Search contacts"
+            aria-label={uiLabel("Search contacts")}
             className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low ps-10 pe-4 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30 xl:w-72"
-            placeholder="Search contacts..."
+            placeholder={uiLabel("Search contacts...")}
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={ownerId}
-            aria-label="Filter by owner"
+            aria-label={uiLabel("Filter by owner")}
             onChange={(event) => {
               setPage(1);
               setOwnerId(event.target.value);
             }}
             className="h-10 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
           >
-            <option value="">All owners</option>
+            <option value="">{uiLabel("All owners")}</option>
             {users.map((user) => (
               <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
             ))}
           </select>
           <select
             value={sortBy}
-            aria-label="Sort contacts"
+            aria-label={uiLabel("Sort contacts")}
             onChange={(event) => setSortBy(event.target.value as ContactListFilters['sortBy'])}
             className="h-10 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
           >
-            <option value="createdAt">Newest</option>
-            <option value="firstName">First name</option>
-            <option value="lastName">Last name</option>
-            <option value="email">Email</option>
+            <option value="createdAt">{uiLabel("Newest")}</option>
+            <option value="firstName">{uiLabel("First name")}</option>
+            <option value="lastName">{uiLabel("Last name")}</option>
+            <option value="email">{uiLabel("Email")}</option>
           </select>
         </div>
       </CRMToolbar>
@@ -561,15 +563,15 @@ export default function ContactsPage(): ReactElement {
           ) : contactsQuery.isError ? (
             <div className="p-5">
               <CRMErrorState
-                title="Unable to load contacts"
-                description="The contacts service did not respond. Try again in a moment."
+                title={uiLabel("Unable to load contacts")}
+                description={uiLabel("The contacts service did not respond. Try again in a moment.")}
               />
             </div>
           ) : contacts.length === 0 ? (
             <CRMEmptyState
               icon={Users}
-              title="No contacts found"
-              description="Adjust the filters or create a new contact."
+              title={uiLabel("No contacts found")}
+              description={uiLabel("Adjust the filters or create a new contact.")}
               action={
                 canCreate ? (
                   <button
@@ -578,7 +580,7 @@ export default function ContactsPage(): ReactElement {
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition active:scale-95"
                   >
                     <Plus className="h-4 w-4" />
-                    Create New {pluralName.replace(/s$/i, '')}
+                    {uiLabel('Create New ' + pluralName.replace(/s$/i, ''))}
                   </button>
                 ) : undefined
               }
@@ -586,9 +588,9 @@ export default function ContactsPage(): ReactElement {
           ) : (
             <>
             <div className="flex items-center justify-between px-4 py-2 text-sm">
-              <span aria-live="polite">{selectedIds.length} of {contacts.length} selected on this page</span>
+              <span aria-live="polite">{selectedIds.length} {uiLabel("of")} {contacts.length} {uiLabel("selected on this page")}</span>
               <button type="button" aria-pressed={compact} className="rounded border border-outline-variant px-3 py-1"
-                onClick={() => setCompact(value => !value)}>Compact rows</button>
+                onClick={() => setCompact(value => !value)}>{uiLabel("Compact rows")}</button>
             </div>
             <table className={cn("w-full min-w-[720px] [&_tr>:nth-child(2)]:sticky [&_tr>:nth-child(2)]:left-0 [&_tr>:nth-child(2)]:bg-surface",
               compact && "[&_td]:!py-1.5 [&_td]:!px-3")}>
@@ -597,7 +599,7 @@ export default function ContactsPage(): ReactElement {
                   <th className="px-6 py-3 text-left w-8">
                     <input
                       type="checkbox"
-                      aria-label="Select all contacts on this page"
+                      aria-label={uiLabel("Select all contacts on this page")}
                       className="rounded border-outline-variant"
                       checked={contacts.length > 0 && selectedIds.length === contacts.length}
                       ref={(el) => {
@@ -606,12 +608,12 @@ export default function ContactsPage(): ReactElement {
                       onChange={(e) => setSelectedIds(e.target.checked ? contacts.map((c) => c.id) : [])}
                     />
                   </th>
-                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Customer</th>
-                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Role</th>
-                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Owner</th>
-                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Contact</th>
-                  <th className="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Created</th>
-                  <th className="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Action</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Customer")}</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Role")}</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Owner")}</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Contact")}</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Created")}</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Action")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant">
@@ -686,7 +688,7 @@ export default function ContactsPage(): ReactElement {
 
       {contactsQuery.data ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-3 text-xs text-on-surface-variant shadow-card">
-          <span>Page {contactsQuery.data.page} of {contactsQuery.data.totalPages} - {contactsQuery.data.total} total</span>
+          <span>{uiLabel("Page")} {contactsQuery.data.page} {uiLabel("of")} {contactsQuery.data.totalPages} - {contactsQuery.data.total} {uiLabel("total")}</span>
           <div className="flex gap-1">
             <button
               type="button"
@@ -694,7 +696,7 @@ export default function ContactsPage(): ReactElement {
               disabled={!contactsQuery.data.hasPrevPage}
               onClick={() => setPage((current) => Math.max(1, current - 1))}
             >
-              Prev
+              {uiLabel("Prev")}
             </button>
             <button
               type="button"
@@ -702,7 +704,7 @@ export default function ContactsPage(): ReactElement {
               disabled={!contactsQuery.data.hasNextPage}
               onClick={() => setPage((current) => current + 1)}
             >
-              Next
+              {uiLabel("Next")}
             </button>
           </div>
         </div>
@@ -771,9 +773,10 @@ function ContactPanel({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className="fixed inset-0 z-50 flex">
-      <button type="button" aria-label="Close" className="flex-1 bg-inverse-surface/40" onClick={onClose} />
+      <button type="button" aria-label={uiLabel("Close")} className="flex-1 bg-inverse-surface/40" onClick={onClose} />
       <aside className="flex w-full max-w-md flex-col bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
           <div>
@@ -802,22 +805,22 @@ function ContactPanel({
               </div>
             </div>
           </div>
-          <DetailRow icon={<Mail className="h-4 w-4" />} label="Email" value={contact.email ?? 'No email'} />
-          <DetailRow icon={<Phone className="h-4 w-4" />} label="Phone" value={contact.phone ?? 'No phone'} />
-          <DetailRow icon={<MessageSquareText className="h-4 w-4" />} label="WhatsApp" value={customString(contact, 'whatsapp') || 'No WhatsApp'} />
-          <DetailRow icon={<Phone className="h-4 w-4" />} label="Second phone" value={customString(contact, 'secondPhone') || 'No secondary phone'} />
-          <DetailRow icon={<Building2 className="h-4 w-4" />} label="Account" value={account} />
-          <DetailRow icon={<Users className="h-4 w-4" />} label="Owner" value={owner} />
-          <DetailRow icon={<Globe2 className="h-4 w-4" />} label="Social" value={[contact.linkedInUrl, contact.twitterHandle].filter(Boolean).join(' - ') || 'No social profile'} />
-          <DetailRow icon={<MapPin className="h-4 w-4" />} label="Address" value={[contact.address, contact.city, contact.country].filter(Boolean).join(', ') || 'No address'} />
+          <DetailRow icon={<Mail className="h-4 w-4" />} label={uiLabel("Email")} value={contact.email ?? 'No email'} />
+          <DetailRow icon={<Phone className="h-4 w-4" />} label={uiLabel("Phone")} value={contact.phone ?? 'No phone'} />
+          <DetailRow icon={<MessageSquareText className="h-4 w-4" />} label={uiLabel("WhatsApp")} value={customString(contact, 'whatsapp') || 'No WhatsApp'} />
+          <DetailRow icon={<Phone className="h-4 w-4" />} label={uiLabel("Second phone")} value={customString(contact, 'secondPhone') || 'No secondary phone'} />
+          <DetailRow icon={<Building2 className="h-4 w-4" />} label={uiLabel("Account")} value={account} />
+          <DetailRow icon={<Users className="h-4 w-4" />} label={uiLabel("Owner")} value={owner} />
+          <DetailRow icon={<Globe2 className="h-4 w-4" />} label={uiLabel("Social")} value={[contact.linkedInUrl, contact.twitterHandle].filter(Boolean).join(' - ') || 'No social profile'} />
+          <DetailRow icon={<MapPin className="h-4 w-4" />} label={uiLabel("Address")} value={[contact.address, contact.city, contact.country].filter(Boolean).join(', ') || 'No address'} />
           <DetailRow icon={<ShieldCheck className="h-4 w-4" />} label="GDPR" value={contact.gdprConsent ? 'Consent captured' : 'Unverified or restricted'} />
-          <DetailRow icon={<Clock className="h-4 w-4" />} label="Created" value={formatDate(contact.createdAt)} />
-          <TagList title="Tags" values={contact.tags} />
-          <TagList title="Product interests" values={customStringArray(contact, 'productTags')} />
-          <TagList title="Industry tags" values={customStringArray(contact, 'industryTags')} />
+          <DetailRow icon={<Clock className="h-4 w-4" />} label={uiLabel("Created")} value={formatDate(contact.createdAt)} />
+          <TagList title={uiLabel("Tags")} values={contact.tags} />
+          <TagList title={uiLabel("Product interests")} values={customStringArray(contact, 'productTags')} />
+          <TagList title={uiLabel("Industry tags")} values={customStringArray(contact, 'industryTags')} />
           <PanelList
             icon={<Mail className="h-4 w-4" />}
-            title="Mail Threads"
+            title={uiLabel("Mail Threads")}
             empty="No synchronized mail thread yet."
             rows={customRecordArray(contact, 'emailThreads').map((thread) => ({
               id: String(thread.id ?? thread.subject),
@@ -827,7 +830,7 @@ function ContactPanel({
           />
           <PanelList
             icon={<Paperclip className="h-4 w-4" />}
-            title="Documents"
+            title={uiLabel("Documents")}
             empty="No attached documents yet."
             rows={customRecordArray(contact, 'documents').map((doc) => ({
               id: String(doc.id ?? doc.name),
@@ -837,7 +840,7 @@ function ContactPanel({
           />
           <PanelList
             icon={<History className="h-4 w-4" />}
-            title="Audit Trail"
+            title={uiLabel("Audit Trail")}
             empty="No audit events yet."
             rows={customRecordArray(contact, 'auditTrail').map((event) => ({
               id: String(event.id ?? event.action),
@@ -849,12 +852,12 @@ function ContactPanel({
         <div className="flex gap-2 border-t border-outline-variant p-4">
           {canUpdate ? (
             <button type="button" onClick={onEdit} className="flex-1 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary">
-              Edit
+              {uiLabel("Edit")}
             </button>
           ) : null}
           {canDelete ? (
             <button type="button" onClick={onDelete} className="rounded-lg border border-error/30 px-4 py-2 text-sm font-bold text-error hover:bg-error-container">
-              Delete
+              {uiLabel("Delete")}
             </button>
           ) : null}
         </div>
@@ -864,11 +867,12 @@ function ContactPanel({
 }
 
 function DetailRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className="flex items-start gap-3 rounded-lg border border-outline-variant p-3">
       <span className="mt-0.5 text-on-surface-variant">{icon}</span>
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{label}</p>
+        <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel(label)}</p>
         <p className="text-sm font-medium text-on-surface">{value}</p>
       </div>
     </div>
@@ -948,9 +952,10 @@ function ContactFormPanel({
   onSubmit: (event: FormEvent) => void;
   onClose: () => void;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <div className="fixed inset-0 z-50 flex">
-      <button type="button" aria-label="Close" className="flex-1 bg-inverse-surface/40" onClick={onClose} />
+      <button type="button" aria-label={uiLabel("Close")} className="flex-1 bg-inverse-surface/40" onClick={onClose} />
       <form onSubmit={onSubmit} className="flex w-full max-w-md flex-col bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
           <h2 className="text-lg font-bold text-on-surface">{mode === 'edit' ? 'Edit contact' : 'New contact'}</h2>
@@ -961,11 +966,11 @@ function ContactFormPanel({
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
           <RecordFields entity="contact" value={draft.extra??{}} onChange={extra=>onDraftChange({...draft,extra})}/>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="First name" value={draft.firstName} error={fieldErrors.firstName} onChange={(value) => onDraftChange({ ...draft, firstName: value })} required={requiredFields.has('firstName')} />
-            <Field label="Last name" value={draft.lastName} error={fieldErrors.lastName} onChange={(value) => onDraftChange({ ...draft, lastName: value })} required={requiredFields.has('lastName')} />
+            <Field label={uiLabel("First name")} value={draft.firstName} error={fieldErrors.firstName} onChange={(value) => onDraftChange({ ...draft, firstName: value })} required={requiredFields.has('firstName')} />
+            <Field label={uiLabel("Last name")} value={draft.lastName} error={fieldErrors.lastName} onChange={(value) => onDraftChange({ ...draft, lastName: value })} required={requiredFields.has('lastName')} />
           </div>
           <SelectField
-            label="Linked account"
+            label={uiLabel("Linked account")}
             value={draft.accountId}
             error={fieldErrors.accountId}
             required={requiredFields.has('accountId')}
@@ -973,14 +978,14 @@ function ContactFormPanel({
             options={accounts.map((account) => ({ value: account.id, label: account.name }))}
           />
           <label className="block">
-            <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Owner</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Owner")}</span>
             <select
               required={requiredFields.has('ownerId')}
               value={draft.ownerId}
               onChange={(event) => onDraftChange({ ...draft, ownerId: event.target.value })}
               className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface focus:border-primary focus:bg-surface focus:ring-primary"
             >
-              <option value="">Select owner</option>
+              <option value="">{uiLabel("Select owner")}</option>
               {users.map((user) => (
                 <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
               ))}
@@ -988,20 +993,20 @@ function ContactFormPanel({
             {fieldErrors.ownerId ? <p className="mt-1 text-xs text-error">{fieldErrors.ownerId}</p> : null}
           </label>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Email" type="email" value={draft.email} error={fieldErrors.email} onChange={(value) => onDraftChange({ ...draft, email: value })} required={requiredFields.has('email')} />
-            <Field label="Primary phone" value={draft.phone} error={fieldErrors.phone} onChange={(value) => onDraftChange({ ...draft, phone: value })} required={requiredFields.has('phone')} />
-            <Field label="Mobile" value={draft.mobile} error={fieldErrors.mobile} onChange={(value) => onDraftChange({ ...draft, mobile: value })} />
-            <Field label="WhatsApp" value={draft.whatsapp} error={fieldErrors.whatsapp} onChange={(value) => onDraftChange({ ...draft, whatsapp: value })} />
-            <Field label="Second phone" value={draft.secondPhone} error={fieldErrors.secondPhone} onChange={(value) => onDraftChange({ ...draft, secondPhone: value })} />
-            <Field label="Preferred channel" value={draft.preferredChannel} error={fieldErrors.preferredChannel} onChange={(value) => onDraftChange({ ...draft, preferredChannel: value })} />
+            <Field label={uiLabel("Email")} type="email" value={draft.email} error={fieldErrors.email} onChange={(value) => onDraftChange({ ...draft, email: value })} required={requiredFields.has('email')} />
+            <Field label={uiLabel("Primary phone")} value={draft.phone} error={fieldErrors.phone} onChange={(value) => onDraftChange({ ...draft, phone: value })} required={requiredFields.has('phone')} />
+            <Field label={uiLabel("Mobile")} value={draft.mobile} error={fieldErrors.mobile} onChange={(value) => onDraftChange({ ...draft, mobile: value })} />
+            <Field label={uiLabel("WhatsApp")} value={draft.whatsapp} error={fieldErrors.whatsapp} onChange={(value) => onDraftChange({ ...draft, whatsapp: value })} />
+            <Field label={uiLabel("Second phone")} value={draft.secondPhone} error={fieldErrors.secondPhone} onChange={(value) => onDraftChange({ ...draft, secondPhone: value })} />
+            <Field label={uiLabel("Preferred channel")} value={draft.preferredChannel} error={fieldErrors.preferredChannel} onChange={(value) => onDraftChange({ ...draft, preferredChannel: value })} />
           </div>
           {mode === 'new' && <DuplicateWarning type="contact" firstName={draft.firstName} lastName={draft.lastName}
             email={draft.email} phone={draft.phone} country={draft.country} />}
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Job title" value={draft.jobTitle} error={fieldErrors.jobTitle} onChange={(value) => onDraftChange({ ...draft, jobTitle: value })} />
-            <Field label="Department" value={draft.department} error={fieldErrors.department} onChange={(value) => onDraftChange({ ...draft, department: value })} />
-            <Field label="Lifecycle stage" value={draft.lifecycleStage} error={fieldErrors.lifecycleStage} onChange={(value) => onDraftChange({ ...draft, lifecycleStage: value })} />
-            <Field label="Timezone" value={draft.timezone} error={fieldErrors.timezone} onChange={(value) => onDraftChange({ ...draft, timezone: value })} />
+            <Field label={uiLabel("Job title")} value={draft.jobTitle} error={fieldErrors.jobTitle} onChange={(value) => onDraftChange({ ...draft, jobTitle: value })} />
+            <Field label={uiLabel("Department")} value={draft.department} error={fieldErrors.department} onChange={(value) => onDraftChange({ ...draft, department: value })} />
+            <Field label={uiLabel("Lifecycle stage")} value={draft.lifecycleStage} error={fieldErrors.lifecycleStage} onChange={(value) => onDraftChange({ ...draft, lifecycleStage: value })} />
+            <Field label={uiLabel("Timezone")} value={draft.timezone} error={fieldErrors.timezone} onChange={(value) => onDraftChange({ ...draft, timezone: value })} />
           </div>
           <PhotoUpload
             value={draft.photoUrl}
@@ -1009,28 +1014,28 @@ function ContactFormPanel({
             onChange={(value) => onDraftChange({ ...draft, photoUrl: value })}
           />
           <div className="grid grid-cols-2 gap-3">
-            <Field label="LinkedIn URL" value={draft.linkedInUrl} error={fieldErrors.linkedInUrl} onChange={(value) => onDraftChange({ ...draft, linkedInUrl: value })} />
-            <Field label="Twitter / X handle" value={draft.twitterHandle} error={fieldErrors.twitterHandle} onChange={(value) => onDraftChange({ ...draft, twitterHandle: value })} />
+            <Field label={uiLabel("LinkedIn URL")} value={draft.linkedInUrl} error={fieldErrors.linkedInUrl} onChange={(value) => onDraftChange({ ...draft, linkedInUrl: value })} />
+            <Field label={uiLabel("Twitter / X handle")} value={draft.twitterHandle} error={fieldErrors.twitterHandle} onChange={(value) => onDraftChange({ ...draft, twitterHandle: value })} />
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Country" value={draft.country} error={fieldErrors.country} onChange={(value) => onDraftChange({ ...draft, country: value })} />
-            <Field label="City" value={draft.city} error={fieldErrors.city} onChange={(value) => onDraftChange({ ...draft, city: value })} />
+            <Field label={uiLabel("Country")} value={draft.country} error={fieldErrors.country} onChange={(value) => onDraftChange({ ...draft, country: value })} />
+            <Field label={uiLabel("City")} value={draft.city} error={fieldErrors.city} onChange={(value) => onDraftChange({ ...draft, city: value })} />
           </div>
-          <Field label="Address" value={draft.address} error={fieldErrors.address} onChange={(value) => onDraftChange({ ...draft, address: value })} />
-          <Field label="General tags" value={draft.tags} error={fieldErrors.tags} onChange={(value) => onDraftChange({ ...draft, tags: value })} />
+          <Field label={uiLabel("Address")} value={draft.address} error={fieldErrors.address} onChange={(value) => onDraftChange({ ...draft, address: value })} />
+          <Field label={uiLabel("General tags")} value={draft.tags} error={fieldErrors.tags} onChange={(value) => onDraftChange({ ...draft, tags: value })} />
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Product tags" value={draft.productTags} error={fieldErrors.productTags} onChange={(value) => onDraftChange({ ...draft, productTags: value })} />
-            <Field label="Industry tags" value={draft.industryTags} error={fieldErrors.industryTags} onChange={(value) => onDraftChange({ ...draft, industryTags: value })} />
+            <Field label={uiLabel("Product tags")} value={draft.productTags} error={fieldErrors.productTags} onChange={(value) => onDraftChange({ ...draft, productTags: value })} />
+            <Field label={uiLabel("Industry tags")} value={draft.industryTags} error={fieldErrors.industryTags} onChange={(value) => onDraftChange({ ...draft, industryTags: value })} />
           </div>
           <div className="grid gap-2 rounded-lg border border-outline-variant p-3 text-sm">
-            <CheckboxField label="I verified marketing consent for this address" checked={draft.gdprConsent} onChange={(value) => onDraftChange({ ...draft, gdprConsent: value })} />
-            <CheckboxField label="Do not email" checked={draft.doNotEmail} onChange={(value) => onDraftChange({ ...draft, doNotEmail: value })} />
-            <CheckboxField label="Do not call" checked={draft.doNotCall} onChange={(value) => onDraftChange({ ...draft, doNotCall: value })} />
+            <CheckboxField label={uiLabel("I verified marketing consent for this address")} checked={draft.gdprConsent} onChange={(value) => onDraftChange({ ...draft, gdprConsent: value })} />
+            <CheckboxField label={uiLabel("Do not email")} checked={draft.doNotEmail} onChange={(value) => onDraftChange({ ...draft, doNotEmail: value })} />
+            <CheckboxField label={uiLabel("Do not call")} checked={draft.doNotCall} onChange={(value) => onDraftChange({ ...draft, doNotCall: value })} />
           </div>
         </div>
         <div className="flex justify-end gap-2 border-t border-outline-variant p-4">
           <button type="button" onClick={onClose} className="rounded-lg border border-outline-variant px-4 py-2 text-sm font-bold text-on-surface hover:bg-surface-container-low">
-            Cancel
+            {uiLabel("Cancel")}
           </button>
           <button type="submit" disabled={isSaving} className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary disabled:opacity-60">
             {isSaving ? 'Saving...' : mode === 'edit' ? 'Save' : 'Create'}
@@ -1058,11 +1063,12 @@ function Field({
   error?: string;
   icon?: ReactNode;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <label className="block">
       <span className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
         {icon}
-        {label}
+        {uiLabel(label)}
         {required ? <span className="text-primary">*</span> : null}
       </span>
       <input
@@ -1095,10 +1101,11 @@ function SelectField({
   required?: boolean;
   error?: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <label className="block">
       <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-        {label}
+        {uiLabel(label)}
         {required ? <span className="ml-1 text-primary">*</span> : null}
       </span>
       <select
@@ -1110,7 +1117,7 @@ function SelectField({
           error ? 'border-error' : 'border-outline-variant'
         )}
       >
-        <option value="">Select {label.toLowerCase()}</option>
+        <option value="">{uiLabel("Select")} {label.toLowerCase()}</option>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -1131,6 +1138,7 @@ function PhotoUpload({
   error?: string;
   onChange: (value: string) => void;
 }) {
+  const uiLabel = useWorkspaceLabel();
   function handleFile(file: File | undefined) {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -1159,11 +1167,11 @@ function PhotoUpload({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Profile photo</p>
-          <p className="mt-0.5 text-xs text-on-surface-variant">Upload JPG, PNG, or WebP. Stored with the contact preview.</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{uiLabel("Profile photo")}</p>
+          <p className="mt-0.5 text-xs text-on-surface-variant">{uiLabel("Upload JPG, PNG, or WebP. Stored with the contact preview.")}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <label className="inline-flex h-9 cursor-pointer items-center rounded-lg bg-primary px-3 text-xs font-bold text-on-primary hover:brightness-95">
-              Upload image
+              {uiLabel("Upload image")}
               <input
                 type="file"
                 accept="image/*"
@@ -1177,7 +1185,7 @@ function PhotoUpload({
                 onClick={() => onChange('')}
                 className="h-9 rounded-lg border border-outline-variant px-3 text-xs font-bold text-on-surface-variant hover:bg-surface-container-low"
               >
-                Remove
+                {uiLabel("Remove")}
               </button>
             ) : null}
           </div>
@@ -1197,9 +1205,10 @@ function CheckboxField({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <label className="flex items-center justify-between gap-4 rounded bg-surface-container-low px-3 py-2">
-      <span className="font-medium text-on-surface">{label}</span>
+      <span className="font-medium text-on-surface">{uiLabel(label)}</span>
       <input
         type="checkbox"
         checked={checked}

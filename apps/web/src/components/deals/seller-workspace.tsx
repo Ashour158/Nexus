@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useDealTerms } from '@/hooks/use-terms';
 
 import { useEffect, useMemo, useState } from 'react';
@@ -46,6 +47,7 @@ function readStatus(value: unknown): StatusFilter {
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 
 export function SellerWorkspace({ params }: { params: URLSearchParams }) {
+  const uiLabel = useWorkspaceLabel();
   const [view, setView] = useState<View>(params.get('view')==='board'?'board':'list');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [tools, setTools] = useState(false);
@@ -151,29 +153,29 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   return (
     <section className="sales-register">
       <div className="reg-cap">
-        <h1>{plural}</h1>
+        <h1>{uiLabel(plural)}</h1>
         {view === 'list' ? (
-          <select className="reg-preset" aria-label="Deal view" value={viewPreset} onChange={e => preset(e.target.value)}>
-            {scoped && <option value="scope">Filtered {many}</option>}
-            <option value="OPEN">All open {many}</option>
-            <option value="">All {many}</option>
-            {userId && <option value="mine">My {many}</option>}
-            <option value="week">Closing this week</option>
-            <option value="overdue">Overdue</option>
-            <option value="WON">Closed won</option>
-            <option value="LOST">Closed lost</option>
-            <option value="DORMANT">Dormant</option>
+          <select className="reg-preset" aria-label={uiLabel("Deal view")} value={viewPreset} onChange={e => preset(e.target.value)}>
+            {scoped && <option value="scope">{uiLabel('Filtered ' + many)}</option>}
+            <option value="OPEN">{uiLabel('All open ' + many)}</option>
+            <option value="">{uiLabel('All ' + many)}</option>
+            {userId && <option value="mine">{uiLabel('My ' + many)}</option>}
+            <option value="week">{uiLabel("Closing this week")}</option>
+            <option value="overdue">{uiLabel("Overdue")}</option>
+            <option value="WON">{uiLabel("Closed won")}</option>
+            <option value="LOST">{uiLabel("Closed lost")}</option>
+            <option value="DORMANT">{uiLabel("Dormant")}</option>
           </select>
-        ) : <button type="button" className="reg-tool" onClick={() => setView('list')}><List size={16} /> List</button>}
+        ) : <button type="button" className="reg-tool" onClick={() => setView('list')}><List size={16} /> {uiLabel("List")}</button>}
         <label className="reg-search">
           <Search size={16} />
           <input type="search" value={search} onChange={e => modify({ search: e.target.value })}
-            aria-label={view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many}
-            placeholder={view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many} />
+            aria-label={uiLabel(view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many)}
+            placeholder={uiLabel(view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many)} />
         </label>
         <button type="button" className="reg-tool reg-filter" aria-label={'Filter ' + many} aria-expanded={filterOpen}
           aria-controls="register-filters" data-active={filtered || filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
-          <ListFilter size={16} /><span>Filter</span>
+          <ListFilter size={16} /><span>{uiLabel("Filter")}</span>
         </button>
         {view === 'list' && (
           <button type="button" className="reg-tool reg-sort"
@@ -182,9 +184,9 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
             <ArrowUpDown size={16} /><span>{sortBy === 'amount' && !ascending ? 'Recent first' : 'Highest value'}</span>
           </button>
         )}
-        <button type="button" className="reg-tool reg-options" title="Views, columns, import and export" aria-expanded={tools}
-          aria-label="More deal tools" aria-controls="register-tools" onClick={() => setTools(!tools)}><Ellipsis size={18} /></button>
-        {canCreate&&<Link href="/deals/new" className="reg-primary reg-create" aria-label={'New '+singular}><Plus size={16} /> <span>New {singular}</span></Link>}
+        <button type="button" className="reg-tool reg-options" title={uiLabel("Views, columns, import and export")} aria-expanded={tools}
+          aria-label={uiLabel("More deal tools")} aria-controls="register-tools" onClick={() => setTools(!tools)}><Ellipsis size={18} /></button>
+        {canCreate&&<Link href="/deals/new" className="reg-primary reg-create" aria-label={uiLabel('New ' + singular)}><Plus size={16} /> <span>{uiLabel('New ' + singular)}</span></Link>}
       </div>
       <div id="register-tools" className="reg-tools" hidden={!tools}>
         <CRMSegmentedControl<View> value={view}
@@ -198,9 +200,9 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
           }}
         />
         {pipelines.length > 1 && (
-          <select aria-label="Select pipeline" value={scoped ? '' : pipelineId ?? ''}
+          <select aria-label={uiLabel("Select pipeline")} value={scoped ? '' : pipelineId ?? ''}
             onChange={e => { reset(); setActivePipeline(e.target.value); }}>
-            {scoped && <option disabled value="">All pipelines</option>}
+            {scoped && <option disabled value="">{uiLabel("All pipelines")}</option>}
             {pipelines.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         )}
@@ -225,40 +227,40 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
             stageId && (stageLabels?.get(stageId)?.name || stages.find(s => s.id === stageId)?.name || 'Selected stage'),
             closeMissing ? 'No close date' : [closeFrom && 'From ' + closeFrom, closeTo && 'Through ' + closeTo].filter(Boolean).join(' '),
             'Across pipelines'].filter(Boolean).join(' · ')}</span>
-          <button type="button" className="reg-tool" onClick={() => reset()}>Clear filters</button>
+          <button type="button" className="reg-tool" onClick={() => reset()}>{uiLabel("Clear filters")}</button>
         </div>
       )}
       <div className="reg-filters" id="register-filters" hidden={!filterOpen}>
-        <select value={ownerId} aria-label="Filter by owner" onChange={e => modify({ ownerId: e.target.value })}>
-          <option value="">All owners</option>
+        <select value={ownerId} aria-label={uiLabel("Filter by owner")} onChange={e => modify({ ownerId: e.target.value })}>
+          <option value="">{uiLabel("All owners")}</option>
           {ownerId && !owners.some(u => u.id === ownerId) && <option value={ownerId}>{ownerId === userId ? 'Me' : 'Selected owner'}</option>}
           {owners.map(u => <option key={u.id} value={u.id}>{userName(u)}</option>)}
         </select>
-        <select value={stageId} aria-label="Filter by stage" onChange={e => modify({ stageId: e.target.value })}>
-          <option value="">All stages</option>
-          {stageId && !stages.some(s => s.id === stageId) && <option value={stageId}>Selected stage</option>}
+        <select value={stageId} aria-label={uiLabel("Filter by stage")} onChange={e => modify({ stageId: e.target.value })}>
+          <option value="">{uiLabel("All stages")}</option>
+          {stageId && !stages.some(s => s.id === stageId) && <option value={stageId}>{uiLabel("Selected stage")}</option>}
           {stages.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <label><input type="checkbox" checked={renewalsOnly} onChange={e => modify({ renewalsOnly: e.target.checked })} /> Renewals</label>
-        <label><input type="checkbox" checked={expiringSoon} onChange={e => modify({ expiringSoon: e.target.checked })} /> Expiring in 90 days</label>
-        <button type="button" className="reg-tool" onClick={() => reset()}>Clear filters</button>
+        <label><input type="checkbox" checked={renewalsOnly} onChange={e => modify({ renewalsOnly: e.target.checked })} /> {uiLabel("Renewals")}</label>
+        <label><input type="checkbox" checked={expiringSoon} onChange={e => modify({ expiringSoon: e.target.checked })} /> {uiLabel("Expiring in 90 days")}</label>
+        <button type="button" className="reg-tool" onClick={() => reset()}>{uiLabel("Clear filters")}</button>
       </div>
       {view === 'list' ? (
         loading ? <TableSkeleton rows={8} cols={6} /> : query.isError ? (
-          <CRMErrorState title="Deals unavailable" description="Try reloading the register." action={<button className="reg-tool" onClick={refetch}>Retry</button>} />
+          <CRMErrorState title={uiLabel("Deals unavailable")} description={uiLabel("Try reloading the register.")} action={<button className="reg-tool" onClick={refetch}>{uiLabel("Retry")}</button>} />
         ) : pageDeals.length ? (
           <DealRegister key={JSON.stringify([filters, page, sortBy, ascending, pipelineId])} deals={pageDeals} allMatches={scoped ? matches : undefined} owners={owners}
             visible={dealCols.visibleKeys} editable={canMove} sortBy={sortBy} ascending={ascending} sort={sort} showStatus={status !== 'OPEN'}
             page={page} setPage={setPage} total={total} pageSize={pageSize} compact={compact} setCompact={setCompact} />
         ) : (
           <CRMEmptyState icon={Briefcase} title={'No '+plural.toLowerCase()+' found'} description={canCreate?'Try another view or create a '+singular+'.':'Try another view or ask your manager about record access.'}
-            action={<button className="reg-tool" onClick={() => reset({ status: '' })}>Show all {many}</button>} />
+            action={<button className="reg-tool" onClick={() => reset({ status: '' })}>{uiLabel('Show all ' + many)}</button>} />
         )
       ) : (
         <div className="reg-board">
           {boardLoading ? <TableSkeleton rows={6} cols={5} />
-            : pipelinesQuery.isError || stagesQuery.isError || board.isError ? <CRMErrorState title="Couldn’t load the board" description="Check your connection and try again." />
-            : !pipelineId || !stages.length ? <CRMEmptyState icon={Columns3} title="No stages configured" description="Configure a pipeline and stages in Settings." />
+            : pipelinesQuery.isError || stagesQuery.isError || board.isError ? <CRMErrorState title={uiLabel("Couldn’t load the board")} description={uiLabel("Check your connection and try again.")} />
+            : !pipelineId || !stages.length ? <CRMEmptyState icon={Columns3} title={uiLabel("No stages configured")} description={uiLabel("Configure a pipeline and stages in Settings.")} />
             : view === 'board' ? (
               <KanbanBoard stages={stages} owners={owners} canMove={canMove}
                 deals={(board.data?.data ?? []).filter(d =>

@@ -1,3 +1,4 @@
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { OutreachActions } from '@/components/crm/OutreachActions';
 import { StepPane } from '@/components/cadences/DueStepsQueue';
 import { CallbackFields, callbackInstant, defaultTime, type CallbackTime } from '../crm/CallbackTime';
@@ -30,14 +31,15 @@ function groupOf(task: Activity, today: string) {
 }
 
 function Greeting({ date, name, summary }: { date: Date; name: string; summary: string }) {
+  const uiLabel = useWorkspaceLabel();
   const hour = Number(clock.format(date).slice(0, 2));
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   return (
     <div className="personal">
       <div>
         <div className="eyeline">{date.toLocaleDateString('en-GB', { timeZone, weekday: 'long', day: 'numeric', month: 'long' })}</div>
-        <h2>{greeting}{name && ', ' + name}</h2>
-        <div className="outstanding">{summary}</div>
+        <h2>{uiLabel(greeting)}{name && ', ' + name}</h2>
+        <div className="outstanding">{uiLabel(summary)}</div>
       </div>
       <div className="river" aria-hidden="true">
         <svg className="sky" viewBox="0 0 330 122" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
@@ -76,6 +78,7 @@ interface Draft {
 }
 
 export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
+  const uiLabel = useWorkspaceLabel();
   const today = localDay(now);
   const name = useAuthStore((s) => s.displayName?.trim().split(/\s+/)[0] || '');
   const canCreateTask = useAuthStore((s) => s.hasPermission('activities:create'));
@@ -125,7 +128,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
     : active?.accountId ? { accountId: active.accountId }
     : active?.leadId ? { leadId: active.leadId } : null;
   const summary = tasks.isLoading ? 'Loading follow-ups…' : tasks.isError ? 'Follow-ups unavailable'
-    : late || due ? late + ' overdue · ' + due + ' due today' : 'No follow-ups due today';
+    : late || due ? late + ' ' + uiLabel('overdue') + ' · ' + due + ' ' + uiLabel('due today') : 'No follow-ups due today';
 
   function edit(value: Draft) {
     if (!active) return;
@@ -205,26 +208,26 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
 
   return (
     <>
-      <Greeting date={now} name={name} summary={summary} />
+      <Greeting date={now} name={name} summary={uiLabel(summary)} />
       <div className={'dayGrid' + (active || extra ? '' : ' finished')}>
         <section className="schedule">
           <div className="ln apart">
-            <h2>Follow-ups</h2>
-            <span className="small completion">{owned.filter(isComplete).length} of {owned.length} done</span>
+            <h2>{uiLabel("Follow-ups")}</h2>
+            <span className="small completion">{owned.filter(isComplete).length} {uiLabel("of")} {owned.length} {uiLabel("done")}</span>
           </div>
           {tasks.isLoading ? <Skeleton className="m-4 h-24" />
-            : tasks.isError ? <button className="m-4 text-primary" onClick={() => void tasks.refetch()}>Retry loading tasks</button>
+            : tasks.isError ? <button className="m-4 text-primary" onClick={() => void tasks.refetch()}>{uiLabel("Retry loading tasks")}</button>
             : !open.length && <p className="quiet">{owned.length ? 'All loaded follow-ups complete.' : 'No follow-ups scheduled.'}</p>}
           {lastDone && <div className="lastAction">
-            <span role="status">Completed · {lastDone.subject}{followUpScheduled && ' · Follow-up scheduled. Undo reopens the original task only.'}</span>
-            <button className="undoTask" onClick={() => void undo()} disabled={saving}>Undo</button>
+            <span role="status">{uiLabel("Completed ·")} {lastDone.subject}{followUpScheduled && ' · Follow-up scheduled. Undo reopens the original task only.'}</span>
+            <button className="undoTask" onClick={() => void undo()} disabled={saving}>{uiLabel("Undo")}</button>
           </div>}
           {error && <p role="alert" className="px-4 pt-2 text-error">{error}</p>}
           {agenda.map(group => (
             <div key={group.name}>
               <h3 className="agendaHeading">{group.name} · {group.items.length}
-                {!!group.refreshed && <small className="ml-2 font-normal">Updated {new Date(group.refreshed).toLocaleTimeString()}</small>}</h3>
-              {group.error && <p className="px-4 py-2 text-xs text-error">Could not load all items. <button className="underline" onClick={group.retry}>Retry</button></p>}
+                {!!group.refreshed && <small className="ml-2 font-normal">{uiLabel("Updated")} {new Date(group.refreshed).toLocaleTimeString()}</small>}</h3>
+              {group.error && <p className="px-4 py-2 text-xs text-error">{uiLabel("Could not load all items.")} <button className="underline" onClick={group.retry}>{uiLabel("Retry")}</button></p>}
               {!group.items.length && !group.error && <p className="px-4 py-2 text-xs text-on-surface-variant">
                 {group.loading ? 'Loading…' : group.empty}
               </p>}
@@ -265,7 +268,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
             <>
               <div className="ln who">
                 <div><h2>{extra.title}</h2><time dateTime={extra.at} className="small">{new Date(extra.at).toLocaleString()}</time></div>
-                <Link className="end p-2 text-primary" href={extra.href} aria-label="Open original"><ArrowUpRight size={18} /></Link>
+                <Link className="end p-2 text-primary" href={extra.href} aria-label={uiLabel("Open original")}><ArrowUpRight size={18} /></Link>
               </div>
               {extra.detail && <p className="message">{extra.detail}</p>}
               <OutreachActions target={extra.target} />
@@ -293,42 +296,42 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
             <OutreachActions key={active.id} target={active} />
             <form onSubmit={(e) => void save(e)} className="taskForm">
               {deal?.status === 'OPEN' && <div className="ln dueEdit">
-                <label><CalendarDays size={15} />Close date
+                <label><CalendarDays size={15} />{uiLabel("Close date")}
                   <input type="date" value={date} required={!!deal.expectedCloseDate} disabled={!canEditDeal || saving}
                     onChange={(e) => edit({ date: e.target.value, version: draft.version ?? deal.version })} />
                 </label>
                 <span className="flag">{closeWarning(date, today)}</span>
               </div>}
-              <div><span className="small">Current task</span><p>{active.subject}</p></div>
+              <div><span className="small">{uiLabel("Current task")}</span><p>{active.subject}</p></div>
               {canEditTask && canCreateTask && (
                 followUp ? (
                   <fieldset className="grid gap-2 border-t border-outline-variant pt-3">
-                    <label>Follow-up task
+                    <label>{uiLabel("Follow-up task")}
                       <input type="text" required maxLength={200} disabled={saving} value={followUp.subject}
                         onChange={e => edit({ followUp: { ...followUp, subject: e.target.value } })} />
                     </label>
-                    <label>Due date
+                    <label>{uiLabel("Due date")}
                       <input type="date" required value={followUp.day} disabled={saving}
                         onChange={e => edit({ followUp: { ...followUp, day: e.target.value } })} />
                     </label>
                     <CallbackFields day={followUp.day} value={followUp} disabled={saving}
                       change={value => edit({ followUp: { ...followUp, ...value } })} />
                     <button type="button" className="justify-self-start text-primary underline" disabled={saving}
-                      onClick={() => edit({ followUp: undefined })}>Remove follow-up</button>
+                      onClick={() => edit({ followUp: undefined })}>{uiLabel("Remove follow-up")}</button>
                   </fieldset>
                 ) : (
                   <button type="button" className="justify-self-start text-primary underline" disabled={saving}
                     onClick={() => edit({ followUp: { requestId: crypto.randomUUID(), day: offset(today, 1), ...defaultTime(), subject: '' } })}>
-                    Schedule a follow-up
+                    {uiLabel("Schedule a follow-up")}
                   </button>
                 )
               )}
-              {entity && canAddNote && <label>Shared record note
-                <textarea rows={2} maxLength={10000} disabled={saving} placeholder="Add context for your team…" value={note} onChange={(e) => edit({ note: e.target.value })} />
+              {entity && canAddNote && <label>{uiLabel("Shared record note")}
+                <textarea rows={2} maxLength={10000} disabled={saving} placeholder={uiLabel("Add context for your team…")} value={note} onChange={(e) => edit({ note: e.target.value })} />
               </label>}
               <div className="ln taskTools">
                 <span role="status" className="small saved">{saving ? 'Saving…' : notice || (Object.keys(draft).length ? 'Unsaved edits' : '')}</span>
-                {!followUp && <button type="submit" className="saveTask" disabled={saving || !Object.keys(draft).length}>Save</button>}
+                {!followUp && <button type="submit" className="saveTask" disabled={saving || !Object.keys(draft).length}>{uiLabel("Save")}</button>}
                 {canEditTask && <button className="ln rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary" type="submit" name="complete" disabled={saving}>
                   <Check size={16} />{followUp ? 'Complete and schedule' : 'Mark done'}
                 </button>}
@@ -338,7 +341,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
         )}
       </div>
       <Link className="mine ln" href={registerUrl(currency, userId)}>
-        <span>My open pipeline</span><b>{dealCount(mine.length)} · {currency} {amount(total(mine))}</b><ArrowUpRight size={16} />
+        <span>{uiLabel("My open pipeline")}</span><b>{dealCount(mine.length)} · {currency} {amount(total(mine))}</b><ArrowUpRight size={16} />
       </Link>
     </>
   );

@@ -102,7 +102,7 @@ export default function AccountsPage(): ReactElement {
   const accountCols = useColumnVisibility('accounts', [
     { key: 'name', label: 'Name' },
     { key: 'industry', label: 'Industry' },
-    { key: 'arr', label: 'ARR' },
+    { key: 'arr', label: 'Annual revenue' },
     { key: 'tier', label: 'Tier' },
     { key: 'owner', label: 'Owner' },
     { key: 'status', label: 'Status' },
@@ -205,7 +205,7 @@ export default function AccountsPage(): ReactElement {
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={TrendingUp} label="Visible ARR" value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
+            <CRMMetricCard icon={TrendingUp} label="Customer annual revenue" value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
             <CRMMetricCard icon={ShieldCheck} label="Strategic" value={accountStats.strategic} note="High-priority accounts" tone="orange" />
             <CRMMetricCard icon={Users} label="Active" value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />
             <CRMMetricCard icon={Building2} label="At Risk" value={accountStats.atRisk} note="Need attention" tone="amber" />
@@ -351,7 +351,7 @@ export default function AccountsPage(): ReactElement {
                 </th>
                 {accountCols.visibleKeys.includes('name') ? <th className="px-4 py-2">Name</th> : null}
                 {accountCols.visibleKeys.includes('industry') ? <th className="px-4 py-2">Industry</th> : null}
-                {accountCols.visibleKeys.includes('arr') ? <th className="px-4 py-2">ARR</th> : null}
+                {accountCols.visibleKeys.includes('arr') ? <th className="px-4 py-2">Annual revenue</th> : null}
                 {accountCols.visibleKeys.includes('tier') ? <th className="px-4 py-2">Tier</th> : null}
                 {accountCols.visibleKeys.includes('owner') ? <th className="px-4 py-2">Owner</th> : null}
                 {accountCols.visibleKeys.includes('status') ? <th className="px-4 py-2">Status</th> : null}

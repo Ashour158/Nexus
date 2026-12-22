@@ -323,7 +323,10 @@ export async function openPipelineStages(prisma: Pick<CrmPrisma, '$queryRaw'>, t
   const filter = pipelineId && pipelineId !== 'all' ? pipelineId : null;
   return prisma.$queryRaw`
     SELECT s.name AS stage, d.currency, count(*)::int AS "dealCount",
-           sum(d.amount)::text AS "totalValue",
+           CASE WHEN d.currency NOT IN ('KWD', 'BHD', 'OMR', 'JOD', 'TND', 'IQD', 'LYD')
+                     AND sum(d.amount) = round(sum(d.amount), 2)
+                THEN round(sum(d.amount), 2)::text
+                ELSE sum(d.amount)::text END AS "totalValue",
            (array_agg(d.id ORDER BY d."createdAt" DESC, d.id))[1:100] AS "dealIds"
       FROM "Deal" d JOIN "Stage" s ON s.id = d."stageId" AND s."tenantId" = d."tenantId"
       WHERE d."tenantId" = ${tenantId} AND d."deletedAt" IS NULL AND d.status = 'OPEN'

@@ -1,3 +1,5 @@
+import { evaluateConditions as matchesEscalation } from '../services/automation-rules.service.js';
+import { createEscalationService } from '../services/escalation.js';
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createExecutionsService } from '../services/executions.service.js';
@@ -88,6 +90,7 @@ export async function startTriggerConsumer(
   }) => {
     const payload = bounded(event);
     if (!payload) return;
+    await handleEscalationEvent(prisma,event);
     const active = await prisma.workflowTemplate.findMany({
       where: { tenantId: event.tenantId, trigger: event.type, isActive: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -131,6 +134,10 @@ export async function startTriggerConsumer(
   onWithTenant(consumer, 'deal.won', onEvent);
   onWithTenant(consumer, 'deal.lost', onEvent);
   onWithTenant(consumer, 'lead.created', onEvent);
+  onWithTenant(consumer, 'lead.converted', onEvent);
+  onWithTenant(consumer, 'lead.qualified', onEvent);
+  onWithTenant(consumer, 'activity.overdue', onEvent);
+  onWithTenant(consumer, 'ticket.resolved', onEvent);
   onWithTenant(consumer, 'activity.created', onEvent);
   onWithTenant(consumer, 'activity.completed', onEvent);
   onWithTenant(consumer, 'invoice.created', onEvent);
@@ -211,4 +218,29 @@ export async function startTriggerConsumer(
   ]);
   await consumer.start();
   return consumer;
+}
+
+/** New records start matching ladders. A terminal transition stops future tiers. */
+export async function handleEscalationEvent(prisma:WorkflowPrisma,event:{tenantId:string;type:string;payload:Record<string,unknown>}) {
+  const [module,verb]=event.type.split('.');
+  if (!module || !['lead','contact','account','deal','ticket'].includes(module)) return;
+  const {tenantId,payload}=event;
+  const recordId=payload[module+'Id'] ?? payload.id;
+  if(typeof recordId!=='string'||!recordId) return;
+  if (verb!=='created') {
+    if (['resolved','closed','converted','won','lost','archived','merged'].includes(verb??'')) {
+      await prisma.escalationInstance.updateMany({where:{tenantId,module,recordId,status:'ACTIVE'},data:{status:'RESOLVED',resolvedAt:new Date()}});
+    }
+    return;
+  }
+  const service=createEscalationService(prisma);
+  for(const rule of await service.list(tenantId,{module,isActive:true})){
+    if(!matchesEscalation(rule.criteria,payload)) continue;
+    if(await prisma.escalationInstance.findFirst({where:{tenantId,ruleId:rule.id,recordId},select:{id:true}})) continue;
+    // No contact PII is needed for a timeout or an in-app notification.
+    await service.startInstance(tenantId,rule.id,module,recordId,{
+      id:recordId,[module+'Id']:recordId,ownerId:payload.ownerId??payload.assigneeId??rule.createdBy,
+      status:payload.status,priority:payload.priority,
+    });
+  }
 }

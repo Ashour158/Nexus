@@ -79,6 +79,33 @@ function searchOpts(filter: string, limit: number, offset: number, sort?: string
   return opts;
 }
 
+// The index is tenant-wide and cannot enforce a live sharing decision or
+// decrypt contacts. Query the same scoped lists and project only hit fields.
+async function recordSearch(type: SearchType, authorization: string | undefined, q: string,
+  limit: number, page: number, filters: FilterQuery) {
+  const base = type === 'quotes' ? process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'
+    : process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001';
+  if (!authorization) throw new ValidationError('Sign in to search records');
+  const url = new URL('/api/v1/' + type, base);
+  const params = new URLSearchParams({ search:q, limit:String(limit), page:String(page) });
+  for (const [key,value] of Object.entries(filters)) {
+    if (value !== undefined && key !== 'sortOrder') params.set(key,String(value));
+  }
+  if (filters.sortBy) params.set('sortDir', filters.sortOrder);
+  url.search = params.toString();
+  const res = await fetch(url,{ headers:{authorization}, redirect:'error',signal:AbortSignal.timeout(6000) });
+  if (res.status === 403) return {hits:[],estimatedTotalHits:0};
+  if (!res.ok) throw Object.assign(new Error('Record search unavailable'), {statusCode:503});
+  const payload = (await res.json() as {data:{data:Record<string,unknown>[];total:number}}).data;
+  const hits = payload.data.map(row => {
+    const hit:Record<string,unknown> = {};
+    for (const k of ['id','firstName','lastName','name','email','company','industry','website','stageId','currency','amount','quoteNumber','subject'])
+      if (k in row) hit[k] = row[k];
+    return hit;
+  });
+  return { hits, estimatedTotalHits: hits.length };
+}
+
 export async function registerSearchRoutes(
   app: FastifyInstance,
   client: MeiliSearch,
@@ -135,6 +162,7 @@ export async function registerSearchRoutes(
       if (!requestedTypes) {
         const empty = { hits: [] as unknown[], estimatedTotalHits: 0 };
         const runFor = (type: SearchType) => {
+          if(type !== 'kb_articles') return recordSearch(type, request.headers.authorization,q,limit,page,filters);
           const uid = INDEX_BY_TYPE[type];
           return client.index(uid).search(
             q,
@@ -192,6 +220,7 @@ export async function registerSearchRoutes(
       const types = requested.filter(canRead);
       const results = await Promise.all(
         types.map((type) => {
+          if(type !== 'kb_articles') return recordSearch(type, request.headers.authorization,q,limit,page,filters);
           const uid = INDEX_BY_TYPE[type];
           return client.index(uid).search(
             q,
@@ -228,6 +257,11 @@ export async function registerSearchRoutes(
         const meiliUid = INDEX_BY_TYPE[uid];
         assertSortable(filters.sortBy, [meiliUid]);
         const jwt = request.user as JwtPayload;
+        if (uid !== 'kb_articles') {
+          const { q, limit, page } = parsed.data;
+          const result = await recordSearch(uid, request.headers.authorization,q,limit,page,filters);
+          return reply.send({success:true,data:result.hits});
+        }
         const result = await client.index(meiliUid).search(
           parsed.data.q,
           searchOpts(

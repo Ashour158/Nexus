@@ -28,12 +28,14 @@ export const MAX_CANDIDATES_PER_MODULE = 5000;
 const PAGE_SIZE = 100;
 
 const MODULE_BASE_URL: Record<SegmentModule, () => string | undefined> = {
+  lead: () => process.env.CRM_SERVICE_URL,
   contact: () => process.env.CONTACTS_SERVICE_URL ?? process.env.CRM_SERVICE_URL,
   account: () => process.env.ACCOUNTS_SERVICE_URL ?? process.env.CRM_SERVICE_URL,
   deal: () => process.env.DEALS_SERVICE_URL ?? process.env.CRM_SERVICE_URL,
 };
 
 const MODULE_PATH: Record<SegmentModule, string> = {
+  lead: '/api/v1/leads',
   contact: '/api/v1/contacts',
   account: '/api/v1/accounts',
   deal: '/api/v1/deals',

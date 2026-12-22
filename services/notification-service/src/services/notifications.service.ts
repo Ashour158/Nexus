@@ -68,7 +68,11 @@ export function createNotificationsService(prisma: NotificationPrisma) {
       });
       const totalPages = Math.max(1, Math.ceil(total / limit));
       return {
-        data: rows,
+        // Legacy trigger rows copied encrypted names into the rendered title/body.
+        // Keep their destination but never render the serialized envelope.
+        data: rows.map(row => [row.title,row.body].some(value=>value?.includes('"ciphertext"'))
+          ? {...row,title:'Follow-up reminder',body:'Open the linked record to review the next step.',metadata:{}}
+          : row),
         total,
         page,
         limit,

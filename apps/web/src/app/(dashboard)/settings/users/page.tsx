@@ -1,5 +1,7 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -127,6 +129,10 @@ export default function SettingsUsersPage(): JSX.Element {
   const rolesQuery = useRoles();
   const [invitationNotice, setInvitationNotice] = useState('');
   const inviteUser = useSendInvitation();
+  const pending = useQuery({
+    queryKey:['invitations','pending'],
+    queryFn:()=>apiClients.auth.get<{invitations:{id:string;email:string;roleIds:string[];expiresAt:string}[]}>('/invitations?status=PENDING'),
+  });
   const assignRoles = useAssignUserRoles();
   const updateUser = useUpdateUser();
   const deactivateUser = useDeactivateUser();
@@ -308,6 +314,20 @@ export default function SettingsUsersPage(): JSX.Element {
         </div>
       ) : null}
 
+      {pending.isError && <p role="alert">Pending invitations could not be loaded.</p>}
+      {!!pending.data?.invitations.length && <section className="rounded-lg border p-4">
+        <h2 className="font-semibold">Pending invitations</h2>
+        {pending.data.invitations.map(item=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
+          <span>{item.email} · Expires {new Date(item.expiresAt).toLocaleDateString()}</span>
+          <Button type="button" disabled={inviteUser.isPending} onClick={()=>{
+            if (!window.confirm('Replace the previous link and queue another invitation for '+item.email+'?')) return;
+            inviteUser.mutate({email:item.email, roleIds:item.roleIds},{
+              onSuccess:()=>setInvitationNotice('Replacement invitation queued for '+item.email+'. Delivery depends on the mail connection.'),
+              onError:()=>setInvitationNotice('Unable to resend invitation. Check access and mail configuration.'),
+            });
+          }}>Resend invitation</Button>
+        </div>)}
+      </section>}
       {invitationNotice && <p role="status">{invitationNotice}</p>}
       {inviteOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">

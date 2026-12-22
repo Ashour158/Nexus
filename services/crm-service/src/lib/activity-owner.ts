@@ -4,9 +4,9 @@ import type { createHttpClient } from '@nexus/service-utils';
 export async function isActiveActivityOwner(
   auth: ReturnType<typeof createHttpClient>, tenantId: string, target: string, token: string,
 ): Promise<boolean> {
-  const owner = await auth.get<{
-    success: boolean; data?: { id: string; tenantId: string; isActive: boolean };
-  }>('/api/v1/users/' + encodeURIComponent(target), { authorization: token }).catch(() => null);
-  return owner?.success === true && owner.data?.id === target && owner.data.tenantId === tenantId &&
-    owner.data.isActive === true;
+  // A rep can verify one active colleague, without users:read or admin access.
+  const result = await auth.get<{success:boolean;data?:{data?:{id:string;tenantId?:string;isActive:boolean}[]}}>(
+    '/api/v1/me/directory?userId=' + encodeURIComponent(target) + '&limit=1', { authorization: token }
+  ).catch(() => null);
+  return !!tenantId && result?.success === true && result.data?.data?.some(row=>row.id===target && (row.tenantId===undefined || row.tenantId===tenantId) && row.isActive===true) === true;
 }

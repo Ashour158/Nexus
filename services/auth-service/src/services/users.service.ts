@@ -258,25 +258,19 @@ export function createUsersService(prisma: AuthPrisma) {
       }
       const temporaryPassword = generateTempPassword();
 
-      if (localInviteMode() || row.keycloakId.startsWith('local:')) {
-        const passwordHash = await hashPassword(temporaryPassword);
-        // Callback form: on the tenant-scoped client an array of delegate calls
-        // commits each element before the batch is rejected, which here would set
-        // the password and leave the old sessions alive (A10).
-        await prisma.$transaction(async (tx) => {
-          await tx.user.update({
-            where: { id_tenantId: { id, tenantId } },
-            data: { passwordHash, mustChangePassword: true },
-          });
-          await tx.session.deleteMany({ where: { userId: id } });
+      const local = localInviteMode() || row.keycloakId.startsWith('local:');
+      const passwordHash = local ? await hashPassword(temporaryPassword) : undefined;
+      if (!local) await setKeycloakUserPassword(row.keycloakId, temporaryPassword, true);
+      const member = await prisma.$transaction(async tx => {
+        const updated = await tx.user.update({
+          where:{id_tenantId:{id,tenantId}},
+          data:{...(local ? {passwordHash,mustChangePassword:true}:{}),accessVersion:{increment:1}},
+          select:{accessVersion:true,isActive:true},
         });
-        return { temporaryPassword };
-      }
-
-      // Keycloak-managed account: set a temporary password (forces change on
-      // next login) via the Admin API, then drop local sessions.
-      await setKeycloakUserPassword(row.keycloakId, temporaryPassword, true);
-      await prisma.session.deleteMany({ where: { userId: id } });
+        await tx.session.deleteMany({where:{userId:id}});
+        return updated;
+      });
+      await publishAccessState({tenantId,sub:id,accessVersion:member.accessVersion},member.isActive,true).catch(()=>undefined);
       return { temporaryPassword };
     },
 

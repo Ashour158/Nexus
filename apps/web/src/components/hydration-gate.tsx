@@ -42,8 +42,13 @@ export function HydrationGate({ children }: { children: ReactNode }) {
       // workspace just because a deep link was opened in a new tab.
       if ((!state.userId || !state.tenantId) && document.cookie.split(';').some(c => c.trim() === 'nexus_session=1')) {
         const response = await fetch('/bff/auth/me/session-context', {
-          cache: 'no-store', signal: controller.signal, redirect: 'error',
+          cache: 'no-store', signal: controller.signal, redirect: 'follow',
         });
+        if (response.status===401 && active) {
+          useAuthStore.getState().clearSession();
+          window.location.replace('/login?reason=expired');
+          return;
+        }
         if (!response.ok) throw new Error('Session unavailable');
         const data = identity.parse((await response.json()).data);
         if (!active) return;
@@ -68,7 +73,7 @@ export function HydrationGate({ children }: { children: ReactNode }) {
   if (failed) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-4">
-        <p role="alert">Could not load your workspace.</p>
+        <p role="alert">We couldn’t verify your session. Retry or sign in again.</p>
         <button type="button" className="btn-primary" onClick={() => {
           setFailed(false);
           setAttempt(value => value + 1);

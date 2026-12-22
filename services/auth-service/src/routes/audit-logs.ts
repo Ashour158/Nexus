@@ -25,6 +25,7 @@ export async function registerAuditLogsRoutes(
             prisma.auditLog.count({ where }),
             prisma.auditLog.findMany({
               where,
+              include:{user:{select:{firstName:true,lastName:true}}},
               skip: (q.page - 1) * q.limit,
               take: q.limit,
               orderBy: { createdAt: q.sortDir === 'asc' ? 'asc' : 'desc' },

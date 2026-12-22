@@ -270,15 +270,15 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
         throw new BusinessRuleError('This segment has no members yet. Evaluate it before attaching it to a campaign.');
       }
       const module = members[0].module;
-      if (module !== 'CONTACT') {
+      if (module !== 'CONTACT' && module !== 'LEAD') {
         throw new BusinessRuleError(
-          `A campaign audience must be a contact segment; this segment selects ${String(module).toLowerCase()} records.`
+          `A campaign audience must be a contact or lead segment; this segment selects ${String(module).toLowerCase()} records.`
         );
       }
       const rows = members.map((m) => {
         const snap = (m.snapshot ?? {}) as Record<string, unknown>;
         const email = typeof snap.email === 'string' ? snap.email : '';
-        return { tenantId, campaignId, entityType: 'CONTACT' as any, entityId: m.entityId, email };
+        return { tenantId, campaignId, entityType: module, entityId: m.entityId, email };
       });
       const withEmail = rows.filter((r) => r.email.length > 0);
       const skippedNoEmail = rows.length - withEmail.length;

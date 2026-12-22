@@ -28,6 +28,8 @@ type DraftStage = {
   probability: number;
   rottenDays: number;
   isNew?: boolean;
+  isWon?: boolean;
+  isLost?: boolean;
 };
 
 export default function SettingsPipelinesPage(): JSX.Element {
@@ -60,6 +62,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
       probability: s.probability,
       rottenDays: s.rottenDays,
       isNew: false,
+      isWon: s.isWon, isLost: s.isLost,
     }));
   }, [draftStages, stagesQuery.data]);
 
@@ -71,7 +74,8 @@ export default function SettingsPipelinesPage(): JSX.Element {
       const payload = {
         name: s.name,
         order: i + 1,
-        probability: Math.max(0, Math.min(100, s.probability)),
+        isWon: !!s.isWon, isLost: !!s.isLost,
+        probability: s.isWon ? 100 : s.isLost ? 0 : Math.max(0, Math.min(100, s.probability)),
         rottenDays: Math.max(1, s.rottenDays),
       };
       if (s.isNew) {
@@ -93,7 +97,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
         {pipelines.map(pipeline => (
           <section key={pipeline.id} className="rounded-lg border border-outline-variant p-4">
             <button type="button" aria-expanded={selectedPipelineId === pipeline.id}
-              onClick={() => setExpandedId(pipeline.id)} className="font-semibold text-primary">
+              onClick={() => {setDraftStages([]);setExpandedId(pipeline.id);}} className="font-semibold text-primary">
               {pipeline.name} · {pipeline.currency}
             </button>
             {selectedPipelineId === pipeline.id && (
@@ -194,6 +198,19 @@ export default function SettingsPipelinesPage(): JSX.Element {
 
               {expandedId === pipeline.id ? (
                 <div className="border-t border-outline-variant p-4">
+                  {!stagesQuery.isLoading && (!activeStages.some(s=>s.isWon) || !activeStages.some(s=>s.isLost)) &&
+                    <div className="mb-3 rounded border p-3 text-sm" role="status">
+                      This pipeline needs a Won and a Lost outcome. Mark existing stages below or add the missing outcomes, then save.
+                      <button type="button" className="ml-2 underline" onClick={()=>{
+                        const next:DraftStage[]=[...activeStages];
+                        for(const won of [true,false]) {
+                          if(next.some(s=>won?s.isWon:s.isLost)) continue;
+                          next.push({id:'new-terminal-'+String(won),isNew:true,name:won?'Closed Won':'Closed Lost',
+                            probability:won?100:0,order:next.length+1,rottenDays:30,isWon:won,isLost:!won});
+                        }
+                        setDraftStages(next);
+                      }}>Add missing outcomes</button>
+                    </div>}
                   <div className="mb-3 flex items-center justify-between">
                     <h4 className="text-sm font-semibold text-on-surface">Stages</h4>
                     <div className="flex gap-2">
@@ -312,7 +329,16 @@ function SortableStageRow({
       >
         ::
       </button>
-      <Input value={stage.name} onChange={(e) => onChange({ name: e.target.value })} />
+      <div>
+        <Input value={stage.name} onChange={(e) => onChange({ name: e.target.value })} />
+        <select className="mt-1 rounded border px-2 text-sm" aria-label={'Outcome for '+stage.name}
+          value={stage.isWon?'won':stage.isLost?'lost':'open'} onChange={e=>onChange({
+            isWon:e.target.value==='won',isLost:e.target.value==='lost',
+            probability:e.target.value==='won'?100:e.target.value==='lost'?0:stage.probability,
+          })}>
+          <option value="open">Open</option><option value="won">Won</option><option value="lost">Lost</option>
+        </select>
+      </div>
       <div>
         <label className="mb-1 block text-xs text-on-surface-variant">Probability</label>
         <input

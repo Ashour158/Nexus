@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { History, Search, ShieldAlert } from 'lucide-react';
-import { useAuthStore } from '@/stores/auth.store';
+import { apiClients } from '@/lib/api-client';
 
 type SetupAuditEntry = {
   id: string;
@@ -30,15 +30,19 @@ type PromotionAuditRaw = {
 };
 
 export default function SetupAuditTrailPage() {
-  const token = useAuthStore((s) => s.accessToken);
+  const [page,setPage]=useState(1);
+  const administration=useQuery({
+    queryKey:['admin-history',page],
+    queryFn:()=>apiClients.auth.get<{data:Array<{id:string;action:string;createdAt:string;resource:string;resourceId?:string;user?:{firstName:string;lastName:string}}>;totalPages:number}>('/audit-logs',{params:{page,limit:50,sortDir:'desc'}}),
+  });
   const [search, setSearch] = useState('');
 
   const auditQuery = useQuery({
     queryKey: ['setup-audit-trail'],
-    enabled: Boolean(token),
+
     queryFn: async () => {
       const res = await fetch('/bff/metadata/promotions', {
-        headers: { Authorization: `Bearer ${token}` },
+        cache:'no-store',
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) {
@@ -64,7 +68,11 @@ export default function SetupAuditTrailPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const rows = auditQuery.data ?? [];
+    const records:SetupAuditEntry[]=(administration.data?.data??[]).map(row=>({
+      id:row.id,timestamp:row.createdAt,actor:row.user?[row.user.firstName,row.user.lastName].join(' '):'System',
+      action:row.action,target:row.resource,status:'Recorded',summary:row.resourceId ?? 'Workspace',
+    }));
+    const rows = [...records,...(auditQuery.data??[])].sort((a,b)=>Date.parse(b.timestamp)-Date.parse(a.timestamp));
     if (!q) return rows;
     return rows.filter(
       (r) =>
@@ -73,7 +81,7 @@ export default function SetupAuditTrailPage() {
         r.target.toLowerCase().includes(q) ||
         r.summary.toLowerCase().includes(q)
     );
-  }, [auditQuery.data, search]);
+  }, [auditQuery.data, administration.data, search]);
 
   return (
     <main className="space-y-6 p-6">
@@ -84,7 +92,7 @@ export default function SetupAuditTrailPage() {
             <h1 className="text-2xl font-bold text-on-surface">Setup Audit Trail</h1>
           </div>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Immutable governance log of sandbox promotions, approvals, rollbacks, and schema configuration changes.
+            Review workspace administration, identity changes and configuration promotions.
           </p>
         </div>
 
@@ -104,7 +112,13 @@ export default function SetupAuditTrailPage() {
       </header>
 
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
-        {auditQuery.isError ? (
+        {administration.isError && <p role="alert">Administration history unavailable. Check audit access.</p>}
+        <div className="flex gap-3">
+          <button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
+          <span>Administration history · page {page}</span>
+          <button disabled={page>=(administration.data?.totalPages??1)} onClick={()=>setPage(page+1)}>Next</button>
+        </div>
+        {auditQuery.isError && !administration.data ? (
           <div role="alert" className="flex items-center gap-2 rounded-lg border border-error/40 bg-error-container/30 p-3 text-sm text-on-error-container">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             {auditQuery.error instanceof Error ? auditQuery.error.message : 'Unable to load setup audit trail'}

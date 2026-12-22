@@ -316,7 +316,7 @@ export async function scoreDeal(
     const model = await resolveModel(prisma, tenantId, 'deal_win');
     const prediction = predict(features, model.coefficients, model.standardizer);
 
-    const actions = nextBestActions(prediction.contributions, DEAL_FEATURE_LABELS, assembled.healthRecs);
+    const actions = model.lowData || !model.sampleSize ? assembled.healthRecs : nextBestActions(prediction.contributions, DEAL_FEATURE_LABELS, assembled.healthRecs);
     const insights = buildInsights(
       prediction.probability,
       prediction.contributions,
@@ -395,7 +395,7 @@ export async function scoreLead(
     const model = await resolveModel(prisma, tenantId, 'lead_conversion');
     const prediction = predict(features, model.coefficients, model.standardizer);
 
-    const actions = nextBestActions(prediction.contributions, LEAD_FEATURE_LABELS, []);
+    const actions = model.lowData || !model.sampleSize ? [] : nextBestActions(prediction.contributions, LEAD_FEATURE_LABELS, []);
     const insights = buildInsights(
       prediction.probability,
       prediction.contributions,

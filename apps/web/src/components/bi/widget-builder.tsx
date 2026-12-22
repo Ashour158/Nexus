@@ -64,6 +64,9 @@ export function WidgetBuilder({
 }): ReactElement {
   const [title, setTitle] = useState(initial?.title ?? '');
   const [dataset, setDataset] = useState<Dataset>(initial?.spec.dataset ?? 'deals');
+  const [records, setRecords] = useState(initial ? initial.spec.perRecord === true : true);
+  const [nativeCurrency, setNativeCurrency] = useState(initial?.spec.nativeCurrency ?? '');
+  const supportsRecords = ['deals', 'quotes', 'tickets', 'invoices', 'commissions', 'leads'].includes(dataset);
   const [chartType, setChartType] = useState<ChartType>(initial?.chartType ?? 'bar');
   const [measures, setMeasures] = useState<MeasureRow[]>(
     initial?.spec.measures
@@ -111,12 +114,15 @@ export function WidgetBuilder({
   const spec: ReportSpec | null = useMemo(() => {
     const validMeasures = measures.filter((m) => m.field);
     const validCalcs = calcs.filter((c) => c.alias.trim() && c.formula.trim());
+    if (nativeCurrency && (!/^[A-Z]{3}$/.test(nativeCurrency) || joins.length)) return null;
     if (validMeasures.length === 0) return null;
     const validJoins: ReportSpecJoin[] = joins
       .filter((j) => j.dataset && j.on)
       .map((j) => ({ dataset: j.dataset, on: j.on }));
     const built: ReportSpec = {
       dataset,
+      ...(supportsRecords ? { perRecord: records } : {}),
+      ...(nativeCurrency ? { nativeCurrency } : {}),
       ...(validJoins.length > 0 ? { joins: validJoins } : {}),
       measures: [
         ...validMeasures.map((m) => ({
@@ -138,11 +144,11 @@ export function WidgetBuilder({
     };
     if (limit && Number(limit) > 0) built.limit = Number(limit);
     return built;
-  }, [dataset, joins, measures, calcs, dimensions, filters, limit]);
+  }, [dataset, joins, measures, calcs, dimensions, filters, limit, supportsRecords, records, nativeCurrency]);
 
   const preview = useQueryPreview(spec, Boolean(spec));
 
-  const canSave = Boolean(spec) && title.trim().length > 0;
+  const canSave = Boolean(spec) && !preview.isError && !preview.isFetching && title.trim().length > 0;
 
   // Base fields + each joined dataset's fields (dotted "<dataset>.<field>",
   // labelled "Accounts › Industry") so cross-object reports can be built.
@@ -194,7 +200,7 @@ export function WidgetBuilder({
               <Field label="Dataset">
                 <select
                   value={dataset}
-                  onChange={(e) => setDataset(e.target.value as Dataset)}
+                  onChange={(e) => { setDataset(e.target.value as Dataset); setNativeCurrency(''); setRecords(true); }}
                   className={cn(selectCls, 'w-full')}
                 >
                   {DATASETS.map((d) => (
@@ -219,6 +225,16 @@ export function WidgetBuilder({
               </Field>
             </div>
 
+            {supportsRecords && <Field label="Count and total">
+              <select className={cn(selectCls, 'w-full')} value={records ? 'record' : 'event'} onChange={e=>setRecords(e.target.value==='record')}>
+                <option value="record">{dataset === 'deals' ? 'Current open deals only' : 'One row per record'}</option>
+                <option value="event">Event history (includes repeat changes)</option>
+              </select>
+            </Field>}
+            {dataset === 'deals' && <Field label="Single currency (optional)">
+              <input className={cn(selectCls, 'w-full')} placeholder="e.g. EGP" maxLength={3} value={nativeCurrency} onChange={e=>setNativeCurrency(e.target.value.trim().toUpperCase())} />
+              <p className="mt-1 text-xs">Leave blank to convert at workspace rates. A code limits this widget to that currency without conversion or joins.</p>
+            </Field>}
             {catalogLoading ? (
               <p className="text-sm text-on-surface-variant">Loading fields…</p>
             ) : (
@@ -293,7 +309,7 @@ export function WidgetBuilder({
                   onAdd={() =>
                     setMeasures((prev) => [
                       ...prev,
-                      { field: measureOpts[0]?.key ?? '', agg: 'sum' },
+                      { field: measureOpts[0]?.key ?? '', agg: 'count' },
                     ])
                   }
                 >
@@ -313,7 +329,7 @@ export function WidgetBuilder({
                         }
                         className={selectCls}
                       >
-                        {AGG_FNS.map((a) => (
+                        {AGG_FNS.filter(a => !['sum','avg'].includes(a.value) || ['money','number','currency'].includes(measureOpts.find(f=>f.key===m.field)?.type ?? '')).map((a) => (
                           <option key={a.value} value={a.value}>
                             {a.label}
                           </option>
@@ -324,7 +340,7 @@ export function WidgetBuilder({
                         onChange={(e) =>
                           setMeasures((prev) =>
                             prev.map((row, i) =>
-                              i === index ? { ...row, field: e.target.value } : row
+                              i === index ? { ...row, field: e.target.value, agg: ['sum','avg'].includes(row.agg) && measureOpts.find(f=>f.key===e.target.value)?.type==='string' ? 'count' as const : row.agg } : row
                             )
                           )
                         }
@@ -553,7 +569,7 @@ export function WidgetBuilder({
             <div className="min-h-[280px] rounded-xl border border-outline-variant bg-surface-container-low/50 p-4">
               {!spec ? (
                 <div className="flex h-[260px] items-center justify-center text-sm text-on-surface-variant">
-                  Add a measure to preview
+                  {nativeCurrency && (nativeCurrency.length!==3 || joins.length>0) ? 'Use a three-letter currency code without joins.' : 'Add a measure to preview'}
                 </div>
               ) : preview.isLoading ? (
                 <div className="flex h-[260px] items-center justify-center text-sm text-on-surface-variant">

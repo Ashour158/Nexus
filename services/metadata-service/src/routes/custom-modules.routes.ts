@@ -2,7 +2,7 @@ import { visibleModules, searchCustomRecords, customOwner } from '../services/cu
 import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, checkPermission, requireAnyPermission, requirePermission, ValidationError } from '@nexus/service-utils';
+import { callInternalService, PERMISSIONS, checkPermission, requireAnyPermission, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import { IdParamSchema } from '@nexus/validation';
 import type { MetadataPrisma } from '../prisma.js';
@@ -95,6 +95,20 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
       r.get('/custom-modules', { preHandler: catalog }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         return reply.send({ success: true, data: checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.READ) ? await modules.listModules(jwt.tenantId) : await visibleModules(prisma, jwt) });
+      });
+      r.get('/custom-modules/capacity', WRITE, async request => {
+        const { tenantId } = request.user as JwtPayload;
+        const { data } = await callInternalService<{ data: {
+          plan: { enabled: boolean; limits: { custom_modules?: { limit: number; mode: 'hard' | 'soft' } } } | null;
+          counters: { metric: string; period: string; used: number }[];
+        } }>({
+          service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+          tenantId, method: 'GET', path: '/api/v1/internal/usage',
+        });
+        const policy = data.plan?.enabled ? data.plan.limits.custom_modules : undefined;
+        const used = data.counters.find(c => c.metric === 'custom_modules' && c.period === 'active')?.used ?? 0;
+        const { limit, mode } = policy ?? { limit: 0, mode: 'hard' };
+        return { success: true, data: { allowed: mode === 'soft' || used < limit, used, limit, mode } };
       });
       r.post('/custom-modules', WRITE, async (request, reply) => {
         const parsed = CreateModuleBody.safeParse(request.body);

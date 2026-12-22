@@ -207,7 +207,10 @@ function createApiClient(baseURL: string): AxiosInstance {
 
       const ref = error.response?.headers?.['x-request-id'] ??
         (body as { error?: { requestId?: unknown } } | undefined)?.error?.requestId;
-      const message = status === 401 ? 'Your session expired. Sign in again.' :
+      const details = body as { code?: string; error?: { code?: string } } | undefined;
+      const message = (details?.code ?? details?.error?.code) === 'PLAN_LIMIT_REACHED' ?
+        'Your workspace has reached its plan limit. Free capacity or contact your billing admin.' :
+        status === 401 ? 'Your session expired. Sign in again.' :
         !status || status >= 500 ? 'This service is temporarily unavailable. Check whether the change was saved before retrying.' :
         isApiError(body) ? body.error.message :
         status === 403 ? 'You do not have permission for this action.' :

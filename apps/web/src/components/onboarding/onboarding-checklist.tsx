@@ -1,5 +1,9 @@
 'use client';
 
+import { useCompany } from '@/hooks/use-org';
+import { useAccounts } from '@/hooks/use-accounts';
+import { usePipelines } from '@/hooks/use-pipelines';
+import { useUsers } from '@/hooks/use-users';
 import Link from 'next/link';
 import { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, Circle, X } from 'lucide-react';
@@ -22,20 +26,16 @@ interface ChecklistItem {
 }
 
 const ITEMS: ChecklistItem[] = [
-  { id: 'profile', label: 'Set up your company profile', description: 'Name, industry, and logo' },
+  { id: 'profile', label: 'Set up your company profile', description: 'Name and industry' },
   { id: 'pipeline', label: 'Create your first pipeline', description: 'Model your sales process' },
   { id: 'team', label: 'Invite a teammate', description: 'Collaborate with your team' },
-  { id: 'import', label: 'Import your data', description: 'Bring contacts and accounts from your old CRM' },
+  { id: 'import', label: 'Add or import customers', description: 'Create your first account or import existing accounts' },
 ];
 
 export function OnboardingChecklist() {
   const { data: state, isLoading, refetch } = useOnboarding();
-  const [collapsed, setCollapsed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
-  const steps = state?.steps ?? {};
-  const completedCount = ITEMS.filter((i) => steps[i.id]).length;
-  const progress = Math.round((completedCount / ITEMS.length) * 100);
 
   // Hide while loading, once onboarding is complete server-side, or if dismissed.
   if (isLoading || dismissed || !state) return null;
@@ -52,7 +52,28 @@ export function OnboardingChecklist() {
       <button type="button" aria-label="Dismiss checklist" onClick={() => setDismissed(true)}><X size={16} /></button>
     </section>;
   }
-  if (state.completed || state.canManage === false) return null;
+  if (state.completed || !state.canManage) return null;
+  return <WorkspaceProgress saved={state.steps} setDismissed={setDismissed} />;
+}
+
+function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, boolean>; setDismissed: (value: boolean) => void }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const company = useCompany();
+  const pipelines = usePipelines();
+  const team = useUsers({ limit: 2 });
+  const accounts = useAccounts({ limit: 1 });
+  const checks = [company, pipelines, team, accounts];
+  if (checks.some(check => check.isLoading)) return null;
+  if (checks.some(check => check.isError)) return <Link href="/onboarding">Unable to verify setup progress. Review setup</Link>;
+  const steps: Record<string, boolean> = {
+    profile: !!(saved.profile || (company.data?.name && company.data.industry)),
+    pipeline: !!(saved.pipeline || pipelines.data?.length),
+    team: !!(saved.team || (team.data?.total ?? 0) > 1),
+    import: !!(saved.import || accounts.data?.total),
+  };
+  const completedCount = ITEMS.filter(i => steps[i.id]).length;
+  if (completedCount === ITEMS.length) return null;
+  const progress = Math.round(completedCount / ITEMS.length * 100);
 
   return (
     <div className="mb-6 overflow-hidden rounded-xl border border-primary/40 bg-surface shadow-sm">

@@ -1,6 +1,6 @@
 import { reportFx } from './report-fx.js';
 import type { ClickHouseClient } from '@clickhouse/client';
-import { compileDrillDown, compileReportSpec, type CompiledColumn, type CompiledQuery } from './query.compiler.js';
+import { SpecError, compileDrillDown, compileReportSpec, type CompiledColumn, type CompiledQuery } from './query.compiler.js';
 
 export interface QueryResult {
   baseCurrency?: string | null;
@@ -27,7 +27,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
   const execute = async (compiled: CompiledQuery): Promise<QueryResult> => {
     const fx = compiled.sql.includes('/*fx:') ? await reportFx(String(compiled.params.tenantId)) : null;
     if (fx && !fx.metadata.baseCurrency) {
-      throw new QueryExecutionError('No base currency is configured. Monetary totals are unavailable.');
+      throw new SpecError('Configure a base currency or select a single native deal currency.');
     }
     // Never allow sum(Nullable(...)) to silently omit an unpriced currency.
     // Fail the entire query, including scheduled exports and money filters.
@@ -57,7 +57,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
       rows = (await res.json()) as Array<Record<string, unknown>>;
     } catch (err) {
       if ((err as Error)?.message?.includes('REPORT_MISSING_RATE')) {
-        throw new QueryExecutionError('A currency or exchange rate is missing. Monetary totals are unavailable.');
+        throw new SpecError('A currency or exchange rate is missing. Select one native deal currency or configure the missing rate in Settings.');
       }
       throw new QueryExecutionError('Report execution failed or exceeded its resource limits.');
     }
@@ -75,7 +75,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
       return out;
     });
 
-    return { ...fx?.metadata, columns: compiled.columns, rows: normalized };
+    return { ...fx?.metadata, ...(compiled.nativeCurrency ? { baseCurrency: compiled.nativeCurrency, fxAsOf: null } : {}), columns: compiled.columns, rows: normalized };
   };
 
   return {

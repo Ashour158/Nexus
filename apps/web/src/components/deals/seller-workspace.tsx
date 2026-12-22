@@ -71,6 +71,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const scoped = Boolean(currency || closeFrom || closeTo || closeMissing);
   const userId = useAuthStore(s => s.userId);
   const {plural,singular}=useDealTerms();
+  const many = plural.toLowerCase();
   const canCreate=useAuthStore(s=>s.hasPermission('deals:create'));
   const canMove = useAuthStore(s => s.hasPermission('deals:update')) || process.env.NODE_ENV === 'development';
   const dealCols = useColumnVisibility('deals', columns);
@@ -153,10 +154,10 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         <h1>{plural}</h1>
         {view === 'list' ? (
           <select className="reg-preset" aria-label="Deal view" value={viewPreset} onChange={e => preset(e.target.value)}>
-            {scoped && <option value="scope">Filtered deals</option>}
-            <option value="OPEN">All open deals</option>
-            <option value="">All deals</option>
-            {userId && <option value="mine">My deals</option>}
+            {scoped && <option value="scope">Filtered {many}</option>}
+            <option value="OPEN">All open {many}</option>
+            <option value="">All {many}</option>
+            {userId && <option value="mine">My {many}</option>}
             <option value="week">Closing this week</option>
             <option value="overdue">Overdue</option>
             <option value="WON">Closed won</option>
@@ -167,10 +168,10 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         <label className="reg-search">
           <Search size={16} />
           <input type="search" value={search} onChange={e => modify({ search: e.target.value })}
-            aria-label={view === 'list' ? 'Find a deal' : 'Find loaded deals'}
-            placeholder={view === 'list' ? 'Find a deal' : 'Find loaded deals'} />
+            aria-label={view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many}
+            placeholder={view === 'list' ? 'Find a ' + singular : 'Find loaded ' + many} />
         </label>
-        <button type="button" className="reg-tool reg-filter" aria-label="Filter deals" aria-expanded={filterOpen}
+        <button type="button" className="reg-tool reg-filter" aria-label={'Filter ' + many} aria-expanded={filterOpen}
           aria-controls="register-filters" data-active={filtered || filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
           <ListFilter size={16} /><span>Filter</span>
         </button>
@@ -216,7 +217,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
               renewalsOnly: f.renewalsOnly === true, expiringSoon: f.expiringSoon === true,
             });
           }} />
-        <button type="button" className="reg-tool" onClick={refetch} title="Refresh deals" aria-label="Refresh deals"><RefreshCw size={16} /></button>
+        <button type="button" className="reg-tool" onClick={refetch} title={'Refresh ' + many} aria-label={'Refresh ' + many}><RefreshCw size={16} /></button>
       </div>
       {scoped && (
         <div className="reg-scope">
@@ -251,7 +252,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
             page={page} setPage={setPage} total={total} pageSize={pageSize} compact={compact} setCompact={setCompact} />
         ) : (
           <CRMEmptyState icon={Briefcase} title={'No '+plural.toLowerCase()+' found'} description={canCreate?'Try another view or create a '+singular+'.':'Try another view or ask your manager about record access.'}
-            action={<button className="reg-tool" onClick={() => reset({ status: '' })}>Show all deals</button>} />
+            action={<button className="reg-tool" onClick={() => reset({ status: '' })}>Show all {many}</button>} />
         )
       ) : (
         <div className="reg-board">

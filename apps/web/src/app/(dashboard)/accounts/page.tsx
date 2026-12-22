@@ -1,5 +1,6 @@
 'use client';
 
+import { useTerm } from '@/hooks/use-terms';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { CompanyMark } from '@/components/deals/record-marks';
@@ -83,6 +84,8 @@ function statusTone(status: Account['status']): BadgeTone {
 }
 
 export default function AccountsPage(): ReactElement {
+  const pluralName = useTerm('termAccounts', 'Accounts');
+  const itemName = pluralName.replace(/s$/i, '').toLowerCase();
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const [isHydrated, setIsHydrated] = useState(false);
 
@@ -174,11 +177,11 @@ export default function AccountsPage(): ReactElement {
     <CRMModuleShell>
       <CRMPageHeader
         icon={Building2}
-        title="Accounts"
+        title={pluralName}
         description="Review account health, ownership and annual revenue."
         actions={
           <>
-            {hasPermission('accounts:create') && <Link href="/accounts/new" className="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-sm font-bold text-on-primary">New account</Link>}
+            {hasPermission('accounts:create') && <Link href="/accounts/new" className="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-sm font-bold text-on-primary">New {itemName}</Link>}
             <ImportButton module="accounts" />
             <ExportButton module="accounts" visible={accounts} selectedIds={selectedIds} />
             <SavedViewsControl
@@ -230,7 +233,7 @@ export default function AccountsPage(): ReactElement {
       <section aria-label="Company filters">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(230px,1.5fr)_repeat(3,minmax(140px,1fr))]">
         <label className="relative block">
-          <span className="sr-only">Search accounts</span>
+          <span className="sr-only">Search {pluralName.toLowerCase()}</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
         <input
           type="search"
@@ -239,7 +242,7 @@ export default function AccountsPage(): ReactElement {
             setPage(1);
             setSearch(e.target.value);
           }}
-          placeholder="Search account name…"
+          placeholder={"Search " + itemName + " name…"}
           className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-10 pr-3 text-sm text-on-surface outline-none transition focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30"
         />
         </label>
@@ -307,7 +310,7 @@ export default function AccountsPage(): ReactElement {
         <CRMTableShell>
           <CRMEmptyState
             icon={Building2}
-            title="No accounts yet"
+            title={'No ' + pluralName.toLowerCase() + ' yet'}
             description="Manage business and individual customers here."
             action={hasPermission('accounts:create') && (
               <Link

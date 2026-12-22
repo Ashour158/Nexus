@@ -43,6 +43,8 @@ export function WidgetCard({
     if (!dim) return;
     setDrill({
       dataset: widget.spec.dataset,
+      perRecord: widget.spec.perRecord,
+      nativeCurrency: widget.spec.nativeCurrency,
       joins: widget.spec.joins,
       filters: widget.spec.filters,
       at: [{ field: dim.field, ...(dim.timeGrain ? { timeGrain: dim.timeGrain } : {}), value }],
@@ -56,7 +58,8 @@ export function WidgetCard({
         <div>
           <h3 className="text-sm font-bold text-on-surface">{widget.title}</h3>
           <p className="text-[11px] uppercase tracking-wider text-on-surface-variant">
-            {widget.spec.dataset} · {widget.chartType}
+            {widget.spec.dataset} · {widget.chartType} · {widget.spec.perRecord ? (widget.spec.dataset === 'deals' ? 'Open deals only' : 'Current records') : 'Event history'}
+            {data?.baseCurrency && <span> · {data.baseCurrency}</span>}
           </p>
         </div>
         {editable && (

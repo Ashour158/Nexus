@@ -1,5 +1,6 @@
 'use client';
 
+import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -16,6 +17,7 @@ function Options({ items }: { items: { value: string; label: string }[] }) {
 }
 
 export default function NewAccountPage() {
+  const itemName = useTerm('termAccounts', 'Accounts').replace(/s$/i, '').toLowerCase();
   const router = useRouter();
   const ownerId = useAuthStore(s => s.userId);
   const allowed = useAuthStore(s => s.hasPermission('accounts:create'));
@@ -46,7 +48,7 @@ export default function NewAccountPage() {
   }
   return <form onSubmit={submit} className="min-h-full bg-surface text-on-surface">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant px-6 py-4">
-      <h1 className="text-xl font-semibold">New account</h1>
+      <h1 className="text-xl font-semibold">New {itemName}</h1>
       <div className="flex items-center gap-5"><Link href="/accounts">Cancel</Link>
         <Button type="submit" disabled={create.isPending}>{create.isPending ? 'Saving…' : 'Save account'}</Button>
       </div>

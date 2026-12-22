@@ -58,7 +58,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'auth-service', method: 'POST', path: '/internal/statement-names', capability: 'auth-service.statement-names.write', issuers: ['approval-service', 'finance-service', 'incentive-service'] },
   { service: 'auth-service', method: 'POST', path: '/internal/report-audience', capability: 'auth-service.report-audience.write', issuers: [] },
   { service: 'auth-service', method: 'PUT', path: '/internal/usage/plan', capability: 'auth-service.usage.plan.put', issuers: [] },
-  { service: 'auth-service', method: 'GET', path: '/internal/usage', capability: 'auth-service.usage.read', issuers: ['crm-service', 'finance-service', 'workflow-service', 'chatbot-service'] },
+  { service: 'auth-service', method: 'GET', path: '/internal/usage', capability: 'auth-service.usage.read', issuers: ['metadata-service', 'crm-service', 'finance-service', 'workflow-service', 'chatbot-service'] },
   { service: 'auth-service', method: 'POST', path: '/internal/usage', capability: 'auth-service.usage.write', issuers: [] },
   { service: 'crm-service', method: 'GET', path: '/internal/deals/:id/owner', capability: 'crm-service.deals.id.owner.read', issuers: ['notification-service'] },
   { service: 'auth-service', method: 'GET', path: '/internal/users/by-role', capability: 'auth-service.users.by-role.read', issuers: ['approval-service'] },

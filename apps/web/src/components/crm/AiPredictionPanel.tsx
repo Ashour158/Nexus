@@ -71,7 +71,7 @@ export function AiPredictionPanel({
     return <section className={cn('rounded-xl border border-outline-variant bg-surface p-5',className)}>
       <h3 className="font-semibold">Suggested next steps</h3>
       <p className="my-2 text-sm">There is not enough verified history for a reliable probability. Review the record before forecasting.</p>
-      <ul className="list-disc ps-5 text-sm">{insights.nextBestActions?.map((item,i)=><li key={i}>{item}</li>)}</ul>
+      <ul className="list-disc ps-5 text-sm">{insights.nextBestActions?.filter(item=>!item.includes('biggest drag on this prediction')).map((item,i)=><li key={i}>{item}</li>)}</ul>
     </section>
   }
   const prob = typeof probability === 'number' ? probability : insights.probability;

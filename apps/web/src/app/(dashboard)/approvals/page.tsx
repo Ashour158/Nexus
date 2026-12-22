@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   TimerReset,
 } from 'lucide-react';
+import { useQuoteRevisions } from '@/hooks/use-quotes';
 import { useAuthStore } from '@/stores/auth.store';
 import {
   approvalKeys,
@@ -136,7 +137,6 @@ function ApprovalWorkspace() {
 
   const stats = useMemo(
     () => ({
-      all: allRows.length,
       pending: allRows.filter((r) => r.status === 'PENDING').length,
       escalated: allRows.filter((r) => r.status === 'ESCALATED').length,
       approved: allRows.filter((r) => r.status === 'APPROVED').length,
@@ -173,7 +173,7 @@ function ApprovalWorkspace() {
             <CRMMetricCard icon={Clock3} label="Pending" value={stats.pending} tone="amber" />
             <CRMMetricCard icon={AlertCircle} label="Escalated" value={stats.escalated} tone="orange" />
             <CRMMetricCard icon={CheckCircle2} label="Approved" value={stats.approved} tone="emerald" />
-            <CRMMetricCard icon={FileCheck2} label="In view" value={stats.all} tone="blue" />
+            <CRMMetricCard icon={FileCheck2} label="In view" value={rows.length} tone="blue" />
           </CRMMetricGrid>
         }
       />
@@ -371,21 +371,21 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
     reasonCode: 'STRATEGIC_ACCOUNT',
     winningProbabilityIfApproved: '72',
     reasonNotes: '',
-    level1: 'Finance Manager',
-    level2: 'Sales Director',
-    level3: '',
   });
 
   const [quoteOptions, setQuoteOptions] = useState<QuoteOption[]>([]);
   const [reasons, setReasons] = useState<DiscountReason[]>([]);
 
-  const token = useAuthStore(s => s.accessToken);
+  const revisionQuery = useQuoteRevisions(form.quoteId);
+  const revision = revisionQuery.data?.[0];
+  const [attempt,retry] = useState(0);
   const [quoteMessage, setQuoteMessage] = useState('Loading available quotes...');
   useEffect(() => {
-    if (!token) return;
-    const headers = { Authorization: 'Bearer ' + token };
     const controller = new AbortController();
-    const options = { cache: 'no-store' as const, headers, signal: controller.signal };
+    let disposed = false;
+    const options = { cache: 'no-store' as const, credentials:'same-origin' as const, signal: controller.signal };
+    setQuoteMessage('Loading available quotes...');
+    const timer = window.setTimeout(() => controller.abort(), 12000);
     void fetch('/api/quotes?limit=50&status=DRAFT', options)
       .then((r) => {
         if (!r.ok) throw new Error(r.status === 403 ? 'Quote access required' : 'Quotes unavailable');
@@ -399,7 +399,8 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
 
       })
       .catch(error => {
-        if (controller.signal.aborted) return;
+        if (disposed) return;
+        if (controller.signal.aborted) {setQuoteMessage('Quote search timed out'); return;}
         setQuoteOptions([]);
         setQuoteMessage(error.message === 'Quote access required' ? error.message : 'Quotes unavailable');
       });
@@ -413,18 +414,15 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
         }
       })
       .catch(() => { if (!controller.signal.aborted) setReasons([]); });
-    return () => controller.abort();
-  }, [token]);
+    return () => {disposed=true;window.clearTimeout(timer);controller.abort()};
+  }, [attempt]);
 
   const createDrq = useMutation({
     mutationFn: async () => {
-      if (!token || !quoteOptions.some(q => q.id === form.quoteId)) throw new Error('Select an available quote');
-      const hierarchy = [form.level1, form.level2, form.level3]
-        .map((approver, index) => ({ level: index + 1, approver: approver.trim() }))
-        .filter((item) => item.approver);
+      if (!revision || !quoteOptions.some(q => q.id === form.quoteId)) throw new Error('Select an available quote');
       const res = await fetch('/api/finance/discount-requests', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           quoteId: form.quoteId,
           requestedDiscountPercent: Number(form.requestedDiscountPercent),
@@ -432,8 +430,7 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
           reasonNotes: form.reasonNotes,
           businessImpact: form.reasonNotes,
           winningProbabilityIfApproved: Number(form.winningProbabilityIfApproved),
-          approverHierarchy: hierarchy,
-          customFields: { approverHierarchy: hierarchy, workflow: 'DRQ_STANDARD_HIERARCHY' },
+          quoteRevisionId: revision.id,
         }),
       });
       const json = await res.json();
@@ -445,7 +442,9 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
     },
     onSuccess: () => {
       onCreated();
-      setForm((s) => ({ ...s, reasonNotes: '' }));
+      setForm((s) => ({ ...s, quoteId:'', reasonNotes: '' }));
+      setQuoteOptions([]);
+      retry(n=>n+1);
     },
   });
 
@@ -519,17 +518,9 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
           placeholder="Business reason, customer context, competitive pressure..."
           className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
         />
-        <div className="grid gap-2">
-          {[1, 2, 3].map((level) => (
-            <input
-              key={level}
-              value={form[`level${level}` as 'level1']}
-              onChange={(e) => setForm((s) => ({ ...s, [`level${level}`]: e.target.value }))}
-              placeholder={`Approval level ${level}${level === 3 ? ' (optional)' : ''}`}
-              className="h-9 rounded-lg border border-outline-variant px-3 text-sm"
-            />
-          ))}
-        </div>
+        <p className="text-xs">Approval follows your workspace policy.
+          {form.quoteId && !revision && !revisionQuery.isLoading && ' No priced revision available. Reopen the quote and confirm pricing.'}</p>
+        {!quoteOptions.length && <button type="button" onClick={()=>retry(n=>n+1)}>Reload draft quotes</button>}
         {createDrq.isError ? (
           <p className="rounded-lg bg-error-container p-2 text-xs font-semibold text-on-error-container">{createDrq.error.message}</p>
         ) : null}
@@ -541,7 +532,7 @@ function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
         <button
           type="button"
           onClick={() => createDrq.mutate()}
-          disabled={!token || !quoteOptions.some(q => q.id === form.quoteId) || createDrq.isPending}
+          disabled={!revision || !quoteOptions.some(q => q.id === form.quoteId) || createDrq.isPending}
           className="w-full rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary transition hover:bg-primary/90 disabled:opacity-60"
         >
           {createDrq.isPending ? 'Validating...' : 'Create DRQ workflow'}

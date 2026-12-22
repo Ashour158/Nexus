@@ -93,6 +93,14 @@ afterEach(() => {
 });
 
 describe('a discount request ends up with an approval someone can act on', () => {
+  it('refuses to report submission if no policy can be routed',async()=>{
+    const {prisma}=fakePrisma(quote);
+    process.env.INTERNAL_SERVICE_TOKEN='test-unavailable';
+    await expect(createDiscountRequestsService(prisma,producer).createDiscountRequest('tenant-1',{
+      quoteId:'quote-1',requestedDiscountPercent:18,reasonCode:'COMPETITIVE_MATCH',
+      winningProbabilityIfApproved:70,customFields:{},
+    } as never,'rep')).rejects.toThrow('active discount policy');
+  });
   it('stores the approval request id on the discount request', async () => {
     const { prisma } = fakePrisma(quote);
     const service = createDiscountRequestsService(prisma, producer);
@@ -104,7 +112,7 @@ describe('a discount request ends up with an approval someone can act on', () =>
         requestedDiscountPercent: 30,
         reasonCode: 'COMPETITIVE_MATCH',
         winningProbabilityIfApproved: 70,
-        customFields: { approverHierarchy: ['manager'] },
+        customFields: {},
       } as never,
       'user-1'
     );

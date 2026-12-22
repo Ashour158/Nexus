@@ -215,7 +215,7 @@ export default function NewQuotePage(): JSX.Element {
     currency: selectedCurrency, paymentTerms, appliedPromos, items: pricedItems,
   };
   const pricingResult = JSON.stringify(cpqPrice.variables) === JSON.stringify(request) ? cpqPrice.data : undefined;
-  const subtotal = lineItems.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
+
 
   function addProduct(product: {
     id: string;
@@ -673,10 +673,11 @@ export default function NewQuotePage(): JSX.Element {
               Computes waterfall, floor warnings, and approval flags.
             </span>
           </div>
+          {!pricingResult ? <p role="status" className="mt-4 text-sm">Run CPQ to calculate discounts, tax and the current total before review.</p> :
           <div className="mt-4 rounded-md border border-outline-variant p-3 text-sm">
             <p>
               Subtotal:{' '}
-              {formatCurrency(pricingResult?.totals.subtotal ?? subtotal, currency)}
+              {formatCurrency(pricingResult.totals.subtotal, currency)}
             </p>
             <p>
               Discount:{' '}
@@ -685,9 +686,9 @@ export default function NewQuotePage(): JSX.Element {
             <p>Tax: {formatCurrency(pricingResult?.taxTotal ?? 0, currency)}</p>
             <p className="font-semibold text-on-surface">
               Total:{' '}
-              {formatCurrency(pricingResult?.total ?? subtotal, currency)}
+              {pricingResult ? formatCurrency(pricingResult.total, currency) : 'Recalculate pricing'}
             </p>
-          </div>
+          </div>}
           {pricingResult?.floorPriceWarnings?.length ? (
             <div className="mt-3 rounded-md border border-warning/40 bg-warning-container p-3 text-sm text-on-warning-container">
               <p className="font-semibold">Floor price warnings</p>
@@ -798,7 +799,7 @@ export default function NewQuotePage(): JSX.Element {
             <p className="mt-1">
               <strong>Lines:</strong> {lineItems.length} ·{' '}
               <strong>Total including tax:</strong>{' '}
-              {formatCurrency(pricingResult?.total ?? subtotal, currency)}
+              {pricingResult ? formatCurrency(pricingResult.total, currency) : 'Recalculate pricing'}
             </p>
           </div>
         </section>
@@ -835,7 +836,7 @@ export default function NewQuotePage(): JSX.Element {
         <label><input type="checkbox" checked={acceptedPrice === pricingResult.priceReview}
           onChange={e => setAcceptedPrice(e.target.checked ? pricingResult.priceReview ?? '' : '')} /> I accept the calculated unit prices.</label>
       </section>}
-      {step > 0 && selectedDeal && lineItems.length > 0 && (
+      {step > 0 && pricingResult && selectedDeal && lineItems.length > 0 && (
         <LiveMarginPreviewCard live accountId={selectedDeal.accountId} dealId={selectedDeal.id}
           currency={currency} items={pricedItems} {...pricingScope} paymentTerms={paymentTerms} appliedPromos={appliedPromos} />
       )}

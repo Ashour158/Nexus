@@ -323,7 +323,8 @@ export function createInvoicesService(
       tenantId: string,
       orderId: string,
       opts: { dueDate?: string; notes?: string } = {},
-      actorId?: string
+      actorId?: string,
+      onCreated?: () => void,
     ): Promise<Invoice> {
       // Coalesce concurrent calls for the SAME order onto one in-flight promise.
       // The get/set below must stay synchronous (no await between them) so a
@@ -333,6 +334,7 @@ export function createInvoicesService(
       const inflight = inflightInvoiceByOrder.get(key);
       if (inflight) return inflight;
 
+      let inserted = false;
       const promise = (async (): Promise<Invoice> => {
         const order = await prisma.salesOrder.findFirst({
           where: { id: orderId, tenantId },
@@ -397,13 +399,16 @@ export function createInvoicesService(
               } as Prisma.InputJsonValue,
             },
           });
+          inserted = true;
           return createdEvent(tx, invoice);
         });
       })();
 
       inflightInvoiceByOrder.set(key, promise);
       try {
-        return await promise;
+        const result = await promise;
+        if (inserted) onCreated?.();
+        return result;
       } finally {
         // Clear as soon as this batch of concurrent callers settles, so a later
         // legitimate re-invoice (e.g. after a void) is not blocked by a stale

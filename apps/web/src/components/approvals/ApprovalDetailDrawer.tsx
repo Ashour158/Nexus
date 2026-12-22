@@ -184,7 +184,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                 <Meta label="Current level" value={String(request.currentStep + 1)} />
                 <Meta label="Requested by" value={person(request.requestedBy)} />
                 {Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
-                {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: 'Amount', currency: 'Currency',
+                {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: request.module === 'quote.discount_request' ? 'Requested net before tax' : 'Amount', currency: 'Currency',
                   subtotal: 'Subtotal', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
                   marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
                   const value = request.data?.[key];
@@ -212,7 +212,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                     return (
                       <li key={order} className="rounded-lg border border-outline-variant p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <span className="text-sm font-bold text-on-surface">Level {order}</span>
+                          <span className="text-sm font-bold text-on-surface">Level {order + 1}</span>
                           <span className="rounded bg-surface-container-high px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-on-surface-variant">
                             {quorumLabel}
                           </span>

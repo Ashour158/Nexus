@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { EngineContext } from '@nexus/domain-core';
-import { PERMISSIONS, requirePermission, ForbiddenError, ValidationError } from '@nexus/service-utils';
+import { checkPermission, PERMISSIONS, requirePermission, ForbiddenError, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import type { FinancePrisma } from '../prisma.js';
 import { createQuotesService } from '../services/quotes.service.js';
@@ -144,7 +144,14 @@ export async function registerOrdersRoutes(
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ);
           const order = await commercial.getOrder(engineContextFromJwt(request.id, jwt), id);
-          return reply.send({ success: true, data: order });
+          if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)) {
+            return reply.send({success:true,data:order});
+          }
+          const invoice = await prisma.invoice.findFirst({
+            where:{tenantId:jwt.tenantId,orderId:id,status:{not:'VOID'},paymentMilestoneId:null},
+            select:{id:true,invoiceNumber:true},
+          });
+          return reply.send({ success: true, data:{...order,invoice} });
         }
       );
 

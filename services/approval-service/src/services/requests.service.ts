@@ -230,10 +230,10 @@ async function resolveStepApprover(
   try {
     const type = step.approverType ?? 'USER';
     if (type === 'ROLE' && step.role) {
-      const resolved = await resolveRoleApprover(tenantId, step.role, ownerId ? [requestedBy, ownerId] : [requestedBy]);
+      const resolved = await resolveRoleApprover(tenantId, step.role, ownerId ? [requestedBy, ownerId] : [requestedBy], ownerId);
       if (resolved) return resolved;
     } else if (type === 'MANAGER') {
-      const resolved = await resolveManager(tenantId, requestedBy);
+      const resolved = await resolveManager(tenantId, ownerId ?? requestedBy);
       if (resolved) return resolved;
     }
   } catch {

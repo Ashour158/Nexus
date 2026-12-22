@@ -45,7 +45,7 @@ export async function registerDealRoomRoutes(
     // the slug inside this one transaction: the deal_room_public_slug policy
     // admits exactly the room whose slug equals it, and nothing else.
     const room = await rawClientOf(pinClient).$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(`SELECT set_config('app.deal_room_slug', $1, true)`, slug);
+      await tx.$queryRaw`SELECT set_config('app.deal_room_slug', ${slug}, true)`;
       // Decide published-ness BEFORE reading anything the room hangs off. The
       // policies that admit the deal, the documents and the items also require
       // the room to be published, so reading them first turns a draft room into

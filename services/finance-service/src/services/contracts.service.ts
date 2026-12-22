@@ -1,3 +1,4 @@
+import { assertStatusUpdate } from '../lib/revenue-state.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { NexusError, callInternalService, BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
@@ -131,6 +132,7 @@ export function createContractsService(prisma: FinancePrisma) {
       data: UpdateContractInput & { expectedVersion?: number }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      assertStatusUpdate('contract', existing.status, data.status);
       checkBillingCurrency(data.currency ?? existing.currency);
       if (existing.status === 'ACTIVE' && data.currency !== undefined && data.currency !== existing.currency) {
         throw new BusinessRuleError('Currency is fixed on an active contract.');

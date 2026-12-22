@@ -54,3 +54,21 @@ it('binds native deal totals to a single currency without requiring conversion',
   await expect(engine.runReport('tenant',{...spec,nativeCurrency:'ANYTHING'})).rejects.toThrow('Native reports');
   expect(query).toHaveBeenCalledTimes(1);
 });
+
+it('sums only issued invoices in a selected native currency without FX', async () => {
+  const query = vi.fn().mockResolvedValue({json: async () => [{ invoiced_total: '125.123' }] });
+  const engine = createQueryAnalyticsService({ query } as never);
+  const spec = {dataset:'invoices',perRecord:true,nativeCurrency:'KWD',measures:[{field:'total',agg:'sum',alias:'invoiced_total'}]};
+  expect(await engine.runReport('tenant',spec)).toMatchObject({baseCurrency:'KWD',rows:[{invoiced_total:125.123}]});
+  const sent=query.mock.calls[0][0];
+  expect(sent.query).toContain('currency = {nativeCurrency:String}');
+  expect(sent.query).toContain("invoice.sent");
+  expect(sent.query).toContain("sum(total)");
+  expect(sent.query_params.nativeCurrency).toBe('KWD');
+});
+
+it('denies unscoped legacy read-only deal and revenue queries', () => {
+  for (const dataset of ['deals','revenue']) {
+    expect(()=>requireDatasetAccess({roles:['READ_ONLY'],permissions:['deals:read']} as JwtPayload,{dataset})).toThrow();
+  }
+});

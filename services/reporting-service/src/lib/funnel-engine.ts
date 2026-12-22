@@ -11,6 +11,7 @@ export type FunnelStage = {
   stage: string;
   count: number;
   totalValue: number;
+  nativeValues?: Record<string, number>;
   avgDaysInStage: number;
   conversionRate: number;
   dropOffRate: number;
@@ -57,11 +58,13 @@ export async function buildFunnelReport(
   tenantId: string,
   from: Date,
   to: Date,
-  pipelineId?: string
+  pipelineId?: string,
+  scoped?: CanonicalDeal[]
 ): Promise<FunnelReport> {
-  const deals = await fetchCanonicalDeals(tenantId, { from, to, pipelineId });
+  const deals = scoped ?? await fetchCanonicalDeals(tenantId, { from, to, pipelineId });
 
   // Per-stage occupancy (current stage), value, and accumulated dwell time.
+  const amounts = new Map<string, Record<string, number>>();
   const stageMap = new Map<string, { count: number; totalValue: number; totalDays: number }>();
   for (const s of PROGRESSION) stageMap.set(s, { count: 0, totalValue: 0, totalDays: 0 });
   stageMap.set(LOST_STAGE, { count: 0, totalValue: 0, totalDays: 0 });
@@ -80,7 +83,14 @@ export async function buildFunnelReport(
     if (!stageMap.has(stageName)) stageMap.set(stageName, { count: 0, totalValue: 0, totalDays: 0 });
     const entry = stageMap.get(stageName)!;
     entry.count++;
-    entry.totalValue += dealAmount(deal);
+    if (scoped) {
+      const bucket = amounts.get(stageName) ?? {};
+      if (deal.amount != null && deal.currency && /^[A-Z]{3}$/.test(deal.currency)) {
+        bucket[deal.currency] = (bucket[deal.currency] ?? 0) + dealAmount(deal);
+      }
+      amounts.set(stageName, bucket);
+      entry.totalValue = Object.keys(bucket).length === 1 ? Object.values(bucket)[0]! : 0;
+    } else entry.totalValue += dealAmount(deal);
 
     // avgDaysInStage: dwell in the CURRENT stage, measured from the last time the
     // deal moved (updatedAt is the best available proxy for stage-entry, since
@@ -163,7 +173,7 @@ export async function buildFunnelReport(
   return {
     pipelineId: pipelineId ?? null,
     period: { from: from.toISOString(), to: to.toISOString() },
-    stages: stagesArray,
+    stages: scoped ? stagesArray.map(stage => ({ ...stage, nativeValues: amounts.get(stage.stage) ?? {} })) : stagesArray,
     totalDeals: deals.length,
     totalWon,
     totalLost,

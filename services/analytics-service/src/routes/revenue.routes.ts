@@ -17,16 +17,18 @@ export async function registerRevenueAnalyticsRoutes(
   const svc = createRevenueAnalyticsService(clickhouse);
   await app.register(
     async (r) => {
-      r.get('/analytics/revenue/summary', { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) }, async (request, reply) => {
+      r.get('/analytics/revenue/summary', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
         const parsed = RevenueQuery.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
         return reply.send({ success: true, data: await svc.getRevenueSummary(jwt.tenantId, parsed.data) });
       });
-      r.get('/analytics/revenue/by-rep', { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) }, async (request, reply) => {
+      r.get('/analytics/revenue/by-rep', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
         const parsed = RevenueQuery.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
         return reply.send({ success: true, data: await svc.getRevenueByRep(jwt.tenantId, parsed.data) });
       });
     },

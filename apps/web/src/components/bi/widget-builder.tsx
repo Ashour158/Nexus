@@ -231,7 +231,7 @@ export function WidgetBuilder({
                 <option value="event">Event history (includes repeat changes)</option>
               </select>
             </Field>}
-            {dataset === 'deals' && <Field label="Single currency (optional)">
+            {(dataset === 'deals' || dataset === 'invoices') && <Field label="Single currency (optional)">
               <input className={cn(selectCls, 'w-full')} placeholder="e.g. EGP" maxLength={3} value={nativeCurrency} onChange={e=>setNativeCurrency(e.target.value.trim().toUpperCase())} />
               <p className="mt-1 text-xs">Leave blank to convert at workspace rates. A code limits this widget to that currency without conversion or joins.</p>
             </Field>}

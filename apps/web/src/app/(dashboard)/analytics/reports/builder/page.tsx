@@ -82,6 +82,7 @@ function BuilderEntry() {
 function Builder({ initialDataset, template }: { initialDataset: Dataset; template?: ReportTemplate }) {
   const [name, setName] = useState(template?.name ?? '');
   const [dataset, setDataset] = useState<Dataset>(initialDataset);
+  const [nativeCurrency, setNativeCurrency] = useState('');
   const [perRecord, setPerRecord] = useState(Boolean(template));
   const [joins, setJoins] = useState<JoinDraft[]>([]);
   const [measures, setMeasures] = useState<MeasureDraft[]>(template?.measures ?? []);
@@ -143,6 +144,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
     return {
       dataset,
       ...(perRecord ? { perRecord } : {}),
+      ...(nativeCurrency ? { nativeCurrency } : {}),
       ...(builtJoins.length ? { joins: builtJoins } : {}),
       measures: builtMeasures,
       dimensions: dimensions
@@ -154,7 +156,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
       ...(sortField ? { sort: [{ field: sortField, dir: sortDir }] } : {}),
       limit: Math.min(10_000, Math.max(1, limit || 200)),
     };
-  }, [dataset, perRecord, joins, measures, dimensions, filters, sortField, sortDir, limit]);
+  }, [dataset, perRecord, nativeCurrency, joins, measures, dimensions, filters, sortField, sortDir, limit]);
 
   async function run() {
     setRunning(true);
@@ -182,6 +184,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
 
   function applyTemplate(tpl: ReportTemplate) {
     setName(tpl.name);
+    setNativeCurrency('');
     setDataset(tpl.dataset);
     setPerRecord(tpl.perRecord);
     setSortField(tpl.dataset === 'invoices' ? 'occurred_at_month' : '');
@@ -199,6 +202,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
 
   function loadSavedReport(saved: { name: string; spec: ReportSpec }) {
     setName(`${saved.name} (Copy)`);
+    setNativeCurrency(saved.spec.nativeCurrency ?? '');
     setDataset(saved.spec.dataset);
     setPerRecord(saved.spec.perRecord ?? false);
     setRunError(null);
@@ -259,6 +263,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   const dimIsDate = (field: string) => ['date', 'datetime'].includes(dimensionOpts.find((d) => d.key === field)?.type ?? '');
 
   function onDatasetChange(next: Dataset) {
+    setNativeCurrency('');
     setDataset(next);
     setPerRecord(false);
     setJoins([]);
@@ -340,6 +345,13 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
             </label>
           )}
 
+          {(dataset === 'deals' || dataset === 'invoices') && (
+            <label className="block text-sm">Single currency (optional)
+              <input className={cn(selectCls, 'w-full')} placeholder="e.g. KWD" maxLength={3} value={nativeCurrency}
+                onChange={e => {setNativeCurrency(e.target.value.trim().toUpperCase()); setResult(null);}} />
+              <span className="text-xs">Leave blank for converted totals. If rates are missing, select a single currency without joins.</span>
+            </label>
+          )}
           {/* Cross-Object Joins */}
           <div className="space-y-2">
             <SectionHeader

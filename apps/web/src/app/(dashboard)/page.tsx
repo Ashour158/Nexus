@@ -9,6 +9,7 @@ import { useAccounts } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { usePipelines } from '@/hooks/use-pipelines';
+import { useBaseCurrency } from '@/hooks/use-base-currency';
 import { useAuthStore } from '@/stores/auth.store';
 import { Skeleton } from '@/components/ui/skeleton';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
@@ -55,8 +56,10 @@ export default function DashboardPage() {
   const loaded: SalesDeal[] = (deals.data?.data ?? []).map((d: SalesDeal) => ({
     ...d, accountName: d.accountName || d.account?.name || names.get(d.accountId),
   }));
+  const base = useBaseCurrency();
   const currencies = [...new Set(loaded.map((d) => d.currency))].sort();
-  const currency = currencies.includes(selected) ? selected : currencies[0] || '';
+  if (base.data && !currencies.includes(base.data)) currencies.push(base.data);
+  const currency = currencies.includes(selected) ? selected : base.data || currencies[0] || '';
   const activities = recent.data?.data ?? [];
   const stages = stageInfo(loaded, pipelines.data ?? []);
   const owners = new Map((users.data?.data ?? []).map((u) => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));

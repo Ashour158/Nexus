@@ -22,19 +22,28 @@ interface ReportData {
 export default function ReportingPage() {
   const [reports, setReports] = useState<ReportData[]>([]);
   const [activeReport, setActiveReport] = useState<ReportData | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     fetch('/api/reporting/reports')
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(r.status === 403 ? 'Your role cannot view reports.' : 'Reports are temporarily unavailable.');
+        return r.json();
+      })
       .then((d) => {
-        const list = d.data || [];
+        const list = d.data?.data ?? d.data ?? [];
         setReports(list);
         if (list.length > 0) setActiveReport(list[0]);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch((error: Error) => {
+        setLoadError(error.message);
+        setLoading(false);
+      });
   }, []);
+
+  if (loadError) return <p className="p-6" role="alert">{loadError}</p>;
 
   const handleSelectReport = async (report: ReportData) => {
     // Show the list row immediately so the panel reflects the click even if the

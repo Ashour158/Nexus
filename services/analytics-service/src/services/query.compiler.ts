@@ -673,9 +673,9 @@ function createSpecContext(
 // A native amount is only meaningful inside one bound currency and one table.
 function nativeScope(spec: Record<string, unknown>, params: Record<string,unknown>, where: string[]) {
   if (spec.nativeCurrency === undefined) return;
-  if (spec.dataset !== 'deals' || typeof spec.nativeCurrency !== 'string' ||
+  if ((spec.dataset !== 'deals' && spec.dataset !== 'invoices') || typeof spec.nativeCurrency !== 'string' ||
       !/^[A-Z]{3}$/.test(spec.nativeCurrency) || (Array.isArray(spec.joins) && spec.joins.length)) {
-    throw new SpecError('Native reports require a single deal currency without joins');
+    throw new SpecError('Native reports require a single invoice or deal currency without joins');
   }
   params.nativeCurrency = spec.nativeCurrency;
   where.push('currency = {nativeCurrency:String}');
@@ -918,7 +918,7 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }
@@ -1074,7 +1074,7 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }

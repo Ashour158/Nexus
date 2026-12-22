@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { liveSales } from '../lib/crm-read/live.js';
+import { checkPermission, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { ReportingPrisma } from '../prisma.js';
 import { createReportAuditLogger } from '../lib/audit-logger.js';
@@ -119,12 +120,15 @@ export async function registerSalesReportsRoutes(
       });
     }
 
-    const pool = getCrmReadPool();
-    if (!pool) return unavailable(reply, request.id);
+    const viewer = jwt.roles?.includes('READ_ONLY');
+    if (viewer) params.ownerId = jwt.sub;
+    const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
+    const live = pool ? null : await liveSales(key, request.headers.authorization, params).catch(() => null);
+    if (!pool && !live) return unavailable(reply, request.id);
 
     try {
       const startedAt = Date.now();
-      const result = await report.run(executorFor(pool), params);
+      const result = live ?? await report.run(executorFor(pool!), params);
       return reply
         .header('cache-control', 'no-store')
         .send({
@@ -132,10 +136,10 @@ export async function registerSalesReportsRoutes(
           data: {
             key: report.key,
             title: report.title,
-            description: report.description,
+            description: live ? result.sections[0]?.title : report.description,
             period: { from: params.from.toISOString(), to: params.to.toISOString() },
             filters: { pipelineId: params.pipelineId, ownerId: params.ownerId },
-            source: 'crm-read-replica',
+            source: live ? 'crm-live' : 'crm-read-replica',
             generatedAt: new Date().toISOString(),
             durationMs: Date.now() - startedAt,
             sections: result.sections,
@@ -181,11 +185,14 @@ export async function registerSalesReportsRoutes(
       });
     }
 
-    const pool = getCrmReadPool();
-    if (!pool) return unavailable(reply, request.id);
+    const viewer = jwt.roles?.includes('READ_ONLY');
+    if (viewer) params.ownerId = jwt.sub;
+    const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
+    const live = pool ? null : await liveSales(key, request.headers.authorization, params).catch(() => null);
+    if (!pool && !live) return unavailable(reply, request.id);
 
     const format = query.format === 'xlsx' ? 'xlsx' : 'csv';
-    const result = await report.run(executorFor(pool), params);
+    const result = live ?? await report.run(executorFor(pool!), params);
     const stamp = params.to.toISOString().slice(0, 10);
     const base = `nexus-${report.key}-${stamp}`;
 

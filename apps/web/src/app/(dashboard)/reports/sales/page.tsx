@@ -47,29 +47,29 @@ function formatCell(value: unknown, type?: string): string {
   if (value === null || value === undefined || value === '') return '—';
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  if (type === 'money') return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (type === 'money') return n.toLocaleString(undefined, { maximumFractionDigits: 3 });
   return n.toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
 export default function SalesReportsPage(): ReactElement {
-  const accessToken = useAuthStore((s) => s.accessToken);
+  const viewer = useAuthStore(s => [s.tenantId, s.userId].join(':'));
   const [reportKey, setReportKey] = useState<ReportKey>('pipeline-value');
   const [days, setDays] = useState('90');
 
   const { data, isLoading, error } = useQuery<SalesReportResponse>({
-    queryKey: ['reports', 'sales', reportKey, days],
+    queryKey: ['reports', 'sales', viewer, reportKey, days],
     queryFn: async () => {
       const res = await fetch(`/api/reports/sales/${reportKey}?days=${days}`, {
-        headers: { Authorization: `Bearer ${accessToken ?? ''}` },
+        credentials: 'same-origin',
       });
       const body = await res.json();
       if (!res.ok) {
-        throw new Error(body?.error?.message ?? 'Sales report unavailable');
+        throw new Error(res.status === 403 ? 'Your role cannot read this report.' : 'Sales reports are temporarily unavailable. Try again.');
       }
       return body.data as SalesReportResponse;
     },
     retry: false,
-    enabled: !!accessToken,
+
   });
 
   const summary = data?.sections.find((s) => s.key === 'summary');
@@ -84,7 +84,7 @@ export default function SalesReportsPage(): ReactElement {
       <CRMPageHeader
         eyebrow="Reporting"
         title="Sales reports"
-        description="Computed in SQL over the CRM domain tables. Every figure is drillable to the records behind it."
+        description="CRM performance in the selected period. Currency amounts are shown separately."
         icon={BarChart3}
         actions={
           <div className="flex items-center gap-2">

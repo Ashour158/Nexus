@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import dynamic from 'next/dynamic';
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -18,8 +19,10 @@ const DealFlowChart = dynamic(
 );
 
 export default function PipelineAnalyticsPage() {
+  const canReadAll = useAuthStore(s => !s.roles.includes('READ_ONLY') && s.hasPermission('deals:read:all'));
+  const viewer = useAuthStore(s => [s.tenantId, s.userId].join(':'));
   const { data: reportData, isLoading, error } = useQuery({
-    queryKey: ['reports', 'pipeline'],
+    queryKey: ['reports', 'pipeline', viewer],
     queryFn: async () => {
       const res = await fetch('/api/reports/pipeline');
       if (!res.ok) throw new Error('Pipeline analytics not yet available');
@@ -66,7 +69,7 @@ export default function PipelineAnalyticsPage() {
             Deep visibility into conversions, velocity, and forecast confidence.
           </p>
         </header>
-        <AnalyticsReadModelSection />
+        {canReadAll && <AnalyticsReadModelSection />}
         <EmptyState
           icon={<BarChart3 className="h-5 w-5" />}
           title="Pipeline analytics not yet available"
@@ -95,7 +98,9 @@ export default function PipelineAnalyticsPage() {
         <div className="grid gap-2 text-xs text-on-surface-variant md:grid-cols-5">
           {funnel.map((row: any) => (
             <p key={row.stage}>
-              {row.stage}: {row.deals} deals · ${row.value.toLocaleString()} · {row.conversion}%
+              {row.stage}: {row.deals} deals · {row.nativeValues ? Object.entries(row.nativeValues).map(([code, amount]) =>
+                new Intl.NumberFormat(undefined, { style:'currency', currency:code, currencyDisplay:'code' }).format(Number(amount))
+              ).join(' · ') || '—' : '—'} · {row.conversion}%
             </p>
           ))}
         </div>

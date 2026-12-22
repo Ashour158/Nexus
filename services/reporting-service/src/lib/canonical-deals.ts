@@ -11,6 +11,7 @@ export interface CanonicalDeal {
   status?: string;
   value?: number;
   amount?: number;
+  currency?: string;
   probability?: number;
   stageProbability?: number;
   forecastCategory?: string;
@@ -187,4 +188,28 @@ export function dateRangeFromDays(days: number, now = new Date()): { from: Date;
 
 function roundPct(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+/** User reports use the CRM read surface, including sharing and field masks.
+ * Never substitute the tenant-wide background snapshot on a user read failure. */
+export async function visibleDeals(authorization: string | undefined, from: Date, to: Date, pipelineId?: string) {
+  if (!authorization) throw new Error('Missing caller identity');
+  const read = async <T>(path: string): Promise<T> => {
+    const response = await fetch((process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001') + '/api/v1/' + path, {
+      headers: { authorization }, redirect: 'error', signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new Error('Scoped CRM report unavailable');
+    const body = await response.json() as { data: T };
+    return body.data;
+  };
+  const [snapshot, pipelines] = await Promise.all([
+    read<{ data: CanonicalDeal[]; total: number }>('deals?view=salesSnapshot'),
+    read<{ stages?: { id: string; name: string }[] }[]>('pipelines'),
+  ]);
+  if (snapshot.data.length !== snapshot.total) throw new Error('Incomplete CRM snapshot');
+  const stages = new Map(pipelines.flatMap(p => p.stages ?? []).map(s => [s.id, s.name]));
+  return snapshot.data.filter(d => {
+    const date = Date.parse(d.createdAt ?? '');
+    return date >= from.getTime() && date <= to.getTime() && (!pipelineId || d.pipelineId === pipelineId);
+  }).map(d => ({ ...d, stage: stages.get(d.stageId ?? '') ?? 'Unspecified' }));
 }

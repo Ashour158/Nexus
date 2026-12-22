@@ -7,12 +7,18 @@ import { takeSnapshotNow } from '../lib/snapshot.job.js';
 import {
   buildWinLossReport,
   dateRangeFromDays,
-  fetchCanonicalDeals,
+  visibleDeals,
 } from '../lib/canonical-deals.js';
 
 // AUTHZ: match sibling bi.routes.ts — ANALYTICS.READ for reads, ANALYTICS.EXPORT
 // for the snapshot-take write. Layers on top of the global jwtVerify preHandler.
 const READ = { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) };
+// The historic viewer grant was unscoped. Do not use it for aggregate disclosure.
+async function callerDeals(jwt: JwtPayload, auth: string | undefined, from: Date, to: Date, pipelineId?: string) {
+  const rows = await visibleDeals(auth, from, to, pipelineId);
+  return jwt.roles?.includes('READ_ONLY') ? rows.filter(d => d.ownerId === jwt.sub) : rows;
+}
+
 const WRITE = { preHandler: requirePermission(PERMISSIONS.ANALYTICS.EXPORT) };
 
 export async function registerFunnelRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
@@ -23,7 +29,8 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
     const toDate = to ? new Date(to) : new Date();
 
     try {
-      const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId);
+      const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId,
+        await callerDeals(jwt, req.headers.authorization, fromDate, toDate, pipelineId));
       return reply.send({ success: true, data: report });
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Funnel failed';
@@ -48,7 +55,7 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
       });
     }
     try {
-      const deals = await fetchCanonicalDeals(jwt.tenantId, { from: fromDate, to: toDate });
+      const deals = await callerDeals(jwt, req.headers.authorization, fromDate, toDate);
       return reply.send({
         success: true,
         data: buildWinLossReport(deals, fromDate, toDate),
@@ -71,12 +78,14 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
     const fromDate = from ? new Date(from) : new Date(Date.now() - 90 * 86400000);
     const toDate = to ? new Date(to) : new Date();
     try {
-      const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId);
+      const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId,
+        await callerDeals(jwt, req.headers.authorization, fromDate, toDate, pipelineId));
       return reply.send({
         funnel: report.stages.map((s) => ({
           stage: s.stage,
           deals: s.count,
           value: s.totalValue,
+          nativeValues: s.nativeValues,
           conversion: s.conversionRate,
         })),
         stageDays: report.stages.map((s) => ({ stage: s.stage, days: s.avgDaysInStage })),
@@ -95,7 +104,8 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
     }
   });
 
-  app.get('/api/v1/analytics/snapshots', READ, async (req, reply) => {
+  app.get('/api/v1/analytics/snapshots', { preHandler: [READ.preHandler, requirePermission('deals:read:all')] }, async (req, reply) => {
+    if ((req.user as JwtPayload).roles?.includes('READ_ONLY')) return reply.code(403).send({success:false});
     const jwt = (req as any).user as JwtPayload;
     const { from, to, pipelineId } = req.query as { from?: string; to?: string; pipelineId?: string };
     const fromDate = from ? new Date(from) : new Date(Date.now() - 90 * 86400000);

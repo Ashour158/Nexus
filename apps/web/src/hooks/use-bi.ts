@@ -67,19 +67,29 @@ export function useQueryPreview(spec: ReportSpec | null, enabled: boolean) {
 
 // ---------------------------------------------------------------------------
 // Dashboards (reporting-service)
+export function readDashboard(dashboard: BiDashboard & { isShared?: boolean }): BiDashboard {
+  return {
+    ...dashboard,
+    shared: dashboard.isShared ?? dashboard.shared ?? false,
+    // A missing grain predates the selector. Explicit event-history choices survive.
+    widgets: (dashboard.widgets ?? []).map(widget => widget.spec?.dataset === 'deals' && widget.spec.perRecord === undefined
+      ? { ...widget, spec: { ...widget.spec, perRecord: true } }
+      : widget),
+  };
+}
 // ---------------------------------------------------------------------------
 
 export function useDashboards() {
   return useQuery<BiDashboard[]>({
     queryKey: ['bi', 'dashboards'],
-    queryFn: () => bi.get<BiDashboard[]>('/dashboards'),
+    queryFn: () => bi.get<BiDashboard[]>('/dashboards').then(rows => rows.map(readDashboard)),
   });
 }
 
 export function useDashboard(id: string | undefined) {
   return useQuery<BiDashboard>({
     queryKey: ['bi', 'dashboard', id],
-    queryFn: () => bi.get<BiDashboard>(`/dashboards/${id}`),
+    queryFn: () => bi.get<BiDashboard>(`/dashboards/${id}`).then(readDashboard),
     enabled: Boolean(id),
   });
 }
@@ -88,7 +98,7 @@ export function useCreateDashboard() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: { name: string; description?: string; shared?: boolean }) =>
-      bi.post<BiDashboard>('/dashboards', input),
+      bi.post<BiDashboard>('/dashboards', { name: input.name, description: input.description, isShared: input.shared }).then(readDashboard),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] }),
   });
 }
@@ -97,7 +107,7 @@ export function useUpdateDashboard(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: Partial<Pick<BiDashboard, 'name' | 'description' | 'shared'>>) =>
-      bi.patch<BiDashboard>(`/dashboards/${id}`, patch),
+      bi.patch<BiDashboard>(`/dashboards/${id}`, { name: patch.name, description: patch.description, isShared: patch.shared }).then(readDashboard),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['bi', 'dashboard', id] });
       qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] });

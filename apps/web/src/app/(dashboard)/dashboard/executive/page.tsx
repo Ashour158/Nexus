@@ -30,6 +30,7 @@ import {
 import { EventFeed } from '@/components/ui/event-feed';
 import { DataTable } from '@/components/ui/data-table';
 import { Skeleton, StatCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import { useBaseCurrency } from '@/hooks/use-base-currency';
 import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
@@ -188,7 +189,9 @@ export default function DashboardPage() {
   // Greet with a human-readable identity — never the opaque `userId` cuid.
   const displayName = useAuthStore((s) => s.displayName);
   const email = useAuthStore((s) => s.email);
-  const [currency, setCurrency] = useState('');
+  const [selected, setCurrency] = useState('');
+  const base = useBaseCurrency();
+  const currency = selected || base.data || '';
   const greetingName = displayName || email || 'there';
 
   const {
@@ -197,7 +200,8 @@ export default function DashboardPage() {
     isError: statsError,
     refetch: refetchStats,
   } = useQuery<DashboardStats>({
-    queryKey: ['dashboard-stats', currency],
+    queryKey: ['dashboard-stats', currency, email],
+    enabled: !base.isLoading,
     queryFn: async () => {
       const r = await fetch('/api/dashboard/stats' + (currency ? '?currency=' + currency : ''));
       if (!r.ok) throw new Error('Failed to load dashboard');

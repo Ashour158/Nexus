@@ -7,7 +7,8 @@ import { DealStagePath } from '@/components/deals/deal-stage-path';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLinkedFiles } from '@/hooks/use-documents';
+import { useQuery } from '@tanstack/react-query';
 import type { Deal, Note, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -98,7 +99,7 @@ function DealDetailPageContent() {
   const dealId = params.id as string;
   const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const queryClient = useQueryClient();
+
   const canAudit=useAuthStore(s=>s.hasPermission('settings:read'));
   const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
   const removeDeal = useDeleteDeal();
@@ -140,19 +141,7 @@ function DealDetailPageContent() {
     enabled: Boolean(dealId) && tab === 'governance',
   });
 
-  const uploadDocument = useMutation({
-    mutationFn: (file: File) =>
-      api.post(`/deals/${dealId}/documents`, {
-        fileName: file.name,
-        fileSize: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        category: 'deal',
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['deals', dealId, 'documents'] });
-      queryClient.invalidateQueries({ queryKey: ['deals', dealId, 'audit'] });
-    },
-  });
+  const {uploadDocument, rows:storedFiles, library} = useLinkedFiles('DEAL', dealId, tab === 'documents');
 
   const deal = dealQuery.data;
 
@@ -385,8 +374,8 @@ function DealDetailPageContent() {
           {tab === 'orders' && <CommercialTab kind="orders" dealId={dealId} />}
           {tab === 'documents' && (
             <DocumentsTab
-              rows={unwrapRows<AnyRecord>(documentsQuery.data)}
-              isLoading={documentsQuery.isLoading}
+              rows={[...storedFiles, ...unwrapRows<AnyRecord>(documentsQuery.data)]}
+              isLoading={library.isLoading || documentsQuery.isLoading}
               canUpload={canUpdate}
               isUploading={uploadDocument.isPending}
               onPick={() => fileInputRef.current?.click()}
@@ -789,7 +778,7 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           {rows.map((doc, index) => (
             <div key={String(doc.id ?? index)} className="flex items-center justify-between p-4 text-sm">
               <div>
-                <p className="font-medium text-on-surface">{String(doc.fileName ?? doc.name ?? 'Document')}</p>
+                <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
               <span className="text-xs text-on-surface-variant">{doc.createdAt ? formatDate(String(doc.createdAt)) : '-'}</span>

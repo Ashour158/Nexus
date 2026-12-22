@@ -1,6 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { checkPermission, ForbiddenError, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { createFilesService } from '../services/files.service.js';
 
@@ -8,6 +8,23 @@ const EntityParams = z.object({
   entityType: z.enum(['DEAL', 'CONTACT', 'ACCOUNT', 'LEAD', 'QUOTE']),
   entityId: z.string().min(1),
 });
+
+// Library operators keep their existing grants. For record-level users, ask CRM
+// to apply its own sharing/tenant filters with the original user credential.
+async function recordAccess(request: FastifyRequest, type: string, id: string, write = false) {
+  const jwt = request.user as JwtPayload;
+  const permissions = jwt.permissions ?? [];
+  if (checkPermission(permissions, write ? PERMISSIONS.SETTINGS.UPDATE : PERMISSIONS.SETTINGS.READ)) return;
+  const module = ({ DEAL:'deals', LEAD:'leads', CONTACT:'contacts', ACCOUNT:'accounts' } as Record<string,string>)[type];
+  const authorization = request.headers.authorization;
+  if (!authorization || !module || !/^[a-z0-9_-]{1,128}$/i.test(id) ||
+      !checkPermission(permissions, module + (write ? ':update' : ':read'))) throw new ForbiddenError();
+  const url = new URL('/api/v1/' + module + '/' + id, process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001');
+  const response = await fetch(url, { headers: { authorization }, redirect:'error', signal:AbortSignal.timeout(5000) });
+  if (!response.ok) throw new ForbiddenError();
+  const json = await response.json() as {data?:{id?:string}};
+  if (json.data?.id !== id) throw new ForbiddenError();
+}
 
 export async function registerFilesRoutes(
   app: FastifyInstance,
@@ -17,7 +34,6 @@ export async function registerFilesRoutes(
     async (r) => {
       r.post(
         '/files/upload',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           let buffer: Buffer | null = null;
@@ -50,6 +66,7 @@ export async function registerFilesRoutes(
             .object({ entityType: EntityParams.shape.entityType, entityId: z.string() })
             .safeParse({ entityType, entityId });
           if (!parsed.success) throw new ValidationError('Invalid fields', parsed.error.flatten());
+          await recordAccess(request, parsed.data.entityType, parsed.data.entityId, true);
           const row = await files.uploadFile(jwt.tenantId, jwt.sub, parsed.data.entityType, parsed.data.entityId, {
             filename,
             mimeType: mimetype,
@@ -87,10 +104,10 @@ export async function registerFilesRoutes(
 
       r.get(
         '/files/:entityType/:entityId',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
         async (request, reply) => {
           const p = EntityParams.parse(request.params);
           const jwt = request.user as JwtPayload;
+          await recordAccess(request, p.entityType, p.entityId);
           const rows = await files.listFiles(jwt.tenantId, p.entityType, p.entityId);
           return reply.send({ success: true, data: rows });
         }
@@ -102,8 +119,10 @@ export async function registerFilesRoutes(
         return reply.header('Cache-Control','private, no-store').send({ success:true, data });
       });
 
-      r.get('/files/:id/content', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+      r.get('/files/:id/content', async (request, reply) => {
         const {id} = z.object({id:z.string().min(1)}).parse(request.params);
+        const row = await files.metadata((request.user as JwtPayload).tenantId, id);
+        await recordAccess(request, row.entityType, row.entityId);
         const file = await files.download((request.user as JwtPayload).tenantId, id);
         const name = encodeURIComponent(file.filename).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
         return reply.type('application/octet-stream')

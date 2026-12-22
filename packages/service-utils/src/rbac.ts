@@ -143,6 +143,8 @@ export const PERMISSIONS = {
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
   SUPER_ADMIN: ['*'],
   ADMIN: [
+    'notifications:read',
+    'notifications:update',
     'approvals:*',
     'notes:*',
     'users:*',

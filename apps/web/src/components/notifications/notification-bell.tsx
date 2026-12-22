@@ -1,6 +1,6 @@
 'use client';
 
-import { useAuthStore } from '@/stores/auth.store';
+import { grantsPermission, useAuthStore } from '@/stores/auth.store';
 import { NotificationAction, NotificationDetail } from './notification-action';
 import type { NotificationItem } from '@/hooks/use-notifications';
 import { Bell, CheckCircle2, MessageSquare, Phone, Trophy, UserPlus } from 'lucide-react';
@@ -30,7 +30,7 @@ function timeAgo(iso: string) {
 }
 
 export function NotificationBell() {
-  const allowed=useAuthStore(s=>s.hasPermission?.('notifications:read'));
+  const allowed = useAuthStore(s => s.permissions.includes('*') || grantsPermission(s.permissions, 'notifications:read'));
   return allowed ? <PersonalBell/> : null;
 }
 

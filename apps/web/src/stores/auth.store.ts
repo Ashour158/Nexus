@@ -18,7 +18,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 // The backend still applies ownership and sharing rules to each record.
 const scopes = ['own', 'team', 'all'] as const;
 
-function grantsPermission(grants: string[], required: string): boolean {
+export function grantsPermission(grants: string[], required: string): boolean {
   if (grants.includes(required)) return true;
   const resource = required.split(':')[0];
   if (!resource) return false;

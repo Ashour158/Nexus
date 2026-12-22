@@ -85,3 +85,10 @@ describe('knowledge namespace grants', () => {
     expect(evaluateRouteAccess(permissions, 'POST', '/api/v1/knowledge/articles').allowed).toBe(false);
   });
 });
+
+it.each(ROLES)('%s can access its own notification inbox', (role) => {
+  const grants = ROLE_PERMISSIONS[role] ?? [];
+  for (const action of ['read', 'update']) {
+    expect(grants.some(p => ['*', 'notifications:*', 'notifications:' + action].includes(p))).toBe(true);
+  }
+});

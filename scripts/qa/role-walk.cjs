@@ -73,6 +73,7 @@ const assert = require('node:assert/strict');
       READ_ONLY: 'Business overview',
     };
     const destinations = {};
+    const deniedNotifications = [];
     const actors = { SUPER_ADMIN: { p, token } };
     for (const [role, title] of Object.entries(views)) {
       step = role;
@@ -121,6 +122,11 @@ const assert = require('node:assert/strict');
           .click({ timeout: 1200 })
           .catch(() => {});
       }
+      p.on('response', response => {
+        if (response.status() === 403 && new URL(response.url()).pathname.includes('/notifications')) {
+          deniedNotifications.push(role);
+        }
+      });
       await go('/dashboard');
       step = role;
       console.log('Checking role dashboard', role);
@@ -175,10 +181,11 @@ const assert = require('node:assert/strict');
         'Workspace action clipped on a narrow screen');
       await p.keyboard.press('Enter');
       await p.waitForURL(base + destinations[role]);
-      await p.locator('main h1, main h2').first().waitFor();
+      await p.locator('main h1:visible, main h2:visible').first().waitFor();
       assert.equal(await p.locator('html').getAttribute('dir'), 'rtl');
       console.log('Verified narrow RTL keyboard navigation', role);
     }
+    assert.deepEqual(deniedNotifications, [], 'Notification permissions disagreed with navigation');
     console.log('PASS');
   } catch (e) {
     // Raw Playwright errors can include a buyer's bearer link, PII or the entire DOM.

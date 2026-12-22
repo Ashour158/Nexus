@@ -42,7 +42,7 @@ it.skipIf(!url)('holds the customer clock, cancels warnings, reopens and escalat
     const open = await service.transition(tenantId, ticket.id, 'rep', 'OPEN');
     expect(open?.firstResponseDueAt?.toISOString()).toBe('2026-12-22T15:45:00.000Z');
     expect(open?.resolutionDueAt?.toISOString()).toBe('2026-12-23T15:45:00.000Z');
-    await service.transition(tenantId, ticket.id, 'rep', 'RESOLVED');
+    await service.transition(tenantId, ticket.id, 'rep', 'RESOLVED', 'DUPLICATE', 'Already handled');
     expect((await service.transition(tenantId, ticket.id, 'rep', 'OPEN'))?.reopenCount).toBe(1);
     vi.setSystemTime(new Date('2026-12-22T15:46:00Z'));
     expect(await service.evaluateSlaBreaches()).toBe(1);

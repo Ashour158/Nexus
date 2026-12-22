@@ -30,6 +30,14 @@ const note = () => screen.getByLabelText('Internal note text');
 const toggle = () => fireEvent.click(screen.getByLabelText('Internal note'));
 
 describe('support agent workspace', () => {
+  it('distinguishes missing SLA coverage and requires an accountable answer', () => {
+    render(<TicketDetailPage />);
+    expect(screen.getByText('No policy applied')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Change status'), { target: { value: 'RESOLVED' } });
+    expect(screen.getByText('Assign a resolver first.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Resolve ticket' })).toBeDisabled();
+  });
+
   beforeEach(() => {
     fixture.id = 'ticket-one';
     fixture.ticketQuery.mockReset().mockImplementation(() => ({

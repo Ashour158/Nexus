@@ -102,7 +102,7 @@ export default function WorkflowsPage(): JSX.Element {
         icon={WorkflowIcon}
         title="Workflows"
         description="Automation workflows and recent execution history."
-        actions={<Button onClick={() => router.push('/workflows/new')}>+ New Workflow</Button>}
+        actions={workflowsQuery.isSuccess && <Button onClick={() => router.push('/workflows/new')}>+ New Workflow</Button>}
       />
       <CRMToolbar>
         <CRMSegmentedControl
@@ -119,6 +119,8 @@ export default function WorkflowsPage(): JSX.Element {
         <CRMTableShell>
           {workflowsQuery.isLoading ? (
             <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10" />)}</div>
+          ) : workflowsQuery.isError ? (
+            <p role="alert">Workflows unavailable. Check your access with your administrator or <button className="underline" onClick={() => void workflowsQuery.refetch()}>retry</button>.</p>
           ) : workflows.length === 0 ? (
             <CRMEmptyState icon={WorkflowIcon} title="No workflows configured." />
           ) : (
@@ -167,6 +169,8 @@ export default function WorkflowsPage(): JSX.Element {
         <CRMTableShell>
           {executionsQuery.isLoading ? (
             <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10" />)}</div>
+          ) : executionsQuery.isError ? (
+            <p role="alert">Execution history unavailable. Check your access or <button className="underline" onClick={() => void executionsQuery.refetch()}>retry</button>.</p>
           ) : executions.length === 0 ? (
             <CRMEmptyState icon={WorkflowIcon} title="No executions yet." />
           ) : (

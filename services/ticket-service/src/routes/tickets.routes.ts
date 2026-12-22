@@ -61,7 +61,11 @@ const AssignBody = z
     message: 'assigneeId or teamId is required',
   });
 
-const TransitionBody = z.object({ status: z.enum(STATUSES) });
+const TransitionBody = z.object({
+  status: z.enum(STATUSES),
+  disposition: z.enum(['ANSWERED', 'DUPLICATE', 'INVALID', 'SELF_SERVICE']).optional(),
+  resolution: z.string().trim().min(5).max(1000).optional(),
+});
 
 /**
  * Manual routing. Both fields are optional: send neither to re-run the routing
@@ -177,8 +181,8 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
   app.post('/api/v1/tickets/:id/transition', { preHandler: requirePermission(R.UPDATE) }, async (request, reply) => {
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
-    const { status } = TransitionBody.parse(request.body);
-    const data = await tickets.transition(tenantId, id, actorId, status);
+    const { status, disposition, resolution } = TransitionBody.parse(request.body);
+    const data = await tickets.transition(tenantId, id, actorId, status, disposition, resolution);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
   });

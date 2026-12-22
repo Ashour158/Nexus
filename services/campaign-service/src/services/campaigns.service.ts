@@ -89,10 +89,11 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
     },
 
     async get(tenantId: string, id: string) {
-      return prisma.campaign.findFirst({
+      const campaign = await prisma.campaign.findFirst({
         where: { tenantId, id, deletedAt: null },
         include: { _count: { select: { members: true } } },
       });
+      return campaign && { ...campaign, memberCount: campaign._count.members };
     },
 
     async create(tenantId: string, input: CampaignCreateInput) {
@@ -125,6 +126,10 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
     async update(tenantId: string, id: string, input: Partial<CampaignCreateInput>) {
       const existing = await prisma.campaign.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
+      if ((existing.startedAt || existing.status !== 'DRAFT') &&
+          [input.subject,input.contentHtml,input.fromEmail,input.fromName,input.type,input.templateId,input.scheduledAt].some(v=>v!==undefined)) {
+        throw new NexusError('CAMPAIGN_LOCKED', 'Return to draft before changing the message or schedule.', 422);
+      }
       const data: Prisma.CampaignUpdateInput = {};
       if (input.name !== undefined) data.name = input.name;
       if (input.type !== undefined) data.type = input.type;
@@ -138,7 +143,7 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
       if (input.ownerId !== undefined) data.ownerId = input.ownerId;
       if (input.tags !== undefined) data.tags = input.tags;
       if (input.customFields !== undefined) data.customFields = input.customFields as Prisma.InputJsonValue;
-      const campaign = await prisma.campaign.update({ where: { id }, data });
+      const campaign = await prisma.campaign.update({ where: { id, tenantId, deletedAt:null, updatedAt:existing.updatedAt }, data });
       await publish(TOPICS.ANALYTICS, 'campaign.updated', tenantId, { campaignId: id });
       return campaign;
     },
@@ -166,10 +171,20 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
       if (target === 'SCHEDULED' && (!existing.scheduledAt || existing.scheduledAt <= new Date())) {
         throw new NexusError('SCHEDULE_REQUIRED', 'Choose a future launch time before scheduling.', 422);
       }
+      if ((target === 'SCHEDULED' || target === 'RUNNING') && !existing.startedAt && existing.type === 'EMAIL') {
+        if (!existing.subject?.trim() || !existing.contentHtml?.trim()) {
+          throw new NexusError('CAMPAIGN_CONTENT_REQUIRED','Add a subject and message before launch.',422);
+        }
+        const audience = await prisma.campaignMember.findFirst({
+          where: { tenantId, campaignId: id, status: 'PENDING', sentAt: null, email: {not: ''} },
+          select: {id:true},
+        });
+        if (!audience) throw new NexusError('NO_RECIPIENTS','Add an audience before launch.',422);
+      }
       const data: Prisma.CampaignUpdateInput = { status: target };
       if (target === 'RUNNING' && !existing.startedAt) data.startedAt = new Date();
       if (target === 'COMPLETED') data.completedAt = new Date();
-      const campaign = await prisma.campaign.update({ where: { id }, data });
+      const campaign = await prisma.campaign.update({ where: { id, tenantId, deletedAt:null, updatedAt:existing.updatedAt }, data });
       await prisma.campaignEvent.create({
         data: { tenantId, campaignId: id, type: 'status_changed', data: { from, to: target } },
       });

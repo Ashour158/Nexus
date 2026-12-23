@@ -130,7 +130,9 @@ it('distinguishes Arabic access denials from report outages', async () => {
   await screen.findByText(/لا يتيح دورك عرض هذا التقرير/);
   expect(screen.queryByText('إعادة المحاولة')).toBeNull();
   view.unmount();
+  vi.mocked(fetch).mockClear();
   show(<SalesReports />);
+  expect(fetch).not.toHaveBeenCalled();
   await screen.findByText(/اطلب من المسؤول منحك صلاحية قراءة هذا التقرير/);
   expect(screen.queryByText('إعادة المحاولة')).toBeNull();
 });

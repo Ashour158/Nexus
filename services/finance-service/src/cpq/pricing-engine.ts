@@ -5,7 +5,7 @@ import type {
   CpqPricingRequest,
   CpqPricingResult,
 } from '@nexus/shared-types';
-import { NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, callInternalService, NotFoundError } from '@nexus/service-utils';
 import { roundMoney as round } from '../lib/money.js';
 import {
   createFlatRateTaxProvider,
@@ -192,7 +192,7 @@ const TIER_DISCOUNTS: Record<string, number> = {
 
 /** Rule 9 — flat early-payment discount. */
 const EARLY_PAYMENT_DISCOUNT_PERCENT = 2;
-const DEFAULT_TAX_RATE = 0.1;
+
 
 // ─── Type guards ────────────────────────────────────────────────────────────
 
@@ -297,6 +297,11 @@ export class CpqPricingEngine {
       where: { id: { in: productIds }, tenantId: req.tenantId, isActive: true },
       include: { priceTiers: true },
     });
+    for (const row of rawProducts) {
+      if (row.currency && row.currency !== req.currency) {
+        throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
+      }
+    }
     const productMap = new Map<string, ProductWithTiers>(
       rawProducts.map((p) => [p.id, toProductWithTiers(p)])
     );
@@ -345,7 +350,7 @@ export class CpqPricingEngine {
       where: { id: req.accountId, tenantId: req.tenantId },
     });
     const accountCtx: AccountPricingContext = {
-      tier: account?.tier ?? 'SMB',
+      tier: account?.tier ?? '',
       totalRevenue: toDecimal(account?.annualRevenue),
       negotiatedRates: {},
     };
@@ -586,13 +591,26 @@ export class CpqPricingEngine {
     // back to the tenant flat rate, i.e. the exact previous arithmetic — except
     // that each line's tax is now rounded to the currency scale instead of being
     // stored as a fraction of a cent.
-    const taxRate = await this.resolveTaxRate(req.tenantId, account);
+    // Finance holds negotiated pricing overrides. The CRM is authoritative for
+    // the bill-to country, including accounts not mirrored in finance.
+    let country = account?.country;
+    if (!this.options.taxProvider && !account?.taxZoneId &&
+        this.prisma.taxZone?.count && await this.prisma.taxZone.count({ where: { tenantId: req.tenantId, isActive: true, country: { not: null } } })) {
+      const result = await callInternalService<{ data?: { id: string; country?: string | null; billingCountry?: string | null } }>({
+        service: 'crm-service', tenantId: req.tenantId,
+        baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+        path: '/api/v1/internal/accounts/' + encodeURIComponent(req.accountId), timeoutMs: 3000,
+      });
+      if (result.data?.id !== req.accountId) throw new BusinessRuleError('Verify the billing account before calculating tax.');
+      country = result.data.billingCountry?.trim() || result.data.country || country;
+    }
+    const taxRate = await this.resolveTaxRate(req.tenantId, { taxZoneId: account?.taxZoneId, country });
     const taxMode: TaxMode = req.taxMode ?? 'EXCLUSIVE';
     const jurisdiction =
-      req.jurisdiction ?? account?.country ?? this.options.jurisdiction ?? '*';
+      req.jurisdiction ?? country ?? this.options.jurisdiction ?? '*';
     const taxProvider =
       this.options.taxProvider ??
-      createFlatRateTaxProvider({ rate: taxRate * 100, name: 'TAX', mode: taxMode });
+      createFlatRateTaxProvider({ rate: (taxRate ?? 0) * 100, name: 'TAX', mode: taxMode });
 
     const computation = await taxProvider.compute({
       tenantId: req.tenantId,
@@ -623,6 +641,7 @@ export class CpqPricingEngine {
     const netSubtotal = taxMode === 'INCLUSIVE' ? roundMoney(computation.subtotal) : subtotal;
     const total = roundMoney(netSubtotal.plus(taxTotal));
     const taxWarnings = computation.warnings.slice();
+    if (!this.options.taxProvider && taxRate === null) taxWarnings.push('No applicable tax rate configured. No tax added. Review Tax settings before sending.');
 
     // ── Margin totals + tenant/entity/category MarginRule guardrails ─────────
     // Revenue basis for margin is the pre-tax subtotal (sum of line totals).
@@ -705,28 +724,13 @@ export class CpqPricingEngine {
     };
   }
 
-  /**
-   * Resolves the active tax rate for a quote by *jurisdiction*, in priority
-   * order:
-   *
-   *   1. The account's explicit `taxZoneId` — deepest match; prefers the zone's
-   *      `isDefault` rate, else any active rate in that zone.
-   *   2. The account's `country` — joined to `TaxZone.country`, then the zone's
-   *      default/active rate.
-   *   3. The tenant's global `isDefault` TaxRate.
-   *   4. `DEFAULT_TAX_RATE` (0.1) when nothing is configured.
-   *
-   * Previously only step 3 existed, so every account was taxed at the single
-   * default rate and `TaxZone.country` was never consulted. Fully guarded so a
-   * client without the `taxRate`/`taxZone` delegates (e.g. unit-test mocks) falls
-   * straight through to the default.
-   */
+  // Only a country-neutral default may apply outside a configured zone.
   private async resolveTaxRate(
     tenantId: string,
     account: { taxZoneId?: string | null; country?: string | null } | null
-  ): Promise<number> {
+  ): Promise<number | null> {
     if (!('taxRate' in this.prisma) || !this.prisma.taxRate) {
-      return DEFAULT_TAX_RATE;
+      return null;
     }
 
     // 1. Account's explicit tax zone.
@@ -744,7 +748,7 @@ export class CpqPricingEngine {
     const country = account?.country ?? null;
     if (country && 'taxZone' in this.prisma && this.prisma.taxZone) {
       const zone = await this.prisma.taxZone.findFirst({
-        where: { tenantId, country, isActive: true },
+        where: { tenantId, country: { equals: country.trim(), mode: 'insensitive' }, isActive: true },
         select: {
           rates: {
             where: { isActive: true },
@@ -760,13 +764,12 @@ export class CpqPricingEngine {
 
     // 3. Tenant-wide default rate.
     const defaultRate = await this.prisma.taxRate.findFirst({
-      where: { tenantId, isDefault: true, isActive: true },
+      where: { tenantId, isDefault: true, isActive: true, zone: { isActive: true, country: null } },
       select: { rate: true },
     });
     if (defaultRate) return Number(defaultRate.rate);
 
-    // 4. Hardcoded fallback.
-    return DEFAULT_TAX_RATE;
+    return null;
   }
 
   // ─── Private rule helpers ─────────────────────────────────────────────────

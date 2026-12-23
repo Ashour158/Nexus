@@ -282,7 +282,17 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
         where: { id: policyId, tenantId, module, isActive: true },
       });
       if (!policy) return null;
-      const steps = ((policy.steps as unknown[]) ?? []) as PolicyStep[];
+      const steps = [...((policy.steps as unknown[]) ?? [])] as PolicyStep[];
+      // Finance may mandate an extra role (e.g. margin controller). Add an
+      // independent level without relaxing the configured policy or quorum.
+      if ((module === 'quote' || module === 'quote.discount_request') && Array.isArray(data.requiredApprovers)) {
+        for (const role of data.requiredApprovers) {
+          if (typeof role !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(role) ||
+              steps.some(s => s.role === role || s.approverId === role)) continue;
+          steps.push({ approverType:'ROLE', role, canDelegate:false,
+            order: Math.max(-1, ...steps.map((s,i)=>s.order ?? i)) + 1 });
+        }
+      }
       // Resolve ROLE / MANAGER approvers up front (guarded, best-effort I/O).
       // Falls back to step.approverId ?? requestedBy when resolution fails so
       // the existing path is never broken.
@@ -758,9 +768,22 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       });
       if (!req) return null;
       if (!isAdmin && req.requestedBy !== requestedBy) return null;
-      return prisma.approvalRequest.update({
-        where: { id: requestId },
-        data: { status: 'CANCELLED' },
+      if (req.status === 'CANCELLED') return req;
+      if (!['PENDING', 'ESCALATED'].includes(req.status)) throw new BusinessRuleError('A completed approval cannot be cancelled.');
+      return prisma.$transaction(async tx => {
+        const cancelled = await tx.approvalRequest.update({
+          where: { id: requestId, tenantId, status: req.status },
+          data: { status: 'CANCELLED' },
+        });
+        if (req.module === 'quote' || req.module === 'quote.discount_request') {
+          await tx.outboxMessage.create({ data: {
+            tenantId, topic: TOPICS.WORKFLOWS, key: requestId, aggregateId: requestId,
+            eventType: 'approval.request.cancelled', correlationId: 'cancel:' + requestId,
+            headers: { eventType: 'approval.request.cancelled', source: 'approval-service', tenantId },
+            payload: { requestId, module:req.module, recordId:req.recordId, actorId:requestedBy },
+          } });
+        }
+        return cancelled;
       });
     },
   };

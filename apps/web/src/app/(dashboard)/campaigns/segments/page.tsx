@@ -24,7 +24,7 @@ import {
   CRMTableShell,
 } from '@/components/ui/crm';
 
-const MODULES: SegmentModule[] = ['contact', 'account', 'deal'];
+const MODULES: SegmentModule[] = ['contact', 'lead', 'account', 'deal'];
 const OPERATORS: Array<{ value: SegmentOperator; label: string }> = [
   { value: 'eq', label: 'is' },
   { value: 'neq', label: 'is not' },
@@ -70,7 +70,7 @@ export default function SegmentsPage() {
         icon={Filter}
         eyebrow="Marketing"
         title="Segments"
-        description="A segment is a saved query over contacts, accounts or deals. Evaluate it to see exactly who it selects."
+        description="A segment is a saved query over leads, contacts, accounts or deals. Evaluate it to see exactly who it selects."
       />
 
       <CRMMetricGrid>
@@ -119,13 +119,24 @@ export default function SegmentsPage() {
               </div>
             </div>
 
+            {(module==='lead'||module==='contact') && <div className="text-sm">
+              <button type="button" className="underline" onClick={()=>{setMatch('ALL');setConditions([
+                ...conditions.filter(c=>c.field!=='gdprConsent' && c.field!=='doNotContact' && c.field!=='doNotEmail' && c.value!==''),
+                {field:'gdprConsent',operator:'eq',value:'true'},
+                {field:module==='contact'?'doNotEmail':'doNotContact',operator:'eq',value:'false'},
+              ]);}}>Require email consent and exclude opt-outs</button>
+              <p>Consent and suppression are checked again before sending.</p>
+            </div>}
+            <datalist id="audience-fields">
+              {['id','email','firstName','lastName','ownerId','gdprConsent',...(module==='contact'?['doNotEmail','doNotCall']:['doNotContact','company','source'])].map(f=><option key={f} value={f}/>)}
+            </datalist>
             {conditions.map((condition, index) => (
               <div key={index} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
                 <div>
                   <label className="text-xs text-slate-500">Field</label>
                   <input
                     className="mt-1 w-full rounded-md border border-slate-200 px-2 py-2 text-sm"
-                    value={condition.field}
+                    list="audience-fields" value={condition.field}
                     onChange={(e) =>
                       setConditions(conditions.map((c, i) => (i === index ? { ...c, field: e.target.value } : c)))
                     }

@@ -36,6 +36,7 @@ function makePrisma() {
   const prisma = {
     quote: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) => {
+        if (typeof where.id !== 'string') return null;
         if (where.id === 'sent') return makeQuote({ id: 'sent', status: 'SENT' });
         if (where.id === 'accepted') return makeQuote({ id: 'accepted', status: 'ACCEPTED' });
         if (where.id === 'expired') return null;
@@ -55,6 +56,7 @@ function makePrisma() {
     quoteDocument: { findFirst: vi.fn(async () => ({
       id: 'doc_1', renderData: evidence, checksum: evidence.checksum, contentBase64: Buffer.from('document').toString('base64'),
     })) },
+    quoteRevision: { create: vi.fn(), createMany: vi.fn() },
     quoteESignEnvelope: { findFirst: vi.fn(async () => null) },
     quoteNumberConfig: {
       findUnique: vi.fn(async () => ({
@@ -71,6 +73,7 @@ function makePrisma() {
       update: vi.fn(),
     },
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(async () => []),
   };
   prisma.$transaction.mockImplementation(async (fn: unknown) =>
     (fn as (tx: typeof prisma) => Promise<unknown>)(prisma)
@@ -140,6 +143,16 @@ describe('acceptQuote', () => {
     expect(prisma.quote.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'sent', tenantId: TENANT, version: 1, status: 'SENT' },
     }));
+  });
+
+  it('refuses a sibling quote once the same deal has been accepted', async () => {
+    const db = makePrisma();
+    db.quote.findFirst.mockResolvedValueOnce(makeQuote({ id:'sent',status:'SENT' }))
+      .mockResolvedValueOnce(makeQuote({ id:'other',status:'ACCEPTED' }));
+    const service = createQuotesService(db as never, makeProducer() as never);
+    await expect(service.acceptQuote(TENANT,'sent',1)).rejects.toThrow('already been accepted');
+    expect(db.$queryRaw).toHaveBeenCalledOnce();
+    expect(db.quote.update).not.toHaveBeenCalled();
   });
 
   it('sets acceptedAt, changes status to ACCEPTED', async () => {

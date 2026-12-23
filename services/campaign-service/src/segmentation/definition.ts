@@ -12,10 +12,10 @@
  */
 import { BusinessRuleError } from '@nexus/service-utils';
 
-export type SegmentModule = 'contact' | 'account' | 'deal';
+export type SegmentModule = 'lead' | 'contact' | 'account' | 'deal';
 export type SegmentMatch = 'ALL' | 'ANY';
 
-export const SEGMENT_MODULES: SegmentModule[] = ['contact', 'account', 'deal'];
+export const SEGMENT_MODULES: SegmentModule[] = ['lead', 'contact', 'account', 'deal'];
 
 export type SegmentOperator =
   | 'eq'
@@ -51,7 +51,8 @@ export interface SegmentDefinition {
 
 /** The base fields each module always has, before the tenant's custom fields. */
 export const BASE_FIELDS: Record<SegmentModule, string[]> = {
-  contact: ['id', 'firstName', 'lastName', 'email', 'title', 'ownerId', 'accountId', 'createdAt', 'updatedAt'],
+  lead: ['id','firstName','lastName','company','email','status','source','ownerId','gdprConsent','doNotContact','createdAt','updatedAt'],
+  contact: ['id', 'gdprConsent', 'doNotEmail', 'doNotCall', 'firstName', 'lastName', 'email', 'title', 'ownerId', 'accountId', 'createdAt', 'updatedAt'],
   account: ['id', 'name', 'industry', 'website', 'ownerId', 'createdAt', 'updatedAt'],
   deal: ['id', 'name', 'amount', 'stage', 'status', 'ownerId', 'accountId', 'expectedCloseDate', 'createdAt', 'updatedAt'],
 };

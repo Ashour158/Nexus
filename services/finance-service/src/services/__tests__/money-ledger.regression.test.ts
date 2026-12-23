@@ -174,7 +174,8 @@ describe('money ledger regression protection', () => {
     };
     const prisma = {
       withholdingTaxRule: { findMany: vi.fn(async () => []) },
-      paymentSchedule: { findFirst: vi.fn(async () => null) },      salesOrder: { findFirst: vi.fn(async () => order()) },
+      quote: { findFirst: vi.fn(async () => ({paymentTerms:'NET_30'})) },
+      paymentSchedule: { findFirst: vi.fn(async () => null) }, salesOrder: { findFirst: vi.fn(async () => order()) },
       invoice: { findFirst: vi.fn(async () => existing) },
       $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     };
@@ -184,6 +185,7 @@ describe('money ledger regression protection', () => {
     const retry = await service.createInvoiceFromOrder(TENANT, 'order-1');
 
     expect(retry).toBe(first);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({dueDate:expect.any(Date)})}));
     expect(create).toHaveBeenCalledTimes(1);
     expect(kafka.publish).not.toHaveBeenCalled();
     expect(tx.$executeRaw.mock.calls.filter(call => JSON.stringify(call).includes('invoice.created'))).toHaveLength(1);
@@ -256,7 +258,8 @@ describe('money ledger regression protection', () => {
     };
     const prisma = {
       withholdingTaxRule: { findMany: vi.fn(async () => []) },
-      paymentSchedule: { findFirst: vi.fn(async () => null) },      salesOrder: { findFirst: vi.fn(async () => order()) },
+      quote: { findFirst: vi.fn(async () => ({paymentTerms:'NET_30'})) },
+      paymentSchedule: { findFirst: vi.fn(async () => null) }, salesOrder: { findFirst: vi.fn(async () => order()) },
       invoice: { findFirst: vi.fn(async () => null) },
       $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     };

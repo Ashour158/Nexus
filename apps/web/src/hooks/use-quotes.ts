@@ -269,6 +269,7 @@ export function useUpdateQuote() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: quoteKeys.detail(id) });
       qc.invalidateQueries({ queryKey: quoteKeys.lists() });
+      qc.invalidateQueries({ queryKey: quoteKeys.all });
       notify.success('Quote updated');
     },
     onError: (err) => {
@@ -520,6 +521,7 @@ export function useConvertQuoteToOrder() {
 }
 
 type QuotePreview = CpqPricingResult & {
+  taxWarnings?: string[];
   totals: { subtotal: number; discountAmount: number; taxAmount: number; total: number };
   policy: { policyVersion: string; requiredApprovers: string[]; metrics: { discountPct: number } };
   discrepancies: Array<{ index: number; requested: number; calculated: number; reason: string }>;

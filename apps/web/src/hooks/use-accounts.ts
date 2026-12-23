@@ -272,35 +272,14 @@ export function useCreateAccount() {
 interface UpdateAccountVars {
   id: string;
   data: UpdateAccountInput;
-}
-interface UpdateAccountContext {
-  previous: Account | undefined;
+  ifMatch?: string;
 }
 
-/**
- * Optimistic account update — patches the detail cache immediately, rolls
- * back on error, and refreshes detail + lists once settled.
- */
 export function useUpdateAccount() {
   const qc = useQueryClient();
-  return useMutation<Account, Error, UpdateAccountVars, UpdateAccountContext>({
-    mutationFn: ({ id, data }) => apiClients.accounts.patch<Account>(`/accounts/${id}`, data),
-    onMutate: async ({ id, data }) => {
-      await qc.cancelQueries({ queryKey: accountKeys.detail(id) });
-      const previous = qc.getQueryData<Account>(accountKeys.detail(id));
-      if (previous) {
-        qc.setQueryData<Account>(accountKeys.detail(id), {
-          ...previous,
-          ...(data as Partial<Account>),
-        });
-      }
-      return { previous };
-    },
-    onError: (_err, { id }, ctx) => {
-      if (ctx?.previous) {
-        qc.setQueryData(accountKeys.detail(id), ctx.previous);
-      }
-    },
+  return useMutation<Account, Error, UpdateAccountVars>({
+    mutationFn: ({ id, data, ifMatch }) => apiClients.accounts.patch<Account>(`/accounts/${id}`, data,
+      ifMatch ? { headers: { 'If-Match': JSON.stringify(ifMatch) } } : undefined),
     onSettled: (_d, _e, { id }) => {
       qc.invalidateQueries({ queryKey: accountKeys.detail(id) });
       qc.invalidateQueries({ queryKey: accountKeys.lists() });

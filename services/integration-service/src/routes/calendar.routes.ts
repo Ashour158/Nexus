@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { createHttpClient, PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { createHttpClient, PERMISSIONS, requireAnyPermission } from '@nexus/service-utils';
 import type { IntegrationPrisma } from '../prisma.js';
 import type { createGoogleCalendarService } from '../services/google-calendar.service.js';
 import type { createMicrosoftCalendarService } from '../services/microsoft-calendar.service.js';
@@ -50,7 +50,7 @@ export async function registerCalendarRoutes(
 ) {
   app.get(
     '/api/v1/integrations/calendar/events',
-    { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.READ) },
+    { preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.READ, PERMISSIONS.ACTIVITIES.READ]) },
     async (request, reply) => {
       const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
       const q = RangeQuery.parse(request.query);
@@ -73,7 +73,7 @@ export async function registerCalendarRoutes(
 
   app.post(
     '/api/v1/integrations/calendar/sync',
-    { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.MANAGE) },
+    { preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.MANAGE, PERMISSIONS.ACTIVITIES.UPDATE]) },
     async (request, reply) => {
       const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;
       const data = await calendar.syncGoogleCalendar(user.tenantId, user.sub);
@@ -83,7 +83,7 @@ export async function registerCalendarRoutes(
 
   app.post(
     '/api/v1/integrations/calendar/events',
-    { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.MANAGE) },
+    { preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.MANAGE, PERMISSIONS.ACTIVITIES.CREATE]) },
     async (request, reply) => {
       const body = CreateCalendarEvent.parse(request.body);
       const user = (request as unknown as { user: { tenantId: string; sub: string } }).user;

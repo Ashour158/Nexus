@@ -442,7 +442,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       if (data.status !== undefined) { update.status = data.status; oldValues.status = existing.status; }
       if (data.lifecycleStage !== undefined) { update.lifecycleStage = data.lifecycleStage; oldValues.lifecycleStage = existing.lifecycleStage; }
       if (data.annualRevenue !== undefined) {
-        update.annualRevenue = new Prisma.Decimal(data.annualRevenue);
+        update.annualRevenue = data.annualRevenue === null ? null : new Prisma.Decimal(data.annualRevenue);
         oldValues.annualRevenue = existing.annualRevenue;
       }
       if (data.employeeCount !== undefined) { update.employeeCount = data.employeeCount; oldValues.employeeCount = existing.employeeCount; }
@@ -725,7 +725,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     async getAccountHealth(tenantId: string, id: string): Promise<AccountHealthInsight> {
       const account = await loadOrThrow(tenantId, id);
       const latest = await prisma.activity.findFirst({
-        where: { accountId: id, tenantId, status: 'COMPLETED' },
+        where: { accountId: id, tenantId, status: 'COMPLETED', type:{in:['CALL','EMAIL','MEETING','DEMO','LUNCH','CONFERENCE','FOLLOW_UP','PROPOSAL','NEGOTIATION']} },
         orderBy: { createdAt: 'desc' },
       });
       const daysSince = latest

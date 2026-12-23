@@ -69,6 +69,16 @@ export async function registerOrgRoutes(
 
   await app.register(
     async (r) => {
+      r.get('/users/:id/org', { preHandler: requirePermission(PERMISSIONS.USERS.READ) }, async (req) => {
+        const { tenantId } = req.user as JwtPayload;
+        const { id: userId } = IdParam.parse(req.params);
+        const data = await prisma.userProfile.findFirst({
+          where: { tenantId, userId },
+          select: { managerId: true, departmentId: true, levelId: true, jobTitle: true },
+        });
+        return { success: true, data: data ?? {} };
+      });
+
       // PATCH /api/v1/users/:id/org
       r.patch(
         '/users/:id/org',

@@ -27,7 +27,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
   const execute = async (compiled: CompiledQuery): Promise<QueryResult> => {
     const fx = compiled.sql.includes('/*fx:') ? await reportFx(String(compiled.params.tenantId)) : null;
     if (fx && !fx.metadata.baseCurrency) {
-      throw new SpecError('Configure a base currency or select a single native deal currency.');
+      throw new SpecError('Configure a base currency or select a single native currency for deals or invoices.');
     }
     // Never allow sum(Nullable(...)) to silently omit an unpriced currency.
     // Fail the entire query, including scheduled exports and money filters.
@@ -57,7 +57,7 @@ export function createQueryAnalyticsService(client: ClickHouseClient) {
       rows = (await res.json()) as Array<Record<string, unknown>>;
     } catch (err) {
       if ((err as Error)?.message?.includes('REPORT_MISSING_RATE')) {
-        throw new SpecError('A currency or exchange rate is missing. Select one native deal currency or configure the missing rate in Settings.');
+        throw new SpecError('A currency or exchange rate is missing. Select one native currency for deals or invoices or configure the missing rate in Settings.');
       }
       throw new QueryExecutionError('Report execution failed or exceeded its resource limits.');
     }

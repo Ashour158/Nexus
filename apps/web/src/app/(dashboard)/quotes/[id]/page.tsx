@@ -15,6 +15,7 @@ import {
   useQuote,
   useSendQuote,
   useVoidQuote,
+  useUpdateQuote,
   useDuplicateQuote,
   useCreateDiscountRequest,
   useDiscountReasons,
@@ -52,6 +53,8 @@ export default function QuoteDetailPage(): JSX.Element {
   const sendQuote = useSendQuote();
   const voidQuote = useVoidQuote();
   const duplicateQuote = useDuplicateQuote();
+  const revise = useUpdateQuote();
+  const [editing,setEditing] = useState(false);
   const createDiscountRequest = useCreateDiscountRequest();
   const convertQuoteToOrder = useConvertQuoteToOrder();
   const discountRequests = useDiscountRequests(quoteId);
@@ -283,6 +286,9 @@ export default function QuoteDetailPage(): JSX.Element {
               {convertQuoteToOrder.isPending ? 'Converting...' : 'Convert to order'}
             </Button>
           )}
+          {canEdit && ['DRAFT','REJECTED'].includes(quote.status) && <Button type="button" variant="secondary" onClick={()=>setEditing(!editing)}>
+            {quote.status==='REJECTED'?'Revise quote':'Edit quote'}
+          </Button>}
           {hasPermission('quotes:create') && (<Button type="button" variant="secondary" onClick={onDuplicate}>
             Duplicate
           </Button>)}
@@ -352,6 +358,22 @@ export default function QuoteDetailPage(): JSX.Element {
 
       <PaymentSchedulePanel key={quote.id} source="quotes" document={quote} />
 
+      {editing && canEdit && ['DRAFT','REJECTED'].includes(quote.status) &&
+        <form className="space-y-3 rounded-lg border p-4" onSubmit={e=>{
+          e.preventDefault();
+          const input = new FormData(e.currentTarget);
+          revise.mutate({id:quoteId,data:{name:String(input.get('name')).trim(),terms:String(input.get('terms')),notes:String(input.get('notes')),
+            ...(input.get('refresh') ? { discountAmount:Number(quote.discountAmount) } : {})}},
+            {onSuccess:()=>setEditing(false)});
+        }}>
+          <h2>Save a new draft revision</h2>
+          <label className="block">Quote name<input className="block w-full border p-2" required name="name" defaultValue={quote.name} maxLength={200}/></label>
+          <label className="block">Terms<textarea className="block w-full border p-2" name="terms" defaultValue={quote.terms??''} maxLength={10000}/></label>
+          <label className="block">Notes<textarea className="block w-full border p-2" name="notes" defaultValue={quote.notes??''} maxLength={5000}/></label>
+          <label className="block"><input type="checkbox" name="refresh" /> Recheck margin and discount under current policies and submit if approval is required.</label>
+          <Button type="submit" disabled={revise.isPending}>Save revision</Button>
+          <Button type="button" variant="secondary" onClick={()=>setEditing(false)}>Cancel</Button>
+        </form>}
       <div className="grid gap-4 lg:grid-cols-2">
         {canMessage && (<WhatsAppQuotePanel
           quoteId={quote.id}

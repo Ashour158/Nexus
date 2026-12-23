@@ -32,18 +32,18 @@ export default function QuoteSettingsPage() {
   const roles = useAuthStore((s) => s.roles);
   const isAdmin = roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
 
-  const cfgQuery = useQuery<{ data: NumberConfig }>({
+  const cfgQuery = useQuery<NumberConfig>({
     queryKey: ['quote-number-config'],
-    queryFn: () => apiClients.finance.get<{ data: NumberConfig }>('/quotes/config/numbering'),
+    queryFn: () => apiClients.finance.get<NumberConfig>('/quotes/config/numbering'),
   });
-  const tiersQuery = useQuery<{ data: ApprovalTier[] }>({
+  const tiersQuery = useQuery<ApprovalTier[]>({
     queryKey: ['quote-approval-tiers'],
-    queryFn: () => apiClients.finance.get<{ data: ApprovalTier[] }>('/quotes/config/approval-tiers'),
+    queryFn: () => apiClients.finance.get<ApprovalTier[]>('/quotes/config/approval-tiers'),
   });
 
   const [cfg, setCfg] = useState<NumberConfig | null>(null);
   useEffect(() => {
-    if (cfgQuery.data?.data) setCfg(cfgQuery.data.data);
+    if (cfgQuery.data) setCfg(cfgQuery.data);
   }, [cfgQuery.data]);
 
   const saveCfg = useMutation({
@@ -156,7 +156,7 @@ export default function QuoteSettingsPage() {
               </tr>
             </thead>
             <tbody>
-              {(tiersQuery.data?.data ?? []).map((t) => (
+              {(tiersQuery.data ?? []).map((t) => (
                 <tr key={t.id} className="border-t border-outline-variant">
                   <td className="px-3 py-2 font-medium">{t.name}</td>
                   <td className="px-3 py-2 text-center">L{t.level}</td>
@@ -167,8 +167,8 @@ export default function QuoteSettingsPage() {
                   </td>
                 </tr>
               ))}
-              {(tiersQuery.data?.data ?? []).length === 0 ? (
-                <tr><td colSpan={5} className="px-3 py-6 text-center text-on-surface-variant">No approval tiers — quotes need no approval.</td></tr>
+              {(tiersQuery.data ?? []).length === 0 ? (
+                <tr><td colSpan={5} className="px-3 py-6 text-center text-on-surface-variant">{tiersQuery.isError ? 'Approval thresholds could not be loaded.' : tiersQuery.isLoading ? 'Loading thresholds…' : 'No amount or discount thresholds. Margin and workflow policies still apply.'}</td></tr>
               ) : null}
             </tbody>
           </table>

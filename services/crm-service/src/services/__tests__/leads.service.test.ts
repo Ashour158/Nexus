@@ -73,6 +73,8 @@ function buildPrismaMock() {
       update: vi.fn(),
       updateMany: vi.fn(),
     },
+    activity: { updateMany:vi.fn() },
+    note: { updateMany:vi.fn() },
     account: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     contact: { create: vi.fn(), findFirst: vi.fn() },
     idempotencyKey: { create: vi.fn(), findFirst: vi.fn() },

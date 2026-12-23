@@ -1,3 +1,4 @@
+import { assertStatusUpdate } from '../lib/revenue-state.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { NexusError, callInternalService, BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
@@ -90,7 +91,7 @@ export function createContractsService(prisma: FinancePrisma) {
 
     async createContract(
       tenantId: string,
-      data: CreateContractInput
+      data: CreateContractInput, actorId?: string
     ): Promise<Contract> {
       checkBillingCurrency(data.currency);
       const contractNumber = await generateContractNumber(prisma, tenantId);
@@ -110,7 +111,7 @@ export function createContractsService(prisma: FinancePrisma) {
           totalValue: new Prisma.Decimal(data.totalValue),
           terms: data.terms ?? null,
           lineItems: data.lineItems as unknown as Prisma.InputJsonValue,
-          customFields: data.customFields as Prisma.InputJsonValue,
+          customFields: { ...data.customFields, preparedBy: actorId ?? data.ownerId } as Prisma.InputJsonValue,
         },
       });
       producer.publish(TOPICS.CONTRACTS, {
@@ -131,6 +132,7 @@ export function createContractsService(prisma: FinancePrisma) {
       data: UpdateContractInput & { expectedVersion?: number }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      assertStatusUpdate('contract', existing.status, data.status);
       checkBillingCurrency(data.currency ?? existing.currency);
       if (existing.status === 'ACTIVE' && data.currency !== undefined && data.currency !== existing.currency) {
         throw new BusinessRuleError('Currency is fixed on an active contract.');
@@ -180,7 +182,7 @@ export function createContractsService(prisma: FinancePrisma) {
         update.lineItems = data.lineItems as unknown as Prisma.InputJsonValue;
       }
       if (data.customFields !== undefined) {
-        update.customFields = data.customFields as Prisma.InputJsonValue;
+        update.customFields = { ...data.customFields, preparedBy: (existing.customFields as Record<string, unknown> | null)?.preparedBy ?? existing.ownerId } as Prisma.InputJsonValue;
       }
       try {
         return await prisma.contract.update({
@@ -207,8 +209,12 @@ export function createContractsService(prisma: FinancePrisma) {
         throw new BusinessRuleError('Cannot sign a closed contract');
       }
       checkBillingCurrency(existing.currency);
+      const maker = (existing.customFields as Record<string, unknown> | null)?.preparedBy ?? existing.ownerId;
+      if (maker === data.signedById || existing.ownerId === data.signedById) {
+        throw new BusinessRuleError('A different authorized signer must review and activate this contract.');
+      }
       const signed = await prisma.contract.update({
-        where: { id },
+        where: { id, tenantId, version: existing.version, deletedAt: null },
         data: {
           status: 'ACTIVE',
           signedAt: new Date(),

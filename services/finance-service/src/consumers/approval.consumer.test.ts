@@ -1,8 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
-import { handleApprovalApproved, handleApprovalRejected } from './approval.consumer.js';
+import { releaseCancelledQuote, handleApprovalApproved, handleApprovalRejected } from './approval.consumer.js';
 
 describe('finance approval consumer', () => {
+  it('releases only the pending revision bound to the cancelled request', async () => {
+    const quote = { id:'q', version:3, pricingBreakdown:{approvalRequestId:'req', approvalVersion:3},
+      discountAmount:0,total:500,taxAmount:0,subtotal:500 };
+    const tx = {quote:{findFirst:vi.fn(async()=>quote),update:vi.fn(async()=>({...quote,status:'DRAFT',version:4}))},
+      quoteRevision:{create:vi.fn()}};
+    const db = {$transaction:(fn:(t:typeof tx)=>unknown)=>fn(tx)};
+    const cancel=(requestId:string)=>releaseCancelledQuote(db as never,{tenantId:'t',
+      payload:{module:'quote',recordId:'q',requestId,actorId:'seller'}});
+    await cancel('stale');
+    expect(tx.quote.update).not.toHaveBeenCalled();
+    await cancel('req');
+    expect(tx.quote.update).toHaveBeenCalledWith(expect.objectContaining({
+      where:{tenantId:'t',id:'q',status:'PENDING_APPROVAL',version:3},
+      data:expect.objectContaining({status:'DRAFT',approvalRequired:true}),
+    }));
+    expect(tx.quoteRevision.create).toHaveBeenCalledOnce();
+  });
+
   it('routes approved DRQ callbacks through CPQ transition authority', async () => {
     const quote = {
       id: 'quote_1',

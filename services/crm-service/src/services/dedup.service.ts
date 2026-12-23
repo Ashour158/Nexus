@@ -1,3 +1,4 @@
+import { OutboxWriter } from '@nexus/outbox';
 import { createHash } from 'node:crypto';
 import { retainRestrictions } from '../lib/contact-preferences.js';
 import { indexPhonePatch, normalizePhone, phoneCountry, type PhoneFields } from '../lib/phone.js';
@@ -607,14 +608,24 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const requested = [...new Set(mergeIds)].filter((id) => id && id !== masterId);
     if (requested.length === 0) throw new Error('No accounts to merge');
 
-    const involved = await p.account.findMany({ where: { tenantId, id: { in: [masterId, ...requested] } }, select: { id: true } });
+    const involved = await prisma.account.findMany({
+      where: { tenantId, deletedAt:null, id: { in: [masterId, ...requested] } },
+      select: { id:true, phone:true, website:true, industry:true, email:true, updatedAt:true },
+    });
     const involvedIds = new Set(involved.map((a: { id: string }) => a.id));
     if (!involvedIds.has(masterId)) throw new Error('Master account not found');
     const duplicateIds = requested.filter((id) => involvedIds.has(id));
     if (duplicateIds.length === 0) throw new Error('No valid accounts to merge');
 
     await p.$transaction(async (tx: CrmPrisma) => {
-      if (Object.keys(mergedData).length > 0) await tx.account.update({ where: { id: masterId }, data: mergedData });
+      const master = involved.find(row=>row.id===masterId)!;
+      const data = { ...mergedData };
+      for (const key of ['phone','website','industry','email'] as const) {
+        if (master[key] || key in data) continue;
+        const source = requested.map(id=>involved.find(row=>row.id===id)).find(row=>row?.[key]);
+        if (source) data[key] = source[key];
+      }
+      await tx.account.update({ where: { id: masterId, tenantId, deletedAt:null, updatedAt:master.updatedAt }, data });
 
       // Reparent optional/plain-FK children — no per-account uniqueness on these,
       // so bulk updateMany is collision-safe.
@@ -657,7 +668,15 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       }
 
       // Soft-delete duplicates (deletedAt) so they drop out of every list.
-      await tx.account.updateMany({ where: { id: { in: duplicateIds } }, data: { deletedAt: new Date() } });
+      const outbox = new OutboxWriter(prisma as never);
+      for (const dupId of duplicateIds) {
+        await tx.account.update({ where: { tenantId,id:dupId,deletedAt:null,updatedAt:involved.find(a=>a.id===dupId)!.updatedAt }, data:{deletedAt:new Date()} });
+        await outbox.schedule(tx as never, {
+          topic: TOPICS.ACCOUNTS, tenantId, aggregateId:masterId,
+          payload:{accountId:masterId, mergedFromId:dupId},
+          headers:{eventType:'account.merged', source:'crm-service'}
+        });
+      }
       if (groupId) {
         await tx.duplicateGroup.update({
           where: { id: groupId },
@@ -665,19 +684,6 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
         });
       }
     });
-
-    // Nervous system: announce each collapsed duplicate.
-    if (producer) {
-      for (const dupId of duplicateIds) {
-        await producer
-          .publish(TOPICS.ACCOUNTS, {
-            type: 'account.merged',
-            tenantId,
-            payload: { accountId: masterId, mergedFromId: dupId },
-          })
-          .catch(() => undefined);
-      }
-    }
 
     return { merged: duplicateIds.length, masterId };
   }

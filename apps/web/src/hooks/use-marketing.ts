@@ -12,7 +12,7 @@ import { notify } from '@/lib/toast';
  * client unwraps, so each function receives the inner `data`.
  */
 
-export type SegmentModule = 'contact' | 'account' | 'deal';
+export type SegmentModule = 'lead' | 'contact' | 'account' | 'deal';
 export type SegmentMatch = 'ALL' | 'ANY';
 export type SegmentOperator =
   | 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'

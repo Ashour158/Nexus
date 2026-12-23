@@ -1,3 +1,4 @@
+import { RecordContactPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -13,7 +14,6 @@ import {
   CreateContactSchema,
   IdParamSchema,
   PaginationSchema,
-  UpdateContactSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createContactsService } from '../services/contacts.service.js';
@@ -134,7 +134,7 @@ export async function registerContactsRoutes(
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
-          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const result = await contacts.listContacts(jwt.tenantId, {
             accountId: q.accountId,
             ownerId: q.ownerId,
@@ -474,7 +474,7 @@ export async function registerContactsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const contact = await contacts.getContactById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (contact) {
@@ -496,7 +496,7 @@ export async function registerContactsRoutes(
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateContactSchema.safeParse(request.body);
+          const parsed = RecordContactPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

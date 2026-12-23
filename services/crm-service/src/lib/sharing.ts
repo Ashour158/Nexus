@@ -199,6 +199,7 @@ function targetMatchesCaller(targetType: string, targetValue: string, jwt: JwtPa
 /** Does a sharing rule's `source` cover the record being accessed? */
 function sourceMatchesRecord(sourceType: string, sourceValue: string, record: AccessibleRecord): boolean {
   switch (sourceType) {
+    case 'ALL': return sourceValue === 'account';
     case 'OWNER':
     case 'USER':
       return record.ownerId === sourceValue;

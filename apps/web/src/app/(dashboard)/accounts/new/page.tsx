@@ -1,5 +1,6 @@
 'use client';
 
+import { apiClients } from '@/lib/api-client';
 import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
 import Link from 'next/link';
@@ -20,6 +21,8 @@ export default function NewAccountPage() {
   const itemName = useTerm('termAccounts', 'Accounts').replace(/s$/i, '').toLowerCase();
   const router = useRouter();
   const ownerId = useAuthStore(s => s.userId);
+  const canRead = useAuthStore(s=>s.hasPermission('accounts:read'));
+  const [checking,setChecking]=useState(false);
   const allowed = useAuthStore(s => s.hasPermission('accounts:create'));
   const create = useCreateAccount();
   const [customFields,setFields]=useState<Record<string,unknown>>({});
@@ -29,7 +32,7 @@ export default function NewAccountPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (create.isPending) return;
+    if (create.isPending || checking) return;
     const entries = Array.from(new FormData(event.currentTarget), ([key, value]) => [key, String(value).trim()]);
     const values = Object.fromEntries(entries.filter(([, value]) => value));
     const result = CreateAccountSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
@@ -40,17 +43,23 @@ export default function NewAccountPage() {
     }
     setError('');
     try {
+      setChecking(true);
+      if (canRead) {
+        const matches = await apiClients.accounts.get<{data:{name:string}[]}>('/accounts',{ params:{search:result.data.name,limit:50} });
+        if (matches.data.some(row=>row.name.trim().toLowerCase()===result.data.name.trim().toLowerCase()) &&
+            !window.confirm('A company or individual with this name already exists. Create another record anyway?')) return;
+      }
       const account = await create.mutateAsync(result.data);
       router.push('/accounts/' + account.id);
     } catch {
       setError('The account could not be saved. Check for duplicates and required fields, then try again.');
-    }
+    } finally {setChecking(false)}
   }
   return <form onSubmit={submit} className="min-h-full bg-surface text-on-surface">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant px-6 py-4">
       <h1 className="text-xl font-semibold">New {itemName}</h1>
       <div className="flex items-center gap-5"><Link href="/accounts">Cancel</Link>
-        <Button type="submit" disabled={create.isPending}>{create.isPending ? 'Saving…' : 'Save account'}</Button>
+        <Button type="submit" disabled={checking || create.isPending}>{create.isPending ? 'Saving…' : 'Save account'}</Button>
       </div>
     </header>
     <div className="mx-auto max-w-5xl space-y-6 px-6 py-6 text-sm">

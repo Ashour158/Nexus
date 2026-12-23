@@ -68,9 +68,10 @@ export async function updateContactDataQuality(prisma: CrmPrisma, contactId: str
   const contact = await prisma.contact.findUnique({ where: { id: contactId } });
   if (!contact) return 0;
   const score = scoreRecord(contact as Record<string, unknown>, CONTACT_FIELDS);
+  // Derived scores must not invalidate an import receipt or edit token.
   await prisma.contact.update({
-    where: { id: contactId },
-    data: { dataQualityScore: score },
+    where: { id: contactId, updatedAt:contact.updatedAt },
+    data: { dataQualityScore: score, updatedAt:contact.updatedAt },
   });
   return score;
 }
@@ -79,9 +80,10 @@ export async function updateAccountDataQuality(prisma: CrmPrisma, accountId: str
   const account = await prisma.account.findUnique({ where: { id: accountId } });
   if (!account) return 0;
   const score = scoreRecord(account as Record<string, unknown>, ACCOUNT_FIELDS);
+  // Derived scores must not invalidate an import receipt or edit token.
   await prisma.account.update({
-    where: { id: accountId },
-    data: { dataQualityScore: score },
+    where: { id: accountId, updatedAt:account.updatedAt },
+    data: { dataQualityScore: score, updatedAt:account.updatedAt },
   });
   return score;
 }
@@ -90,9 +92,10 @@ export async function updateDealDataQuality(prisma: CrmPrisma, dealId: string): 
   const deal = await prisma.deal.findUnique({ where: { id: dealId } });
   if (!deal) return 0;
   const score = scoreRecord(deal as Record<string, unknown>, DEAL_FIELDS);
+  // Derived scores must not invalidate an import receipt or edit token.
   await prisma.deal.update({
-    where: { id: dealId },
-    data: { dataQualityScore: score },
+    where: { id: dealId, updatedAt:deal.updatedAt },
+    data: { dataQualityScore: score, updatedAt:deal.updatedAt },
   });
   return score;
 }
@@ -101,9 +104,10 @@ export async function updateLeadDataQuality(prisma: CrmPrisma, leadId: string): 
   const lead = await prisma.lead.findUnique({ where: { id: leadId } });
   if (!lead) return 0;
   const score = scoreRecord(lead as Record<string, unknown>, LEAD_FIELDS);
+  // Derived scores must not invalidate an import receipt or edit token.
   await prisma.lead.update({
-    where: { id: leadId },
-    data: { dataQualityScore: score },
+    where: { id: leadId, updatedAt:lead.updatedAt },
+    data: { dataQualityScore: score, updatedAt:lead.updatedAt },
   });
   return score;
 }

@@ -660,7 +660,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         safeUpdate.gdprConsentAt=null;
       }
       if(safeUpdate.gdprConsent===false)safeUpdate.gdprConsentAt=null;
-      await validateCustomFields(prisma,tenantId,'lead',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
+      // A newly required field is enforced on creation and field edits, not unrelated legacy record changes.
+      if (safeUpdate.customFields !== undefined) await validateCustomFields(prisma,tenantId,'lead',safeUpdate.customFields);
       indexPhonePatch(tenantId, existing, safeUpdate as Record<string, unknown>, false);
 
       // Validation rules run against the post-write record (existing + patch).
@@ -999,6 +1000,11 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           });
         }
 
+        // Preserve the original lead timeline and surface its work on the converted records.
+        const links = { contactId:contact.id, accountId:account.id, ...(deal ? {dealId:deal.id} : {}) };
+        const unlinked = { tenantId, leadId:id, contactId:null, accountId:null, dealId:null };
+        await tx.activity.updateMany({where:unlinked,data:links});
+        await tx.note.updateMany({where:unlinked,data:links});
         await tx.lead.update({
           where: { id },
           data: {

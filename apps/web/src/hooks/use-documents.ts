@@ -101,3 +101,18 @@ export function useDeleteDocument() {
     },
   });
 }
+
+export function useLinkedFiles(entityType: string, entityId: string, enabled: boolean) {
+  const library = useQuery({
+    queryKey: documentKeys.list(entityType, entityId),
+    queryFn: () => apiClients.storage.get<FileRecord[]>(`/files/${entityType}/${entityId}`),
+    enabled: enabled && !!entityId,
+  });
+  const upload = useUploadDocument();
+  return {
+    rows: (library.data ?? []).map(file => ({ id:file.id, fileName:file.filename, fileSize:file.sizeBytes,
+      mimeType:file.mimeType, createdAt:file.createdAt, storageFile:true })),
+    uploadDocument: { isPending:upload.isPending, mutate:(file:File)=>upload.mutate({file,entityType,entityId}) },
+    library,
+  };
+}

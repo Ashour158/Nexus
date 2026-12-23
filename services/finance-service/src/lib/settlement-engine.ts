@@ -20,6 +20,9 @@ export const scheduleBody = z.object({
 // Extended currencies are opt-in per code for the internal receivables ledger.
 // Provider billing and contracts stay on the separately verified two-place set.
 export function ledgerCurrencyEnabled(currency: string) {
+  // Three-decimal support here covers documents only. Contract and
+  // external billing still check for two decimals in checkBillingCurrency.
+  if (currency === 'KWD') return true;
   return precision(currency) !== 2 && (process.env.NEXUS_FINANCE_LEDGER_CURRENCIES ?? '')
     .split(',').map(code => code.trim()).includes(currency);
 }

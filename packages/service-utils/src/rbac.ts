@@ -302,6 +302,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'accounts:read',
     'accounts:update',
     'deals:read',
+    'deals:create',
     'activities:*',
     'analytics:read',
     'tickets:read',

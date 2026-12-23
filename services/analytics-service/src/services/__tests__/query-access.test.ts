@@ -54,3 +54,37 @@ it('binds native deal totals to a single currency without requiring conversion',
   await expect(engine.runReport('tenant',{...spec,nativeCurrency:'ANYTHING'})).rejects.toThrow('Native reports');
   expect(query).toHaveBeenCalledTimes(1);
 });
+
+it('sums only issued invoices in a selected native currency without FX', async () => {
+  const query = vi.fn().mockResolvedValue({json: async () => [{ invoiced_total: '125.123' }] });
+  const engine = createQueryAnalyticsService({ query } as never);
+  const spec = {dataset:'invoices',perRecord:true,nativeCurrency:'KWD',measures:[{field:'total',agg:'sum',alias:'invoiced_total'}]};
+  expect(await engine.runReport('tenant',spec)).toMatchObject({baseCurrency:'KWD',rows:[{invoiced_total:125.123}]});
+  const sent=query.mock.calls[0][0];
+  expect(sent.query).toContain('currency = {nativeCurrency:String}');
+  expect(sent.query).toContain("invoice.sent");
+  expect(sent.query).toContain("sum(total)");
+  expect(sent.query_params.nativeCurrency).toBe('KWD');
+});
+
+it('denies unscoped legacy read-only deal and revenue queries', () => {
+  for (const dataset of ['deals','revenue']) {
+    expect(()=>requireDatasetAccess({roles:['READ_ONLY'],permissions:['deals:read']} as JwtPayload,{dataset})).toThrow();
+  }
+});
+
+it('recovers the immutable invoice currency from creation for legacy issuance history', async () => {
+  const query = vi.fn().mockResolvedValue({ json: async () => [] });
+  const service = createQueryAnalyticsService({ query } as never);
+  const spec = {
+    dataset: 'invoices', nativeCurrency: 'AED', perRecord: false,
+    measures: [{ field: 'total', agg: 'sum' }], filters: [{ field: 'event_type', op: 'eq', value: 'invoice.sent' }],
+  };
+  await service.runReport('tenant', spec);
+  const { query: sql, query_params: params } = query.mock.calls[0][0];
+  expect(sql).toContain("argMaxIf(e.currency, e.occurred_at, e.event_type = 'invoice.created')");
+  expect(sql).toContain('OVER (PARTITION BY e.tenant_id, e.invoice_id) AS currency');
+  expect(sql).toContain('WHERE e.tenant_id = {tenantId:String}');
+  expect(sql).toContain('currency = {nativeCurrency:String}');
+  expect(params).toMatchObject({ nativeCurrency: 'AED', tenantId: 'tenant' });
+});

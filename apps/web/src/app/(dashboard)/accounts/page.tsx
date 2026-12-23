@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
@@ -84,6 +85,7 @@ function statusTone(status: Account['status']): BadgeTone {
 }
 
 export default function AccountsPage(): ReactElement {
+  const uiLabel = useWorkspaceLabel();
   const pluralName = useTerm('termAccounts', 'Accounts');
   const itemName = pluralName.replace(/s$/i, '').toLowerCase();
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -102,7 +104,7 @@ export default function AccountsPage(): ReactElement {
   const accountCols = useColumnVisibility('accounts', [
     { key: 'name', label: 'Name' },
     { key: 'industry', label: 'Industry' },
-    { key: 'arr', label: 'ARR' },
+    { key: 'arr', label: 'Annual revenue' },
     { key: 'tier', label: 'Tier' },
     { key: 'owner', label: 'Owner' },
     { key: 'status', label: 'Status' },
@@ -168,7 +170,7 @@ export default function AccountsPage(): ReactElement {
   if (!canRead) {
     return (
       <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
-        You do not have permission to view accounts.
+        {uiLabel("You do not have permission to view accounts.")}
       </div>
     );
   }
@@ -177,11 +179,11 @@ export default function AccountsPage(): ReactElement {
     <CRMModuleShell>
       <CRMPageHeader
         icon={Building2}
-        title={pluralName}
-        description="Review account health, ownership and annual revenue."
+        title={uiLabel(pluralName)}
+        description={uiLabel("Review account health, ownership and annual revenue.")}
         actions={
           <>
-            {hasPermission('accounts:create') && <Link href="/accounts/new" className="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-sm font-bold text-on-primary">New {itemName}</Link>}
+            {hasPermission('accounts:create') && <Link href="/accounts/new" className="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-sm font-bold text-on-primary">{uiLabel('New ' + itemName)}</Link>}
             <ImportButton module="accounts" />
             <ExportButton module="accounts" visible={accounts} selectedIds={selectedIds} />
             <SavedViewsControl
@@ -199,16 +201,16 @@ export default function AccountsPage(): ReactElement {
               href="/accounts/duplicates"
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
             >
-              Duplicates
+              {uiLabel("Duplicates")}
             </Link>
           </>
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={TrendingUp} label="Visible ARR" value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
-            <CRMMetricCard icon={ShieldCheck} label="Strategic" value={accountStats.strategic} note="High-priority accounts" tone="orange" />
-            <CRMMetricCard icon={Users} label="Active" value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />
-            <CRMMetricCard icon={Building2} label="At Risk" value={accountStats.atRisk} note="Need attention" tone="amber" />
+            <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
+            <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic} note="High-priority accounts" tone="orange" />
+            <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />
+            <CRMMetricCard icon={Building2} label={uiLabel("At Risk")} value={accountStats.atRisk} note="Need attention" tone="amber" />
           </CRMMetricGrid>
         }
       />
@@ -230,10 +232,10 @@ export default function AccountsPage(): ReactElement {
         />
       </CRMToolbar>
 
-      <section aria-label="Company filters">
+      <section aria-label={uiLabel("Company filters")}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(230px,1.5fr)_repeat(3,minmax(140px,1fr))]">
         <label className="relative block">
-          <span className="sr-only">Search {pluralName.toLowerCase()}</span>
+          <span className="sr-only">{uiLabel("Search")} {pluralName.toLowerCase()}</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
         <input
           type="search"
@@ -242,20 +244,20 @@ export default function AccountsPage(): ReactElement {
             setPage(1);
             setSearch(e.target.value);
           }}
-          placeholder={"Search " + itemName + " name…"}
+          placeholder={uiLabel('Search ' + itemName + ' name…')}
           className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-10 pr-3 text-sm text-on-surface outline-none transition focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30"
         />
         </label>
         <select
           value={industry}
-          aria-label="Filter by industry"
+          aria-label={uiLabel("Filter by industry")}
           onChange={(e) => {
             setPage(1);
             setIndustry(e.target.value);
           }}
           className="h-11 rounded-lg border border-outline-variant bg-surface px-3 text-sm text-on-surface outline-none focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
         >
-          <option value="">All industries</option>
+          <option value="">{uiLabel("All industries")}</option>
           {industries.map((i) => (
             <option key={i} value={i}>
               {i}
@@ -264,14 +266,14 @@ export default function AccountsPage(): ReactElement {
         </select>
         <select
           value={tier}
-          aria-label="Filter by tier"
+          aria-label={uiLabel("Filter by tier")}
           onChange={(e) => {
             setPage(1);
             setTier(e.target.value as AccountListFilters['tier'] | '');
           }}
           className="h-11 rounded-lg border border-outline-variant bg-surface px-3 text-sm text-on-surface outline-none focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
         >
-          <option value="">All tiers</option>
+          <option value="">{uiLabel("All tiers")}</option>
           {TIERS.map((t) => (
             <option key={t} value={t}>
               {t}
@@ -280,14 +282,14 @@ export default function AccountsPage(): ReactElement {
         </select>
         <select
           value={ownerId}
-          aria-label="Filter by owner"
+          aria-label={uiLabel("Filter by owner")}
           onChange={(e) => {
             setPage(1);
             setOwnerId(e.target.value);
           }}
           className="h-11 rounded-lg border border-outline-variant bg-surface px-3 text-sm text-on-surface outline-none focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
         >
-          <option value="">All owners</option>
+          <option value="">{uiLabel("All owners")}</option>
           {(users.data?.data ?? []).map((u) => (
             <option key={u.id} value={u.id}>
               {u.firstName} {u.lastName}
@@ -303,7 +305,7 @@ export default function AccountsPage(): ReactElement {
         </CRMTableShell>
       ) : isError ? (
         <CRMErrorState
-          title="Failed to load accounts"
+          title={uiLabel("Failed to load accounts")}
           description={error instanceof Error ? error.message : 'Unknown error'}
         />
       ) : accounts.length === 0 ? (
@@ -311,13 +313,13 @@ export default function AccountsPage(): ReactElement {
           <CRMEmptyState
             icon={Building2}
             title={'No ' + pluralName.toLowerCase() + ' yet'}
-            description="Manage business and individual customers here."
+            description={uiLabel("Manage business and individual customers here.")}
             action={hasPermission('accounts:create') && (
               <Link
                 href="/accounts/new"
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
               >
-                Add Account
+                {uiLabel("Add Account")}
               </Link>
             )}
           />
@@ -338,7 +340,7 @@ export default function AccountsPage(): ReactElement {
                 <th className="px-4 py-2 w-8">
                   <input
                     type="checkbox"
-                    aria-label="Select all"
+                    aria-label={uiLabel("Select all")}
                     className="rounded border-outline-variant"
                     checked={accounts.length > 0 && selectedIds.length === accounts.length}
                     ref={(el) => {
@@ -349,13 +351,13 @@ export default function AccountsPage(): ReactElement {
                     }
                   />
                 </th>
-                {accountCols.visibleKeys.includes('name') ? <th className="px-4 py-2">Name</th> : null}
-                {accountCols.visibleKeys.includes('industry') ? <th className="px-4 py-2">Industry</th> : null}
-                {accountCols.visibleKeys.includes('arr') ? <th className="px-4 py-2">ARR</th> : null}
-                {accountCols.visibleKeys.includes('tier') ? <th className="px-4 py-2">Tier</th> : null}
-                {accountCols.visibleKeys.includes('owner') ? <th className="px-4 py-2">Owner</th> : null}
-                {accountCols.visibleKeys.includes('status') ? <th className="px-4 py-2">Status</th> : null}
-                {accountCols.visibleKeys.includes('created') ? <th className="px-4 py-2">Created</th> : null}
+                {accountCols.visibleKeys.includes('name') ? <th className="px-4 py-2">{uiLabel("Name")}</th> : null}
+                {accountCols.visibleKeys.includes('industry') ? <th className="px-4 py-2">{uiLabel("Industry")}</th> : null}
+                {accountCols.visibleKeys.includes('arr') ? <th className="px-4 py-2">{uiLabel("Annual revenue")}</th> : null}
+                {accountCols.visibleKeys.includes('tier') ? <th className="px-4 py-2">{uiLabel("Tier")}</th> : null}
+                {accountCols.visibleKeys.includes('owner') ? <th className="px-4 py-2">{uiLabel("Owner")}</th> : null}
+                {accountCols.visibleKeys.includes('status') ? <th className="px-4 py-2">{uiLabel("Status")}</th> : null}
+                {accountCols.visibleKeys.includes('created') ? <th className="px-4 py-2">{uiLabel("Created")}</th> : null}
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
@@ -471,7 +473,7 @@ export default function AccountsPage(): ReactElement {
           {data ? (
             <div className="flex items-center justify-between border-t border-outline-variant px-4 py-2 text-xs text-on-surface-variant">
               <span>
-                Page {data.page} of {data.totalPages} · {data.total} total
+                {uiLabel("Page")} {data.page} {uiLabel("of")} {data.totalPages} · {data.total} {uiLabel("total")}
               </span>
               <div className="flex gap-1">
                 <button
@@ -480,7 +482,7 @@ export default function AccountsPage(): ReactElement {
                   disabled={!data.hasPrevPage}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
-                  Prev
+                  {uiLabel("Prev")}
                 </button>
                 <button
                   type="button"
@@ -488,7 +490,7 @@ export default function AccountsPage(): ReactElement {
                   disabled={!data.hasNextPage}
                   onClick={() => setPage((p) => p + 1)}
                 >
-                  Next
+                  {uiLabel("Next")}
                 </button>
               </div>
             </div>

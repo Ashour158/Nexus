@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
 
@@ -280,6 +281,7 @@ export default function AuditLogPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">Audit Log</h1>
+        <Link href="/settings/setup-audit" className="font-semibold underline">View administrator changes and setup history</Link>
         <p className="mt-1 text-sm text-on-surface-variant">
           Internal replay and reconciliation operation records from the durable audit stream.
         </p>

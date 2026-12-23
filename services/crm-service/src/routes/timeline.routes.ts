@@ -1,3 +1,5 @@
+import { getReadBlockedFields } from '../lib/write-guards.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -61,6 +63,10 @@ export async function registerTimelineRoutes(
           }
           const jwt = request.user as JwtPayload;
           const { entityType, entityId, page, limit } = parsed.data;
+          if (['DEAL','CONTACT','LEAD','ACCOUNT'].includes(entityType)) {
+            const refusal = await parentSharingRefusal(prisma,jwt,request.id,[[entityType.toLowerCase(),entityId]],request.headers.authorization);
+            if (refusal) return reply.code(refusal.status).send(refusal.body);
+          }
           const scope = entityWhere(entityType, entityId);
           const activityWhere = { tenantId: jwt.tenantId, ...scope };
           const noteWhere = { tenantId: jwt.tenantId, ...scope };
@@ -100,6 +106,12 @@ export async function registerTimelineRoutes(
 
           const start = (page - 1) * limit;
           const items = merged.slice(start, start + limit);
+          if ((await getReadBlockedFields(prisma,jwt.tenantId,'deal',jwt.roles)).has('amount')) {
+            for(const item of items) {
+              const data = item.data as { dealId?: string; type?: string; status?: string };
+              if (entityType==='DEAL' || data.dealId) item.data = {id:item.id,type:data.type,status:data.status,subject:'Restricted deal activity'};
+            }
+          }
           const total = activityTotal + noteTotal;
 
           return reply.send({

@@ -1,3 +1,4 @@
+import { RecordAccountPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -13,7 +14,6 @@ import {
   CreateAccountSchema,
   IdParamSchema,
   PaginationSchema,
-  UpdateAccountSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
 import { createAccountsService } from '../services/accounts.service.js';
@@ -124,7 +124,7 @@ export async function registerAccountsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
-          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
           const team = await resolveSubordinateIds(jwt, request.headers.authorization);
           const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
           const result = await accounts.listAccounts(jwt.tenantId, {
@@ -388,7 +388,7 @@ export async function registerAccountsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
           const account = await accounts.getAccountById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (account) {
@@ -410,7 +410,7 @@ export async function registerAccountsRoutes(
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateAccountSchema.safeParse(request.body);
+          const parsed = RecordAccountPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

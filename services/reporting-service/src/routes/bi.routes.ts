@@ -50,7 +50,7 @@ function authorizeReport(jwt: JwtPayload, value: unknown) {
   };
   for (const { dataset } of [spec, ...(spec.joins ?? [])]) {
     const permission = `${resources[dataset] ?? dataset}:read:all`;
-    if (!checkPermission(jwt.permissions ?? [], permission) || !checkPermission(jwt.permissions ?? [], PERMISSIONS.ANALYTICS.READ)) {
+    if ((permission === 'deals:read:all' && jwt.roles?.includes('READ_ONLY')) || !checkPermission(jwt.permissions ?? [], permission) || !checkPermission(jwt.permissions ?? [], PERMISSIONS.ANALYTICS.READ)) {
       throw new NexusError('FORBIDDEN', 'Tenant-wide dataset read access is required', 403);
     }
   }
@@ -437,6 +437,14 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       include: { widgets: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!dashboard) return notFound(reply, req.id);
+    // Resolve legacy widgets at read time without rewriting customer definitions.
+    for (const widget of dashboard.widgets) {
+      const spec = widget.spec;
+      if (spec && typeof spec === 'object' && !Array.isArray(spec) &&
+          spec.dataset === 'deals' && spec.perRecord === undefined) {
+        widget.spec = { ...spec, perRecord: true };
+      }
+    }
     return reply.send({ success: true, data: dashboard });
   });
 

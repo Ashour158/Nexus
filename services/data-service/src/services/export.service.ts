@@ -83,8 +83,8 @@ const EXPORT_COLUMNS: Record<string, string[]> = {
   activities: ['id', 'accountId', 'type', 'subject', 'status', 'priority', 'ownerId', 'dueDate', 'completedAt', 'createdAt', 'updatedAt'],
   tickets: ['id', 'number', 'subject', 'status', 'priority', 'assigneeId', 'createdAt', 'updatedAt'],
   leads: ['id', 'code', 'firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle', 'status', 'source', 'rating', 'ownerId', 'createdAt', 'updatedAt'],
-  contacts: ['id', 'firstName', 'lastName', 'email', 'phone', 'accountId', 'ownerId', 'createdAt', 'updatedAt'],
-  accounts: ['id', 'name', 'industry', 'phone', 'website', 'ownerId', 'createdAt', 'updatedAt'],
+  contacts: ['id','firstName','lastName','email','phone','accountId','ownerId','createdAt','updatedAt','jobTitle','department','country','city','mobile','doNotCall','doNotEmail'],
+  accounts: ['id','code','name','industry','phone','website','ownerId','createdAt','updatedAt','email','legalName','tradeName','subIndustry','country','city','address','zipCode','currency','annualRevenue','employeeCount','description','status','tier','type','parentAccountId','accountKind'],
   deals: ['id', 'name', 'accountId', 'ownerId', 'pipelineId', 'stageId', 'amount', 'currency', 'probability', 'status', 'expectedCloseDate', 'createdAt', 'updatedAt'],
 };
 

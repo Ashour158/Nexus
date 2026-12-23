@@ -117,7 +117,7 @@ export function createRecycleService(prisma: DataPrisma) {
         };
       }
 
-      const crmUrl = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+      const crmUrl = process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001';
       let res: Response;
       try {
         res = await fetch(`${crmUrl}/api/v1/${plural}/${item.recordId}/restore`, {

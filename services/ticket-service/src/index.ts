@@ -1,3 +1,4 @@
+import { startMergeConsumer } from './consumers/account-merge.js';
 import { registerPublicObjectReads } from './routes/public-object-reads.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
@@ -9,7 +10,7 @@ import {
   checkDatabase,
 } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
-import { NexusProducer } from '@nexus/kafka';
+import { NexusProducer, startConsumerWithRetry } from '@nexus/kafka';
 import { getPrisma, getPinClient, tenantAls } from './prisma.js';
 import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
 import { createTicketsService } from './services/tickets.service.js';
@@ -53,6 +54,10 @@ const scopedPrisma = createTenantScopedClient(prisma);
 // Raw (non-tenant-extended) client: used only to call nexus_active_tenants().
 const pinClient = getPinClient() as unknown as typeof prisma;
 const producer = new NexusProducer('ticket-service');
+const accountMerge = await startConsumerWithRetry({
+  name:'Support account merges', start:()=>startMergeConsumer(scopedPrisma), log:app.log,
+});
+app.addHook('onClose',async()=>accountMerge.stop());
 const tickets = createTicketsService(scopedPrisma, producer, pinClient);
 
 // Bridge Fastify request-context tenantId into Prisma tenant ALS (defense-in-depth).

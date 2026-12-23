@@ -157,10 +157,13 @@ export function createTicketsService(
         resolutionDueAt: t.resolutionDueAt,
         assigneeId: t.assigneeId,
       });
-      // Escalation: nudge the assignee so the breach is actioned.
+      // Unassigned tickets still belong to the owner of their SLA policy.
+      const recipient = t.assigneeId || (t.slaPolicyId
+        ? (await prisma.slaPolicy.findFirst({where:{tenantId,id:t.slaPolicyId},select:{ownerId:true}}))?.ownerId
+        : null);
       await requestNotification(
         tenantId,
-        t.assigneeId ?? '',
+        recipient ?? '',
         'ticket.sla.breached',
         `SLA breached: ${t.number}`,
         `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,

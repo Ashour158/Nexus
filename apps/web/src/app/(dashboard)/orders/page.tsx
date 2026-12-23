@@ -1,5 +1,7 @@
 'use client';
 
+import { useAccount } from '@/hooks/use-accounts';
+import { useAuthStore } from '@/stores/auth.store';
 import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
 
 import { useState, type JSX } from 'react';
@@ -19,6 +21,12 @@ import {
 import { formatCurrency, formatDate } from '@/lib/format';
 import { useOrders, ORDER_STATUSES, type SalesOrderStatus } from '@/hooks/use-orders';
 import { ExportButton } from '@/components/export/ExportButton';
+
+function AccountName({id}:{id:string}) {
+  const allowed = useAuthStore(s=>s.hasPermission('accounts:read'));
+  const account = useAccount(allowed ? id : '');
+  return <>{account.data?.name || (allowed && account.isLoading ? 'Loading…' : 'Account unavailable')}</>;
+}
 
 const PAGE_SIZE = 25;
 
@@ -106,7 +114,7 @@ export default function OrdersPage(): JSX.Element {
                       {order.name}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 font-mono text-[11px] text-on-surface-variant">{order.accountId.slice(0, 10)}…</td>
+                  <td className="px-4 py-3 text-on-surface-variant"><AccountName id={order.accountId}/></td>
                   <td className="px-4 py-3">
                     <CRMStatusBadge
                       tone={STATUS_TONES[order.status] ?? 'slate'}

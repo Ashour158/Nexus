@@ -167,7 +167,7 @@ export default function NewQuotePage(): JSX.Element {
   const seed = useRef<string | null>(null);
   const [omissionReview, setOmissionReview] = useState('');
   const [acceptedPrice, setAcceptedPrice] = useState('');
-  const supported = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].includes(selectedCurrency)
+  const supported = ['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR', 'KWD'].includes(selectedCurrency)
     || (currencyDigits(selectedCurrency) !== 2 && (process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '')
       .split(',').map(code => code.trim()).includes(selectedCurrency));
   const products = useDealProducts(selectedDealId);
@@ -459,7 +459,7 @@ export default function NewQuotePage(): JSX.Element {
                   }}
                 >
                   {Array.from(new Set([
-                    ...SUPPORTED_CURRENCIES.map(item => item.code), 'QAR', selectedCurrency,
+                    ...SUPPORTED_CURRENCIES.map(item => item.code), 'QAR', 'KWD', selectedCurrency,
                     ...(process.env.NEXT_PUBLIC_NEXUS_FINANCE_LEDGER_CURRENCIES ?? '').split(',')
                       .map(code => code.trim()).filter(code => currencyDigits(code) !== 2),
                   ])).map(code => <option key={code} value={code}>{code}</option>)}
@@ -493,11 +493,12 @@ export default function NewQuotePage(): JSX.Element {
               <button
                 key={p.id}
                 type="button"
+                disabled={!!p.currency && p.currency !== currency}
                 onClick={() => addProduct(p)}
                 className="rounded-md border border-outline-variant px-2 py-1 text-xs hover:bg-surface-container-low"
               >
                 {(uiArabic && p.nameAr ? p.nameAr : p.name)} (
-                {formatCurrency(p.listPrice, p.currency)})
+                {formatCurrency(p.listPrice, p.currency)}){p.currency && p.currency !== currency ? " · Different currency" : ""}
               </button>
             ))}
           </div>
@@ -683,6 +684,8 @@ export default function NewQuotePage(): JSX.Element {
               Discount:{' '}
               {formatCurrency(pricingResult?.discountTotal ?? 0, currency)}
             </p>
+            {pricingResult?.appliedRules?.map(rule => <p key={rule}>{rule}</p>)}
+            {pricingResult?.taxWarnings?.map(warning => <p key={warning} role="status">{warning}</p>)}
             <p>Tax: {formatCurrency(pricingResult?.taxTotal ?? 0, currency)}</p>
             <p className="font-semibold text-on-surface">
               Total:{' '}

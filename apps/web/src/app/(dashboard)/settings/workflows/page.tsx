@@ -35,8 +35,8 @@ export default function SettingsWorkflowsPage(): JSX.Element {
   const [trigger, setTrigger] = useState('deal.won');
   const [conditionField, setConditionField] = useState('');
   const [conditionValue, setConditionValue] = useState('');
-  const [actionType, setActionType] = useState('EMAIL');
-  const [actionConfig, setActionConfig] = useState('{"subject":"Congrats","body":"Deal won"}');
+  const [actionType, setActionType] = useState('NOTIFY');
+  const [actionConfig, setActionConfig] = useState('{"title":"Workflow update","body":"Review this record."}');
 
   const workflowsQuery = useQuery({
     queryKey: ['workflows'],
@@ -80,30 +80,33 @@ export default function SettingsWorkflowsPage(): JSX.Element {
     const actionNodeId = 'n3';
     const endNodeId = 'n4';
     const actionCfg = safeJson(actionConfig);
+    const conditional = Boolean(conditionField.trim());
     await createWorkflow.mutateAsync({
       name,
       trigger,
       triggerConditions: {},
       nodes: [
         { id: triggerNodeId, type: 'TRIGGER' },
-        {
+        ...(conditional ? [{
           id: conditionNodeId,
           type: 'CONDITION',
           config: {
             field: conditionField || undefined,
             operator: 'eq',
-            value: conditionValue || undefined,
+            value: /^-?\d+(\.\d+)?$/.test(conditionValue) ? Number(conditionValue) : conditionValue,
             trueNodeId: actionNodeId,
             falseNodeId: endNodeId,
           },
-        },
+        }] : []),
         { id: actionNodeId, type: actionType, config: actionCfg },
         { id: endNodeId, type: 'END' },
       ],
       edges: [
-        { from: triggerNodeId, to: conditionNodeId },
+        { from: triggerNodeId, to: conditional ? conditionNodeId : actionNodeId },
+        ...(conditional ? [
         { from: conditionNodeId, to: actionNodeId, condition: 'true' },
         { from: conditionNodeId, to: endNodeId, condition: 'false' },
+        ] : []),
         { from: actionNodeId, to: endNodeId },
       ],
     });

@@ -1,3 +1,4 @@
+import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
 import { resolveRecordScope, applyOwnershipScope } from '@nexus/service-utils';
 import { resolveTeamMemberIds } from './team-resolver.js';
@@ -35,7 +36,8 @@ export interface CrmReadAccessContext {
 export async function buildReadAccessContext(
   jwt: JwtPayload,
   resource: 'deal' | 'lead' | 'contact' | 'account',
-  token?: string
+  token?: string,
+  prisma?: CrmPrisma
 ): Promise<CrmReadAccessContext> {
   const permission = `${resource}s:read`;
   const scope = resolveRecordScope(jwt.permissions ?? [], permission);
@@ -50,6 +52,17 @@ export async function buildReadAccessContext(
     teamMemberIds,
   });
 
+  if (prisma && scope && scope !== 'all') {
+    const shared = await prisma.manualShare.findMany({
+      where: {tenantId:jwt.tenantId,module:resource,accessLevel:{in:['READ','READ_WRITE','PUBLIC_READ','PUBLIC_READ_WRITE']},
+        OR:[{granteeType:'USER',granteeId:jwt.sub},{granteeType:'ROLE',granteeId:{in:jwt.roles??[]}}]},
+      select:{recordId:true},
+    });
+    if (shared.length) return {
+      ownershipWhere:{AND:[{OR:[ownershipWhere,{id:{in:shared.map(row=>row.recordId)}}]}]},
+      roles:jwt.roles??[],
+    };
+  }
   return { ownershipWhere, roles: jwt.roles ?? [] };
 }
 

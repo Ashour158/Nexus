@@ -10,7 +10,7 @@ const Condition = z.object({
   value: z.unknown().optional(),
 });
 const Definition = z.object({
-  module: z.enum(['contact', 'account', 'deal']),
+  module: z.enum(['lead', 'contact', 'account', 'deal']),
   match: z.enum(['ALL', 'ANY', 'all', 'any']).optional(),
   conditions: z.array(Condition).min(1),
 });
@@ -25,7 +25,7 @@ const UpdateBody = z.object({
   definition: Definition.optional(),
 });
 const ListQuery = z.object({
-  module: z.enum(['contact', 'account', 'deal']).optional(),
+  module: z.enum(['lead', 'contact', 'account', 'deal']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });

@@ -14,21 +14,24 @@ export async function registerPipelineAnalyticsRoutes(
   const svc = createPipelineAnalyticsService(clickhouse);
   await app.register(
     async (r) => {
-      r.get('/analytics/pipeline/summary', { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) }, async (request, reply) => {
+      r.get('/analytics/pipeline/summary', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
+        if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
         const pipelineId = (request.query as { pipelineId?: string }).pipelineId;
         return reply.send({ success: true, data: await svc.getPipelineSummary(jwt.tenantId, pipelineId) });
       });
-      r.get('/analytics/pipeline/funnel', { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) }, async (request, reply) => {
+      r.get('/analytics/pipeline/funnel', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
         const parsed = PeriodQuery.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
         return reply.send({ success: true, data: await svc.getFunnelConversion(jwt.tenantId, parsed.data) });
       });
-      r.get('/analytics/pipeline/velocity', { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) }, async (request, reply) => {
+      r.get('/analytics/pipeline/velocity', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
         const parsed = PeriodQuery.safeParse(request.query);
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
         return reply.send({ success: true, data: await svc.getDealVelocity(jwt.tenantId, parsed.data) });
       });
     },

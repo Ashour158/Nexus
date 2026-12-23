@@ -837,6 +837,7 @@ describe('commercial records use case', () => {
   it('accepts the quote when a signature envelope is signed', async () => {
     const { useCase, prisma } = makeUseCase({
       prisma: {
+        $queryRaw: vi.fn(async () => [{ locked: 1 }]),
         quoteESignEnvelope: {
           findFirst: vi.fn(async () => ({
             id: 'env_1',
@@ -855,7 +856,7 @@ describe('commercial records use case', () => {
           update: vi.fn(async ({ where, data }) => ({ id: where.id, quoteId: 'quote_1', ...data })),
         },
         quote: {
-          findFirst: vi.fn(async () => makeQuote({ status: 'SENT' })),
+          findFirst: vi.fn(async ({ where }) => where.dealId ? null : makeQuote({ tenantId: 'tenant_1', status: 'SENT' })),
           update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
         },
       },
@@ -874,6 +875,9 @@ describe('commercial records use case', () => {
     expect(prisma.quoteRevision.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       tenantId: 'tenant_1', quoteId: 'quote_1', version: 2, status: 'ACCEPTED',
     }) });
+    expect(prisma.quote.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId:'tenant_1', id:{not:'quote_1'}, dealId:expect.any(String) }),
+    }));
     expectOutboxEvent(prisma, 'quote.signed');
   });
 

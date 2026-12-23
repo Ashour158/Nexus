@@ -169,7 +169,7 @@ const assert = require('node:assert/strict');
       await p.context().addCookies([{ name: 'NEXUS_LOCALE', value: 'ar', url: base + '/' }]);
       await p.goto(base + '/dashboard');
       await p.locator('html[lang="ar"][dir="rtl"]').waitFor({ state: 'attached' });
-      const target = p.getByRole('navigation', { name: 'Workspace actions' })
+      const target = p.getByRole('navigation', { name: 'إجراءات مساحة العمل' })
         .locator('a[href="' + destinations[role] + '"]');
       await target.waitFor();
       await target.focus();

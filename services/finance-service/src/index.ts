@@ -1,3 +1,4 @@
+import { startMergeConsumer } from './consumers/account-merge.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import {
@@ -108,6 +109,11 @@ try {
 } catch (err) {
   app.log.warn({ err }, 'Kafka producer connect failed; continuing without event publishing');
 }
+
+const accountMerge = await startConsumerWithRetry({
+  name:'Finance account merges', start:()=>startMergeConsumer(prisma), log:app.log,
+});
+app.addHook('onClose',async()=>accountMerge.stop());
 
 const autoQuoteConsumer = await startConsumerWithRetry({
   name: 'Auto-quote consumer',

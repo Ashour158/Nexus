@@ -103,6 +103,7 @@ module.exports = async function walk({ actors, b, base, id }) {
       ownerId: self,
       contactId: converted.contact.id,
       name: 'First sale quote',
+      paymentTerms:'NET_30',
       currency: 'USD',
       items: [{ productId: product.id, quantity: 10 }],
     })
@@ -131,7 +132,7 @@ module.exports = async function walk({ actors, b, base, id }) {
       .innerText();
   assert.equal(await metric('Quote number'), quote.quoteNumber);
   assert.equal(await metric('Currency'), 'USD');
-  assert.equal(Number(await metric('Amount')), 8250);
+  assert.equal(Number(await metric('Amount')), 7500);
   assert.equal(Number(await metric('Discount')), 2500);
   assert.equal(Number(await metric('Discount (%)')), 25);
   assert.equal(Number(await metric('Revision')), 2);
@@ -190,12 +191,13 @@ module.exports = async function walk({ actors, b, base, id }) {
     assert(rows.length <= 1);
     return rows[0]?.status === 'DRAFT' && rows[0];
   });
+  assert(invoice.dueDate && Math.abs(Date.parse(invoice.dueDate) - Date.now() - 30 * 86400000) < 86400000, 'Invoice did not retain NET_30');
   for (const doc of [order, invoice]) {
     assert.equal(doc.currency, 'USD');
     assert.equal(Number(doc.subtotal), 10000);
     assert.equal(Number(doc.discountAmount), 2500);
-    assert.equal(Number(doc.taxAmount), 750);
-    assert.equal(Number(doc.total), 8250);
+    assert.equal(Number(doc.taxAmount), 0);
+    assert.equal(Number(doc.total), 7500);
   }
   const bill = finance.p;
   await bill.goto(base + '/invoices/' + invoice.id);
@@ -211,7 +213,7 @@ module.exports = async function walk({ actors, b, base, id }) {
     .getByText(/^Won deal value/i)
     .filter({ has: rep.p.locator('strong') });
   await won.waitFor();
-  assert.match(await won.innerText(), /\$10,000(?:\.00)?\b/);
+  assert.match(await won.innerText(), /\$7,500(?:\.00)?\b/);
   console.log('Verified original deal, approved net, tax, order, invoice and disabled providers');
   await reader.p.goto(base + '/accounts');
   await reader.p.locator('main h1').first().waitFor();
@@ -242,7 +244,7 @@ module.exports = async function walk({ actors, b, base, id }) {
   console.log('Verified automatic pipeline, required stage date, EGP and tenant field');
   await admin.p.goto(base + '/settings/setup');
   await admin.p.getByRole('button', { name: 'Preview rules' }).click();
-  await admin.p.getByText(/No automatic assignment matched/).waitFor();
+  await admin.p.getByText(/No eligible owner matched/).waitFor();
   await admin.p.getByText(/Matching quote policies/).waitFor();
   console.log('Verified setup policy preview');
 };

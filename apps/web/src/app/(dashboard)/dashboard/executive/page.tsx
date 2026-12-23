@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import Link from 'next/link';
 import { useState, useMemo, type ComponentType, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -30,6 +31,7 @@ import {
 import { EventFeed } from '@/components/ui/event-feed';
 import { DataTable } from '@/components/ui/data-table';
 import { Skeleton, StatCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import { useBaseCurrency } from '@/hooks/use-base-currency';
 import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/format';
@@ -119,6 +121,7 @@ function StatTile({
   chipClass: string;
   href: string;
 }) {
+  const uiLabel = useWorkspaceLabel();
   const positive = delta >= 0;
   const DeltaIcon = positive ? ArrowUpRight : ArrowDownRight;
 
@@ -150,7 +153,7 @@ function StatTile({
           <DeltaIcon className="h-3 w-3" />
           {Math.abs(delta).toFixed(1)}%
         </span>
-        <span className="text-xs text-on-surface-variant">vs last month</span>
+        <span className="text-xs text-on-surface-variant">{uiLabel("vs last month")}</span>
       </div>
     </Link>
   );
@@ -185,10 +188,13 @@ function Panel({
 }
 
 export default function DashboardPage() {
+  const uiLabel = useWorkspaceLabel();
   // Greet with a human-readable identity — never the opaque `userId` cuid.
   const displayName = useAuthStore((s) => s.displayName);
   const email = useAuthStore((s) => s.email);
-  const [currency, setCurrency] = useState('');
+  const [selected, setCurrency] = useState('');
+  const base = useBaseCurrency();
+  const currency = selected || base.data || '';
   const greetingName = displayName || email || 'there';
 
   const {
@@ -197,7 +203,8 @@ export default function DashboardPage() {
     isError: statsError,
     refetch: refetchStats,
   } = useQuery<DashboardStats>({
-    queryKey: ['dashboard-stats', currency],
+    queryKey: ['dashboard-stats', currency, email],
+    enabled: !base.isLoading,
     queryFn: async () => {
       const r = await fetch('/api/dashboard/stats' + (currency ? '?currency=' + currency : ''));
       if (!r.ok) throw new Error('Failed to load dashboard');
@@ -359,9 +366,9 @@ export default function DashboardPage() {
 
       {hasError ? (
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-on-error-container">
-          Failed to load some dashboard data.{' '}
+          {uiLabel("Failed to load some dashboard data.")}{' '}
           <button onClick={() => void refetchStats()} className="font-semibold underline">
-            Retry
+            {uiLabel("Retry")}
           </button>
         </div>
       ) : null}
@@ -370,14 +377,14 @@ export default function DashboardPage() {
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-on-surface sm:text-4xl">
-            Sales Overview
+            {uiLabel("Sales Overview")}
           </h1>
           <p className="mt-2 text-base text-on-surface-variant">
-            Welcome back, {greetingName} — live pipeline &amp; closed-won insights
+            {uiLabel("Welcome back,")} {greetingName} {uiLabel("— live pipeline & closed-won insights")}
           </p>
         </div>
         {stats?.currencies?.length ? (
-          <label className="ml-auto flex items-center gap-2 text-sm">Currency
+          <label className="ml-auto flex items-center gap-2 text-sm">{uiLabel("Currency")}
             <select className="rounded border bg-surface p-2" value={unit} onChange={event => setCurrency(event.target.value)}>
               {stats.currencies.map(code => <option key={code}>{code}</option>)}
             </select>
@@ -388,7 +395,7 @@ export default function DashboardPage() {
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary shadow-sm shadow-primary/20 transition-opacity hover:opacity-90"
         >
           <Plus className="h-4 w-4" />
-          New Deal
+          {uiLabel("New Deal")}
         </Link>
       </div>
 
@@ -400,18 +407,18 @@ export default function DashboardPage() {
             Array.from({ length: 4 }).map((_, i) => <StatCardSkeleton key={i} />)
           ) : statsError || !stats ? (
             <div className="glass-card col-span-full flex items-center justify-between border border-error/30 bg-error-container/40 p-6 text-sm text-on-error-container">
-              <span>Executive KPI summary is currently unavailable. No placeholder zeros are shown.</span>
+              <span>{uiLabel("Executive KPI summary is currently unavailable. No placeholder zeros are shown.")}</span>
               <button
                 onClick={() => void refetchStats()}
                 className="rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-on-error"
               >
-                Retry
+                {uiLabel("Retry")}
               </button>
             </div>
           ) : (
             <>
               <StatTile
-                label="Won deal value"
+                label={uiLabel("Won deal value")}
                 value={unit ? formatCurrency(totalRevenue, unit) : '—'}
                 delta={revenueDelta}
                 icon={DollarSign}
@@ -419,7 +426,7 @@ export default function DashboardPage() {
                 href="/deals?status=WON"
               />
               <StatTile
-                label="Win Rate"
+                label={uiLabel("Win Rate")}
                 value={`${winRate.toFixed(1)}%`}
                 delta={winRateDelta}
                 icon={Trophy}
@@ -427,7 +434,7 @@ export default function DashboardPage() {
                 href="/analytics/win-loss"
               />
               <StatTile
-                label="Active Deals"
+                label={uiLabel("Active Deals")}
                 value={activeDeals.toLocaleString()}
                 delta={activeDealsDelta}
                 icon={Briefcase}
@@ -435,7 +442,7 @@ export default function DashboardPage() {
                 href="/deals?status=OPEN"
               />
               <StatTile
-                label="Avg Deal Size"
+                label={uiLabel("Avg Deal Size")}
                 value={unit ? formatCurrency(avgDealSize, unit) : '—'}
                 delta={avgDealSizeDelta}
                 icon={Gauge}
@@ -448,7 +455,7 @@ export default function DashboardPage() {
 
         {/* Main chart */}
         <Panel
-          title="Closed-won performance"
+          title={uiLabel("Closed-won performance")}
           subtitle={
             hasRealTarget
               ? 'Monthly closed-won deal value vs active quota target (last 6 months)'
@@ -462,7 +469,7 @@ export default function DashboardPage() {
             </div>
           ) : statsError || !stats ? (
             <div className="flex h-72 items-center justify-center text-sm text-error">
-              Closed-won chart unavailable — executive summary request failed.
+              {uiLabel("Closed-won chart unavailable — executive summary request failed.")}
             </div>
           ) : (
             <div className="h-72 flex-1">
@@ -504,7 +511,7 @@ export default function DashboardPage() {
           <section className="glass-card border-2 border-primary/30 p-6">
             <div className="mb-4 flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-primary" />
-              <h3 className="text-lg font-semibold text-on-surface">Copilot Insights</h3>
+              <h3 className="text-lg font-semibold text-on-surface">{uiLabel("Copilot Insights")}</h3>
             </div>
             {dealsLoading ? (
               <div className="space-y-3">
@@ -514,7 +521,7 @@ export default function DashboardPage() {
               </div>
             ) : insights.length === 0 ? (
               <p className="text-sm text-on-surface-variant">
-                No open deals yet — insights appear once your pipeline has activity.
+                {uiLabel("No open deals yet — insights appear once your pipeline has activity.")}
               </p>
             ) : (
               <ul className="space-y-3">
@@ -543,11 +550,11 @@ export default function DashboardPage() {
           </section>
 
           <Panel
-            title="Recent Activity"
+            title={uiLabel("Recent Activity")}
             className="flex-1"
             action={
               <Link href="/activities" className="text-xs font-semibold text-primary hover:underline">
-                View all
+                {uiLabel("View all")}
               </Link>
             }
           >
@@ -571,7 +578,7 @@ export default function DashboardPage() {
 
         {/* Strategic wins */}
         <Panel
-          title="Top Strategic Wins"
+          title={uiLabel("Top Strategic Wins")}
           subtitle="Top 5 closed-won deals this quarter"
           className="md:col-span-8"
         >
@@ -634,7 +641,7 @@ export default function DashboardPage() {
 
         {/* Pipeline velocity */}
         <Panel
-          title="Pipeline Velocity"
+          title={uiLabel("Pipeline Velocity")}
           subtitle={`${activeDeals} active deals`}
           className="md:col-span-4"
         >

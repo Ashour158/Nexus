@@ -101,6 +101,8 @@ export function useCreatePipeline() {
             rottenDays: 30,
             color: '#6B7280',
           },
+          {name:'Closed Won',order:2,probability:100,rottenDays:30,color:'#16805C',isWon:true},
+          {name:'Closed Lost',order:3,probability:0,rottenDays:30,color:'#AD4545',isLost:true},
         ],
       };
       const r = await apiFetchJson<{ success: boolean; data: Pipeline }>(
@@ -180,8 +182,8 @@ export function useCreateStage() {
   return useMutation<
     Stage,
     Error,
-    | { pipelineId: string; data: { name: string; order?: number; probability?: number; rottenDays?: number; color?: string } }
-    | { pipelineId: string; name: string; order?: number; probability?: number; rottenDays?: number; color?: string }
+    | { pipelineId: string; data: { name: string; order?: number; probability?: number; isWon?: boolean; isLost?: boolean; rottenDays?: number; color?: string } }
+    | { pipelineId: string; name: string; order?: number; probability?: number; isWon?: boolean; isLost?: boolean; rottenDays?: number; color?: string }
   >({
     mutationFn: async (vars) => {
       const pipelineId = vars.pipelineId;
@@ -192,6 +194,7 @@ export function useCreateStage() {
               name: vars.name,
               order: vars.order,
               probability: vars.probability,
+              isWon: vars.isWon, isLost: vars.isLost,
               rottenDays: vars.rottenDays,
               color: vars.color,
             };

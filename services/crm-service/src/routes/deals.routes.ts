@@ -25,6 +25,7 @@ import { resolveForecastWindow } from './forecast.routes.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { createQuoteProjectionsService } from '../services/quote-projections.service.js';
 import { getFieldHistory } from '../lib/field-history.js';
+import { getReadBlockedFields } from '../lib/write-guards.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
@@ -194,12 +195,16 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           const tenantId = jwt.tenantId;
           const now = new Date();
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
           if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
           const requested = (request.query as { currency?: string }).currency;
           const currencies = [...new Set(snapshot.rows.map(row => String(row.currency ?? '')).filter(c => /^[A-Z]{3}$/.test(c)))].sort();
-          if (requested && !currencies.includes(requested)) return reply.code(400).send({ success: false, error: 'Unknown currency' });
+          if (requested && !currencies.includes(requested)) {
+            if (!/^[A-Z]{3}$/.test(requested)) return reply.code(400).send({ success: false, error: 'Unknown currency' });
+            // A workspace can use a base currency before its first deal in that unit.
+            currencies.push(requested);
+          }
           const currency = requested || currencies[0] || null;
           const recentDeals = snapshot.rows.filter(row => row.currency === currency);
           if (recentDeals.some(row => row.amount == null || !Number.isFinite(Number(row.amount)))) {
@@ -310,7 +315,7 @@ export async function registerDealsRoutes(
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           // Complete dashboard source. Reuse ownership, field masking and sharing
           // from the normal register before including any record in an aggregate.
           if ((request.query as { view?: string }).view === 'salesSnapshot') {
@@ -479,7 +484,7 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const current = await deals.getDealById(jwt.tenantId, id, access);
           if ((request.query as { view?: string }).view === 'weekly') {
             const rows = await prisma.dealWeeklySnapshot.findMany({
@@ -621,6 +626,12 @@ export async function registerDealsRoutes(
             page: q.page,
             limit: q.limit,
           });
+          const hidden = await getReadBlockedFields(prisma,jwt.tenantId,'deal',jwt.roles);
+          if (hidden.has('amount')) {
+            // Free text and provider metadata can both contain historic values.
+            result.data = result.data.map(item=>({...item,title:item.type==='NOTE'?'Note':'Activity',
+              description:undefined,metadata:undefined}));
+          }
           return reply.send({ success: true, data: result });
         }
       );
@@ -708,7 +719,7 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           // Scoring reads sensitive deal signals and can persist a prediction.
           // Authorize the record before running the model, just as for the snapshot.
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const row = await prisma.deal.findFirst({
             where: { ...access.ownershipWhere, tenantId: jwt.tenantId, id, deletedAt: null },
           });
@@ -801,7 +812,7 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization);
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const deal = await deals.getDealById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (deal) {

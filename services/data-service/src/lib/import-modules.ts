@@ -25,6 +25,8 @@ export interface ModuleConfig {
   fields: Record<string, FieldRule>;
 }
 
+const currencies = new Set(Intl.supportedValuesOf('currency'));
+const customKey = /^customFields\.([a-z][a-z0-9_]{0,63})$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
@@ -80,6 +82,8 @@ export const MODULE_CONFIGS: Record<string, ModuleConfig> = {
     eventType: 'account.created',
     fields: {
       name: { required: true, type: 'string' },
+      email:{type:'email'},legalName:{},tradeName:{},subIndustry:{},country:{},city:{},address:{},zipCode:{},
+      currency:{},annualRevenue:{type:'number'},employeeCount:{type:'number'},description:{},
       website: { type: 'string' },
       industry: { type: 'string' },
       phone: { type: 'string' },
@@ -142,7 +146,7 @@ export function validateRow(
 
   // CRM templates must not add permissions, ownership, consent or lifecycle fields.
   if (Object.values(MODULE_CONFIGS).includes(config)) {
-    if (Object.keys(mapped).some(field => !Object.hasOwn(config.fields, field))) {
+    if (Object.keys(mapped).some(field => !Object.hasOwn(config.fields, field) && !(config===MODULE_CONFIGS.leads && customKey.test(field)))) {
       return { ok: false, error: 'Unsupported destination field.' };
     }
     for (const [field, cell] of Object.entries(mapped)) {
@@ -153,7 +157,14 @@ export function validateRow(
   }
   // Carry over any mapped keys not explicitly modeled (best-effort passthrough).
   for (const [key, raw] of Object.entries(mapped)) {
-    if (!(key in config.fields)) value[key] = raw;
+    const field = config===MODULE_CONFIGS.leads && customKey.exec(key);
+    if (field) {
+      if (!raw.trim()) continue;
+      const name = field[1]!;
+      if (Object.hasOwn(Object.prototype,name)) return {ok:false,error:'Invalid custom field.'};
+      const extras = (value.customFields ??= {}) as Record<string,string>;
+      extras[name] = raw;
+    } else if (!(key in config.fields)) value[key] = raw;
   }
 
   for (const [field, rule] of Object.entries(config.fields)) {
@@ -165,10 +176,16 @@ export function validateRow(
       continue;
     }
 
+    if (field==='currency') {
+      const code=raw.trim().toUpperCase();
+      if(!currencies.has(code)) problems.push('Use a valid currency code.');
+      else value[field]=code;
+      continue;
+    }
     switch (rule.type) {
       case 'number': {
         const num = Number(raw);
-        if (Number.isNaN(num)) {
+        if (!Number.isFinite(num)) {
           problems.push(`${field} must be a number (got "${raw}")`);
         } else {
           value[field] = num;

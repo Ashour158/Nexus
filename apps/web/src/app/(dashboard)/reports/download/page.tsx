@@ -30,7 +30,7 @@ export default function ReportDownload() {
       setMessage('Report unavailable. Check that you signed in as the recipient and used the latest link.');
     } finally { setBusy(false); }
   }
-  return <main className="mx-auto max-w-xl space-y-4 p-6">
+  return <div className="mx-auto max-w-xl space-y-4 p-6">
     <h1 className="text-xl font-semibold">Scheduled report</h1>
     <p>Downloads use current records and permissions. Links expire at the next run or after seven days.</p>
     <div className="flex gap-3">
@@ -38,5 +38,5 @@ export default function ReportDownload() {
       <Button variant="secondary" disabled={busy} onClick={() => void download('csv')}>Download CSV</Button>
     </div>
     <p role="status">{busy ? 'Checking access…' : message}</p>
-  </main>;
+  </div>;
 }

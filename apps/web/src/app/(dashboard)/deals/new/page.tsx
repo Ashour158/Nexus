@@ -10,7 +10,7 @@ export default function NewDealPage() {
   const router = useRouter();
 
   return (
-    <main className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-4xl">
       <header className="crm-header mb-3">
         <h1 className="text-2xl font-semibold text-on-surface">New {singular}</h1>
         <p className="text-sm text-on-surface-variant">
@@ -24,6 +24,6 @@ export default function NewDealPage() {
         onSuccess={(deal: Deal) => router.push(`/deals/${deal.id}`)}
         onCancel={() => router.push('/deals')}
       />
-    </main>
+    </div>
   );
 }

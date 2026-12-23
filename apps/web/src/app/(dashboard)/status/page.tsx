@@ -95,7 +95,7 @@ export default function SystemStatusPage(): JSX.Element {
         : 'healthy';
 
   return (
-    <main className="space-y-5 p-6">
+    <div className="space-y-5 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold text-on-surface">System Status</h1>
         <div className="flex items-center gap-3 text-xs text-on-surface-variant">
@@ -191,7 +191,7 @@ export default function SystemStatusPage(): JSX.Element {
           {new Date(data.checkedAt).toLocaleTimeString()}. Auto-refreshes every 30s.
         </p>
       ) : null}
-    </main>
+    </div>
   );
 }
 

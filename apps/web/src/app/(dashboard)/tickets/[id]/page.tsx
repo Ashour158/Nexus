@@ -34,8 +34,8 @@ const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-prim
 export default function TicketDetailPage() {
   const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
   if (!canRead) {
-    return <main className="p-6"><EmptyState icon="Lock" title="Ticket access required"
-      description="You do not have permission to view tickets." /></main>;
+    return <div className="p-6"><EmptyState icon="Lock" title="Ticket access required"
+      description="You do not have permission to view tickets." /></div>;
   }
 
   return <TicketDetailPageContent />;
@@ -77,30 +77,30 @@ function TicketDetailPageContent() {
 
   if (ticketQuery.isLoading) {
     return (
-      <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+      <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <Skeleton className="mb-4 h-8 w-64" />
         <Skeleton className="h-64 w-full" />
-      </main>
+      </div>
     );
   }
 
   if (ticketQuery.isError || !ticket) {
     return (
-      <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+      <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <EmptyState
           icon="Ticket"
           title="Ticket not found"
           description="This ticket may have been deleted or you may not have access."
           cta={{ label: 'Back to tickets', href: '/tickets' }}
         />
-      </main>
+      </div>
     );
   }
 
   const nextStatuses = allowedNextStatuses(ticket.status);
 
   return (
-    <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+    <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
       <Link
         href="/tickets"
         className="mb-4 inline-flex items-center gap-1.5 text-sm hover:underline"
@@ -321,7 +321,7 @@ function TicketDetailPageContent() {
           </InfoCard>
         </aside>
       </div>
-    </main>
+    </div>
   );
 }
 

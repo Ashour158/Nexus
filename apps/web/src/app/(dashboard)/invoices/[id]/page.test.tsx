@@ -27,7 +27,8 @@ vi.mock('@/hooks/use-invoices', () => ({
 }));
 function renderPage() {
   const client = new QueryClient();
-  render(<QueryClientProvider client={client}><InvoiceDetailPage /></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><main id="main-content"><InvoiceDetailPage /></main></QueryClientProvider>);
+  expect(screen.getAllByRole('main')).toHaveLength(1);
 }
 
 afterEach(() => {

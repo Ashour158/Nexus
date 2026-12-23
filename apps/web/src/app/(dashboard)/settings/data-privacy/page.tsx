@@ -80,7 +80,7 @@ export default function DataPrivacyPage() {
   }
 
   if (!allowed) return <p className="p-8">Administrator access required.</p>;
-  return <main className="mx-auto max-w-4xl space-y-5 px-4 py-6 text-on-surface">
+  return <div className="mx-auto max-w-4xl space-y-5 px-4 py-6 text-on-surface">
     <h1 className="text-2xl font-bold">Data ownership &amp; privacy</h1>
     <div className="grid gap-4 lg:grid-cols-2">
       <section className={card}>
@@ -133,5 +133,5 @@ export default function DataPrivacyPage() {
       <button className="rounded-lg bg-error px-4 py-2 text-sm text-white disabled:opacity-50" onClick={() => erase.mutate()}
         disabled={!gdprEmail || !confirmed || erase.isPending}>Submit erasure request</button>
     </section>
-  </main>;
+  </div>;
 }

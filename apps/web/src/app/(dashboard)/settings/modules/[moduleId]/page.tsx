@@ -79,23 +79,23 @@ export default function ModuleConfigPage() {
 
   if (moduleLoading) {
     return (
-      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="mt-4 h-64" />
-      </main>
+      </div>
     );
   }
 
   if (!module) {
     return (
-      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
         <EmptyState icon="Search" title="Module not found" description="This module may have been deleted." cta={{ label: 'Back to modules', href: '/settings/modules' }} />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
       <Link href="/settings/modules" className="mb-4 inline-flex items-center gap-2 text-sm text-on-surface-variant hover:text-on-surface">
         <ArrowLeft className="h-4 w-4" /> Back to modules
       </Link>
@@ -132,7 +132,7 @@ export default function ModuleConfigPage() {
       ) : (
         <LayoutEditor moduleId={moduleId} fields={fields ?? []} />
       )}
-    </main>
+    </div>
   );
 }
 

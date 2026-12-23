@@ -155,7 +155,7 @@ export default function SettingsUsersPage(): JSX.Element {
   const defaultRoleId = useMemo(() => roles.find(role => role.name === 'SALES_REP')?.id ?? '', [roles]);
 
   return (
-    <main className="space-y-4 px-6 py-6">
+    <div className="space-y-4 px-6 py-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-on-surface">User Management</h1>
@@ -384,6 +384,6 @@ export default function SettingsUsersPage(): JSX.Element {
           </div>
         </div>
       ) : null}
-    </main>
+    </div>
   );
 }

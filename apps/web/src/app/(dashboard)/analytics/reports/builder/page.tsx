@@ -288,20 +288,20 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   );
 
   if (accessDenied(catalogError)) return (
-    <main className="space-y-4">
+    <div className="space-y-4">
       <h1 className="text-xl font-semibold">Report builder</h1>
       <p role="alert">This dataset needs workspace-wide read access. Choose another dataset or ask your workspace administrator.</p>
       <select aria-label="Dataset" value={dataset} onChange={event => onDatasetChange(event.target.value as Dataset)} className={selectCls}>
         {DATASETS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
       </select>
-    </main>
+    </div>
   );
 
   const labelCol = result?.columns.find((c) => !numericCols.includes(c)) ?? result?.columns[0];
   const primaryMetricCol = numericCols[0] ?? result?.columns[result.columns.length - 1];
 
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link
@@ -871,7 +871,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
           onClose={() => setScheduling(null)}
         />
       )}
-    </main>
+    </div>
   );
 }
 

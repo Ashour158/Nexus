@@ -15,8 +15,8 @@ it('rejects ghost IDs, checks consent, and enrolls the verified contact on the p
     {publish:vi.fn().mockResolvedValue(undefined)} as never);
   app.setErrorHandler((err, _request, reply) => reply.code(400).send({message:(err as Error).message}));
   const send = () => app.inject({method:'POST',url:'/api/v1/command-center/journeys/' + id +
-    (campaigns ? '/campaign-enroll' : '/enroll'),headers:{authorization:'Bearer example'},payload:{entityId:'contact1'}});
-  const allowed = (gdprConsent: boolean) => Response.json({data:{id:'contact1',gdprConsent,doNotEmail:false,email:'contact@example.test'}});
+    (campaigns ? '/campaign-enroll' : '/enroll'),headers:{authorization:'Bearer example'},payload:{entityId:'c123456789012345678901235'}});
+  const allowed = (gdprConsent: boolean) => Response.json({data:{id:'c123456789012345678901235',gdprConsent,doNotEmail:false,email:'contact@example.test'}});
   vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(new Response('',{status:404})).mockResolvedValueOnce(allowed(false)).mockResolvedValueOnce(allowed(true)));
   try {
     expect((await send()).json().message).toMatch(/not found/);
@@ -26,7 +26,7 @@ it('rejects ghost IDs, checks consent, and enrolls the verified contact on the p
     const success = await send();
     expect(success.statusCode).toBe(201);
     expect(success.json().data).toEqual({id:'enrollment'});
-    expect(upsert.mock.calls[0][0].create.context.contactId).toBe('contact1');
+    expect(upsert.mock.calls[0][0].create.context.contactId).toBe('c123456789012345678901235');
   } finally {
     vi.unstubAllGlobals();
     await app.close();

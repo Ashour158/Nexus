@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { STARTER_TEMPLATES } from '../../../apps/web/src/app/(dashboard)/analytics/reports/builder/starters.js';
+import { DATASETS } from '../../../apps/web/src/lib/bi-types.js';
+import { STARTER_TEMPLATES, initialReportFields } from '../../../apps/web/src/app/(dashboard)/analytics/reports/builder/starters.js';
 import { compileDrillDown, compileReportSpec } from '../../analytics-service/src/services/query.compiler.js';
 import { validateReportSpec } from '../src/lib/report-spec.js';
 
@@ -69,5 +70,22 @@ describe('Report Studio starter contracts', () => {
     expect(sql.indexOf('priority = {')).toBeGreaterThan(sql.indexOf('GROUP BY e.tenant_id, e.ticket_id'));
     expect(compileReportSpec(base, 'tenant').sql).not.toContain('argMaxIf');
     expect(validateReportSpec({ ...base, perRecord: 'true' }).valid).toBe(false);
+  });
+});
+
+describe('New report defaults', () => {
+  it.each(DATASETS)('can run $label without picking any fields', ({ value: dataset }) => {
+    const { dimensions, measures } = initialReportFields(dataset);
+    const draft = validateReportSpec({ dataset, dimensions,
+      measures: measures.map(({ field, agg, alias }) => ({ field, agg, alias })),
+      filters: [], limit: 200 });
+    expect(draft.errors).toEqual([]);
+    const result = compileReportSpec(draft.spec, 'test-tenant');
+    expect(result.params).toMatchObject({ tenantId: 'test-tenant' });
+    if (dataset === 'activities') {
+      expect(dimensions).toEqual([{ field: 'activity_type' }]);
+      expect(measures).toMatchObject([{ field: 'activity_id', agg: 'count_distinct', alias: 'activity_count' }]);
+      expect(result.sql).toContain('activity_type');
+    }
   });
 });

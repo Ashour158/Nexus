@@ -16,6 +16,21 @@ The independent review of f4637531 recorded 289 observations across 83 findings 
 - Both lead-to-payment scenarios passed against isolated CRM, finance, approval and portal databases with their migrations applied. The duplicate acceptance check verifies the original signature and the exact stored receipt.
 - The PostgreSQL handoff tests distinguish in-app assignment messages from reminder scheduling, and check no-op ownership edits, stale versions and approval evidence.
 
+## Staging round on 0af8d66b
+
+Eight isolated role sessions reached their assigned workspace. A populated trial created 100 leads and converted 60. A separate sale progressed through manager approval, buyer acceptance, Won, one order and one draft invoice. Restricted approval was denied. Synthetic finance checks included Saudi tax, two clicks on one payment, a scoped customer export and access to approval details.
+
+The staging trial also found defects that local mocks missed. Recheck these on the follow-up build before accepting the corresponding rows.
+
+- 004, 051, 055 and 074. Search encrypted staff names before pagination, distinguish staff in the new task owner selector and confirm mention delivery.
+- 014. On sign-in, resume only an unexpired draft for the same member, tenant and page.
+- 033, 036, 038, 039 and 063. Read pre-change values under the authenticated tenant scope. Check valid writes, invalid grants, rule removal, search masking and the resulting audit trail.
+- 045. Save the initial pipeline with zero days on terminal stages. Open stages still require positive stale periods.
+- 072. Permit the campaign-specific action without granting general support privileges.
+- 080. Default Activities to distinct activity counts grouped by type. A rep manually selecting that preset saw one task in a populated trial. Reject empty specifications before submission.
+
+The staging collector reported bulk failures during rollout. Preserve heterogeneous application records inside the Docker log envelope and check delivery again after deployment.
+
 ## Resolution and retest register
 
 | ID | Severity | Finding | Implementation and evidence | Original rows and retest |

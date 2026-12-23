@@ -19,7 +19,7 @@ function assertCampaign(journey: { entityType: string; entryTrigger: unknown }) 
 }
 
 async function visibleRecord(authorization: string | undefined, tenantId: string, type: string, id: string) {
-  if (!authorization || !/^[a-zA-Z0-9_-]{1,160}$/.test(id) || !ENTITY_TYPES.some(t => t === type)) {
+  if (!authorization || !z.string().max(160).cuid().safeParse(id).success || !ENTITY_TYPES.some(t => t === type)) {
     throw new ValidationError('Select an accessible CRM record.');
   }
   const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/$/, '');

@@ -171,7 +171,8 @@ export function registerHealthRoutes(
         message: c.message,
       })), ...effects.map((e) => ({ name: `effect-${e.engine}`, status: e.status, message: e.message }))],
     };
-    reply.code(hasFail ? 503 : 200).send(payload);
+    reply.code(hasFail ? 503 : 200);
+    return payload;
   });
 
   app.get('/ready', async (_req, reply) => {
@@ -195,7 +196,8 @@ export function registerHealthRoutes(
       })), ...effects.map((e) => ({ name: `effect-${e.engine}`, status: e.status, message: e.message }))],
     };
     const readinessFail = failCount > 0 || effects.some((e) => e.status === 'fail');
-    reply.code(readinessFail ? 503 : 200).send(payload);
+    reply.code(readinessFail ? 503 : 200);
+    return payload;
   });
 
   app.get('/metrics', async (_req, reply) => {

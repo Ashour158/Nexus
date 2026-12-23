@@ -12,7 +12,7 @@ import {
 } from '@nexus/validation';
 import type { AuthPrisma } from '../prisma.js';
 import type { UnifiedAuditLogger } from '../lib/unified-audit.js';
-import { createUsersService } from '../services/users.service.js';
+import { createUsersService, matchingUserIds } from '../services/users.service.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { hashToken } from '../lib/crypto-utils.js';
 
@@ -34,12 +34,10 @@ export async function registerUsersRoutes(
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
         const { page, limit, search, userId, forApproval, forLead, forTicket } = UserListQuerySchema.extend({ forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
-        const where = {
-          tenantId, isActive: true, ...(userId ? { id: userId } : {}),
-          ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
-            [field]: { contains: search, mode: 'insensitive' as const },
-          })) } : {}),
-        };
+        const scope = { tenantId, isActive: true, ...(userId ? { id: userId } : {}) };
+        const where = search?.trim()
+          ? { ...scope, id: { in: await matchingUserIds(prisma, tenantId, scope, search) } }
+          : scope;
         if ([forApproval, forLead, forTicket].filter(Boolean).length > 1) {
           return reply.code(400).send({ success: false });
         }

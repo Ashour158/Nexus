@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { useAuthStore } from '@/stores/auth.store';
+import { resumeExpiredForm } from '@/hooks/use-expiry-draft';
 import { establishSession } from '@/lib/auth-session';
 import { useT } from '@/i18n/provider';
 
@@ -86,6 +87,7 @@ export default function LoginPage() {
     }
     await establishSession({ accessToken, refreshToken }, setSession);
     const redirect = returnPath(searchParams.get('redirect'));
+    if (redirect && searchParams.get('expired') === '1') resumeExpiredForm(redirect);
     router.push(redirect ?? '/deals');
   };
 

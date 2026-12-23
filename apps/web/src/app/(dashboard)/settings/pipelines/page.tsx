@@ -355,6 +355,7 @@ function SortableStageRow({
           value={stage.isWon?'won':stage.isLost?'lost':'open'} onChange={e=>onChange({
             isWon:e.target.value==='won',isLost:e.target.value==='lost',
             probability:e.target.value==='won'?100:e.target.value==='lost'?0:stage.probability,
+            rottenDays:e.target.value==='open'?Math.max(1,stage.rottenDays):stage.rottenDays,
           })}>
           <option value="open">Open</option><option value="won">Won</option><option value="lost">Lost</option>
         </select>
@@ -375,9 +376,9 @@ function SortableStageRow({
         <label className="mb-1 block text-xs text-on-surface-variant">Rotten days</label>
         <Input
           type="number"
-          min={1}
+          min={stage.isWon || stage.isLost ? 0 : 1}
           value={stage.rottenDays}
-          onChange={(e) => onChange({ rottenDays: Number(e.target.value) || 1 })}
+          onChange={(e) => onChange({ rottenDays: Math.max(stage.isWon || stage.isLost ? 0 : 1, Number(e.target.value) || 0) })}
         />
       </div>
       <div className="flex items-end justify-end">

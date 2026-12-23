@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { runInTenantScope } from './tenant-scope.js';
 import { callInternalService } from './internal-client.js';
 
 const models = new Map(Object.entries({
@@ -38,13 +39,21 @@ export function registerSetupAudit(app: FastifyInstance, prisma: object) {
       where = { tenantId, module: body.module, field: body.field, roleName: body.roleName, deletedAt: null };
     }
     const delegate = (prisma as Record<string, {findFirst(args: { where: Row }): Promise<Row | null>}>)[model];
-    const before = where && delegate ? await delegate.findFirst({ where }) : undefined;
+    // Fastify's handler-scoped ALS wrapper runs after global preHandlers. Bind
+    // the verified actor here and await the lazy Prisma query inside that scope.
+    const before = where && delegate
+      ? await runInTenantScope({ tenantId, userId: user.sub }, async () => await delegate.findFirst({ where }))
+      : undefined;
     pending.set(req, { model, before: before ?? undefined, tenantId, userId: user.sub });
   });
 
-  app.addHook('preSerialization', async (req, reply, payload) => {
+  app.addHook('preSerialization', (req, reply, payload, done) => {
     const change = pending.get(req);
-    if (!change || reply.statusCode >= 300 || !(payload as {success?: boolean})?.success) return payload;
+    if (!change || reply.statusCode >= 300 || !(payload as {success?: boolean})?.success) {
+      // Leave the fast path synchronous for endpoints calling reply.send.
+      done(null, payload);
+      return;
+    }
     pending.delete(req);
     const { before, model, tenantId, userId } = change;
     const row = (payload as {data?: Row}).data ?? {};
@@ -54,17 +63,19 @@ export function registerSetupAudit(app: FastifyInstance, prisma: object) {
       resourceId: row.id ?? before?.id, oldValue: before && snapshot(before),
       newValue: action === 'DELETE' ? undefined : snapshot(row),
     };
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await callInternalService({
-          service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
-          path: '/api/v1/internal/setup-audit', method: 'POST', timeoutMs: 1800, tenantId, body,
-        });
-        break;
-      } catch {
-        if (attempt) req.log.error({ eventId: body.id, tenantId, model, action }, 'Setup audit delivery failed');
+    async function deliver() {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await callInternalService({
+            service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+            path: '/api/v1/internal/setup-audit', method: 'POST', timeoutMs: 1800, tenantId, body,
+          });
+          break;
+        } catch {
+          if (attempt) req.log.error({ eventId: body.id, tenantId, model, action }, 'Setup audit delivery failed');
+        }
       }
     }
-    return payload;
+    void deliver().then(() => done(null, payload), done);
   });
 }

@@ -165,3 +165,27 @@ describe('users routes', () => {
     expect(prisma.user.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe('searching encrypted directory names', () => {
+  it.each(['/me/directory','/users'])('matches a full name before paging on %s', async route => {
+    const db = createMockPrisma();
+    const app = await createTestApp(db);
+    const row = {id:'one',firstName:'Nora',lastName:'Haddad',isActive:true};
+    db.user.findMany.mockResolvedValueOnce([
+      row, {...row,id:'two'}, {...row,id:'unrelated',lastName:'Saleh'},
+    ]).mockResolvedValueOnce([{...row,id:'two'}]);
+    db.user.count.mockResolvedValue(2);
+    try {
+      const response = await app.inject('/api/v1' + route + '?search=nOrA%20HaDd&page=2&limit=1');
+      expect(response.statusCode).toBe(200);
+      expect(db.user.findMany.mock.calls[0][0]).toMatchObject({
+        where:{tenantId:'ten_test',isActive:true},select:{id:true,firstName:true,lastName:true},
+      });
+      if(route === '/me/directory')expect(db.user.findMany.mock.calls[0][0].select.email).toBeUndefined();
+      expect(db.user.findMany.mock.calls[1][0]).toMatchObject({
+        where:{tenantId:'ten_test',isActive:true,id:{in:['one','two']}},skip:1,take:1,
+      });
+      expect(response.json().data.total).toBe(2);
+    } finally {await app.close()}
+  });
+});

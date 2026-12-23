@@ -1001,7 +1001,10 @@ export function createTicketsService(
 
         // After commit: a failed publish must not roll back a flag that is
         // already durable and idempotent.
-        for (const t of flaggedHere) await notifyMiss(tenantId, t);
+        // The owner lookup for unassigned tickets is tenant scoped even after commit.
+        if (flaggedHere.length) await runInTenantScope({ tenantId }, async () => {
+          for (const t of flaggedHere) await notifyMiss(tenantId, t);
+        });
 
         flagged += flaggedHere.length;
       }

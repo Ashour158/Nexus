@@ -8,6 +8,7 @@ import {
   BusinessRuleError,
   callInternalService,
   ConflictError,
+  NexusError,
   NotFoundError,
 } from '@nexus/service-utils';
 import type {
@@ -263,7 +264,7 @@ export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$q
       status: { in: ['ACCEPTED', 'SIGNED', 'CONVERTED'] } },
     select: { id: true },
   });
-  if (sibling) throw new BusinessRuleError('Another quote has already been accepted for this deal.');
+  if (sibling) throw new NexusError('DEAL_QUOTE_ACCEPTED', 'Another quote has already been accepted for this deal.', 409);
 }
 
 export function quoteSnapshot(quote: Quote): Prisma.InputJsonValue {

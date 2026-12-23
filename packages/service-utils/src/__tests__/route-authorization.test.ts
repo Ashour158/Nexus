@@ -179,3 +179,13 @@ it('keeps personal calendar access separate from integration administration', ()
   expect(evaluateRouteAccess([], 'GET', events).allowed).toBe(false);
   expect(evaluateRouteAccess(rep, 'POST', events).allowed).toBe(true);
 });
+
+it('allows marketers only the campaign handoff, never general ticket access', () => {
+  const route = '/api/v1/tickets/campaign-handoff';
+  expect(evaluateRouteAccess(perms('MARKETING'), 'POST', route).allowed).toBe(true);
+  expect(evaluateRouteAccess(['campaigns:read'], 'POST', route).allowed).toBe(false);
+  for (const method of ['GET','PATCH','DELETE']) {
+    expect(evaluateRouteAccess(perms('MARKETING'), method, route).allowed).toBe(false);
+  }
+  expect(evaluateRouteAccess(perms('MARKETING'), 'POST', '/api/v1/tickets').allowed).toBe(false);
+});

@@ -206,7 +206,7 @@ export default function TasksPage(): ReactElement {
   const ownerMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const user of usersQuery.data?.data ?? []) {
-      map.set(user.id, `${user.firstName} ${user.lastName}`);
+      map.set(user.id, memberLabel(user));
     }
     return map;
   }, [usersQuery.data]);

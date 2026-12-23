@@ -49,7 +49,7 @@ import {
   useFieldCatalog,
   useReports,
 } from '@/hooks/use-bi';
-import { STARTER_TEMPLATES, type MeasureDraft, type PreviewMode, type ReportTemplate } from './starters';
+import { initialReportFields, STARTER_TEMPLATES, type MeasureDraft, type PreviewMode, type ReportTemplate } from './starters';
 import { formatCurrency } from '@/lib/format';
 
 const selectCls =
@@ -84,13 +84,14 @@ function BuilderEntry() {
 
 function Builder({ initialDataset, template }: { initialDataset: Dataset; template?: ReportTemplate }) {
   const canWrite = useAuthStore(s => s.hasPermission('analytics:export'));
+  const defaults = template ?? initialReportFields(initialDataset);
   const [name, setName] = useState(template?.name ?? '');
   const [dataset, setDataset] = useState<Dataset>(initialDataset);
   const [nativeCurrency, setNativeCurrency] = useState('');
   const [perRecord, setPerRecord] = useState(Boolean(template));
   const [joins, setJoins] = useState<JoinDraft[]>([]);
-  const [measures, setMeasures] = useState<MeasureDraft[]>(template?.measures ?? []);
-  const [dimensions, setDimensions] = useState<Array<{ field: string; timeGrain?: TimeGrain }>>(template?.dimensions ?? []);
+  const [measures, setMeasures] = useState<MeasureDraft[]>(defaults.measures);
+  const [dimensions, setDimensions] = useState<Array<{ field: string; timeGrain?: TimeGrain }>>(defaults.dimensions);
   const [filters, setFilters] = useState<Array<{ field: string; op: FilterOp; value: string }>>(template?.filters ?? []);
   const [sortField, setSortField] = useState(template?.dataset === 'invoices' ? 'occurred_at_month' : '');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -165,6 +166,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   const canRead = useAuthStore(s => s.hasPermission);
   const readOnly = useAuthStore(s => s.roles.includes('READ_ONLY'));
   const resources: Record<string, string> = { revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing' };
+  const hasSelection = spec.measures.length > 0 || Boolean(spec.dimensions?.length);
   const canRun = [dataset, ...joins.map(j => j.dataset)].every(key => {
     const resource = resources[key] ?? key;
     return !(resource === 'deals' && readOnly) && canRead(resource + ':read:all');
@@ -282,8 +284,9 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
     setDataset(next);
     setPerRecord(false);
     setJoins([]);
-    setMeasures([]);
-    setDimensions([]);
+    const fields = initialReportFields(next);
+    setMeasures(fields.measures);
+    setDimensions(fields.dimensions);
     setFilters([]);
     setSortField('');
     setResult(null);
@@ -443,7 +446,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
             </div>
             {measures.length === 0 && (
               <p className="text-[11px] text-on-surface-variant">
-                Leave empty for a raw table export, or add metrics / formulas.
+                Choose a measure or group by a dimension before running the report.
               </p>
             )}
             {measures.map((m, i) => (
@@ -611,12 +614,13 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
             <button
               type="button"
               onClick={() => void run()}
-              disabled={running || !canRun}
+              disabled={running || !canRun || !hasSelection}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:opacity-90 disabled:opacity-50"
             >
               <Play className="h-4 w-4" />
               {running ? 'Running Query…' : 'Run Report'}
             </button>
+            {canRun && !hasSelection && <p role="status">Add a measure or dimension to run the report.</p>}
             {!canRun && <p role="status">Select a dataset you can read across the workspace or use Sales reports for scoped results.</p>}
             {canWrite && <div className="flex gap-2">
               <input
@@ -628,7 +632,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
               <button
                 type="button"
                 onClick={() => void save()}
-                disabled={!canRun || !name.trim() || createReport.isPending}
+                disabled={!canRun || !hasSelection || !name.trim() || createReport.isPending}
                 className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-sm font-semibold text-on-surface hover:bg-surface-container-high disabled:opacity-40"
               >
                 <Save className="h-4 w-4" /> Save

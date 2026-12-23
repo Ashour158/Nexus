@@ -772,7 +772,10 @@ paths:
                   id: { type: string, description: Existing stage CUID }
                   name: { type: string, minLength: 1, maxLength: 100 }
                   probability: { type: integer, minimum: 0, maximum: 100 }
-                  rottenDays: { type: integer, minimum: 1 }
+                  rottenDays:
+                    type: integer
+                    minimum: 0
+                    description: Zero is accepted only for a terminal won or lost stage.
                   isWon: { type: boolean }
                   isLost: { type: boolean }
       responses:

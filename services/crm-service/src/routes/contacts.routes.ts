@@ -468,7 +468,13 @@ export async function registerContactsRoutes(
         '/contacts/:id',
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const params = IdParamSchema.safeParse(request.params);
+          if (!params.success) {
+            return reply.code(422).send({ success: false, error: {
+              code: 'VALIDATION_ERROR', message: 'Invalid contact ID', details: params.error.flatten(), requestId: request.id,
+            } });
+          }
+          const { id } = params.data;
           const jwt = request.user as JwtPayload;
           const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const contact = await contacts.getContactById(jwt.tenantId, id, access);

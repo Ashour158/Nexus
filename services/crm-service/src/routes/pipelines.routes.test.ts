@@ -67,7 +67,11 @@ describe('pipelines routes', () => {
       prisma.pipeline.findFirst.mockResolvedValue({id:PIPELINE_ID});
       prisma.stage.findMany.mockResolvedValue([]);
       prisma.stage.create.mockResolvedValue({id:'new'});
-      expect((await save(['New','Qualified'])).statusCode).toBe(200);
+      const terminal = {name:'Closed Won',probability:100,rottenDays:0,isWon:true,isLost:false};
+      const replace = (isWon:boolean) => app.inject({method:'PUT',url:`/api/v1/pipelines/${PIPELINE_ID}/stages`,
+        payload:[{...terminal,isWon},{name:'New',probability:20,rottenDays:14,isWon:false,isLost:false}]});
+      expect((await replace(false)).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await replace(true)).statusCode).toBe(200);
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.stage.create).toHaveBeenCalledTimes(2);
     } finally { await app.close(); }

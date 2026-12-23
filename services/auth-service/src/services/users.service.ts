@@ -95,13 +95,13 @@ function buildUserListWhere(
 // silently returns no names. Match decrypted, tenant-scoped projections before
 // counting or paging, keeping the peer directory independent of private emails.
 export async function matchingUserIds(
-  prisma: AuthPrisma, tenantId: string, scope: Prisma.UserWhereInput, search: string, includeEmail = false,
+  directory: Pick<AuthPrisma, 'user'>, tenantId: string, scope: Prisma.UserWhereInput, search: string, includeEmail = false,
 ) {
   const words = search.trim().toLowerCase().split(/\s+/);
   const matches: string[] = [];
   let cursor: string | undefined;
   for (;;) {
-    const rows: { id: string; firstName: string; lastName: string; email?: string }[] = await prisma.user.findMany({
+    const rows: { id: string; firstName: string; lastName: string; email?: string }[] = await directory.user.findMany({
       where: { ...scope, tenantId },
       select: { id: true, firstName: true, lastName: true, ...(includeEmail && {email:true}) },
       orderBy: { id:'asc' }, take: 500, ...(cursor && {cursor:{id:cursor},skip:1}),

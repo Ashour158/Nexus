@@ -1,5 +1,11 @@
 'use client';
 
+import { useContext } from 'react';
+import { NavigationLocale, useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
+import { accessDenied } from '@/lib/access-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -42,6 +48,10 @@ import {
 const PAGE_SIZE = 20;
 
 export default function CampaignsPage() {
+  const tr = useWorkspaceLabel();
+  const locale = useContext(NavigationLocale);
+  const create = useAuthStore(s => s.hasPermission('campaigns:create'));
+  const exportAllowed = useAuthStore(s => s.hasPermission('data:export'));
   const [search, setSearch] = useState('');
   const [type, setType] = useState<CampaignType | ''>('');
   const [status, setStatus] = useState<CampaignStatus | ''>('');
@@ -60,7 +70,7 @@ export default function CampaignsPage() {
     [search, type, status, ownerId, page]
   );
 
-  const { data, isLoading, isError, refetch, isFetching } = useCampaigns(filters);
+  const { data, isLoading, isError, error, refetch, isFetching } = useCampaigns(filters);
   const rows = data ?? [];
 
   // pagination meta is dropped by the envelope unwrapper, so infer "has next"
@@ -78,42 +88,43 @@ export default function CampaignsPage() {
     };
   }
 
+  if (accessDenied(error)) return <p role="alert">{tr('Ask your workspace administrator for campaign access.')}</p>;
   return (
     <CRMModuleShell>
       <CRMPageHeader
-        eyebrow="Marketing"
+        eyebrow={tr('Marketing')}
         icon={Megaphone}
-        title="Campaigns"
-        description="Plan, launch, and measure multi-channel marketing campaigns. Manage audience membership and track engagement funnels end to end."
+        title={tr('Campaigns')}
+        description={tr('Plan, launch, and measure multi-channel marketing campaigns. Manage audience membership and track engagement funnels end to end.')}
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={Megaphone} label="On page" value={rows.length} tone="blue" />
-            <CRMMetricCard icon={Play} label="Running" value={running} tone="emerald" />
-            <CRMMetricCard icon={Send} label="Scheduled" value={scheduled} tone="amber" />
-            <CRMMetricCard icon={Users} label="Members" value={members} tone="slate" />
+            <CRMMetricCard icon={Megaphone} label={tr('On page')} value={rows.length} tone="blue" />
+            <CRMMetricCard icon={Play} label={tr('Running')} value={running} tone="emerald" />
+            <CRMMetricCard icon={Send} label={tr('Scheduled')} value={scheduled} tone="amber" />
+            <CRMMetricCard icon={Users} label={tr('Members')} value={members} tone="slate" />
           </CRMMetricGrid>
         }
         actions={
           <>
-            <Link className="text-sm font-semibold hover:underline" href="/campaigns/segments">Segments</Link>
-            <Link className="text-sm font-semibold hover:underline" href="/campaigns/journeys">Journeys</Link>
-            <Link className="text-sm font-semibold hover:underline" href="/campaigns/attribution">Attribution</Link>
-            <ExportButton module="campaigns" />
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/segments">{tr('Segments')}</Link>
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/journeys">{tr('Journeys')}</Link>
+            <Link className="text-sm font-semibold hover:underline" href="/campaigns/attribution">{tr('Attribution')}</Link>
+            {exportAllowed && <ExportButton module="campaigns" />}
             <button
               type="button"
               onClick={() => void refetch()}
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface-variant hover:bg-surface-container-low"
             >
               <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
-              Refresh
+              {tr('Refresh')}
             </button>
-            <Link
+            {create && <Link
               href="/campaigns/new"
               className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5]"
             >
               <Plus className="h-4 w-4" />
-              New campaign
-            </Link>
+              {tr('New campaign')}
+            </Link>}
           </>
         }
       />
@@ -125,40 +136,40 @@ export default function CampaignsPage() {
             <input
               value={search}
               onChange={(e) => resetPage(setSearch)(e.target.value)}
-              placeholder="Search name or subject"
+              placeholder={tr('Search name or subject')}
               className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-low pl-9 pr-3 text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
             />
           </div>
           <select
             value={type}
-            aria-label="Filter by campaign type"
+            aria-label={tr('Filter by campaign type')}
             onChange={(e) => resetPage(setType)(e.target.value as CampaignType | '')}
             className="h-11 rounded-lg border border-outline-variant bg-surface px-3 text-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
           >
-            <option value="">All types</option>
+            <option value="">{tr('All types')}</option>
             {CAMPAIGN_TYPES.map((t) => (
               <option key={t} value={t}>
-                {t}
+                {tr(t)}
               </option>
             ))}
           </select>
           <select
             value={status}
-            aria-label="Filter by campaign status"
+            aria-label={tr('Filter by campaign status')}
             onChange={(e) => resetPage(setStatus)(e.target.value as CampaignStatus | '')}
             className="h-11 rounded-lg border border-outline-variant bg-surface px-3 text-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
           >
-            <option value="">All statuses</option>
+            <option value="">{tr('All statuses')}</option>
             {CAMPAIGN_STATUSES.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {tr(s)}
               </option>
             ))}
           </select>
           <input
             value={ownerId}
             onChange={(e) => resetPage(setOwnerId)(e.target.value)}
-            placeholder="Filter by owner id"
+            placeholder={tr('Filter by owner id')}
             className="h-11 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
           />
         </div>
@@ -166,8 +177,8 @@ export default function CampaignsPage() {
 
       {isError ? (
         <CRMErrorState
-          title="Unable to load campaigns"
-          description="The campaign service did not respond. Check your session and try again."
+          title={tr('Unable to load campaigns')}
+          description={tr('The campaign service did not respond. Check your session and try again.')}
           action={
             <button
               type="button"
@@ -175,21 +186,21 @@ export default function CampaignsPage() {
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-error/30 bg-surface px-4 text-sm font-bold text-error hover:bg-error-container"
             >
               <RefreshCw className="h-4 w-4" />
-              Retry
+              {tr('Retry')}
             </button>
           }
         />
       ) : (
-        <CRMCard title="Campaign registry" padded={false}>
+        <CRMCard title={tr('Campaign registry')} padded={false}>
           <CRMTableShell className="rounded-none border-0 shadow-none">
-            <table className="w-full min-w-[820px] text-left text-sm">
+            <table className="w-full min-w-[820px] text-start text-sm">
               <thead className="bg-surface-container-low text-xs font-bold uppercase tracking-wider text-on-surface-variant">
                 <tr>
-                  <th className="px-5 py-3">Name</th>
-                  <th className="px-5 py-3">Type</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3">Members</th>
-                  <th className="px-5 py-3">Scheduled</th>
+                  <th className="px-5 py-3">{tr('Name')}</th>
+                  <th className="px-5 py-3">{tr('Type')}</th>
+                  <th className="px-5 py-3">{tr('Status')}</th>
+                  <th className="px-5 py-3">{tr('Members')}</th>
+                  <th className="px-5 py-3">{tr('Scheduled')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant">
@@ -207,15 +218,15 @@ export default function CampaignsPage() {
                       ) : null}
                     </td>
                     <td className="px-5 py-4">
-                      <CRMStatusBadge tone={typeTone(row.type)}>{row.type}</CRMStatusBadge>
+                      <CRMStatusBadge tone={typeTone(row.type)}>{tr(row.type)}</CRMStatusBadge>
                     </td>
                     <td className="px-5 py-4">
-                      <CRMStatusBadge tone={statusTone(row.status)}>{row.status}</CRMStatusBadge>
+                      <CRMStatusBadge tone={statusTone(row.status)}>{tr(row.status)}</CRMStatusBadge>
                     </td>
                     <td className="px-5 py-4 text-on-surface-variant">{row.memberCount ?? 0}</td>
                     <td className="px-5 py-4 text-on-surface-variant">
                       {row.scheduledAt
-                        ? new Date(row.scheduledAt).toLocaleString()
+                        ? new Date(row.scheduledAt).toLocaleString(locale)
                         : '—'}
                     </td>
                   </tr>
@@ -225,16 +236,16 @@ export default function CampaignsPage() {
                     <td colSpan={5}>
                       <CRMEmptyState
                         icon={Megaphone}
-                        title={isLoading ? 'Loading campaigns…' : 'No campaigns found'}
-                        description="Create your first campaign to start engaging leads and contacts."
+                        title={tr(isLoading ? 'Loading campaigns…' : 'No campaigns found')}
+                        description={tr('Create your first campaign to start engaging leads and contacts.')}
                         action={
-                          !isLoading ? (
+                          !isLoading && create ? (
                             <Link
                               href="/campaigns/new"
                               className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5]"
                             >
                               <Plus className="h-4 w-4" />
-                              New campaign
+                              {tr('New campaign')}
                             </Link>
                           ) : undefined
                         }
@@ -250,7 +261,7 @@ export default function CampaignsPage() {
 
       {(page > 1 || hasNext) && rows.length > 0 ? (
         <div className="flex items-center justify-between">
-          <p className="text-sm text-on-surface-variant">Page {page}</p>
+          <p className="text-sm text-on-surface-variant">{tr('Page')} {page}</p>
           <div className="inline-flex gap-2">
             <button
               type="button"
@@ -259,7 +270,7 @@ export default function CampaignsPage() {
               className="inline-flex h-10 items-center gap-1 rounded-lg border border-outline-variant bg-surface px-3 text-sm font-bold text-on-surface-variant hover:bg-surface-container-low disabled:opacity-50"
             >
               <ChevronLeft className="h-4 w-4" />
-              Prev
+              {tr('Prev')}
             </button>
             <button
               type="button"
@@ -267,7 +278,7 @@ export default function CampaignsPage() {
               onClick={() => setPage((p) => p + 1)}
               className="inline-flex h-10 items-center gap-1 rounded-lg border border-outline-variant bg-surface px-3 text-sm font-bold text-on-surface-variant hover:bg-surface-container-low disabled:opacity-50"
             >
-              Next
+              {tr('Next')}
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>

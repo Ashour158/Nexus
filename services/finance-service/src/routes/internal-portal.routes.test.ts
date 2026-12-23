@@ -64,3 +64,19 @@ it('keeps shared quote decisions scoped to the current version and separate from
     await app.close();
   }
 });
+
+it('closes earlier sibling offers without exposing the winning quote or deal', async () => {
+  const app = Fastify();
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture');
+  const findFirst = vi.fn().mockResolvedValueOnce({ id: 'alt', dealId: 'private-deal', status: 'VIEWED' })
+    .mockResolvedValueOnce({ id: 'private-winner' });
+  await registerInternalPortalRoutes(app, { quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
+  const response = await app.inject({
+    method: 'GET', url: '/api/v1/internal/quotes/alt',
+    headers: { 'x-service-token': 'fixture', 'x-tenant-id': 'tenant-1' },
+  });
+  expect(findFirst.mock.calls[1]?.[0].where).toMatchObject({ tenantId: 'tenant-1', dealId: 'private-deal', id: { not: 'alt' } });
+  expect(response.json().data.superseded).toBe(true);
+  expect(response.body).not.toContain('private-');
+  await app.close();
+});

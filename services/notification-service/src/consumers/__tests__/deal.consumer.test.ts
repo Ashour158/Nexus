@@ -210,6 +210,7 @@ describe('deal.created notification (defect 3)', () => {
     expect(row.entityId).toBe(DEAL_ID);
     expect(row.title).toBe('New deal created');
     expect(row.body).toContain('Acme renewal');
+    expect(JSON.stringify(row)).not.toContain('5000');
     expect(row.actionUrl).toBe(`/deals/${DEAL_ID}`);
     expect(row.dedupKey).toBe(`deal.created:${DEAL_ID}:${OWNER}`);
     // The owner is reachable by email and has not opted out of it.
@@ -273,6 +274,7 @@ describe('deal.created notification (defect 3)', () => {
     // The created-only mute is scoped: a won deal still lands in the inbox.
     expect(state.notifications).toHaveLength(1);
     expect(state.notifications[0].type).toBe('deal.won');
+    expect(JSON.stringify(state.notifications[0])).not.toContain('5000');
   });
 
   it('drops a created event that names no deal or no owner', async () => {

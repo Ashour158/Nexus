@@ -172,8 +172,8 @@ function titleForEvent(type: string, payload: Record<string, unknown>): string {
     case 'deal.created':
       return stringField(payload, 'name') ? `Deal created: ${stringField(payload, 'name')}` : 'Deal created';
     case 'deal.stage_changed': {
-      const from = stringField(payload, 'previousStageName') ?? stringField(payload, 'previousStageId');
-      const to = stringField(payload, 'newStageName') ?? stringField(payload, 'newStageId');
+      const from = stringField(payload, 'previousStageName');
+      const to = stringField(payload, 'newStageName');
       return from && to ? `Stage moved: ${from} to ${to}` : 'Deal stage changed';
     }
     default:
@@ -221,25 +221,8 @@ function descriptionForEvent(type: string, payload: Record<string, unknown>): st
       .filter(Boolean)
       .join(' | ') || null;
   }
-  if (type === 'deal.created') {
-    const amount = payload.amount;
-    const currency = stringField(payload, 'currency');
-    return [
-      amount !== undefined && amount !== null ? `Amount: ${String(amount)}${currency ? ` ${currency}` : ''}` : undefined,
-      stringField(payload, 'pipelineId') ? `Pipeline: ${stringField(payload, 'pipelineId')}` : undefined,
-      stringField(payload, 'stageId') ? `Stage: ${stringField(payload, 'stageId')}` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' | ') || null;
-  }
-  if (type === 'deal.stage_changed') {
-    return [
-      stringField(payload, 'previousStageId') ? `From: ${stringField(payload, 'previousStageId')}` : undefined,
-      stringField(payload, 'newStageId') ? `To: ${stringField(payload, 'newStageId')}` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' | ') || null;
-  }
+  // Activities are shared outside deal permission boundaries. Read current details from the scoped deal.
+  if (type === 'deal.created' || type === 'deal.stage_changed') return null;
   if (type.startsWith('whatsapp.')) {
     const direction =
       stringField(payload, 'direction') ?? (type === 'whatsapp.sent' ? 'outbound' : 'inbound');

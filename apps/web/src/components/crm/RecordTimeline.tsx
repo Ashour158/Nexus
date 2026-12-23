@@ -48,6 +48,7 @@ export interface RecordTimelineProps {
   objectId: string;
   activities: TimelineActivity[];
   activitiesLoading?: boolean;
+  labels?: Record<string,string>;
 }
 
 export function RecordTimeline({
@@ -55,6 +56,7 @@ export function RecordTimeline({
   objectId,
   activities,
   activitiesLoading = false,
+  labels = {},
 }: RecordTimelineProps): JSX.Element {
   const accessToken = useAuthStore((s) => s.accessToken);
   const tenantId = useAuthStore((s) => s.tenantId);
@@ -141,7 +143,7 @@ export function RecordTimeline({
               {item.kind === 'activity' ? (
                 <ActivityRow data={item.data} />
               ) : (
-                <HistoryRow data={item.data} />
+                <HistoryRow data={item.data} labels={labels} />
               )}
               <p className="mt-1.5 text-xs text-on-surface-variant">{formatDateTime(item.atLabel)}</p>
             </div>
@@ -174,21 +176,31 @@ function ActivityRow({ data }: { data: TimelineActivity }) {
   );
 }
 
-function HistoryRow({ data }: { data: HistoryEntry }) {
+function HistoryRow({ data, labels }: { data: HistoryEntry; labels: Record<string,string> }) {
+  const field = data.fieldName.replace(/Id$/, '').replace(/[A-Z]/g, c => ' ' + c.toLowerCase());
+  function display(raw: string) {
+    let value = raw;
+    try { const decoded = JSON.parse(raw); if (typeof decoded === 'string') value = decoded; } catch { /* Plain text */ }
+    if (data.fieldName.endsWith('Id')) return labels[value] || 'Previous ' + field;
+    if (data.fieldName.endsWith('Date') && Number.isFinite(Date.parse(value))) {
+      return new Date(value).toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'});
+    }
+    return value;
+  }
   return (
     <>
       <p className="text-sm text-on-surface">
-        <span className="font-medium">{data.changedByName ?? data.changedBy ?? 'Someone'}</span>
+        <span className="font-medium">{data.changedByName || labels[data.changedBy] || 'System'}</span>
         {' changed '}
-        <span className="font-medium text-primary">{data.fieldName}</span>
+        <span className="font-medium text-primary">{field}</span>
       </p>
       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
         {data.oldValue ? (
-          <span className="rounded bg-error-container px-1.5 py-0.5 text-error line-through">{data.oldValue}</span>
+          <span className="rounded bg-error-container px-1.5 py-0.5 text-error line-through">{display(data.oldValue)}</span>
         ) : null}
         {data.oldValue && data.newValue ? <span className="text-on-surface-variant">→</span> : null}
         {data.newValue ? (
-          <span className="rounded bg-success-container px-1.5 py-0.5 text-success">{data.newValue}</span>
+          <span className="rounded bg-success-container px-1.5 py-0.5 text-success">{display(data.newValue)}</span>
         ) : null}
         {!data.oldValue && !data.newValue ? <span className="italic text-on-surface-variant">cleared</span> : null}
       </div>

@@ -29,6 +29,17 @@ describe('live sales analytics', () => {
     expect(get).toHaveBeenCalledWith(expect.stringContaining('deals?view=salesSnapshot'),
       expect.objectContaining({headers:{authorization:'Bearer viewer'}}));
   });
+  it('orders renamed stages by pipeline and leaves closed outcomes last', async () => {
+    const pipelineStages = [
+      {id:'won',name:'Signed',order:0,isWon:true},
+      {id:'stage',name:'Qualification',order:2},
+      {id:'start',name:'Intake',order:1},
+    ];
+    const report = await buildFunnelReport({} as never,'tenant',from,to,undefined,
+      ['East','West'].map(name => ({...base,id:name,pipelineId:name,pipelineName:name,pipelineStages})));
+    expect(report.stages.map(s => s.stage)).toEqual(['East · Intake','East · Qualification',
+      'West · Intake','West · Qualification','East · Signed','West · Signed']);
+  });
   it('serves native rows without a replica and respects the owner filter', async () => {
     fakeCRM();
     const params = {tenantId:'tenant',from,to,ownerId:'seller',pipelineId:null};

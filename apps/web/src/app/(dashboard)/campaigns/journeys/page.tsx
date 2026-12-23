@@ -1,10 +1,14 @@
 'use client';
 
+import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
+
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useCampaigns } from '@/hooks/use-campaigns';
 import { usePreviewSegment, useSegments } from '@/hooks/use-marketing';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import Link from 'next/link';
+import { useAuthStore } from '@/stores/auth.store';
 import { Play, RefreshCw, Route, Users } from 'lucide-react';
 import {
   useCreateJourney,
@@ -39,12 +43,19 @@ const ENROLLMENT_TONE: Record<string, 'emerald' | 'amber' | 'rose' | 'slate'> = 
 };
 
 export default function JourneysPage() {
+  const { tr, locale, explain } = useMarketingCopy();
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
+  const canCreate = useAuthStore(s => s.hasPermission('campaigns:create'));
+  const canLaunch = useAuthStore(s => s.hasPermission('campaigns:update'));
+  const canBuild = useAuthStore(s => s.hasPermission('workflows:create') && s.hasPermission('workflows:read'));
+  const draftKey = tenantId && userId ? `journey-draft:${tenantId}:${userId}` : null;
   const journeys = useJourneys();
   const campaigns = useCampaigns({limit: 100});
   const segments = useSegments();
   const preview = usePreviewSegment();
   const workflows = useQuery({
-    queryKey: ['campaign-journey-picker'],
+    queryKey: ['campaign-journey-picker', tenantId, userId],
     queryFn: () => apiClients.workflow.get<Array<{id:string;name:string}>>('/journeys', {params:{picker:'campaign',limit:100}}),
     retry: false,
   });
@@ -59,6 +70,26 @@ export default function JourneysPage() {
   const [workflowJourneyId, setWorkflowJourneyId] = useState('');
   const [segmentId, setSegmentId] = useState('');
 
+  useEffect(() => {
+    if (!draftKey) return;
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null');
+      if (!draft || draft.until < Date.now()) return;
+      setName(draft.name);
+      setCampaignId(draft.campaignId);
+      setWorkflowJourneyId(draft.workflowJourneyId);
+      setSegmentId(draft.segmentId);
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }, [draftKey]);
+  function saveDraft() {
+    if (!draftKey) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({
+        name, campaignId, workflowJourneyId, segmentId, until: Date.now() + 3600000,
+      }));
+    } catch { /* Navigation remains available without storage. */ }
+  }
+
   const selectedSegment = segments.data?.find(s=>s.id===segmentId);
   const totalEnrolled = (journeys.data ?? []).reduce((sum, j) => sum + (j.enrolledCount ?? 0), 0);
   const active = (journeys.data ?? []).filter((j) => j.status === 'ACTIVE').length;
@@ -67,46 +98,50 @@ export default function JourneysPage() {
     <div className="space-y-6">
       <CRMPageHeader
         icon={Route}
-        eyebrow="Marketing"
-        title="Journeys"
-        description="A journey hands a segment to the workflow engine, which runs the steps. Launching enrolls the people the segment actually selected."
+        eyebrow={tr('Marketing')}
+        title={tr('Journeys')}
+        description={tr('A journey hands a segment to the workflow engine, which runs the steps. Launching enrolls the people the segment actually selected.')}
       />
 
       <CRMMetricGrid>
-        <CRMMetricCard icon={Route} label="Journeys" value={journeys.data?.length ?? 0} />
-        <CRMMetricCard icon={Play} label="Active" value={active} />
-        <CRMMetricCard icon={Users} label="People enrolled" value={totalEnrolled} note="across all launches" />
+        <CRMMetricCard icon={Route} label={tr('Journeys')} value={journeys.data?.length ?? 0} />
+        <CRMMetricCard icon={Play} label={tr('Active')} value={active} />
+        <CRMMetricCard icon={Users} label={tr('People enrolled')} value={totalEnrolled} note={tr('across all launches')} />
       </CRMMetricGrid>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <CRMCard title="New journey" description="Point it at a campaign, a segment and the workflow journey that runs the steps.">
+        {canCreate ? <CRMCard title={tr('New journey')} description={tr('Point it at a campaign, a segment and the workflow journey that runs the steps.')}>
           <div className="space-y-3">
             <div>
-              <label className="text-xs text-slate-500">Name</label>
+              <label className="text-xs text-slate-500">{tr('Name')}</label>
               <input
                 className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="CTO nurture"
+                placeholder={tr('CTO nurture')}
               />
             </div>
             <div>
-              {campaigns.isError || segments.isError || workflows.isError ? <p role="alert">Some choices are unavailable. Ask your administrator to check marketing and journey access.</p> : null}
+              {campaigns.isError || segments.isError || workflows.isError ? <p role="alert">{tr('Some choices are unavailable. Ask your administrator to check marketing and journey access.')}</p> : null}
               {[
-                {label:'Campaign', value:campaignId, set:setCampaignId, options:campaigns.data},
-                {label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
-                {label:'Audience segment', value:segmentId, set:setSegmentId, options:segments.data?.filter(s=>s.status!=='ARCHIVED' && s.module==='CONTACT')},
-              ].map(({label,value,set,options})=><label key={label} className="mb-3 block text-sm">{label}
+                {href:'/campaigns/new', link:'Create campaign', label:'Campaign', value:campaignId, set:setCampaignId, options:campaigns.data},
+                {href:canBuild ? '/command-center' : null, link:'Create and activate workflow journey', label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
+                {href:'/campaigns/segments', link:'Create contact segment', label:'Audience segment', value:segmentId, set:setSegmentId, options:segments.data?.filter(s=>s.status!=='ARCHIVED' && s.module==='CONTACT')},
+              ].map(({label,value,set,options,href,link})=><div key={label} className="mb-3 text-sm"><label>{tr(label)}
                 <select className="mt-1 w-full rounded-md border bg-surface p-2" value={value} onChange={e=>{preview.reset();set(e.target.value)}}>
-                  <option value="">{options?.length === 0?'No available choices':'Select…'}</option>
+                  <option value="">{tr(options?.length === 0?'No available choices':'Select…')}</option>
                   {options?.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
                 </select>
-              </label>)}
+                </label>
+                {!options?.length && (href
+                  ? <Link className="text-primary underline" href={href} onClick={saveDraft}>{tr(link)}</Link>
+                  : <p>{tr('Ask a workflow administrator to create and activate a journey.')}</p>)}
+              </div>)}
               {selectedSegment && <div className="rounded border p-3 text-sm">
-                <p>{selectedSegment.lastEvaluatedAt ? selectedSegment.lastMemberCount+' saved members' : 'Evaluate this segment before launch.'}</p>
-                <button type="button" className="underline" disabled={preview.isPending} onClick={()=>preview.mutate(selectedSegment.definition)}>Preview audience without enrolling</button>
-                {preview.data && <p role="status">{preview.data.matched} of {preview.data.candidates} match the current criteria. Delivery eligibility is checked separately.</p>}
-                {preview.error && <p role="alert">Audience preview unavailable. Check the segment and retry.</p>}
+                <p>{selectedSegment.lastEvaluatedAt ? selectedSegment.lastMemberCount+' '+tr('saved members') : tr('Evaluate this segment before launch.')}</p>
+                <button type="button" className="underline" disabled={preview.isPending} onClick={()=>preview.mutate(selectedSegment.definition)}>{tr('Preview audience without enrolling')}</button>
+                {preview.data && <p role="status">{preview.data.matched} {tr('of')} {preview.data.candidates} {tr('match the current criteria. Delivery eligibility is checked separately.')}</p>}
+                {preview.error && <p role="alert">{tr('Audience preview unavailable. Check the segment and retry.')}</p>}
               </div>}
             </div>
             <button
@@ -120,21 +155,21 @@ export default function JourneysPage() {
                     workflowJourneyId: workflowJourneyId.trim(),
                     segmentId: segmentId.trim() || undefined,
                   },
-                  { onSuccess: () => setName('') }
+                  { onSuccess: () => { setName(''); if (draftKey) try { sessionStorage.removeItem(draftKey); } catch { /* private browsing */ } } }
                 )
               }
             >
-              Create journey
+              {tr('Create journey')}
             </button>
-            {create.error && <p className="text-sm text-red-600">{create.error.message}</p>}
+            {create.error && <p className="text-sm text-red-600">{explain(create.error)}</p>}
           </div>
-        </CRMCard>
+        </CRMCard> : <p>{tr('Ask your workspace administrator for permission to create journeys.')}</p>}
 
-        <CRMCard title="Journeys" description="Launch one to enroll its audience in the engine.">
-          {journeys.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
-          {journeys.error && <CRMErrorState description={(journeys.error as Error).message} />}
+        <CRMCard title={tr('Journeys')} description={tr('Launch one to enroll its audience in the engine.')}>
+          {journeys.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
+          {journeys.error && <CRMErrorState description={explain(journeys.error)} />}
           {journeys.data && journeys.data.length === 0 && (
-            <CRMEmptyState icon={Route} title="No journeys yet" description="Create one on the left." />
+            <CRMEmptyState icon={Route} title={tr('No journeys yet')} description={tr('Create one on the left.')} />
           )}
           <div className="space-y-3">
             {(journeys.data ?? []).map((journey) => (
@@ -143,55 +178,55 @@ export default function JourneysPage() {
                   <div>
                     <p className="font-medium text-slate-900">{journey.name}</p>
                     <p className="text-xs text-slate-500">
-                      {campaigns.data?.find(c=>c.id===journey.campaignId)?.name ?? 'Campaign unavailable'} · {workflows.data?.find(w=>w.id===journey.workflowJourneyId)?.name ?? 'Workflow unavailable'}
+                      {campaigns.data?.find(c=>c.id===journey.campaignId)?.name ?? tr('Campaign unavailable')} · {workflows.data?.find(w=>w.id===journey.workflowJourneyId)?.name ?? tr('Workflow unavailable')}
                     </p>
                   </div>
-                  <CRMStatusBadge tone={STATUS_TONE[journey.status] ?? 'slate'}>{journey.status}</CRMStatusBadge>
+                  <CRMStatusBadge tone={STATUS_TONE[journey.status] ?? 'slate'}>{tr(journey.status)}</CRMStatusBadge>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                  <span>{journey.enrolledCount} enrolled</span>
-                  <button
+                  <span>{journey.enrolledCount} {tr('enrolled')}</span>
+                  {canLaunch && <button
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1"
                     onClick={() => launch.mutate(journey.id)}
                     disabled={launch.isPending}
                   >
-                    <Play className="h-3 w-3" /> Launch
-                  </button>
+                    <Play className="h-3 w-3" /> {tr('Launch')}
+                  </button>}
                   <button
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1"
                     onClick={() => refresh.mutate(journey.id)}
                     disabled={refresh.isPending}
                   >
-                    <RefreshCw className="h-3 w-3" /> Refresh from engine
+                    <RefreshCw className="h-3 w-3" /> {tr('Refresh from engine')}
                   </button>
                   <button className="underline" onClick={() => setSelected(journey.id)}>
-                    View enrollments
+                    {tr('View enrollments')}
                   </button>
                 </div>
               </div>
             ))}
           </div>
-          {launch.error && <p className="mt-2 text-sm text-red-600">{launch.error.message}</p>}
-          {refresh.error && <p className="mt-2 text-sm text-red-600">{refresh.error.message}</p>}
+          {launch.error && <p className="mt-2 text-sm text-red-600">{explain(launch.error)}</p>}
+          {refresh.error && <p className="mt-2 text-sm text-red-600">{explain(refresh.error)}</p>}
         </CRMCard>
       </div>
 
       {selected && (
-        <CRMCard title="Enrollments" description="Where each person actually is in the workflow engine.">
-          {enrollments.isLoading && <p className="text-sm text-slate-500">Loading…</p>}
-          {enrollments.error && <CRMErrorState description={(enrollments.error as Error).message} />}
+        <CRMCard title={tr('Enrollments')} description={tr('Where each person actually is in the workflow engine.')}>
+          {enrollments.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
+          {enrollments.error && <CRMErrorState description={explain(enrollments.error)} />}
           {enrollments.data && enrollments.data.length === 0 && (
-            <CRMEmptyState icon={Users} title="Nobody enrolled yet" description="Launch the journey to enroll its audience." />
+            <CRMEmptyState icon={Users} title={tr('Nobody enrolled yet')} description={tr('Launch the journey to enroll its audience.')} />
           )}
           {enrollments.data && enrollments.data.length > 0 && (
             <CRMTableShell>
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs uppercase text-slate-500">
-                    <th className="py-2">Person</th>
-                    <th className="py-2">Status</th>
-                    <th className="py-2">Engine enrollment</th>
-                    <th className="py-2">Enrolled</th>
+                  <tr className="text-start text-xs uppercase text-slate-500">
+                    <th className="py-2">{tr('Person')}</th>
+                    <th className="py-2">{tr('Status')}</th>
+                    <th className="py-2">{tr('Engine enrollment')}</th>
+                    <th className="py-2">{tr('Enrolled')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -199,11 +234,11 @@ export default function JourneysPage() {
                     <tr key={row.id} className="border-t border-slate-100">
                       <td className="py-2 font-mono text-xs">{row.entityId}</td>
                       <td className="py-2">
-                        <CRMStatusBadge tone={ENROLLMENT_TONE[row.status] ?? 'slate'}>{row.status}</CRMStatusBadge>
+                        <CRMStatusBadge tone={ENROLLMENT_TONE[row.status] ?? 'slate'}>{tr(row.status)}</CRMStatusBadge>
                         {row.error && <p className="text-xs text-red-600">{row.error}</p>}
                       </td>
                       <td className="py-2 font-mono text-xs text-slate-500">{row.enrollmentId ?? '—'}</td>
-                      <td className="py-2 text-xs text-slate-500">{new Date(row.enrolledAt).toLocaleString()}</td>
+                      <td className="py-2 text-xs text-slate-500">{new Date(row.enrolledAt).toLocaleString(locale)}</td>
                     </tr>
                   ))}
                 </tbody>

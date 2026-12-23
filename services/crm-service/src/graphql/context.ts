@@ -1,3 +1,4 @@
+import type { NexusProducer } from '@nexus/kafka';
 import { verifyBearerToken } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { CrmPrisma } from '../prisma.js';
@@ -11,6 +12,7 @@ export interface GraphQLContext {
    * so a raw client fails to compile at the call site.
    */
   prisma: CrmPrisma;
+  producer?: NexusProducer;
   tenantId: string | null;
   userId: string | null;
   /**
@@ -21,7 +23,7 @@ export interface GraphQLContext {
   jwt: JwtPayload | null;
 }
 
-export function buildContext(prisma: CrmPrisma) {
+export function buildContext(prisma: CrmPrisma, producer?: NexusProducer) {
   return async function createContext({ request }: { request: Request }): Promise<GraphQLContext> {
     // Trust ONLY the verified JWT: signature + exp/nbf are checked via the same
     // precedence as the REST bootstrap (RS256 via AUTH_JWKS_URL, else HS256 via
@@ -34,7 +36,7 @@ export function buildContext(prisma: CrmPrisma) {
     const payload = await verifyBearerToken(authHeader);
 
     return {
-      prisma,
+      prisma, producer,
       tenantId: payload?.tenantId ?? null,
       userId: payload?.sub ?? null,
       jwt: payload ?? null,

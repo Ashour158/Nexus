@@ -115,6 +115,7 @@ function buildPrismaMock() {
     activity: { findMany: vi.fn() },
     note: { findMany: vi.fn() },
     quote: { count: vi.fn(), findMany: vi.fn() },
+    fieldChangeLog: { findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn() },
     fieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
     customFieldDefinition: { findMany: vi.fn().mockResolvedValue([]) },
     validationRule: { findMany: vi.fn().mockResolvedValue([]) },
@@ -139,6 +140,35 @@ function makeService() {
 }
 
 // ─── createDeal ──────────────────────────────────────────────────────────────
+
+describe('regulated closing', () => {
+  it('protects patch, board, quote and explicit wins on legacy templates', async () => {
+    const {service,prisma} = makeService();
+    const pipeline = makePipeline({name:'Regulated sales pipeline'});
+    prisma.deal.findFirst.mockResolvedValue(makeDeal({pipeline}));
+    prisma.pipeline.findFirst.mockResolvedValue(pipeline);
+    prisma.stage.findFirst.mockResolvedValue(makeStage({id:'won',isWon:true}));
+    await expect(service.updateDeal(TENANT,'deal_1',{stageId:'won'})).rejects.toThrow(/independent manager/);
+    await expect(service.moveDealToStage(TENANT,'deal_1','won')).rejects.toThrow(/independent manager/);
+    await expect(service.markDealWon(TENANT,'deal_1',{currency:'USD',total:99})).rejects.toThrow(/approved deal value/);
+    await expect(service.markDealWon(TENANT,'deal_1')).rejects.toThrow(/independent manager/);
+    await expect(service.updateDeal(TENANT,'deal_1',{pipelineId:'other'})).rejects.toThrow(/original pipeline/);
+    expect(prisma.deal.update).not.toHaveBeenCalled();
+  });
+  it('permits an independently approved revision after a regulated pipeline rename', async () => {
+    const {service,prisma} = makeService();
+    const pipeline = makePipeline({type:'regulated', name:'Healthcare'});
+    prisma.deal.findFirst.mockResolvedValue(makeDeal({pipeline}));
+    prisma.stage.findFirst.mockResolvedValue(makeStage({id:'won',isWon:true}));
+    prisma.fieldChangeLog.findFirst.mockResolvedValueOnce({changedBy:'user_1'}).mockResolvedValueOnce({changedBy:'manager'});
+    prisma.deal.update.mockResolvedValue(makeDeal({status:'WON'}));
+    await expect(service.markDealWon(TENANT,'deal_1')).rejects.toThrow(/independent manager/);
+    await expect(service.markDealWon(TENANT,'deal_1')).resolves.toMatchObject({status:'WON'});
+    expect(prisma.fieldChangeLog.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where:expect.objectContaining({tenantId:TENANT,objectId:'deal_1',oldValue:'1/2026-01-01T00:00:00.000Z'}),
+    }));
+  });
+});
 
 describe('createDeal', () => {
   let ctx: ReturnType<typeof makeService>;

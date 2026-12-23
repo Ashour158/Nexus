@@ -3,9 +3,8 @@ import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import { contactRoom, dealRoom } from '../socket/rooms.js';
 import { buildEnvelope, emitEnvelope, type DomainEvent, type RealtimeEnvelope } from '../socket/envelope.js';
 
-function emitContactActivity(io: Server, eventName: string, envelope: RealtimeEnvelope): void {
-  const contactId = typeof envelope.payload.contactId === 'string' ? envelope.payload.contactId : '';
-  if (!contactId) return;
+function emitContactActivity(io: Server, eventName: string, envelope: RealtimeEnvelope, contactId:unknown): void {
+  if (typeof contactId !== 'string' || !contactId) return;
   io.to(contactRoom(envelope.tenantId, contactId)).emit(eventName, envelope);
 }
 
@@ -19,7 +18,7 @@ export async function startActivityConsumer(io: Server): Promise<NexusConsumer> 
       const envelope = buildEnvelope('activities', event, activityId || undefined);
       if (!envelope) return;
       emitEnvelope(io, envelope);
-      emitContactActivity(io, contactEvent, envelope);
+      emitContactActivity(io, contactEvent, envelope, payload.contactId);
       const dealId = typeof payload.dealId === 'string' ? payload.dealId : '';
       if (dealId) {
         io.to(dealRoom(envelope.tenantId, dealId)).emit('activity:updated', envelope);

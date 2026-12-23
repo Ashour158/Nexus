@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Cookie } from 'lucide-react';
 import { getConsent, setConsent } from '@/lib/consent';
@@ -18,6 +19,7 @@ import { getConsent, setConsent } from '@/lib/consent';
  * it matches light/dark mode.
  */
 export function CookieConsent() {
+  const portal = usePathname()?.startsWith('/portal/');
   const [decided, setDecided] = useState(true);
 
   useEffect(() => {
@@ -39,7 +41,9 @@ export function CookieConsent() {
       aria-modal="false"
       aria-label="Cookie consent"
       aria-live="polite"
-      className="fixed inset-x-3 bottom-3 z-[60] mx-auto max-w-2xl rounded-2xl border border-outline-variant bg-surface-container-high/95 p-4 shadow-modal backdrop-blur-md sm:inset-x-auto sm:right-4 sm:left-auto sm:w-[26rem]"
+      className={`mx-auto max-w-2xl rounded-2xl border border-outline-variant bg-surface-container-high/95 p-4 shadow-modal backdrop-blur-md ${portal
+        ? 'my-3'
+        : 'fixed inset-x-3 bottom-3 z-[60] sm:inset-x-auto sm:right-4 sm:left-auto sm:w-[26rem]'}`}
     >
       <div className="flex items-start gap-3">
         <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-container text-on-primary-container">

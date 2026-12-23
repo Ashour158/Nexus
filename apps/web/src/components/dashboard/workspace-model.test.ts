@@ -36,6 +36,12 @@ describe('role workspaces', () => {
       expect(item?.action).toBe('View deal');
       expect(item?.reason).not.toContain('predicted');
     });
+  it('distinguishes upcoming closes by date and current visible amount',()=>{
+    const [shown,hidden] = opportunities([{...sale,currency:'KWD',amount:'47.125'}, {...sale,id:'two',currency:'KWD'}] as never,today,now,'SALES_REP','me');
+    expect(shown?.detail).toContain('KWD');
+    expect(shown?.detail).toContain('2026');
+    expect(hidden?.detail).not.toContain('KWD');
+  });
   it('uses the next unmet SLA and excludes closed cases', () => {
     const rows = [{ subject:'A', status:'OPEN', firstResponseDueAt: today, firstRespondedAt:today, resolutionDueAt:'2026-12-23' },
       { subject:'B', status:'OPEN', firstResponseDueAt:today }, { subject:'C', status:'CLOSED' }] as Ticket[];

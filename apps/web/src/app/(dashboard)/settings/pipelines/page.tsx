@@ -198,6 +198,23 @@ export default function SettingsPipelinesPage(): JSX.Element {
 
               {expandedId === pipeline.id ? (
                 <div className="border-t border-outline-variant p-4">
+                  {pipeline.type === 'regulated' || pipeline.name === 'Regulated sales pipeline'
+                    ? <p className="mb-3 text-sm">Enforced review · An independent manager must approve each deal revision before it can be won.</p>
+                    : (!pipeline.type || pipeline.type === 'sales') && (
+                      <details className="mb-3 rounded border p-3 text-sm">
+                        <summary className="cursor-pointer font-medium">Require compliance approval</summary>
+                        <form className="mt-3 space-y-2" onSubmit={event => {
+                          event.preventDefault();
+                          updatePipeline.mutate({id:pipeline.id,data:{type:'regulated'}});
+                        }}>
+                          <label className="block">
+                            <input type="checkbox" required /> Permanently require independent approval and evidence before closing any current or future deal in {pipeline.name}. Deals cannot leave this pipeline.
+                          </label>
+                          <Button type="submit" disabled={updatePipeline.isPending}>Enable regulated review</Button>
+                          {updatePipeline.isError && <p role="alert">Review setup failed. Refresh the pipeline and try again.</p>}
+                        </form>
+                      </details>
+                    )}
                   {!stagesQuery.isLoading && (!activeStages.some(s=>s.isWon) || !activeStages.some(s=>s.isLost)) &&
                     <div className="mb-3 rounded border p-3 text-sm" role="status">
                       This pipeline needs a Won and a Lost outcome. Mark existing stages below or add the missing outcomes, then save.

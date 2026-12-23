@@ -161,6 +161,7 @@ describe('deal timeline projection', () => {
     expect(rows[0].dealId).toBe('deal_gql_1');
     expect(rows[0].tenantId).toBe(TENANT);
     expect(rows[0].subject).toContain('Deal created');
+    expect(JSON.stringify(rows[0])).not.toContain('Amount:');
     expect(rows[0].customFields.timelineSource).toBe('deal');
   });
 
@@ -196,8 +197,8 @@ describe('deal timeline projection', () => {
 
     expect(projected.status).toBe('projected');
     expect(rows.filter((row) => row.dealId === 'deal_1')).toHaveLength(2);
-    expect(rows[1].subject).toContain('stage_1');
-    expect(rows[1].subject).toContain('stage_2');
+    expect(rows[1].subject).toBe('Deal stage changed');
+    expect(JSON.stringify(rows[1])).not.toContain('From: stage_1');
   });
 
   it('gives the resolver the server\'s own client, and that client is the extended one', async () => {

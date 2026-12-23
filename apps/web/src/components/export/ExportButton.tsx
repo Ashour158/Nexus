@@ -1,5 +1,7 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
 import { useState } from 'react';
 import { Download } from 'lucide-react';
 import { notify } from '@/lib/toast';
@@ -13,6 +15,7 @@ interface ExportButtonProps {
 }
 
 export function ExportButton({ module, filters, visible, selectedIds }: ExportButtonProps) {
+  const tr = useWorkspaceLabel();
   const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
   const [loading, setLoading] = useState(false);
   const [scope, setScope] = useState<'current' | 'filtered' | 'all'>('current');
@@ -76,13 +79,13 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
 
   return (
     <div className="inline-flex items-center gap-1">
-      <select aria-label="Export scope" className="max-w-44 rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+      <select aria-label={tr('Export scope')} className="max-w-44 rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
         value={mode} disabled={loading} onChange={event => setScope(event.target.value as typeof scope)}>
         {current && <option value="current">{selectedIds?.length ? 'Selected' : 'Displayed'} ({current.length})</option>}
         {(hasFilter || mode === 'filtered') && <option value="filtered">{filterLabel}</option>}
-        <option value="all">All permitted</option>
+        <option value="all">{tr('All permitted')}</option>
       </select>
-      <select aria-label="Export format" className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
+      <select aria-label={tr('Export format')} className="rounded-md border border-outline-variant bg-surface px-2 py-1.5 text-sm"
         value={format} disabled={loading} onChange={event => setFormat(event.target.value === 'xlsx' ? 'xlsx' : 'csv')}>
         <option value="csv">CSV</option>
         <option value="xlsx">Excel</option>
@@ -93,7 +96,7 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
         className="inline-flex items-center gap-1.5 rounded-md border border-outline-variant bg-surface px-3 py-1.5 text-sm text-on-surface hover:bg-surface-container-low disabled:opacity-50"
       >
         <Download className="h-3.5 w-3.5" />
-        {loading ? 'Exporting...' : 'Export'}
+        {tr(loading ? 'Exporting...' : 'Export')}
       </button>
     </div>
   );

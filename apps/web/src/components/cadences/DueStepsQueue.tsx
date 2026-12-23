@@ -1,5 +1,7 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
+
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Activity } from '@nexus/shared-types';
@@ -41,7 +43,7 @@ export function useDueSteps(userId: string, tasks: Activity[], now: Date) {
         if (batch.length < 100) return [...new Map(all.map(step => [step.id, step])).values()];
       }
     },
-    enabled: Boolean(userId), refetchInterval: 60_000, retry: 1,
+    enabled: Boolean(userId), refetchInterval: query => accessDenied(query.state.error) ? false : 60_000, retry: false,
   });
   // Existing automated sequences already create CRM tasks. Finish the task
   // directly, never replay the automated worker's email or advance its timer.
@@ -114,6 +116,9 @@ export function DueStepsQueue() {
   const userId = useAuthStore(s => s.userId) || '';
   const tasks = useActivities({ ownerId: userId, type: 'TASK', limit: 100 }, { enabled: !!userId, allPages: true });
   const { query, items } = useDueSteps(userId, tasks.data?.data ?? [], new Date());
+  if (accessDenied(query.error) || accessDenied(tasks.error)) {
+    return <p role="alert">Ask your workspace administrator for activity access to view cadence steps.</p>;
+  }
   const current = items[0];
   return (
     <section className="rounded-xl border border-outline-variant bg-surface">

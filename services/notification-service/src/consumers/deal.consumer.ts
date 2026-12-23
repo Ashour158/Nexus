@@ -239,13 +239,8 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     if (!dealId || !payload.ownerId) return;
     if (await inboxMuted(deps, evt.tenantId, payload.ownerId)) return;
 
-    const dealLabel = payload.name ? `"${payload.name}"` : dealId;
-    const amountPhrase =
-      payload.amount === undefined || payload.amount === null
-        ? ''
-        : ` for ${payload.amount} ${payload.currency ?? 'USD'}`;
     const title = 'New deal created';
-    const body = `Deal ${dealLabel} was created${amountPhrase}.`;
+    const body = payload.name ? `Deal "${payload.name}" was created.` : 'A new deal was created.';
     const actionUrl = `/deals/${dealId}`;
 
     await deps.inApp.send({
@@ -261,8 +256,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       actionUrl,
       metadata: {
         name: payload.name,
-        amount: payload.amount,
-        currency: payload.currency,
+
       },
     });
     const owner = await deps.lookupOwner(evt.tenantId, payload.ownerId);
@@ -322,7 +316,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
     const { payload } = event;
     const owner = await deps.lookupOwner(event.tenantId, payload.ownerId);
     const title = '🎉 Deal won';
-    const body = `Congrats! You closed deal ${payload.dealId} for ${payload.amount} ${payload.currency ?? 'USD'}.`;
+    const body = 'Congratulations! You won this deal. Open it to review the next steps.';
     await deps.inApp.send({
       eventId: event.eventId,
       tenantId: event.tenantId,
@@ -333,7 +327,7 @@ export async function startDealConsumer(deps: DealConsumerDeps): Promise<NexusCo
       entityType: 'Deal',
       entityId: payload.dealId,
       actionUrl: `/deals/${payload.dealId}`,
-      metadata: { amount: payload.amount, currency: payload.currency },
+      metadata: {},
     });
     await sendEmailIfEnabled(
       deps,

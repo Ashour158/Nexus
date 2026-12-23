@@ -1,5 +1,8 @@
 'use client';
 
+import { useWorkspaceLabel, NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext } from 'react';
+
 import { useState, type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, Download, FileSpreadsheet } from 'lucide-react';
@@ -43,15 +46,18 @@ interface SalesReportResponse {
   queries: Array<{ name: string; durationMs: number; rowCount: number }>;
 }
 
-function formatCell(value: unknown, type?: string): string {
+function formatCell(value: unknown, type: string | undefined, locale: string): string {
   if (value === null || value === undefined || value === '') return '—';
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  if (type === 'money') return n.toLocaleString(undefined, { maximumFractionDigits: 3 });
-  return n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  if (type === 'money') return n.toLocaleString(locale, { maximumFractionDigits: 3 });
+  return n.toLocaleString(locale, { maximumFractionDigits: 1 });
 }
 
 export default function SalesReportsPage(): ReactElement {
+  const tr = useWorkspaceLabel();
+  const locale = useContext(NavigationLocale);
+  const token = useAuthStore(s => s.accessToken);
   const viewer = useAuthStore(s => [s.tenantId, s.userId].join(':'));
   const [reportKey, setReportKey] = useState<ReportKey>('pipeline-value');
   const [days, setDays] = useState('90');
@@ -60,10 +66,10 @@ export default function SalesReportsPage(): ReactElement {
     queryKey: ['reports', 'sales', viewer, reportKey, days],
     queryFn: async () => {
       const res = await fetch(`/api/reports/sales/${reportKey}?days=${days}`, {
-        credentials: 'same-origin',
+        credentials: 'same-origin', headers: token ? { Authorization: 'Bearer ' + token } : {},
       });
-      const body = await res.json();
-      if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(body?.data?.sections)) {
         throw new Error(res.status === 403 ? 'Your role cannot read this report.' : 'Sales reports are temporarily unavailable. Try again.');
       }
       return body.data as SalesReportResponse;
@@ -72,6 +78,9 @@ export default function SalesReportsPage(): ReactElement {
 
   });
 
+  if (error?.message === 'Your role cannot read this report.') {
+    return <p role="alert">{tr(error.message)}</p>;
+  }
   const summary = data?.sections.find((s) => s.key === 'summary');
   const chartSection = data?.sections.find((s) => s.key !== 'summary' && s.rows.length > 0);
   const tables = data?.sections.filter((s) => s.key !== 'summary' && s.rows.length > 0) ?? [];
@@ -82,9 +91,9 @@ export default function SalesReportsPage(): ReactElement {
   return (
     <div className="space-y-6">
       <CRMPageHeader
-        eyebrow="Reporting"
-        title="Sales reports"
-        description="CRM performance in the selected period. Currency amounts are shown separately."
+        eyebrow={tr('Reporting')}
+        title={tr('Sales reports')}
+        description={tr('CRM performance in the selected period. Currency amounts are shown separately.')}
         icon={BarChart3}
         actions={
           <div className="flex items-center gap-2">
@@ -106,20 +115,20 @@ export default function SalesReportsPage(): ReactElement {
 
       <div className="flex flex-wrap items-center gap-3">
         <CRMSegmentedControl
-          options={REPORTS.map((report) => ({ value: report.key, label: report.label }))}
+          options={REPORTS.map((report) => ({ value: report.key, label: tr(report.label) }))}
           value={reportKey}
           onChange={setReportKey}
         />
-        <CRMSegmentedControl options={RANGES} value={days} onChange={setDays} />
+        <CRMSegmentedControl options={RANGES.map(range => ({...range, label:tr(range.label)}))} value={days} onChange={setDays} />
       </div>
 
-      {isLoading ? <CRMCard title="Loading">Running the report…</CRMCard> : null}
+      {isLoading ? <CRMCard title={tr('Loading')}>{tr('Running the report…')}</CRMCard> : null}
 
       {error ? (
-        <CRMCard title="Report unavailable">
+        <CRMCard title={tr('Report unavailable')}>
           <CRMErrorState
-            title="This report could not be computed"
-            description={error instanceof Error ? error.message : 'Unknown error'}
+            title={tr('This report could not be computed')}
+            description={tr(error.message === 'Your role cannot read this report.' ? error.message : 'Sales reports are temporarily unavailable. Try again.')}
           />
         </CRMCard>
       ) : null}
@@ -130,8 +139,8 @@ export default function SalesReportsPage(): ReactElement {
             <CRMMetricCard
               key={column.key}
               icon={BarChart3}
-              label={column.label}
-              value={formatCell(summary.rows[0][column.key], column.type)}
+              label={tr(column.label)}
+              value={formatCell(summary.rows[0][column.key], column.type, locale)}
             />
           ))}
         </CRMMetricGrid>
@@ -147,10 +156,10 @@ export default function SalesReportsPage(): ReactElement {
         <CRMTableShell key={section.key}>
           <table className="min-w-full text-sm">
             <thead>
-              <tr className="border-b border-outline-variant text-left text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+              <tr className="border-b border-outline-variant text-start text-xs font-bold uppercase tracking-wider text-on-surface-variant">
                 {section.columns.map((column) => (
                   <th key={column.key} className="px-3 py-2">
-                    {column.label}
+                    {tr(column.label)}
                   </th>
                 ))}
               </tr>
@@ -160,7 +169,7 @@ export default function SalesReportsPage(): ReactElement {
                 <tr key={index} className="border-b border-outline-variant/60">
                   {section.columns.map((column) => (
                     <td key={column.key} className="px-3 py-2 text-on-surface">
-                      {formatCell(row[column.key], column.type)}
+                      {formatCell(row[column.key], column.type, locale)}
                     </td>
                   ))}
                 </tr>
@@ -173,16 +182,16 @@ export default function SalesReportsPage(): ReactElement {
       {!isLoading && !error && tables.length === 0 && !summary ? (
         <CRMCard title={data?.title ?? 'Sales report'}>
           <CRMEmptyState
-            title="Nothing in this period"
-            description="No deals or activities fall inside the selected window."
+            title={tr('Nothing in this period')}
+            description={tr('No deals or activities fall inside the selected window.')}
           />
         </CRMCard>
       ) : null}
 
       {data ? (
         <p className="text-xs text-on-surface-variant">
-          Source: {data.source} · period {data.period.from.slice(0, 10)} to {data.period.to.slice(0, 10)} ·
-          generated {new Date(data.generatedAt).toLocaleString()}
+          {locale === 'ar' ? 'المصدر' : 'Source'}: {tr(data.source)} · {locale === 'ar' ? 'الفترة من' : 'period'} {data.period.from.slice(0, 10)} {locale === 'ar' ? 'إلى' : 'to'} {data.period.to.slice(0, 10)} ·
+          {locale === 'ar' ? 'تاريخ الإنشاء' : 'generated'} {new Date(data.generatedAt).toLocaleString(locale)}
         </p>
       ) : null}
     </div>

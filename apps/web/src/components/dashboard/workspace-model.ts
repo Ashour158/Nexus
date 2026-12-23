@@ -62,6 +62,7 @@ export interface Priority {
   action: string;
   rank: number;
   deadline?: number;
+  detail?: string;
 }
 
 const day = 86400000;
@@ -132,7 +133,12 @@ export function opportunities(rows: Projection[], today: string, now: number, ro
     const risk = soon && (gap || (estimate !== undefined && estimate < 50) || !r.nextStep?.trim());
     const driver = late ? 'Past close date' : gap ? 'Forecast exceeds prediction by ' + (r.probability - estimate) + ' pts' :
       days === undefined ? 'No close date' : !r.nextStep?.trim() ? 'No next step' : 'Closes ' + r.expectedCloseDate?.slice(0,10);
+    const value = r.amount != null && r.currency && Number.isFinite(Number(r.amount))
+      ? r.currency + ' ' + Number(r.amount).toLocaleString(undefined,{maximumFractionDigits:3}) : '';
+    const dateText = deadline !== undefined && !driver.startsWith('Closes ')
+      ? new Date(deadline).toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'}) : '';
     return { title: r.name, href: '/deals/' + r.id, deadline,
+      detail:[dateText,value].filter(Boolean).join(' · '),
       reason: driver + (estimate !== undefined ? ' · ' + estimate + '% predicted win' : ''),
       action: role === 'READ_ONLY' ? 'View deal' : late ? 'Reconfirm the close date' :
         gap ? 'Review forecast assumptions' : days === undefined ? 'Agree a target date' :

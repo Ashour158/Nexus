@@ -1,3 +1,9 @@
+import { getReadBlockedFields } from '../lib/write-guards.js';
+import { removeDealProjectionCopies } from '../lib/deal-projection.js';
+import { createAccountsService } from '../services/accounts.service.js';
+import { createDealsService } from '../services/deals.service.js';
+import { UpdateDealSchema } from '@nexus/validation';
+import { regulated } from '../lib/regulated-review.js';
 import { accountCode } from '../lib/account-code.js';
 import { canConfigurePipelines } from '../lib/pipeline-admin.js';
 import { activityVisibility } from '../lib/private-coaching.js';
@@ -53,6 +59,7 @@ function mapRecord(record: any): any {
       mapped[key] = val;
     }
   }
+  removeDealProjectionCopies(mapped);
   return mapped;
 }
 
@@ -169,9 +176,10 @@ export const resolvers = {
     },
     async updateAccount(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'account', id);
-      const { count } = await ctx.prisma.account.updateMany({ where: { id, tenantId }, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.account.findFirst({ where: { id, tenantId } }));
+      if (!ctx.producer || !ctx.jwt) throw new GraphQLError('Account workflow unavailable');
+      return mapRecord(await createAccountsService(ctx.prisma,ctx.producer).updateAccount(
+        tenantId,id,input,ctx.jwt.sub,ctx.jwt.email,ctx.jwt.roles,
+      ));
     },
     async deleteAccount(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'account', id);
@@ -181,15 +189,25 @@ export const resolvers = {
     },
     async createDeal(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const tenantId = await assertCreatable(ctx, input);
+      if ((input.status && input.status !== 'OPEN') || input.forecastCategory === 'CLOSED' ||
+          (input.stageId && !(await ctx.prisma.stage.findFirst({
+            where:{tenantId, id:input.stageId, pipelineId:input.pipelineId, isWon:false, isLost:false, deletedAt:null},
+            select:{id:true},
+          })))) throw new GraphQLError('Create a deal in an open stage of this pipeline.');
       const record = await ctx.prisma.deal.create({ data: { ...input, tenantId } });
       return mapRecord(record);
     },
     async updateDeal(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'deal', id);
-      // Single-row update runs the CRM outbox and cache hooks, including on date clears.
-      return mapRecord(await ctx.prisma.deal.update({
-        where: { id, tenantId }, data: { ...input, version: { increment: 1 } },
-      }));
+      // Use the same transition, evidence and field controls as REST.
+      if (!ctx.producer || !ctx.jwt) throw new GraphQLError('Deal workflow unavailable');
+      const patch = UpdateDealSchema.parse({
+        ...input, expectedCloseDate: input.expectedCloseDate instanceof Date
+          ? input.expectedCloseDate.toISOString() : input.expectedCloseDate,
+      });
+      return mapRecord(await createDealsService(ctx.prisma, ctx.producer).updateDeal(
+        tenantId, id, patch, {userId:ctx.jwt.sub}, ctx.jwt.roles,
+      ));
     },
     async deleteDeal(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'deal', id);
@@ -224,7 +242,10 @@ export const resolvers = {
     },
     async updatePipeline(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const tenantId = pipelineAdminTenant(ctx, requireTenant(ctx));
-      const { count } = await ctx.prisma.pipeline.updateMany({ where: { id, tenantId }, data: input });
+      const current = await ctx.prisma.pipeline.findFirst({where:{id,tenantId}});
+      if (!current) throw new Error('NOT_FOUND');
+      const data = regulated(current) || regulated(input) ? {...input,type:'regulated'} : input;
+      const { count } = await ctx.prisma.pipeline.updateMany({ where: { id, tenantId }, data });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.pipeline.findFirst({ where: { id, tenantId } }));
     },
@@ -310,6 +331,11 @@ export const resolvers = {
     },
   },
   Deal: {
+    async amount(record:{amount:number}, _args:unknown, ctx: GraphQLContext) {
+      const tenantId = requireTenant(ctx);
+      const hidden = await getReadBlockedFields(ctx.prisma, tenantId, 'deal',ctx.jwt?.roles ?? []);
+      return hidden.has('amount') ? null : record.amount;
+    },
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
       const where: any = { id: reference.id };
       if (ctx.tenantId) where.tenantId = ctx.tenantId;

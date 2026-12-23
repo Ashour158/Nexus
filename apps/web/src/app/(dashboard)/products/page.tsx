@@ -43,6 +43,14 @@ type Vendor = {
 };
 
 export default function ProductsPage(): JSX.Element {
+  const permitted = useAuthStore(s => s.hasPermission('products:read'));
+  return permitted ? <ProductCatalog /> : <section role="alert" className="p-6">
+    <h1>Products</h1>
+    Your role does not have catalog access. Ask your workspace administrator for access.
+  </section>;
+}
+
+function ProductCatalog() {
   const router = useRouter();
   const token = useAuthStore((s) => s.accessToken);
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -87,12 +95,6 @@ export default function ProductsPage(): JSX.Element {
   const activeProducts = useMemo(() => products.filter((p) => p.isActive ?? true).length, [products]);
 
 
-  if (!hasPermission('products:read')) {
-    return <section role="alert" className="p-6">
-      <h1>Products</h1>
-      Your role does not have catalog access.
-    </section>;
-  }
   return (
     <CRMModuleShell className="space-y-6">
       <CRMPageHeader

@@ -9,6 +9,7 @@ import { useCampaigns } from '@/hooks/use-campaigns';
 import { useDeals, useDealScoringInsights } from '@/hooks/use-deals';
 import { useInvoices } from '@/hooks/use-invoices';
 import { useTickets } from '@/hooks/use-tickets';
+import { useActivities, useCreateActivity } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -51,7 +52,8 @@ function Queue({ title, query, items, scope, explain }: {
         {rows.map(row => <div key={row.href} className="flex items-center gap-3 border-t border-outline-variant py-3 text-sm">
           <Link href={row.href} className="grid min-w-0 flex-1 items-center gap-1 hover:underline md:grid-cols-[1fr_1.4fr_1fr] md:gap-4">
             <strong className="break-words font-semibold">{row.title}</strong>
-            <span className={row.rank >= 3 ? 'font-semibold' : 'text-on-surface-variant'}>{row.rank >= 3 && '↑ '}{uiLabel(row.reason)}</span>
+            <span className={row.rank >= 3 ? 'font-semibold' : 'text-on-surface-variant'}>{row.rank >= 3 && '↑ '}{uiLabel(row.reason)}
+              {row.detail && <small className="mt-1 block font-normal tabular-nums">{row.detail}</small>}</span>
             <span className="break-words text-primary">{uiLabel(row.action)} <ArrowUpRight className="inline" size={14} /></span>
           </Link>
           {explain && <button className="rounded-md border border-outline-variant px-2 py-1 aria-pressed:bg-primary-container aria-pressed:text-on-primary-container"
@@ -64,12 +66,36 @@ function Queue({ title, query, items, scope, explain }: {
   </section>;
 }
 
+function SuggestedTask({deal}: {deal: Priority}) {
+  const ownerId = useAuthStore(s => s.userId);
+  const allowed = useAuthStore(s => s.hasPermission('activities:create') && s.hasPermission('activities:read'));
+  const dealId = deal.href.slice('/deals/'.length);
+  const prior = useActivities({type:'TASK',dealId,ownerId:ownerId ?? undefined,limit:100},
+    {enabled:allowed && !!ownerId});
+  const create = useCreateActivity();
+  if (!allowed || !ownerId || !prior.data || prior.isError) return null;
+  const source = deal.action.slice(0,200);
+  const tasks = prior.data.data.filter(t=>t.customFields?.priorityAction === source && t.status !== 'CANCELLED');
+  const active = tasks.find(t=>t.status !== 'COMPLETED');
+  return <div className="mb-3 text-sm" aria-live="polite">
+    {active || create.data ? <Link className="text-primary underline" href="/tasks">Follow-up scheduled · View tasks</Link> :
+      tasks.length ? <p>Follow-up completed. <Link href={deal.href} className="underline">Update the next step or close date</Link> to reassess this priority.</p> :
+      <button type="button" disabled={create.isPending} className="rounded-md border border-primary px-3 py-2 text-primary"
+        onClick={() => create.mutate({ownerId,dealId,type:'TASK',subject:source,priority:deal.rank >= 3 ? 'HIGH' : 'NORMAL',
+          dueDate:new Date(Date.now()+86400000).toISOString(),customFields:{priorityAction:source},attendees:[]})}>
+        {create.isPending ? 'Scheduling…' : 'Create a task for tomorrow · '+source}
+      </button>}
+    {create.isError && <p role="alert">Could not schedule this follow-up. Check your access and try again.</p>}
+  </div>;
+}
+
 function Prediction({ deal }: { deal: Priority }) {
   const uiLabel = useWorkspaceLabel();
   const query = useDealScoringInsights(deal.href.slice('/deals/'.length));
   const ai = query.data?.ai;
   return <div className="border-t border-outline-variant py-5" aria-live="polite">
     <h3 className="mb-2 font-medium">{deal.title} {uiLabel("· Deal health")}</h3>
+    <SuggestedTask deal={deal} />
     {query.isLoading ? <Skeleton className="h-20" /> : query.isError ?
       <button className="text-sm underline" onClick={() => void query.refetch()}>{uiLabel("Retry prediction")}</button> :
       <>

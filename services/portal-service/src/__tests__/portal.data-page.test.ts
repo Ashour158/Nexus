@@ -155,3 +155,39 @@ it('refuses a different revision before marking the quote viewed', async () => {
   expect((await app.inject({ method: 'GET', url: '/portal/tok-live' })).statusCode).toBe(404);
   expect(calls.some(call => call.url.endsWith('mark-viewed'))).toBe(false);
 });
+
+
+describe('Buyer receipt after finance decision', () => {
+  it.each([409, 200])('remembers definitive Finance outcome %i without another signature', async status => {
+    const actions: string[] = [];
+    const db = {
+      portalAuditLog: {
+        findFirst: async () => actions.length ? { action: actions.at(-1), createdAt: new Date() } : null,
+        create: async ({ data }: { data: { action: string } }) => actions.push(data.action),
+      },
+      $queryRaw: async () => [{ id: 'pt_1' }],
+      $transaction: async (cb: (client: unknown) => Promise<unknown>) => cb(db),
+    };
+    const quote = { id: 'quote_1', status: 'VIEWED', version: 2, currency: 'USD', total: 9000,
+      subtotal: 9000, lineItems: [{ name: 'Service' }] };
+    const request = vi.fn(async (_url: string, init: RequestInit) => init.method === 'POST'
+      ? Response.json(status === 409 ? { error: { code: 'DEAL_QUOTE_ACCEPTED' } } : { success: true, data: { status: 'ACCEPTED' } }, { status })
+      : Response.json({ data: quote }));
+    vi.stubGlobal('fetch', request);
+    try {
+      const service = createPortalService(db as never, db as never);
+      if (status === 409) await expect(service.accept('tok-live', {}, 2)).rejects.toThrow();
+      else expect((await service.accept('tok-live', {}, 2))?.accepted).toBe(true);
+      const decision = status === 409 ? 'superseded' : 'accepted';
+      expect(actions).toEqual(['pending_accepted', decision]);
+      const ctx = await service.getPortalContext('tok-live');
+      expect(ctx).toMatchObject({ entityType: 'RECEIPT', decision });
+      expect(ctx).not.toHaveProperty('entityData');
+      if (status === 409) await expect(service.accept('tok-live', {}, 2)).rejects.toThrow();
+      else expect((await service.accept('tok-live', {}, 2))?.accepted).toBe(true);
+      expect(request.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+    } finally {
+      vi.stubGlobal('fetch', fetchStub);
+    }
+  });
+});

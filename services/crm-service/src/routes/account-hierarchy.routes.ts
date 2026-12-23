@@ -1,3 +1,4 @@
+import { getReadBlockedFields } from '../lib/write-guards.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -155,7 +156,8 @@ export async function registerAccountHierarchyRoutes(
 
           if (!account) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
 
-          const rollup = await rollupValues(prisma, jwt.tenantId, id);
+          const hidden = await getReadBlockedFields(prisma, jwt.tenantId,'deal',jwt.roles ?? []);
+          const rollup = hidden.has('amount') ? undefined : await rollupValues(prisma, jwt.tenantId, id);
           const shaped = mapToChildren(account as RawAccountTree);
           return reply.send({ success: true, data: { ...shaped, rollup } });
         }

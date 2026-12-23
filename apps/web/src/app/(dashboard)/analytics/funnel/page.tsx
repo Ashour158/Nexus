@@ -1,10 +1,14 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 type FunnelStage = {
   stage: string;
+  stageId?:string;
+  nativeValues?:Record<string,number>;
   count: number;
   totalValue: number;
   conversionRate: number;
@@ -21,6 +25,12 @@ type FunnelData = {
 };
 
 export default function FunnelPage() {
+  const permitted = useAuthStore(s => s.hasPermission('deals:read') && s.hasPermission('analytics:read'));
+  return permitted ? <SalesView /> : <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
+}
+
+function SalesView() {
+  const token = useAuthStore(s => s.accessToken);
   const [from, setFrom] = useState(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 3);
@@ -28,17 +38,21 @@ export default function FunnelPage() {
   });
   const [to, setTo] = useState(() => new Date().toISOString().split('T')[0]);
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    retry: false,
     queryKey: ['funnel', from, to],
     queryFn: async () => {
       const res = await fetch(
-        `/api/analytics/funnel?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+        `/api/analytics/funnel?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+        {headers:token ? {Authorization:'Bearer ' + token} : {}}
       );
+      if (res.status === 403) throw new Error('Access denied');
       if (!res.ok) throw new Error('Funnel data not available');
       return (await res.json()) as FunnelData;
     },
   });
 
+  if (error?.message === 'Access denied') return <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
   const maxCount = Math.max(...(data?.stages?.map((s) => s.count) ?? [1]), 1);
 
   return (
@@ -88,12 +102,14 @@ export default function FunnelPage() {
           <h2 className="font-semibold text-on-surface ">Stage Breakdown</h2>
           <div className="space-y-3">
             {(data.stages ?? []).map((stage) => (
-              <div key={stage.stage} className="space-y-1">
+              <div key={stage.stageId ?? stage.stage} className="space-y-1">
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-medium text-on-surface dark:text-outline">{stage.stage}</span>
                   <div className="flex items-center gap-4 text-on-surface-variant dark:text-on-surface-variant text-xs">
                     <span>{stage.count} deals</span>
-                    <span>${stage.totalValue.toLocaleString()}</span>
+                    <span>{stage.nativeValues ? Object.entries(stage.nativeValues).map(([code,value]) =>
+                      new Intl.NumberFormat(undefined,{style:'currency',currency:code,currencyDisplay:'code'}).format(value)).join(' · ') || '—'
+                      : stage.totalValue.toLocaleString()}</span>
                     {stage.conversionRate > 0 && (
                       <span className="text-success dark:text-success">→ {stage.conversionRate}%</span>
                     )}

@@ -1,3 +1,4 @@
+import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 import {
   useMutation,
   useQuery,
@@ -152,7 +153,7 @@ export function useCampaigns(filters: CampaignListFilters = {}) {
     queryKey: campaignKeys.list(filters),
     queryFn: () => apiClients.campaigns.get<Campaign[]>('/campaigns', { params }),
     staleTime: 30_000,
-    retry: 1,
+    retry: false,
   });
 }
 
@@ -194,18 +195,20 @@ export function useCampaignMetrics(id: string) {
 // ─── Mutations ──────────────────────────────────────────────────────────────
 
 export function useCreateCampaign() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<Campaign, Error, CreateCampaignInput>({
     mutationFn: (data) => apiClients.campaigns.post<Campaign>('/campaigns', data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success('Campaign created');
+      notify.success(tr('Campaign created'));
     },
-    onError: (err) => notify.error('Failed to create campaign', err.message),
+    onError: (err) => notify.error(tr('Failed to create campaign'), explain(err)),
   });
 }
 
 export function useUpdateCampaign() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<Campaign, Error, { id: string; data: UpdateCampaignInput }>({
     mutationFn: ({ id, data }) =>
@@ -213,26 +216,28 @@ export function useUpdateCampaign() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success('Campaign updated');
+      notify.success(tr('Campaign updated'));
     },
-    onError: (err) => notify.error('Failed to update campaign', err.message),
+    onError: (err) => notify.error(tr('Failed to update campaign'), explain(err)),
   });
 }
 
 export function useDeleteCampaign() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<void, Error, string>({
     mutationFn: (id) => apiClients.campaigns.delete<void>(`/campaigns/${id}`),
     onSuccess: (_d, id) => {
       qc.removeQueries({ queryKey: campaignKeys.detail(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success('Campaign deleted');
+      notify.success(tr('Campaign deleted'));
     },
-    onError: (err) => notify.error('Failed to delete campaign', err.message),
+    onError: (err) => notify.error(tr('Failed to delete campaign'), explain(err)),
   });
 }
 
 export function useChangeCampaignStatus() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<Campaign, Error, { id: string; status: CampaignStatus }>({
     mutationFn: ({ id, status }) =>
@@ -241,13 +246,14 @@ export function useChangeCampaignStatus() {
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success('Campaign status updated');
+      notify.success(tr('Campaign status updated'));
     },
-    onError: (err) => notify.error('Status change failed', err.message),
+    onError: (err) => notify.error(tr('Status change failed'), explain(err)),
   });
 }
 
 export function useSendCampaign() {
+  const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     { campaign: Campaign; requested: number },
@@ -262,13 +268,14 @@ export function useSendCampaign() {
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.lists() });
-      notify.success(`${res.requested} new send request(s) queued. Delivery is pending.`);
+      notify.success(locale === 'ar' ? `${res.requested} طلب إرسال جديد في الانتظار. التسليم قيد التنفيذ.` : `${res.requested} new send request(s) queued. Delivery is pending.`);
     },
-    onError: (err) => notify.error('Send failed', err.message),
+    onError: (err) => notify.error(tr('Send failed'), explain(err)),
   });
 }
 
 export function useAddCampaignMembers() {
+  const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     { added: number; requested: number },
@@ -284,13 +291,14 @@ export function useAddCampaignMembers() {
       qc.invalidateQueries({ queryKey: campaignKeys.membersList(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
-      notify.success(`${res.added} added · ${res.requested - res.added} unchanged`);
+      notify.success(locale === 'ar' ? `${res.added} أضيفوا · ${res.requested - res.added} دون تغيير` : `${res.added} added · ${res.requested - res.added} unchanged`);
     },
-    onError: (err) => notify.error('Failed to add members', err.message),
+    onError: (err) => notify.error(tr('Failed to add members'), explain(err)),
   });
 }
 
 export function useRemoveCampaignMember() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     { deleted: boolean },
@@ -305,8 +313,8 @@ export function useRemoveCampaignMember() {
       qc.invalidateQueries({ queryKey: campaignKeys.membersList(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.metrics(id) });
       qc.invalidateQueries({ queryKey: campaignKeys.detail(id) });
-      notify.success('Member removed');
+      notify.success(tr('Member removed'));
     },
-    onError: (err) => notify.error('Failed to remove member', err.message),
+    onError: (err) => notify.error(tr('Failed to remove member'), explain(err)),
   });
 }

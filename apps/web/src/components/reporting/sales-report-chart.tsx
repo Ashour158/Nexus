@@ -1,5 +1,7 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
 import type { ReactElement } from 'react';
 import {
   Bar,
@@ -49,13 +51,14 @@ export function SalesReportChart({
   section: ReportSection;
   maxRows?: number;
 }): ReactElement {
+  const tr = useWorkspaceLabel();
   const labelColumn = section.columns.find((c) => !isNumeric(c)) ?? section.columns[0];
   const valueColumn =
     section.columns.find((c) => c.type === 'money') ??
     section.columns.find((c) => isNumeric(c));
 
   if (!labelColumn || !valueColumn) {
-    return <p className="text-sm text-on-surface-variant">This section has nothing to chart.</p>;
+    return <p className="text-sm text-on-surface-variant">{tr('This section has nothing to chart.')}</p>;
   }
 
   const data = section.rows.slice(0, maxRows).map((row) => ({
@@ -64,7 +67,7 @@ export function SalesReportChart({
   }));
 
   if (data.length === 0) {
-    return <p className="text-sm text-on-surface-variant">No rows for this period.</p>;
+    return <p className="text-sm text-on-surface-variant">{tr('No rows for this period.')}</p>;
   }
 
   return (
@@ -75,7 +78,7 @@ export function SalesReportChart({
           <XAxis dataKey="label" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" height={56} />
           <YAxis tick={{ fontSize: 11 }} tickFormatter={(v: number) => formatValue(v, valueColumn)} />
           <Tooltip formatter={(v: number) => formatValue(v, valueColumn)} />
-          <Bar dataKey="value" name={valueColumn.label} fill="#2563eb" radius={[4, 4, 0, 0]} />
+          <Bar dataKey="value" name={tr(valueColumn.label)} fill="#2563eb" radius={[4, 4, 0, 0]} />
         </BarChart>
       </ResponsiveContainer>
     </div>

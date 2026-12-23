@@ -125,7 +125,7 @@ export function useUpdatePipeline() {
     Error,
     {
       id: string;
-      data: Partial<{ name: string; currency: string; isDefault: boolean; isActive: boolean }>;
+      data: Partial<{ name: string; currency: string; isDefault: boolean; isActive: boolean; type:'regulated' }>;
     }
   >({
     mutationFn: async ({ id, data }) => {

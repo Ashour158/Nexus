@@ -71,7 +71,10 @@ export async function registerOutboxRoutes(
             { status, channel, dateFrom, dateTo, campaignOnly: parsed.data.campaignOnly === 'true' },
             { page, limit }
           );
-          return reply.send({ success: true, data: result });
+          // The outbox has no live CRM field policy. Old deal mail includes historical amounts.
+          const data = result.data.map(row => row.entityType?.toUpperCase() === 'DEAL'
+            ? {...row, subject:'Deal notification', body:'Open the deal for current details.'} : row);
+          return reply.send({ success: true, data: {...result,data} });
         }
       );
 

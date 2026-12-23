@@ -1,5 +1,7 @@
 import type { CrmPrisma } from '../prisma.js';
 
+import { getReadBlockedFields } from './write-guards.js';
+
 export type TrackedObject = 'deal' | 'contact' | 'lead' | 'account';
 
 /** Canonical Prisma/API field keys per object (aligned to `schema.prisma`). */
@@ -197,14 +199,17 @@ export async function getFieldHistory(
   tenantId: string,
   objectType: TrackedObject,
   objectId: string,
-  fieldName?: string
+  fieldName?: string,
+  roles?: string[],
 ) {
+  const blocked = await getReadBlockedFields(prisma, tenantId, objectType, roles);
+  if (fieldName && blocked.has(fieldName)) return [];
   return prisma.fieldChangeLog.findMany({
     where: {
       tenantId,
       objectType,
       objectId,
-      ...(fieldName ? { fieldName } : {}),
+      ...(fieldName ? { fieldName } : blocked.size ? { fieldName: { notIn: [...blocked] } } : {}),
     },
     orderBy: { changedAt: 'desc' },
     take: 200,
@@ -248,8 +253,8 @@ export async function getFieldHistoryPaged(
     tenantId,
     objectType,
     objectId,
-    ...(opts.fieldName ? { fieldName: opts.fieldName } : {}),
-    ...(blocked ? { fieldName: { notIn: blocked } } : {}),
+    ...(blocked ? { fieldName: { notIn: blocked, equals: opts.fieldName } }
+      : opts.fieldName ? { fieldName: opts.fieldName } : {}),
   };
 
   const [total, items] = await Promise.all([

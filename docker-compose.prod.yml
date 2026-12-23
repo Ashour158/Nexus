@@ -815,12 +815,19 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   fluent-bit:
-    # Not pinned: cr.fluentbit.io issues no anonymous token (its /v2/ returns 401),
-    # so this digest could not be resolved and served back the way the rest were.
-    # Left as a tag rather than guessed at. Resolve it on a host that can log in, then pin it.
-    image: cr.fluentbit.io/fluent/fluent-bit:3.0
+    # Provision a scoped writer before enabling shipping. Never forward without TLS.
+    profiles: ["${NEXUS_LOG_PROFILE:-log-shipping}"]
+    image: cr.fluentbit.io/fluent/fluent-bit@sha256:6806769c10acf11b41d14083b3101a24433b4ca113a1ab7a6b1a1b7cad86a7e8  # fluent-bit:4.2.8
+    # Keep the collector and sink out of the json-file input to prevent feedback.
+    logging:
+      driver: local
+      options: { max-size: "20m", max-file: "3" }
+    env_file:
+      - path: /etc/nexus/log-shipper/writer.env
+        required: false
     restart: always
     volumes:
+      - /etc/nexus/log-shipper/ca:/fluent-bit/ca:ro
       - ./infrastructure/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     deploy:
@@ -847,6 +854,9 @@ services:
         limits: { cpus: '0.25', memory: 128M }
 
   opensearch:
+    logging:
+      driver: local
+      options: { max-size: "20m", max-file: "3" }
     image: opensearchproject/opensearch@sha256:466a49f379bb8889af29d615475e69b7b990898c6987d28470cd7105df9046ff  # opensearchproject/opensearch:2.14.0
     restart: always
     environment:

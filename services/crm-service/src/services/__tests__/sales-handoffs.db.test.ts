@@ -55,21 +55,24 @@ describe.skipIf(!url)('CRM handoffs on PostgreSQL', () => {
       }), undefined, manager);
       await tasks.updateActivity(tenantId, assignment.id, { ownerId: second });
       const messages = await db.outboxMessage.findMany({ where: { tenantId, eventType: 'notification.requested' } });
-      expect(messages).toHaveLength(4);
-      const payloads = messages.map(message => message.payload);
+      // The same topic carries TASK_DUE schedules from the SQL activity
+      // trigger. Count every immediate notification, including duplicates.
+      const payloads = messages.map(message => message.payload as { channel?: string; reminderKey?: string });
+      expect(payloads.filter(payload => payload.channel === 'in_app')).toHaveLength(4);
+      expect(payloads.some(payload => payload.reminderKey === 'LEAD_UNASSIGNED')).toBe(false);
       for (const id of [first, second]) {
         const linked = rows.find(row => row.ownerId === id);
         expect(linked?.dueDate).toBeInstanceOf(Date);
-        expect(payloads).toContainEqual(expect.objectContaining({ recipientId: id, notificationType: 'lead.assigned',
+        expect(payloads).toContainEqual(expect.objectContaining({ channel: 'in_app', recipientId: id, notificationType: 'lead.assigned',
           entityId: lead.id, actionUrl: '/leads/' + lead.id, metadata: { taskId: linked!.id } }));
-        expect(payloads).toContainEqual(expect.objectContaining({ recipientId: id, notificationType: 'task.assigned',
+        expect(payloads).toContainEqual(expect.objectContaining({ channel: 'in_app', recipientId: id, notificationType: 'task.assigned',
           entityId: assignment.id, actionUrl: '/tasks?taskId=' + assignment.id }));
       }
     } finally {
-      await db.outboxMessage.deleteMany({ where: { tenantId } });
       await db.activity.deleteMany({ where: { tenantId } });
       await db.fieldChangeLog.deleteMany({ where: { tenantId } });
       await db.lead.deleteMany({ where: { tenantId } });
+      await db.outboxMessage.deleteMany({ where: { tenantId } });
       await db.$disconnect();
     }
   });

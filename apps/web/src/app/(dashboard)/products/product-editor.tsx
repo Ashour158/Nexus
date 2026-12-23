@@ -51,7 +51,7 @@ export function ProductEditor({ product }: { product?: Product }) {
   }
 
   return (
-    <main className="mx-auto max-w-4xl space-y-5 p-5">
+    <div className="mx-auto max-w-4xl space-y-5 p-5">
       <RecordTab title={product?.name ?? 'New product'} />
       <Link className="text-sm text-primary underline" href="/products">Back to catalog</Link>
       <h1 className="text-2xl font-semibold">{product?.name ?? 'New product'}</h1>
@@ -89,6 +89,6 @@ export function ProductEditor({ product }: { product?: Product }) {
         {(error || create.error || update.error) && <p role="alert" className="text-error">{error || create.error?.message || update.error?.message}</p>}
         {canSave && <Button type="submit" isLoading={pending}>{product ? 'Save changes' : 'Create product'}</Button>}
       </form>
-    </main>
+    </div>
   );
 }

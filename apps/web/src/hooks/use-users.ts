@@ -14,6 +14,7 @@ export interface UserRef {
   firstName: string;
   lastName: string;
   email: string;
+  directoryLabel?: string;
   isActive: boolean;
   identitySyncPending?: boolean;
   /**
@@ -55,6 +56,7 @@ export const userKeys = {
 
 export interface UserListFilters {
   forApproval?: boolean;
+  forTicket?: boolean;
   search?: string;
   limit?: number;
   page?: number;
@@ -62,30 +64,50 @@ export interface UserListFilters {
   roleId?: string;
 }
 
+// A caller that sets page owns its pagination. Unpaged selectors need all
+// matches, but only in bounded, abortable requests. Small count probes (e.g.
+// onboarding) must not turn into a directory sweep.
+const PAGE_SIZE = 100;
+const MAX_PAGES = 50;
+
 export function useUsers(filters: UserListFilters = {}) {
   const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
   const restricted = useAuthStore(s => Boolean(s.userId) && !s.hasPermission('users:read'));
-  const directory = restricted || Boolean(filters.forApproval);
+  const directory = restricted || Boolean(filters.forApproval || filters.forTicket);
+  const aggregate = filters.page === undefined && (filters.limit ?? PAGE_SIZE) >= PAGE_SIZE;
   const normalized = {
     ...(filters.forApproval && { forApproval: 'true' }),
+    ...(filters.forTicket && { forTicket: 'true' }),
     search: filters.search?.trim() || undefined,
     page: filters.page ?? 1,
-    // auth-service caps list `limit` at 100 (>100 → 422/400). Several callers
-    // request 200 for user-pickers; clamp so those pickers load instead of 400ing.
-    limit: Math.min(filters.limit ?? 100, 100),
+    limit: Math.min(filters.limit ?? PAGE_SIZE, PAGE_SIZE),
     isActive: filters.isActive,
     roleId: filters.roleId,
   };
   return useQuery<PaginatedResult<UserRef>>({
-    queryKey: userKeys.list({ ...normalized, tenant, directory }),
-    queryFn: () =>
-      apiClients.auth.get<PaginatedResult<UserRef>>(directory ? '/me/directory' : '/users', {
-        params: normalized,
-      }),
-    staleTime: 60_000,
+    queryKey: userKeys.list({ ...normalized, tenant, viewer, directory, aggregate }),
+    queryFn: async ({ signal }) => {
+      const load = (page: number) =>
+        apiClients.auth.get<PaginatedResult<UserRef>>(directory ? '/me/directory' : '/users', {
+          params: { ...normalized, page }, signal,
+        });
+      const first = await load(normalized.page);
+      if (!aggregate) return first;
 
-    // Flatten `userRoles` → `roles` so the users table + account page can read
-    // roles off each record without knowing the API's nested relation shape.
+      const pages = first.totalPages ?? Math.ceil(first.total / normalized.limit);
+      if (pages > MAX_PAGES) throw new Error('Too many team members. Narrow your search.');
+      const unique = new Map(first.data.map(user => [user.id, user]));
+      for (let page = 2; page <= pages; page++) {
+        const next = await load(page);
+        if (next.page !== page) throw new Error('Directory page changed. Please refresh.');
+        for (const user of next.data) unique.set(user.id, user);
+      }
+      const data = Array.from(unique.values());
+      return { ...first, data, total: data.length, totalPages: data.length ? 1 : 0,
+        page: 1, limit: Math.max(data.length, first.limit), hasNextPage: false, hasPrevPage: false };
+    },
+    staleTime: 60_000,
     select: (result) => ({
       ...result,
       data: (result.data ?? []).map(normalizeUserRoles),

@@ -81,7 +81,7 @@ export default function CurrenciesPage(): JSX.Element {
   });
 
   return (
-    <main className="space-y-4 p-6">
+    <div className="space-y-4 p-6">
       <h1 className="text-2xl font-semibold">Currencies</h1>
 
       <section className="rounded-lg border bg-surface p-4">
@@ -160,7 +160,7 @@ export default function CurrenciesPage(): JSX.Element {
         </table>
       </section>
       <ExchangeRates currencies={list.data ?? []} />
-    </main>
+    </div>
   );
 }
 

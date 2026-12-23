@@ -1,5 +1,6 @@
 'use client';
 
+import { DealAccountLink } from '@/components/deals/deal-handoff';
 import { ComplianceApproval } from '@/components/deals/compliance-approval';
 import { apiClients } from '@/lib/api-client';
 import { Trophy } from 'lucide-react';
@@ -234,7 +235,7 @@ function DealDetailPageContent() {
           </div>
         </div>
         <dl className="grid grid-cols-2 gap-3 px-4 py-3 md:grid-cols-3 xl:grid-cols-5">
-          <DetailItem label="Account" value={deal.accountId ? <Link className="text-primary hover:underline" href={`/accounts/${deal.accountId}`}>{accountName}</Link> : '—'} />
+          <DetailItem label="Account" value={deal.accountId ? <DealAccountLink accountId={deal.accountId} /> : '—'} />
           <DetailItem label="Amount" value={formatCurrency(deal.amount, deal.currency)} />
           {deal.actualCloseDate&&<DetailItem label="Actual close" value={formatDate(deal.actualCloseDate)}/>}
 <DetailItem label="Expected close" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '—'} />
@@ -276,7 +277,7 @@ function DealDetailPageContent() {
                   <DetailItem label="Status" value={<StatusBadge status={deal.status} />} />
                   <DetailItem label="Probability" value={`${deal.probability}%`} />
                   <DetailItem label="Owner" value={ownerName} />
-                  <DetailItem label="Account" value={<Link href={`/accounts/${deal.accountId}`} className="text-brand-700 hover:underline">{accountName}</Link>} />
+                  <DetailItem label="Account" value={<DealAccountLink accountId={deal.accountId} />} />
                   <DetailItem label="Expected close" value={deal.expectedCloseDate ? formatDate(deal.expectedCloseDate) : '-'} />
                   <DetailItem label="Forecast" value={deal.forecastCategory} />
                   <DetailItem label="MEDDIC" value={String(dealRecord.meddicicScore ?? '-')} />

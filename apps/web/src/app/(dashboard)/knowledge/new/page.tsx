@@ -46,7 +46,7 @@ export default function NewKnowledgePage() {
 
   if (!canManage) return <p className="p-4">Knowledge management permission required.</p>;
   return (
-    <main className="max-w-4xl space-y-4 p-4">
+    <div className="max-w-4xl space-y-4 p-4">
       <h1 className="text-2xl font-semibold text-on-surface">New knowledge article</h1>
       <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4">
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="w-full rounded border border-outline-variant px-3 py-2 text-sm" />
@@ -56,6 +56,6 @@ export default function NewKnowledgePage() {
         <div className="flex flex-wrap gap-2"><button onClick={() => save.mutate('PUBLISHED')} className="rounded bg-primary px-3 py-2 text-sm text-white" disabled={!title || save.isPending}>Publish</button><button onClick={() => save.mutate('DRAFT')} className="rounded border border-outline-variant px-3 py-2 text-sm" disabled={!title || save.isPending}>Save draft</button></div>
         {save.error && <p role="alert" className="text-sm text-error">{save.error.message}</p>}
       </section>
-    </main>
+    </div>
   );
 }

@@ -70,7 +70,7 @@ export function salesPerformance(deals: SalesRow[], filters: Filters = {}) {
 // to an unscoped tenant snapshot when CRM denies a read or is unavailable.
 export async function readSalesPerformance(tenantId: string, authorization: string, filters: Filters) {
   const base = (process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001').replace(/\/+$/, '').replace(/\/api\/v1$/, '');
-  const response = await fetch(base + '/api/v1/deals?view=salesSnapshot&limit=100', {
+  const response = await fetch(base + '/api/v1/deals?view=salesSnapshot&projection=report', {
     headers: { authorization, 'x-tenant-id': tenantId }, signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) throw Object.assign(new Error('Unable to load sales'), { status: response.status });

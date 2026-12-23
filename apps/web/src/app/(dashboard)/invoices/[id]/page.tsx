@@ -47,29 +47,29 @@ export default function InvoiceDetailPage() {
 
   if (!canRead) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to view invoices.
         </div>
-      </main>
+      </div>
     );
   }
 
   if (invoiceQuery.isLoading) {
     return (
-      <main className="space-y-4 p-6">
+      <div className="space-y-4 p-6">
         <TableSkeleton rows={6} cols={4} />
-      </main>
+      </div>
     );
   }
 
   if (!invoice) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
           Invoice not found.
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -114,7 +114,7 @@ export default function InvoiceDetailPage() {
   }
 
   return (
-    <main className="space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="text-sm text-on-surface-variant">
@@ -394,7 +394,7 @@ export default function InvoiceDetailPage() {
         status={inv.status}
       />}
       {ConfirmDialog}
-    </main>
+    </div>
   );
 }
 

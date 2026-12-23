@@ -26,7 +26,7 @@ describe('live sales analytics', () => {
     expect(report.stages.find(row=>row.stage==='Qualification')).toMatchObject({
       count:2,totalValue:0,nativeValues:{KWD:1000.135,USD:5000},
     });
-    expect(get).toHaveBeenCalledWith(expect.stringContaining('deals?view=salesSnapshot'),
+    expect(get).toHaveBeenCalledWith(expect.stringContaining('deals?view=salesSnapshot&projection=report'),
       expect.objectContaining({headers:{authorization:'Bearer viewer'}}));
   });
   it('orders renamed stages by pipeline and leaves closed outcomes last', async () => {

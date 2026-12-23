@@ -45,10 +45,15 @@ export function BulkActionBar({ entityType, selectedIds, onClear, queryKey, owne
     onSuccess: result => {
       const completed = result.processed ?? result.deleted ?? result.results?.[entityType + 's'] ?? 0;
       setIssues(Array.isArray(result.skipped) ? result.skipped : []);
-      if (completed === count) {
-        notify.success(completed + ' records changed');
+      const unchanged = result.unchanged?.[entityType + 's'] ?? 0;
+      const summary = unchanged
+        ? completed + ' changed, ' + unchanged + ' unchanged (already assigned)'
+        : completed + ' records changed';
+      if (completed + unchanged === count && !result.skipped?.length) {
+        notify.success(summary);
       } else {
-        notify.error(completed + ' of ' + count + ' changes confirmed', 'Review skipped records before retrying.');
+        notify.error(unchanged ? summary : completed + ' of ' + count + ' changes confirmed',
+          'Review skipped records before retrying.');
       }
       void qc.invalidateQueries({ queryKey });
       setTagInput('');

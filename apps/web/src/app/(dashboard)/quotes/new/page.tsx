@@ -288,7 +288,7 @@ export default function NewQuotePage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-3">
+    <div className="space-y-3">
       <header className="crm-header">
         <h1 className="text-2xl font-semibold text-on-surface">New quote</h1>
         <p className="text-sm text-on-surface-variant">
@@ -874,6 +874,6 @@ export default function NewQuotePage(): JSX.Element {
           )}
         </div>
       </footer>
-    </main>
+    </div>
   );
 } 

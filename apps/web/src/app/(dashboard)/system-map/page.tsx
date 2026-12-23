@@ -33,7 +33,7 @@ export default function SystemMapPage() {
     : 0;
 
   return (
-    <main className="space-y-6 px-6 py-6">
+    <div className="space-y-6 px-6 py-6">
       <header className="border-b border-outline-variant pb-5">
         <p className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Nexus CRM operating map</p>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
@@ -123,7 +123,7 @@ export default function SystemMapPage() {
           );
         })}
       </section>
-    </main>
+    </div>
   );
 }
 

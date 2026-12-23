@@ -313,7 +313,7 @@ function AccountDetailPageContent() {
             </InfoCard>
           </aside>
 
-          <main className="space-y-6">
+          <div className="space-y-6">
             {/* Deployed page-layout (progressive enhancement): renders only when
                 a layout is assigned for `account`; otherwise nothing extra. */}
             <DynamicRecordLayout module="account" record={account as unknown as Record<string, unknown>} />
@@ -374,7 +374,7 @@ function AccountDetailPageContent() {
                 <DetailItem label="NAICS" value={account.naicsCode ?? 'Not set'} />
               </InfoCard>
             </div>
-          </main>
+          </div>
         </div>
       </section>
 

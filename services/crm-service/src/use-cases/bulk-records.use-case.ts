@@ -140,7 +140,9 @@ type RowIssue = SkippedRecord | { id: string; status: 500; code: 'UNCONFIRMED'; 
 export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
   // A service can fail after committing. Never claim a failed write is safe to replay.
   async function applyRows(ctx: EngineContext, entity: BulkEntityType, ids: string[],
-    token: string | undefined, write: (id: string) => Promise<unknown>) {
+    token: string | undefined, write: (id: string) => Promise<unknown>,
+    alreadyAssigned?: (id: string) => boolean) {
+    let unchanged = 0;
     const completed: string[] = [];
     const skipped: RowIssue[] = [];
     const jwt = jwtFromCtx(ctx);
@@ -151,13 +153,18 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
           skipped.push({ id, status: guard.status, code: guard.code, message: guard.message });
           continue;
         }
+        // Even a no-op must pass record locks, sharing and ownership checks.
+        if (alreadyAssigned?.(id)) {
+          unchanged++;
+          continue;
+        }
         await write(id);
         completed.push(id);
       } catch {
         skipped.push({ id, status: 500, code: 'UNCONFIRMED', message: 'Check this record before retrying.' });
       }
     }
-    return { completed, skipped };
+    return { completed, skipped, unchanged };
   }
 
   async function bulkUpdate(ctx: EngineContext, input: BulkUpdateInput): Promise<{ updated: number; skipped: RowIssue[] }> {
@@ -229,7 +236,7 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
 
   }
 
-  async function bulkReassign(ctx: EngineContext, input: BulkReassignInput): Promise<{ results: Record<string, number>; skipped: RowIssue[] }> {
+  async function bulkReassign(ctx: EngineContext, input: BulkReassignInput): Promise<{ results: Record<string, number>; unchanged: Record<string, number>; skipped: RowIssue[] }> {
     requireManagerOrAdmin(ctx);
 
     const targetUser = input.authorization ? (await leadDirectory(input.authorization, input.entityType === "lead")).has(input.toUserId) : await deps.prisma.user.findFirst({ where: { id: input.toUserId, tenantId: actor(ctx).tenantId, isActive: true } });
@@ -251,11 +258,27 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
     const results: Record<string, number> = {};
     const skipped: RowIssue[] = [];
     const unmatched = new Set(input.ids ?? []);
+    const unchanged: Record<string, number> = {};
     for (const entity of entities) {
-      const rows = await findRowsForEntity(deps.prisma, entity, where);
+      // A duplicate transfer must not create a new revision or revoke an existing
+      // regulatory approval. Fence a real transfer against a concurrent edit.
+      const query = { where, select: { id: true, ownerId: true } };
+      const rows: { id: string; ownerId: string | null; version?: number }[] =
+        entity === 'deal' ? await deps.prisma.deal.findMany({ where, select: { ...query.select, version: true } })
+        : entity === 'contact' ? await deps.prisma.contact.findMany(query)
+        : entity === 'account' ? await deps.prisma.account.findMany(query)
+        : await deps.prisma.lead.findMany(query);
+      const byId = new Map(rows.map(row => [row.id, row]));
       for (const row of rows) unmatched.delete(row.id);
-      const { completed, skipped: issues } = await applyRows(ctx, entity, rows.map(row => row.id), input.authorization,
-        id => deps.services[entity].update(actor(ctx).tenantId, id, { ownerId: input.toUserId }, actor(ctx).userId));
+      const { completed, skipped: issues, unchanged: count } = await applyRows(
+        ctx, entity, [...byId.keys()], input.authorization,
+        id => deps.services[entity].update(actor(ctx).tenantId, id, {
+          ownerId: input.toUserId,
+          ...(entity === 'deal' && { version: byId.get(id)?.version }),
+        }, actor(ctx).userId),
+        id => byId.get(id)?.ownerId === input.toUserId,
+      );
+      unchanged[entity + 's'] = count;
       results[entity + 's'] = completed.length;
       skipped.push(...issues);
       if (!completed.length) continue;
@@ -288,7 +311,7 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
     for (const id of unmatched) {
       skipped.push({ id, status: 403, code: 'FORBIDDEN', message: 'Record unavailable for reassignment.' });
     }
-    return { results, skipped };
+    return { results, skipped, unchanged };
   }
 
   return { bulkUpdate, bulkDelete, bulkTag, bulkReassign };

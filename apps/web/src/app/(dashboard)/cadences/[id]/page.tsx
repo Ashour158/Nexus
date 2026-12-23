@@ -209,11 +209,11 @@ export default function CadenceBuilderPage() {
 
   if (!canRead) {
     return (
-      <main className="p-4">
+      <div className="p-4">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to view cadences.
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -263,7 +263,7 @@ export default function CadenceBuilderPage() {
 
   if (!isNew && isLoading) {
     return (
-      <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-16" />
@@ -284,25 +284,25 @@ export default function CadenceBuilderPage() {
           <Skeleton className="h-4 w-1/4" />
           <Skeleton className="h-24 mt-2" />
         </section>
-      </main>
+      </div>
     );
   }
 
   if (!isNew && error) {
     return (
-      <main className="p-4">
+      <div className="p-4">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-error">
           Failed to load cadence.{' '}
           <button onClick={() => window.location.reload()} className="underline">
             Retry
           </button>
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {!isNew && steps.some(step => step.type === 'email') && <CadenceReceipts id={id} />}
       <section className="space-y-2 lg:col-span-3 rounded-xl border border-outline-variant bg-surface p-3">
         <h2 className="text-sm font-semibold text-on-surface">Step timeline</h2>
@@ -390,6 +390,6 @@ export default function CadenceBuilderPage() {
       </aside>
 
 
-    </main>
+    </div>
   );
 }

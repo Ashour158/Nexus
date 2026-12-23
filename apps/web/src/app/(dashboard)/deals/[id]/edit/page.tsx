@@ -1,4 +1,5 @@
 'use client';
+import { useDealHandoff } from '@/components/deals/deal-handoff';
 import {RecordFields} from '@/components/crm/record-fields';
 import {currencies} from '@/lib/profile-options';
 
@@ -34,6 +35,7 @@ export default function DealEditPage() {
   const [currency, setCurrency] = useState('USD');
   const [expectedCloseDate, setExpectedCloseDate] = useState('');
   const lossPrompt = useLossReason();
+  const handoff = useDealHandoff();
   const [status, setStatus] = useState('OPEN');
   const [stageId, setStageId] = useState('');
   const [ownerId, setOwnerId] = useState('');
@@ -114,8 +116,18 @@ export default function DealEditPage() {
         },
       }
     );
-    if (target && target.id !== deal.stageId) lossPrompt.request(target, 1, save, deal.status);
-    else save();
+    const proceed = () => {
+      if (target && target.id !== deal.stageId) lossPrompt.request(target, 1, save, deal.status);
+      else save();
+    };
+    if (ownerId && ownerId !== deal.ownerId) {
+      const owner = owners.find(user => user.id === ownerId);
+      handoff.review({
+        dealName: name, accountId: deal.accountId, ownerId,
+        ownerName: [owner?.firstName, owner?.lastName].filter(Boolean).join(' ') || owner?.email || 'New owner',
+        onConfirm: proceed,
+      });
+    } else proceed();
   }
 
   if (dealQuery.isLoading || (!deal && !dealQuery.isError)) {
@@ -147,6 +159,7 @@ export default function DealEditPage() {
       </div>
 
       {lossPrompt.dialog}
+      {handoff.dialog}
       <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
           <label className="block text-xs font-medium text-on-surface-variant">Name</label>

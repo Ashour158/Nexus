@@ -195,7 +195,7 @@ export default function QuoteAutomationPage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <header>
         <h1 className="text-2xl font-semibold text-on-surface">Quote Automation & Templates</h1>
         <p className="mt-1 text-sm text-on-surface-variant">Set up repeatable sales actions and reusable customer documents.</p>
@@ -354,7 +354,7 @@ export default function QuoteAutomationPage(): JSX.Element {
           box-shadow: 0 0 0 3px var(--accent-light);
         }
       `}</style>
-    </main>
+    </div>
   );
 }
 

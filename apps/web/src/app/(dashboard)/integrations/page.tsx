@@ -68,7 +68,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
     connections.find((c) => c.id === id)?.provider ?? 'unknown';
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 p-6">
+    <div className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -338,6 +338,6 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
           </div>
         )}
       </section>
-    </main>
+    </div>
   );
 }

@@ -21,6 +21,7 @@ import { ExportButton } from '@/components/export/ExportButton';
 import { Avatar } from '@/components/ui/avatar';
 import { CreateTicketModal } from '@/components/tickets/create-ticket-modal';
 import { TicketStatusPill, TicketPriorityPill, SlaBreachBadge } from '@/components/tickets/ticket-pills';
+import { memberLabel } from '@/components/tickets/assignee-picker';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { formatDateTime } from '@/lib/format';
@@ -60,7 +61,7 @@ function TicketRegister() {
   const userName = (id?: string | null) => {
     if (!id) return '—';
     const u = users.find((x) => x.id === id);
-    return u ? `${u.firstName} ${u.lastName}` : id;
+    return u ? memberLabel(u) : 'Team member';
   };
 
   const ticketsQuery = useTickets({
@@ -148,7 +149,7 @@ function TicketRegister() {
               value: assigneeId,
               options: [
                 { label: 'All Assignees', value: '' },
-                ...users.map((u) => ({ label: `${u.firstName} ${u.lastName}`, value: u.id })),
+                ...users.map((u) => ({ label: memberLabel(u), value: u.id })),
               ],
               onChange: (v) => {
                 setAssigneeId(v);

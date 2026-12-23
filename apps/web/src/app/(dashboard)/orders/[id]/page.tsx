@@ -144,7 +144,7 @@ export default function OrderDetailPage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-4 p-4">
+    <div className="space-y-4 p-4">
       <Link href="/orders" className="inline-flex items-center gap-1 text-sm text-on-surface-variant hover:text-on-surface">
         <ArrowLeft className="h-4 w-4" /> Back to orders
       </Link>
@@ -279,7 +279,7 @@ export default function OrderDetailPage(): JSX.Element {
           </section>
         </>
       )}
-    </main>
+    </div>
   );
 }
 

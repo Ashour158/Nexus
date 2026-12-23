@@ -33,14 +33,50 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forApproval, forLead } = UserListQuerySchema.extend({ forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
+        const { page, limit, search, userId, forApproval, forLead, forTicket } = UserListQuerySchema.extend({ forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
         const where = {
           tenantId, isActive: true, ...(userId ? { id: userId } : {}),
           ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
             [field]: { contains: search, mode: 'insensitive' as const },
           })) } : {}),
         };
-        if (forLead && forApproval) return reply.code(400).send({ success: false });
+        if ([forApproval, forLead, forTicket].filter(Boolean).length > 1) {
+          return reply.code(400).send({ success: false });
+        }
+        if (forTicket) {
+          if (!checkPermission(permissions ?? [], PERMISSIONS.TICKETS.ASSIGN)) {
+            return reply.code(403).send({ success: false });
+          }
+          // Page eligible members in SQL, including people whose read and
+          // update grants are split across two local roles.
+          const roles = await prisma.role.findMany({
+            where: { tenantId }, select: { id: true, name: true, permissions: true },
+          });
+          const eligible = {
+            ...where,
+            AND: [PERMISSIONS.TICKETS.READ, PERMISSIONS.TICKETS.UPDATE].map(permission => ({
+              userRoles: { some: { roleId: { in: roles.filter(role =>
+                checkPermission(resolveUserPermissions([role]).permissions, permission)
+              ).map(role => role.id) } } },
+            })),
+          };
+          const [rows, total] = await Promise.all([
+            prisma.user.findMany({
+              where: eligible,
+              orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+              skip: (page - 1) * limit, take: limit,
+              select: { id: true, firstName: true, lastName: true, isActive: true,
+                profile: { select: { tenantId: true, department: true, jobTitle: true } } },
+            }),
+            prisma.user.count({ where: eligible }),
+          ]);
+          const data = rows.map(({ id, firstName, lastName, isActive, profile }) => ({
+            id, firstName, lastName, isActive,
+            directoryLabel: profile?.tenantId === tenantId
+              ? [profile.department, profile.jobTitle].filter(Boolean).join(' / ') : '',
+          }));
+          return reply.send({ success: true, data: { data, total, page, limit, totalPages: Math.ceil(total / limit) } });
+        }
         if (forApproval || forLead) {
           if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
             .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });

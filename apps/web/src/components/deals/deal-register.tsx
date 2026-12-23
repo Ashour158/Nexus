@@ -1,5 +1,6 @@
 'use client';
 
+import { useDealHandoff } from '@/components/deals/deal-handoff';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -143,6 +144,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   const update = useQuickUpdateDeal();
   const move = useMoveDeal();
   const lossPrompt = useLossReason();
+  const handoff = useDealHandoff();
   const remove = useDeleteDeal();
   const deletable = useAuthStore(s => s.hasPermission('deals:delete')) || process.env.NODE_ENV === 'development';
   const { accounts, steps, scheduled, complete, accountsLoaded } = useDealContext(deals);
@@ -205,6 +207,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   return (
     <>
       {lossPrompt.dialog}
+      {handoff.dialog}
       {count > 0 && (
         <div className="reg-selection">
           <button type="button" aria-label={uiLabel("Clear selection")} className="reg-tool" disabled={busy}
@@ -298,7 +301,14 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                   </td>}
                   {show('owner') && <td className="reg-owner">
                     <Picker value={r.ownerId} disabled={disabled} label={'Owner for ' + r.name + (r.rep ? ' · ' + r.rep : '')}
-                      options={ownerOptions} onChange={ownerId => patch({ ownerId })}>
+                      options={ownerOptions} onChange={ownerId => {
+                        if (!ownerId || ownerId === r.ownerId) return;
+                        handoff.review({
+                          dealName: r.name, accountId: r.accountId, ownerId,
+                          ownerName: ownerOptions.find(option => option.value === ownerId)?.label || uiLabel('New owner'),
+                          onConfirm: () => patch({ ownerId }),
+                        });
+                      }}>
                       {r.rep ? <><OwnerMark name={r.rep} /><span className="sr-only">{r.rep}</span></> : '—'}
                     </Picker>
                   </td>}

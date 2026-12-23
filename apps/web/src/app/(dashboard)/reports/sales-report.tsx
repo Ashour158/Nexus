@@ -42,7 +42,7 @@ export function SalesReport({ repId, month }: { repId?: string; month?: string }
     retry: false,
   });
   if (!allowed) return <p role="alert">Team report and deal access required.</p>;
-  return <main className="space-y-5">
+  return <div className="space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
         {repId && <Link href={'/reports/manager?period=' + encodeURIComponent(period)} className="text-sm text-primary">Back to Manager Dashboard</Link>}
@@ -58,7 +58,7 @@ export function SalesReport({ repId, month }: { repId?: string; month?: string }
     </header>
     {error ? <p role="alert">{error.message}</p> : isLoading ? <p role="status">Loading report…</p> :
       data ? <ManagerReport report={data} repId={repId} /> : <p>Select a month.</p>}
-  </main>;
+  </div>;
 }
 
 function ManagerReport({ report, repId }: { report: Report; repId?: string }) {

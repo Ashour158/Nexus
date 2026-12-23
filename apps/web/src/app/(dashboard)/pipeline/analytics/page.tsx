@@ -50,7 +50,7 @@ export default function PipelineAnalyticsPage() {
 
   if (isLoading) {
     return (
-      <main className="space-y-6">
+      <div className="space-y-6">
         <header>
           <h1 className="text-2xl font-semibold text-on-surface">{uiLabel("Pipeline Analytics")}</h1>
           <p className="text-sm text-on-surface-variant">
@@ -58,13 +58,13 @@ export default function PipelineAnalyticsPage() {
           </p>
         </header>
         <div className="py-12 text-center text-on-surface-variant">{uiLabel("Loading analytics...")}</div>
-      </main>
+      </div>
     );
   }
 
   if (error || funnel.length === 0) {
     return (
-      <main className="space-y-6">
+      <div className="space-y-6">
         <header>
           <h1 className="text-2xl font-semibold text-on-surface">{uiLabel("Pipeline Analytics")}</h1>
           <p className="text-sm text-on-surface-variant">
@@ -77,12 +77,12 @@ export default function PipelineAnalyticsPage() {
           title={uiLabel("Pipeline analytics not yet available")}
           description={uiLabel("The reporting service is not configured or returned no data. Please check back later.")}
         />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <header>
         <h1 className="text-2xl font-semibold text-on-surface">{uiLabel("Pipeline Analytics")}</h1>
         <p className="text-sm text-on-surface-variant">
@@ -180,6 +180,6 @@ export default function PipelineAnalyticsPage() {
           </table>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

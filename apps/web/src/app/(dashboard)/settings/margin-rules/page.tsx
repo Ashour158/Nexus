@@ -119,7 +119,7 @@ export default function MarginRulesSettingsPage() {
   }
 
   return (
-    <main className="space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <header>
         <div className="flex items-center gap-2">
           <Percent className="h-6 w-6 text-primary" />
@@ -290,6 +290,6 @@ export default function MarginRulesSettingsPage() {
           </div>
         )}
       </section>
-    </main>
+    </div>
   );
 }

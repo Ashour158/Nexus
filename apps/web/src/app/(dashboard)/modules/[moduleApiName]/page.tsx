@@ -103,18 +103,18 @@ export default function ModuleRecordsPage() {
 
   if (modulesLoading) {
     return (
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="mt-4 h-64" />
-      </main>
+      </div>
     );
   }
 
   if (!mod) {
     return (
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <EmptyState icon="Search" title="Module not found" description={`No module with API name "${apiName}".`} cta={{ label: 'Module Builder', href: '/settings/modules' }} />
-      </main>
+      </div>
     );
   }
 
@@ -123,7 +123,7 @@ export default function ModuleRecordsPage() {
   const totalPages = Math.max(1, Math.ceil(total / 25));
 
   return (
-    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-on-surface">
@@ -239,7 +239,7 @@ export default function ModuleRecordsPage() {
         />
       </Modal>
       {ConfirmDialog}
-    </main>
+    </div>
   );
 }
 

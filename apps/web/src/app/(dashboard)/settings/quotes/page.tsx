@@ -78,11 +78,11 @@ export default function QuoteSettingsPage() {
 
   if (!isAdmin) {
     return (
-      <main className="px-6 py-8">
+      <div className="px-6 py-8">
         <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
           Quote administration is restricted to admins.
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -93,7 +93,7 @@ export default function QuoteSettingsPage() {
     : '…';
 
   return (
-    <main className="space-y-6 px-6 py-6">
+    <div className="space-y-6 px-6 py-6">
       <header>
         <h1 className="text-2xl font-semibold text-on-surface">Quote administration</h1>
         <p className="text-sm text-on-surface-variant">Control quote numbering and multi-level approval thresholds.</p>
@@ -183,6 +183,6 @@ export default function QuoteSettingsPage() {
           </Button>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

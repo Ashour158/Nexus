@@ -49,7 +49,7 @@ export default function DashboardDetailPage(): ReactElement {
   }
 
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <Link
         href="/analytics/dashboards"
         className="inline-flex items-center gap-1 text-sm font-semibold text-on-surface-variant hover:text-on-surface"
@@ -155,6 +155,6 @@ export default function DashboardDetailPage(): ReactElement {
           onSave={handleSave}
         />
       )}
-    </main>
+    </div>
   );
 }

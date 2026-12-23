@@ -150,7 +150,7 @@ export default function ContactDuplicatesPage() {
   });
   const error = list.error || scan.error || (!review && resolve.error);
   return (
-    <main className="space-y-4">
+    <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Duplicate contacts</h1>
         <Button isLoading={scan.isPending} disabled={pending || !!review} onClick={() => { resolve.reset(); scan.mutate(); }}>Run duplicate scan</Button>
@@ -195,6 +195,6 @@ export default function ContactDuplicatesPage() {
       </div>}
       {review && <MergePreview group={review} onClose={() => { setReview(null); resolve.reset(); }}
         onConfirm={resolve.mutate} pending={pending} error={resolve.error} />}
-    </main>
+    </div>
   );
 }

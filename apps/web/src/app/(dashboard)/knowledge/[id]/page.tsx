@@ -40,34 +40,34 @@ export default function KnowledgeArticlePage() {
 
   if (!canRead) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to view knowledge base articles.
         </div>
-      </main>
+      </div>
     );
   }
 
   if (articleQuery.isLoading) {
     return (
-      <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <article className="space-y-4 rounded-xl border border-outline-variant bg-surface p-4 lg:col-span-8">
           <TableSkeleton rows={6} cols={1} />
         </article>
-      </main>
+      </div>
     );
   }
 
   if (!article) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
           Article not found.
         </div>
         <Link href="/knowledge" className="mt-2 inline-block text-sm underline">
           Back to knowledge base
         </Link>
-      </main>
+      </div>
     );
   }
 
@@ -92,7 +92,7 @@ export default function KnowledgeArticlePage() {
   }
 
   return (
-    <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <article className="space-y-4 rounded-xl border border-outline-variant bg-surface p-4 lg:col-span-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -248,6 +248,6 @@ export default function KnowledgeArticlePage() {
           <p className="mt-2 text-xs text-on-surface-variant">Related articles will appear here.</p>
         </div>
       </aside>
-    </main>
+    </div>
   );
 }

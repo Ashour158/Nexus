@@ -207,7 +207,7 @@ export async function visibleDeals(authorization: string | undefined, from: Date
     return body.data;
   };
   const [snapshot, pipelines] = await Promise.all([
-    read<{ data: CanonicalDeal[]; total: number }>('deals?view=salesSnapshot'),
+    read<{ data: CanonicalDeal[]; total: number }>('deals?view=salesSnapshot&projection=report'),
     read<{ id:string; name:string; stages?: PipelineStage[] }[]>('pipelines'),
   ]);
   if (snapshot.data.length !== snapshot.total) throw new Error('Incomplete CRM snapshot');

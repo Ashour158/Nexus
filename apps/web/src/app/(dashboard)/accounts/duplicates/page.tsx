@@ -101,7 +101,7 @@ export default function AccountDuplicatesPage() {
   const groups = useMemo(() => groupsQuery.data?.data?.groups ?? [], [groupsQuery.data]);
 
   return (
-    <main className="space-y-4 p-4">
+    <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-on-surface">Duplicate Account Center</h1>
@@ -192,6 +192,6 @@ export default function AccountDuplicatesPage() {
           })
         )}
       </section>
-    </main>
+    </div>
   );
 }

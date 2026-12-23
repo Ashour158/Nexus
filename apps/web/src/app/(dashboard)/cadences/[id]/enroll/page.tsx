@@ -29,11 +29,11 @@ export default function EnrollPage() {
 
   if (!canUpdate) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to enroll contacts in cadences.
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -95,24 +95,24 @@ export default function EnrollPage() {
 
   if (cadenceQuery.isLoading) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <TableSkeleton rows={4} cols={3} />
-      </main>
+      </div>
     );
   }
 
   if (!cadence) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
           Cadence not found.
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-3xl space-y-6 p-6">
+    <div className="mx-auto max-w-3xl space-y-6 p-6">
       <header>
         <div className="text-sm text-on-surface-variant">
           <Link href={`/cadences/${id}`} className="hover:text-on-surface">
@@ -247,6 +247,6 @@ export default function EnrollPage() {
           Cancel
         </Button>
       </div>
-    </main>
+    </div>
   );
 }

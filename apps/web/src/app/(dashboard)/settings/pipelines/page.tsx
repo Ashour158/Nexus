@@ -89,7 +89,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
 
   if (!canManage) {
     return (
-      <main className="space-y-4 p-6">
+      <div className="space-y-4 p-6">
         <h1 className="text-2xl font-semibold">Sales pipelines</h1>
         <p>Only a workspace super administrator can change pipelines and stages.</p>
         {pipelinesQuery.isLoading && <Skeleton className="h-36 rounded-md" />}
@@ -107,12 +107,12 @@ export default function SettingsPipelinesPage(): JSX.Element {
             )}
           </section>
         ))}
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="space-y-4 px-6 py-6">
+    <div className="space-y-4 px-6 py-6">
       <header>
         <Link href="/settings/company" className="text-sm text-primary underline">Company settings</Link>
         <h1 className="text-2xl font-semibold text-on-surface">Pipeline Settings</h1>
@@ -313,7 +313,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
           ))
         )}
       </section>
-    </main>
+    </div>
   );
 }
 

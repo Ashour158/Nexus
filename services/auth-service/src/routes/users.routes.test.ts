@@ -30,10 +30,10 @@ function createMockPrisma() {
   };
 }
 
-async function createTestApp(prisma: ReturnType<typeof createMockPrisma>) {
+async function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions: string[] = ['*']) {
   const app = Fastify();
   app.addHook('preHandler', async (request) => {
-    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions: ['*'] };
+    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions };
   });
   // Must be awaited: registerUsersRoutes awaits app.register() internally and
   // registers another route after that await. Left un-awaited it races avvio's
@@ -75,6 +75,43 @@ describe('users routes', () => {
     const response = await app.inject('/api/v1/me/directory?forLead=true');
     expect(response.statusCode).toBe(200);
     expect(response.json().data.data).toEqual([{ id: 'seller', firstName: 'seller', lastName: 'Tester', isActive: true }]);
+    await app.close();
+  });
+
+  it('paginates eligible active agents in the caller workspace without exposing grants or contact information', async () => {
+    const app = await createTestApp(prisma, ['tickets:assign']);
+    prisma.role.findMany.mockResolvedValue([
+      { id: 'read', name: 'Custom', permissions: ['tickets:read'] },
+      { id: 'write', name: 'Custom', permissions: ['tickets:update'] },
+      { id: 'agent', name: 'CUSTOMER_SUCCESS', permissions: [] },
+    ]);
+    prisma.user.count.mockResolvedValue(501);
+    prisma.user.findMany.mockResolvedValue([
+      { id: 'local', firstName: 'Alex', lastName: 'Lee', isActive: true,
+        email: 'hidden@example.test', profile: { tenantId: 'ten_test', department: 'West', jobTitle: 'Agent' } },
+      { id: 'peer', firstName: 'Alex', lastName: 'Lee', isActive: true,
+        profile: { tenantId: 'other', department: 'Hidden' } },
+    ]);
+    const response = await app.inject('/api/v1/me/directory?forTicket=true&page=5&limit=100');
+    expect(response.statusCode).toBe(200);
+    expect(prisma.role.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'ten_test' } }));
+    expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      skip: 400, take: 100, where: {
+        tenantId: 'ten_test', isActive: true,
+        AND: [['read', 'agent'], ['write', 'agent']].map(ids => ({ userRoles: { some: { roleId: { in: ids } } } })),
+      },
+    }));
+    expect(response.json().data.totalPages).toBe(6);
+    expect(response.json().data.data.map((row: { directoryLabel: string }) => row.directoryLabel)).toEqual(['West / Agent', '']);
+    expect(response.payload).not.toMatch(/email|permissions|Hidden|tenantId|userRoles/);
+    await app.close();
+  });
+
+  it('requires ticket assignment permission before listing resolvers', async () => {
+    const app = await createTestApp(prisma, ['tickets:read']);
+    const response = await app.inject('/api/v1/me/directory?forTicket=true');
+    expect(response.statusCode).toBe(403);
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
     await app.close();
   });
 

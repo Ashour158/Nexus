@@ -126,7 +126,7 @@ export function createUsersService(prisma: AuthPrisma) {
           where,
           skip: (page - 1) * limit,
           take: limit,
-          orderBy: { createdAt: sortDir },
+          orderBy: [{ createdAt: sortDir }, { id: sortDir }],
           ...SAFE_USER_ARGS,
         }),
       ]);

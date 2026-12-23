@@ -10,7 +10,7 @@ const source = vi.hoisted(() => ({
   mutate: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'deal' }), useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [{ id: 'rep', firstName: 'Ivy' }] } }) }));
+vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [{ id: 'rep', firstName: 'Ivy' }, { id: 'new', firstName: 'Sam' }] } }) }));
 vi.mock('@/hooks/use-pipelines', () => ({
   usePipelines: () => ({ data: [{ id: 'pipeline', name: 'Commercial' }] }),
   useStages: () => ({ data: [
@@ -44,4 +44,16 @@ it('previews required evidence, preserves unsaved changes and sends the original
     customFields: { keep: 'existing', decisionProcess: 'Procurement meeting' },
     meddicicData: { economicBuyer: { name: 'Amina', identified: true, notes: 'Account owner' } },
   }) }, expect.any(Object));
+});
+
+it('reviews a full-page owner change before saving the deal', async () => {
+  source.mutate.mockClear();
+  const client = new QueryClient({defaultOptions:{queries:{staleTime: Infinity}}});
+  client.setQueryData(['effective-fields','tenant','deal'],[]);
+  render(<QueryClientProvider client={client}><DealEditPage /></QueryClientProvider>);
+  fireEvent.change(await screen.findByDisplayValue('Ivy'), {target:{value:'new'}});
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+  expect(source.mutate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Transfer deal only' }));
+  expect(source.mutate.mock.calls[0]?.[0].data.ownerId).toBe('new');
 });

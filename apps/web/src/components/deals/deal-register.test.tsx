@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Activity, Deal } from '@nexus/shared-types';
@@ -7,6 +8,9 @@ import { closeLabel, matchesCloseDate, nextSteps, sortDeals } from './register-d
 
 const move = vi.hoisted(() => vi.fn());
 const save = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/api-client', () => ({ apiClients: { accounts: {
+  get: async () => ({ ownerId: 'Sam', name: 'North' }),
+} } }));
 vi.mock('@/hooks/use-deals', () => ({
   useDeleteDeal: () => ({}),
   useQuickUpdateDeal: () => ({ mutate: save }),
@@ -127,4 +131,23 @@ describe('deal register', () => {
     expect(steps.get('1')?.subject).toBe('Call');
     expect(steps.has('2')).toBe(false);
   });
+});
+
+it('only sends an owner change from the register after handoff review', async () => {
+  const user = userEvent.setup();
+  save.mockClear();
+  const owners = ['Sam', 'Pat'].map(id => ({ id, firstName: id, lastName: 'East', email: '', isActive: true }));
+  render(<QueryClientProvider client={new QueryClient()}>
+    <DealRegister deals={[{ ...deals[0]!, ownerId: 'Sam' }]} owners={owners} visible={['owner']}
+      editable sortBy="updatedAt" ascending={false} sort={vi.fn()} showStatus={false}
+      page={1} setPage={vi.fn()} total={1} pageSize={25} compact={false} setCompact={vi.fn()} />
+  </QueryClientProvider>);
+  const picker = screen.getByLabelText(/Owner for Renewal/);
+  await user.selectOptions(picker, 'Sam');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await user.selectOptions(picker, 'Pat');
+  expect(save).not.toHaveBeenCalled();
+  await screen.findByText(/does not grant account access/);
+  await user.click(screen.getByRole('button', { name: 'Transfer deal only' }));
+  expect(save).toHaveBeenCalledWith({ id: '1', data: { ownerId: 'Pat', version: 3 } });
 });

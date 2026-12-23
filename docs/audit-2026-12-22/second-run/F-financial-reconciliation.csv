@@ -1,0 +1,142 @@
+scenario,surface,field,expected,actual,match,evidence
+A untaxed USD,Opportunity,net,7500,7500,yes,shots/finance-r2-picker.png
+A untaxed USD,Quote page,gross,10000,10000,yes,shots/finance-r2-qA-page.png
+A untaxed USD,Quote page,discount,2500,2500,yes,shots/finance-r2-qA-page.png
+A untaxed USD,Quote page,net,7500,7500,yes,shots/finance-r2-qA-page.png
+A untaxed USD,Quote page,tax,0,0,yes,shots/finance-r2-qA-page.png
+A untaxed USD,Quote page,total,7500,7500,yes,shots/finance-r2-qA-page.png
+A untaxed USD,Customer portal,gross,10000,10000,yes,shots/finance-r2-portal-qA.png
+A untaxed USD,Customer portal,discount,2500,2500,yes,shots/finance-r2-portal-qA.png
+A untaxed USD,Customer portal,net,7500,7500,yes,shots/finance-r2-portal-qA.png
+A untaxed USD,Customer portal,tax,0,0,yes,shots/finance-r2-portal-qA.png
+A untaxed USD,Customer portal,total,7500,7500,yes,shots/finance-r2-portal-qA.png
+A untaxed USD,Order ORD-2026-00015,gross,10000,10000,yes,shots/finance-r2-order-qA.png
+A untaxed USD,Order ORD-2026-00015,discount,2500,2500,yes,shots/finance-r2-order-qA.png
+A untaxed USD,Order ORD-2026-00015,net,7500,7500,yes,shots/finance-r2-order-qA.png
+A untaxed USD,Order ORD-2026-00015,tax,0,0,yes,shots/finance-r2-order-qA.png
+A untaxed USD,Order ORD-2026-00015,total,7500,7500,yes,shots/finance-r2-order-qA.png
+A untaxed USD,Invoice INV-2026-000007,gross,10000,10000,yes,shots/finance-r2-inv-A.png
+A untaxed USD,Invoice INV-2026-000007,discount,2500,2500,yes,shots/finance-r2-inv-A.png
+A untaxed USD,Invoice INV-2026-000007,net,7500,7500,yes,shots/finance-r2-inv-A.png
+A untaxed USD,Invoice INV-2026-000007,tax,0,0,yes,shots/finance-r2-inv-A.png
+A untaxed USD,Invoice INV-2026-000007,total,7500,7500,yes,shots/finance-r2-inv-A.png
+A untaxed USD,Approval request,discount,2500,2500,yes,shots/finance-r2-review3.png
+A untaxed USD,Approval request,total,7500,7500,yes,shots/finance-r2-review3.png
+A untaxed USD,Approval request,tax,0,not shown,not shown,shots/finance-r2-review3.png
+B taxed 10% USD,Opportunity,net,7500,7500,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Quote page,gross,10000,10000,yes,shots/finance-r2-qB-page.png
+B taxed 10% USD,Quote page,discount,2500,2500,yes,shots/finance-r2-qB-page.png
+B taxed 10% USD,Quote page,net,7500,7500,yes,shots/finance-r2-qB-page.png
+B taxed 10% USD,Quote page,tax,750,750,yes,shots/finance-r2-qB-page.png
+B taxed 10% USD,Quote page,total,8250,8250,yes,shots/finance-r2-qB-page.png
+B taxed 10% USD,Customer portal,gross,10000,10000,yes,shots/finance-r2-portal-qB.png
+B taxed 10% USD,Customer portal,discount,2500,2500,yes,shots/finance-r2-portal-qB.png
+B taxed 10% USD,Customer portal,net,7500,7500,yes,shots/finance-r2-portal-qB.png
+B taxed 10% USD,Customer portal,tax,750,750,yes,shots/finance-r2-portal-qB.png
+B taxed 10% USD,Customer portal,total,8250,8250,yes,shots/finance-r2-portal-qB.png
+B taxed 10% USD,Order ORD-2026-00009,gross,10000,10000,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Order ORD-2026-00009,discount,2500,2500,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Order ORD-2026-00009,net,7500,7500,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Order ORD-2026-00009,tax,750,750,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Order ORD-2026-00009,total,8250,8250,yes,shots/finance-r2-order-qB.png
+B taxed 10% USD,Invoice INV-2026-000006,gross,10000,10000,yes,shots/finance-r2-inv-B.png
+B taxed 10% USD,Invoice INV-2026-000006,discount,2500,2500,yes,shots/finance-r2-inv-B.png
+B taxed 10% USD,Invoice INV-2026-000006,net,7500,7500,yes,shots/finance-r2-inv-B.png
+B taxed 10% USD,Invoice INV-2026-000006,tax,750,750,yes,shots/finance-r2-inv-B.png
+B taxed 10% USD,Invoice INV-2026-000006,total,8250,8250,yes,shots/finance-r2-inv-B.png
+B taxed 10% USD,Approval request,discount,2500,2500,yes,shots/finance-r2-review2.png
+B taxed 10% USD,Approval request,total,8250,8250,yes,shots/finance-r2-review2.png
+B taxed 10% USD,Approval request,tax,750,not shown,not shown,shots/finance-r2-review2.png
+B taxed 10% USD,Quote PDF,total,8250,8250,yes,shots/finance-r2-pdf-quoteB-1.png
+B taxed 10% USD,Invoice PDF,balance after 3000 paid,5250,5250,yes,shots/finance-r2-pdf-invB-1.png
+B taxed 10% USD,Order 40% delivered,invoice amount,"3300 for delivered goods, or a choice",8250,no,shots/finance-r2-oB-fin.png
+A untaxed USD,Invoice,overpayment 9000 on 7500,refused,refused,yes,shots/finance-r2-invA-partial.png
+A untaxed USD,Invoice,balance after 2500 + 2500.50,2499.50,2499.50,yes,shots/finance-r2-invA-partial.png
+B taxed 10% USD,Invoice,balance after 3000,5250,5250,yes,shots/finance-r2-invB-partial.png
+"C mixed tax, 50% milestones",Quote,tax on taxable line only,100,100,yes,shots/finance-r2-qC-page.png
+"C mixed tax, 50% milestones",Order ORD-2026-00011,total,1500,1500,yes,shots/finance-r2-order-qC.png
+"C mixed tax, 50% milestones",Invoice INV-2026-000005,total,750,750,yes,shots/finance-r2-invC.png
+"C mixed tax, 50% milestones",Invoice INV-2026-000005,tax rate,10% and 0% lines,7.14285714% blended (API),no,shots/finance-r2-invC.png
+"C mixed tax, 50% milestones",Invoice INV-2026-000005,status after full credit,CREDITED,PAID,no,shots/finance-r2-invC-credited.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Quote,gross,4907,4907,yes,shots/finance-r2-qD-page.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Quote,discount,191.94,191.94,yes,shots/finance-r2-qD-page.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Quote,net,4715.06,4715.06,yes,shots/finance-r2-qD-page.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Quote,tax,471.51,471.51,yes,shots/finance-r2-qD-page.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Quote,total,5186.57,5186.57,yes,shots/finance-r2-qD-page.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Order ORD-2026-00012,gross,4907,4907,yes,shots/finance-r2-order-qD.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Order ORD-2026-00012,discount,191.94,191.94,yes,shots/finance-r2-order-qD.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Order ORD-2026-00012,net,4715.06,4715.06,yes,shots/finance-r2-order-qD.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Order ORD-2026-00012,tax,471.51,471.51,yes,shots/finance-r2-order-qD.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Order ORD-2026-00012,total,5186.57,5186.57,yes,shots/finance-r2-order-qD.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Invoice INV-2026-000008,gross,4907,4907,yes,shots/finance-r2-inv-D.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Invoice INV-2026-000008,discount,191.94,191.94,yes,shots/finance-r2-inv-D.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Invoice INV-2026-000008,net,4715.06,4715.06,yes,shots/finance-r2-inv-D.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Invoice INV-2026-000008,tax,471.51,471.51,yes,shots/finance-r2-inv-D.png
+D rounding 3x45.50 + 7x320.75 + 7x333.33,Invoice INV-2026-000008,total,5186.57,5186.57,yes,shots/finance-r2-inv-D.png
+D rounding,Invoice INV-2026-000008,balance after credit 150.15 and 5000 paid,36.42,36.42,yes (read as page text after the payment; screenshot is before it),shots/finance-r2-inv-D.png
+"E KWD 3 x 1000.125, 5%",Quote,gross,3000.375,3000.375,yes,shots/finance-r2-qE-page.png
+"E KWD 3 x 1000.125, 5%",Quote,discount,0,0,yes,shots/finance-r2-qE-page.png
+"E KWD 3 x 1000.125, 5%",Quote,net,3000.375,3000.375,yes,shots/finance-r2-qE-page.png
+"E KWD 3 x 1000.125, 5%",Quote,tax,150.019,150.019,yes,shots/finance-r2-qE-page.png
+"E KWD 3 x 1000.125, 5%",Quote,total,3150.394,3150.394,yes,shots/finance-r2-qE-page.png
+"E KWD 3 x 1000.125, 5%",Order ORD-2026-00010,gross,3000.375,3000.375,yes,shots/finance-r2-order-qE.png
+"E KWD 3 x 1000.125, 5%",Order ORD-2026-00010,discount,0,0,yes,shots/finance-r2-order-qE.png
+"E KWD 3 x 1000.125, 5%",Order ORD-2026-00010,net,3000.375,3000.375,yes,shots/finance-r2-order-qE.png
+"E KWD 3 x 1000.125, 5%",Order ORD-2026-00010,tax,150.019,150.019,yes,shots/finance-r2-order-qE.png
+"E KWD 3 x 1000.125, 5%",Order ORD-2026-00010,total,3150.394,3150.394,yes,shots/finance-r2-order-qE.png
+"E KWD 3 x 1000.125, 5%",Invoice INV-2026-000009,gross,3000.375,3000.375,yes,shots/finance-r2-inv-E.png
+"E KWD 3 x 1000.125, 5%",Invoice INV-2026-000009,discount,0,0,yes,shots/finance-r2-inv-E.png
+"E KWD 3 x 1000.125, 5%",Invoice INV-2026-000009,net,3000.375,3000.375,yes,shots/finance-r2-inv-E.png
+"E KWD 3 x 1000.125, 5%",Invoice INV-2026-000009,tax,150.019,150.019,yes,shots/finance-r2-inv-E.png
+"E KWD 3 x 1000.125, 5%",Invoice INV-2026-000009,total,3150.394,3150.394,yes,shots/finance-r2-inv-E.png
+E KWD,Invoice,balance after 1000.125,2150.269,2150.269,yes,shots/finance-r2-invE.png
+E KWD,Quote base total in USD (API),3150.394 x 3.25,10238.78,10238.781,no,"API output, no screenshot"
+E KWD,Invoice report in KWD,billed,3150.394,3150.39,no,shots/finance-r2-last-MonthlyKWD.png
+F tier 50 x 100 at 80,Order ORD-2026-00013,gross,5000,5000,yes,shots/finance-r2-order-qF.png
+F tier 50 x 100 at 80,Order ORD-2026-00013,discount,1000,1000,yes,shots/finance-r2-order-qF.png
+F tier 50 x 100 at 80,Order ORD-2026-00013,net,4000,4000,yes,shots/finance-r2-order-qF.png
+F tier 50 x 100 at 80,Order ORD-2026-00013,tax,0,0,yes,shots/finance-r2-order-qF.png
+F tier 50 x 100 at 80,Order ORD-2026-00013,total,4000,4000,yes,shots/finance-r2-order-qF.png
+G prepaid 2 x 1000 less 2%,Order ORD-2026-00014,gross,2000,2000,yes,shots/finance-r2-order-qG.png
+G prepaid 2 x 1000 less 2%,Order ORD-2026-00014,discount,40,40,yes,shots/finance-r2-order-qG.png
+G prepaid 2 x 1000 less 2%,Order ORD-2026-00014,net,1960,1960,yes,shots/finance-r2-order-qG.png
+G prepaid 2 x 1000 less 2%,Order ORD-2026-00014,tax,0,0,yes,shots/finance-r2-order-qG.png
+G prepaid 2 x 1000 less 2%,Order ORD-2026-00014,total,1960,1960,yes,shots/finance-r2-order-qG.png
+G prepaid,Invoice INV-2026-000011,due date,2026-12-23,2026-12-23,yes,shots/finance-r2-inv-G.png
+H four milestones,Order ORD-2026-00016,1333.20 + 1333.20 + 666.80 + 666.80,4000,4000,yes,shots/finance-r2-order-qH.png
+S Saudi customer with zone SA 10%,Quote,tax on 7000,700,0,no,shots/finance-r2-qS-page.png
+S Saudi customer with zone SA 10%,Order ORD-2026-00017,total,7700,7000,no,shots/finance-r2-order-qS.png
+S Saudi customer with zone SA 10%,Invoice INV-2026-000016 (draft),total,7700,7000,no,shots/finance-r2-inv-S.png
+Tax,"Quote, FIN Kuwait Clinic",5% of 1000,50,0,no,shots/finance-r2-kw2-cpq.png
+Tax,"Quote, FIN US Clinic",no rate,0,0,yes,shots/finance-r2-us-cpq.png
+Tax (API),"Price call, KW code account",tax on 1000,50,50,yes,"API output, no screenshot"
+Tax (API),"Price call, SA code account",tax on 1000,100,100,yes,"API output, no screenshot"
+Tax (API),"Price call, Kuwait name in country only",tax on 1000,50,0,no,"API output, no screenshot"
+"J rounding, 5% approved discount",Order ORD-2026-00018,gross,2381.75,2381.75,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Order ORD-2026-00018,discount,119.09,119.09,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Order ORD-2026-00018,net,2262.66,2262.66,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Order ORD-2026-00018,tax,226.27,226.27,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Order ORD-2026-00018,total,2488.93,2488.93,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Order ORD-2026-00018,line 1 + line 2,129.67 + 2132.99,129.67 + 2132.99,yes,shots/finance-r2-order-qJ.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),gross,2381.75,2381.75,yes,shots/finance-r2-inv-J.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),discount,119.09,119.09,yes,shots/finance-r2-inv-J.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),net,2262.66,2262.66,yes,shots/finance-r2-inv-J.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),tax,226.27,226.27,yes,shots/finance-r2-inv-J.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),total,2488.93,2488.93,yes,shots/finance-r2-inv-J.png
+"J rounding, 5% approved discount",Invoice INV-2026-000017 (draft),line 1 + line 2,129.67 + 2132.99,129.67 + 2132.99,yes,shots/finance-r2-inv-J.png
+"Receivables after A-E, G",Invoice list,USD outstanding: 2499.50+5250+36.42+1960,9745.92,9745.92,yes,shots/finance-r2-invlist2.png
+"Receivables after A-E, G",Invoice list,USD collected: 10738.93+5000.50+3000+5000,23739.43,23739.43,yes,shots/finance-r2-invlist2.png
+"Receivables after G paid and INV 10, 12, 13 sent",Invoice list,USD outstanding: 7785.92+4000+1333.20+1333.20,14452.32,14452.32,yes,shots/finance-r2-invlist3.png
+Receivables,Invoice list,KWD outstanding,2150.269,2150.269,yes,shots/finance-r2-invlist3.png
+Reports,"Monthly Invoices Issued, USD","billed, 11 issued invoices",41764.40,37635.50 (7 invoices),no,shots/finance-r2-rb-inv2.png
+Reports,"Monthly Invoices Issued, combined",billed,combined total,no combined total,no,shots/finance-r2-rb-Monthly.png
+Won: 15000 before + A 7500 + B 7500,"Executive dashboard, USD chosen",won value (gulfmgr),30000,30000,yes,shots/finance-r2-after-usd-dashboard-executive.png
+Won: 15000 before + A 7500 + B 7500,"Sales dashboard, USD chosen",won value (gulfmgr),30000,30000,yes,shots/finance-r2-after-usd-dashboard-sales.png
+Won: 15000 before + A 7500 + B 7500,/reports,won value (gulfmgr),30000,30000,yes,shots/finance-r2-after-reports.png
+Won: 15000 before + A 7500 + B 7500,Forecast,won value (gulfmgr),30000,30000,yes,shots/finance-r2-after-forecast.png
+Won,"Executive dashboard, default view",won value,30000,KWD 0,no,shots/finance-r2-after-default-dashboard-executive.png
+Open pipeline: 1891075.06 - 15000,"Sales dashboard, USD chosen",USD open pipeline (gulfmgr),1876075.06,1876075.06,yes,shots/finance-r2-after-usd-dashboard-sales.png
+Open pipeline: 1891075.06 - 15000,/reports,USD open pipeline (gulfmgr),1876075.06,1876075.06,yes,shots/finance-r2-after-reports.png
+KWD pipeline,/reports,1000.13 + 1000.125,2000.255,2000.26,no,shots/finance-r2-after-reports.png
+Commission,Statements,"5% of 7500, deals A and B",375 each,375 each,yes,shots/finance-r2-commission.png
+Commission,Commission report,three statements,1125,0 rows,no,shots/finance-r2-rb-Commiss.png

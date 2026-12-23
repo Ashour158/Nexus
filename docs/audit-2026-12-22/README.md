@@ -1,5 +1,7 @@
 # Nexus CRM commercial readiness audit, 2026-12-22
 
+> **Newer results:** the audit was repeated on 2026-12-23 after the fixes. See the [second run](second-run/README.md): 58 out of 100, still limited pilot only. The files below are the first audit.
+
 **Decision: LIMITED PILOT ONLY. Score: 46 out of 100. Eight critical issues are fully open and two are partly fixed.**
 
 > **Newer results:** see the [23 December update](UPDATE-2026-12-23.md). Most critical issues below were fixed by pull request 430, but configured tax is still wrong.

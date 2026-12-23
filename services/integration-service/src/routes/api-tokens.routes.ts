@@ -52,7 +52,7 @@ export async function registerApiTokenRoutes(
   app: FastifyInstance,
   store: ApiTokenStore
 ): Promise<void> {
-  await app.register(async (r) => {
+  const routes = async (r: FastifyInstance) => {
     r.post(
       '/integrations/api-tokens/:id/rotate',
       { preHandler: requirePermission(PERMISSIONS.INTEGRATIONS.MANAGE) },
@@ -140,5 +140,9 @@ export async function registerApiTokenRoutes(
         return reply.send({ success: true, data: revoked });
       }
     );
-  });
+  };
+  // Browser requests arrive via /bff/integration, which prepends /api/v1.
+  // Retain the legacy internal path with the identical JWT and permission hooks.
+  await app.register(routes, { prefix: '/api/v1' });
+  await app.register(routes);
 }

@@ -160,7 +160,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
 
   const lead = await call(services.crm, 'POST', '/api/v1/leads', {
     body: {
-      firstName: 'Mona',
+      firstName: 'Mona', gdprConsent: true,
       lastName: 'Hassan',
       ownerId: OWNER,
       email: 'mona.hassan@example.com',
@@ -459,7 +459,7 @@ it('retains the rejected proposal as evidence and blocks commercial use', async 
   const pipelineId = pipeline.body.data.id;
   const stageId = pipeline.body.data.stages[0].id;
   const lead = await call(services.crm, 'POST', '/api/v1/leads', {
-    body: { firstName: 'Omar', lastName: 'Fahmy', ownerId: OWNER, company: 'Nile Textiles' },
+    body: { firstName: 'Omar', gdprConsent: true, lastName: 'Fahmy', ownerId: OWNER, company: 'Nile Textiles' },
   });
   const conversion = await call(services.crm, 'POST', `/api/v1/leads/${lead.body.data.id}/convert`, {
     body: { createDeal: true, dealName: 'Nile Textiles - Platform', pipelineId, stageId },

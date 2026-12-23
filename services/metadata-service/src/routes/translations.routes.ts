@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { callInternalService, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import { IdParamSchema } from '@nexus/validation';
 import type { MetadataPrisma } from '../prisma.js';
@@ -11,11 +11,29 @@ const EntityTypeEnum = z.enum(TRANSLATION_ENTITY_TYPES);
 const CreateBody = z.object({
   entityType: EntityTypeEnum,
   entityKey: z.string().min(1).max(200),
-  locale: z.string().min(2).max(35),
+  locale: z.string().trim().min(2).max(35).transform((locale, ctx) => {
+    try { return Intl.getCanonicalLocales(locale)[0]!; }
+    catch {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Use a locale such as en or fr-FR' });
+      return z.NEVER;
+    }
+  }),
   value: z.string().min(1).max(2000),
 });
 // Upsert-by-natural-key variant (no id in the path).
 const UpsertBody = CreateBody;
+async function validateFieldKey(tenantId: string, data: z.infer<typeof CreateBody>) {
+  if (data.entityType !== 'field') return;
+  const [entityType, apiKey, ...extra] = data.entityKey.split('.');
+  if (!apiKey || extra.length || !['account','contact','deal','lead'].includes(entityType ?? '')) {
+    throw new ValidationError('Use an existing field key such as account.name', {});
+  }
+  const result = await callInternalService<{ data: { valid: boolean } }>({
+    service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+    path: '/api/v1/internal/field-keys/validate', tenantId, method: 'POST', timeoutMs: 3000, body: { entityType, apiKey },
+  });
+  if (!result.data.valid) throw new ValidationError('Unknown field key', {});
+}
 const UpdateBody = z.object({ value: z.string().min(1).max(2000) });
 
 /**
@@ -66,6 +84,7 @@ export async function registerTranslationsRoutes(app: FastifyInstance, prisma: M
         const parsed = UpsertBody.safeParse(request.body);
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        await validateFieldKey(jwt.tenantId, parsed.data);
         return reply.send({ success: true, data: await service.upsert(jwt.tenantId, parsed.data) });
       });
 
@@ -73,6 +92,7 @@ export async function registerTranslationsRoutes(app: FastifyInstance, prisma: M
         const parsed = CreateBody.safeParse(request.body);
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
+        await validateFieldKey(jwt.tenantId, parsed.data);
         return reply.code(201).send({ success: true, data: await service.create(jwt.tenantId, parsed.data) });
       });
 

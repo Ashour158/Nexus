@@ -40,6 +40,7 @@ export default function GlobalPicklistSetsPage() {
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    if (new Set(options.map(o => o.toLowerCase())).size !== options.length) return notify.error('Remove duplicate options');
     if (options.length === 0) return notify.error('Add at least one value');
     setSaving(true);
     const res = await post('/bff/metadata/global-sets', { name: name.trim(), options });

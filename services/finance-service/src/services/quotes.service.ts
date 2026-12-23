@@ -265,6 +265,12 @@ export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$q
     select: { id: true },
   });
   if (sibling) throw new NexusError('DEAL_QUOTE_ACCEPTED', 'Another quote has already been accepted for this deal.', 409);
+  // The caller holds the deal lock until both acceptance and retirement commit.
+  await tx.quote.updateMany({
+    where: { tenantId: quote.tenantId, dealId: quote.dealId, id: { not: quote.id },
+      status: { in: ['SENT', 'VIEWED'] }, archivedAt: null },
+    data: { status: 'SUPERSEDED', version: { increment: 1 } },
+  });
 }
 
 export function quoteSnapshot(quote: Quote): Prisma.InputJsonValue {
@@ -404,6 +410,20 @@ export function createQuotesService(
   prisma: FinancePrisma,
   _producer: NexusProducer
 ) {
+  // Historical sales may predate atomic sibling retirement. Display a closed
+  // offer without giving its owner the winning quote's identity or totals.
+  async function displayOffers(tenantId: string, rows: Quote[]): Promise<Quote[]> {
+    const pending = rows.filter(row => row.dealId && ['SENT', 'VIEWED'].includes(row.status));
+    if (!pending.length) return rows;
+    const winners = await prisma.quote.findMany({
+      where: { tenantId, dealId: { in: pending.map(row => row.dealId!) },
+        status: { in: ['ACCEPTED', 'SIGNED', 'CONVERTED'] } },
+      select: { dealId: true },
+    });
+    const closed = new Set(winners.map(row => row.dealId));
+    return rows.map(row => pending.includes(row) && closed.has(row.dealId) ? { ...row, status: 'SUPERSEDED' } : row);
+  }
+
   async function loadOrThrow(tenantId: string, id: string): Promise<Quote> {
     const row = await prisma.quote.findFirst({ where: { id, tenantId } });
     if (!row) throw new NotFoundError('Quote', id);
@@ -427,14 +447,14 @@ export function createQuotesService(
           orderBy: [{ createdAt: sortDir }, { id: 'asc' }],
         }),
       ]);
-      return toPaginatedResult(rows, total, page, limit);
+      return toPaginatedResult(await displayOffers(tenantId, rows), total, page, limit);
     },
 
     async getQuoteById(
       tenantId: string,
       id: string
     ): Promise<QuoteWithLineItems> {
-      return loadOrThrow(tenantId, id);
+      return (await displayOffers(tenantId, [await loadOrThrow(tenantId, id)]))[0]!;
     },
 
     /**

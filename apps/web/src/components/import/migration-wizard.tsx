@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useUpdateOnboarding } from '@/hooks/use-onboarding';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
-import { starters, starterCsv, accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
+import { selectedImportRows, starters, starterCsv, accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
 
 function importHeaders(): HeadersInit {
   const token = useAuthStore.getState().accessToken;
@@ -111,10 +111,9 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const invalid = mappingError(entityType, mappings.map(m => m.nexusField));
   const prepared = useMemo(() => restorePhones(csv, mappings.map(m => m.nexusField)), [csv, mappings]);
   const pending = useMemo(() => {
-    if (!skip || !matches.length) return prepared;
-    const blocked = new Set(matches.map(m => m.row));
+    const blocked = new Set(skip ? matches.map(m => m.row) : []);
     if (applyUpdates) updates.forEach(change => blocked.delete(change.row));
-    return { headers: prepared.headers, rows: prepared.rows.filter((_, i) => !blocked.has(i + 2)) };
+    return selectedImportRows(prepared, blocked);
   }, [prepared, matches, skip, updates, applyUpdates]);
   const previewRows = pending.rows.slice(0, 3).map(row => Object.fromEntries(csv.headers.map((h, i) => [h, row[i]])));
   const importProgress = job?.totalRows ? Math.round((job.imported + job.failed) * 100 / job.totalRows) : 0;
@@ -565,7 +564,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
             <button className="text-primary underline" disabled={reversing} onClick={() => void loadChanges(false)}>View update receipt</button>
             {receipt.length > 0 && <>
               <ul className="max-h-48 overflow-auto">{receipt.map(row => <li key={row.row}>
-                Row {row.row} · {row.fields.join(', ')} · {row.state}
+                Row {pending.sourceLine(row.row)} · {row.fields.join(', ')} · {row.state}
               </li>)}</ul>
               {receipt.some(row => row.state === 'APPLIED') && <button disabled={reversing}
                 className="text-primary underline" onClick={() => void loadChanges(true)}>Undo updates</button>}
@@ -576,7 +575,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
           {skip && prepared.rows.length > pending.rows.length && <p>{prepared.rows.length - pending.rows.length} possible duplicates skipped. Errors refer to the submitted rows.</p>}
           <p className="text-xs text-on-surface-variant">Job {jobId}</p>
           {job.errors.length > 0 && <ul className="max-h-48 overflow-auto rounded-md border border-outline-variant p-3">
-            {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + row + ' · ' : ''}{error}</li>)}
+            {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + pending.sourceLine(row) + ' · ' : ''}{error}</li>)}
           </ul>}
           {outcome !== 'complete' && (
             <>

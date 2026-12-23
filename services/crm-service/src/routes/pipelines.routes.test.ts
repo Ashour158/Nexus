@@ -54,6 +54,25 @@ describe('pipelines routes', () => {
     prisma = createMockPrisma();
   });
 
+  it('rejects duplicate and blank stage names before writing and saves valid rows together', async () => {
+    const app = createTestApp(prisma);
+    const save = (names: string[]) => app.inject({
+      method:'PUT', url:`/api/v1/pipelines/${PIPELINE_ID}/stages`,
+      payload:names.map(name => ({ name, probability:20,rottenDays:10,isWon:false,isLost:false })),
+    });
+    try {
+      expect((await save(['New',' new '])).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await save(['New',' '])).statusCode).toBeGreaterThanOrEqual(400);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      prisma.pipeline.findFirst.mockResolvedValue({id:PIPELINE_ID});
+      prisma.stage.findMany.mockResolvedValue([]);
+      prisma.stage.create.mockResolvedValue({id:'new'});
+      expect((await save(['New','Qualified'])).statusCode).toBe(200);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.stage.create).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
   it('keeps pipeline configuration read-only for non-superadmins even with wildcard permissions', async () => {
     const app = createTestApp(prisma, ['*'], ['ADMIN']);
     const path = '/api/v1/pipelines';

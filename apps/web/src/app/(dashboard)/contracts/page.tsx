@@ -150,6 +150,7 @@ function ContractsRegister(): JSX.Element {
       return result.data;
     },
   });
+  const reversedDates = Boolean(form.startDate && form.endDate && form.startDate > form.endDate);
   const create = useMutation({
     mutationFn: () =>
       apiClients.finance.post('/contracts', {
@@ -233,10 +234,11 @@ function ContractsRegister(): JSX.Element {
           <Input placeholder="Value" type="number" value={form.totalValue} onChange={(e) => setForm((p) => ({ ...p, totalValue: e.target.value }))} />
           <Input placeholder="Currency" value={form.currency} onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value.toUpperCase() }))} />
           <Input type="date" value={form.startDate} onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))} />
-          <Input type="date" value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} />
+           {reversedDates && <p role="alert" className="text-sm text-error">End date cannot be before start date.</p>}
+          <Input type="date" min={form.startDate} value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} />
         </div>
         <div className="mt-3">
-          <Button onClick={() => create.mutate()} disabled={create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
+          <Button onClick={() => create.mutate()} disabled={reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
       </CRMCard>
 
@@ -296,7 +298,7 @@ function ContractsRegister(): JSX.Element {
                   <td><CRMStatusBadge tone={statusTones[contract.status]}>{contract.status}</CRMStatusBadge></td>
                   <td>{formatCurrency(contract.totalValue, contract.currency)}</td>
                   <td>{contract.startDate ? formatDate(contract.startDate) : '—'}</td>
-                  <td>{contract.endDate ? contract.endDate.slice(0, 10) : '—'}
+                  <td>{contract.endDate ? formatDate(contract.endDate) : '—'}
                     <RenewalReview contract={contract} now={now} />
                   </td>
                   <td className="space-y-2 pe-3 text-end">

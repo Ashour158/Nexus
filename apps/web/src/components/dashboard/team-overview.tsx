@@ -5,7 +5,7 @@ import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import type { Activity } from '@nexus/shared-types';
 import { CompanyMark, OwnerMark } from '@/components/deals/record-marks';
 import {
-  amount, closeDay, closePeriods, closeWarning, companyName, compareDates, dateLabel, dealCount,
+  amount as formatAmount, closeDay, closePeriods, closeWarning, companyName, compareDates, dateLabel, dealCount,
   inPeriod, pending, registerUrl, total, type Period, type SalesDeal, type StageMap,
 } from './sales-model';
 
@@ -30,6 +30,7 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
   const open = records.filter((d) => d.status === 'OPEN');
   const ownerIds = [...new Set(open.map((d) => d.ownerId))];
   const byOwner = open.filter((d) => !owner || d.ownerId === owner);
+  const amount = records.some(deal => deal.amount == null) ? () => '—' : formatAmount;
   const byStage = byOwner.filter((d) => !stage || d.stageId === stage)
     .sort((a, b) => compareDates(closeDay(a), closeDay(b)));
   const periods = closePeriods(today);
@@ -174,6 +175,7 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
 
 function Performance({ records, owners, currency, today }: Omit<TeamProps, 'activities' | 'stages'>) {
   const uiLabel = useWorkspaceLabel();
+  const amount = records.some(deal => deal.amount == null) ? () => '—' : formatAmount;
   const wins = records.filter((d) => d.status === 'WON').sort((a, b) => Number(b.amount) - Number(a.amount));
   const closed = wins.length + records.filter((d) => d.status === 'LOST').length;
   const month = new Date(today);

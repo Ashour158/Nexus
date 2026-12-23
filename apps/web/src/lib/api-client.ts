@@ -7,7 +7,7 @@ function clearAuthCookie() {
     document.cookie = 'nexus_session=;path=/;expires=Thu, 01 Jan 1970 00:00:00 GMT';
     // The raw JWT lives in an HttpOnly cookie (RR-H10) that client JS cannot
     // clear — ask the server to expire it. Fire-and-forget.
-    void fetch('/api/auth/session', { method: 'DELETE' }).catch(() => {});
+    void fetch('/api/auth/session', { method: 'DELETE', keepalive: true }).catch(() => {});
   }
 }
 
@@ -186,8 +186,12 @@ function createApiClient(baseURL: string): AxiosInstance {
           // Preserve the session during an outage. Only a rejected refresh
           // proves the credentials are no longer usable.
           if (axios.isAxiosError(refreshError) && refreshError.response?.status === 401) {
+            const redirect = typeof window !== 'undefined' && useAuthStore.getState().userId &&
+              !window.location.pathname.startsWith('/login') ? window.location.pathname + window.location.search : '';
+            if (redirect) window.dispatchEvent(new Event('nexus:session-expired'));
             useAuthStore.getState().clearSession();
             clearAuthCookie();
+            if (redirect) window.location.replace('/login?expired=1&redirect=' + encodeURIComponent(redirect));
           }
         }
       }
@@ -216,7 +220,8 @@ function createApiClient(baseURL: string): AxiosInstance {
         status === 403 ? 'You do not have permission for this action.' :
         status === 422 ? 'Check the required fields and try again.' : 'The request could not be completed.';
       error.message = message + (typeof ref === 'string' && /^[a-zA-Z0-9._-]{1,96}$/.test(ref) ? ' Reference ' + ref : '');
-      notify.error('Request failed', error.message);
+      const optionalAccount = (originalRequest as RequestOptions | undefined)?.quietAccessDenied;
+      if (!optionalAccount || (status !== 403 && status !== 404)) notify.error('Request failed', error.message);
 
       return Promise.reject(error);
     }
@@ -226,6 +231,7 @@ function createApiClient(baseURL: string): AxiosInstance {
 }
 
 interface RequestOptions extends AxiosRequestConfig {
+  quietAccessDenied?: boolean;
   params?: Record<string, unknown>;
 }
 

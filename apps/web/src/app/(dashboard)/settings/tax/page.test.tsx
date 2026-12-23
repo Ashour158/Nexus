@@ -95,3 +95,10 @@ describe('tax settings page rate unit', () => {
     expect(posts[0]?.rate).toBe(0.0825);
   });
 });
+
+it('keeps the editor open and reports an empty tax zone inline', async () => {
+  renderPage([]);
+  await userEvent.click(screen.getByRole('button', { name: 'Add Zone' }));
+  expect(screen.getByText('Enter the tax zone name.')).toBeInTheDocument();
+  expect(screen.getByText('Tax Settings')).toBeInTheDocument();
+});

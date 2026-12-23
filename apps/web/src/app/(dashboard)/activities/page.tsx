@@ -108,6 +108,8 @@ export default function ActivitiesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const toast = useUiStore((s) => s.pushToast);
+  const canComplete = useAuthStore(s => s.hasPermission('activities:update'));
+  const canCreate = useAuthStore(s => s.hasPermission('activities:create'));
   const userId = useAuthStore((s) => s.userId);
 
   const filters = useMemo(() => {
@@ -221,10 +223,10 @@ export default function ActivitiesPage() {
               currentFilters={{ tab }}
               onApply={(f) => setTab((f.tab as ActivityTab) ?? 'all')}
             />
-            <Button onClick={openCreate}>
+            {canCreate && <Button onClick={openCreate}>
               <Plus className="mr-1.5 h-4 w-4" />
               New activity
-            </Button>
+            </Button>}
           </>
         }
         metrics={
@@ -260,7 +262,7 @@ export default function ActivitiesPage() {
             dueDate: a.startDate ?? a.dueDate,
           }))}
           loading={calendarQuery.isLoading}
-          onAddOnDay={(day) => {
+          onAddOnDay={!canCreate ? undefined : (day) => {
             setDraft({ ...EMPTY_DRAFT, dueDate: `${day}T09:00` });
             setCreateOpen(true);
           }}
@@ -319,7 +321,7 @@ export default function ActivitiesPage() {
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <span className="text-xs text-on-surface-variant">{new Date(act.createdAt).toLocaleDateString()}</span>
-                  {act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && (
+                  {canComplete && act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && (
                     <Button
                       variant="secondary"
                       className="h-7 px-2 text-xs"
@@ -341,7 +343,7 @@ export default function ActivitiesPage() {
                 title="No activities found"
                 description={tab === 'overdue' ? 'Nothing overdue — great job!' : 'Log calls, emails, and meetings to track your engagement.'}
                 action={
-                  <Button onClick={openCreate}>
+                  canCreate && <Button onClick={openCreate}>
                     <Plus className="mr-1.5 h-4 w-4" />
                     New activity
                   </Button>

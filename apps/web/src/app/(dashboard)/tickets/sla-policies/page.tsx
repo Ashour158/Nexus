@@ -231,7 +231,7 @@ function SlaPolicyForm({ policy, onClose }: { policy: SlaPolicy | null; onClose:
     e.preventDefault();
     const fr = Number(firstResponseMins);
     const res = Number(resolutionMins);
-    if (!name.trim() || !Number.isFinite(fr) || fr <= 0 || !Number.isFinite(res) || res <= 0) return;
+    if (!name.trim() || !Number.isFinite(fr) || fr <= 0 || !Number.isFinite(res) || res < fr) return;
 
     const payload: CreateSlaPolicyInput = {
       name: name.trim(),
@@ -315,7 +315,7 @@ function SlaPolicyForm({ policy, onClose }: { policy: SlaPolicy | null; onClose:
             <input
               id="sla-res"
               type="number"
-              min={1}
+              min={Number(firstResponseMins) || 1}
               className={fieldClass}
               style={fieldStyle}
               value={resolutionMins}

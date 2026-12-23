@@ -111,7 +111,7 @@ export default function QuotesPage(): JSX.Element {
   };
 
   const statusOptions = useMemo(
-    () => ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'VOID'] as const,
+    () => ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED', 'REJECTED', 'EXPIRED', 'VOID', 'SUPERSEDED'] as const,
     []
   );
 
@@ -145,7 +145,7 @@ export default function QuotesPage(): JSX.Element {
         }
         actions={
           <>
-            {view === 'active' && <ExportButton module="quotes" visible={rows} filters={{ status, ownerId,
+            {view === 'active' && hasPermission('data:export') && <ExportButton module="quotes" visible={rows} filters={{ status, ownerId,
               dateFrom: dateFrom ? new Date(dateFrom).toISOString() : undefined,
               dateTo: dateTo ? new Date(dateTo).toISOString() : undefined }} />}
             <SavedViewsControl
@@ -374,6 +374,7 @@ const QUOTE_STATUS_TONES: Record<Quote['status'], 'blue' | 'emerald' | 'amber' |
   APPROVED: 'emerald',
   VIEWED: 'orange',
   CONVERTED: 'blue',
+  SUPERSEDED: 'slate',
 };
 
 function StatusPill({ status }: { status: Quote['status'] }) {

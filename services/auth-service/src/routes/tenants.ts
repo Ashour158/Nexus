@@ -31,8 +31,8 @@ const steps = z.object({
   profile: z.boolean(), pipeline: z.boolean(), team: z.boolean(), import: z.boolean(), done: z.boolean(),
 }).partial().strict();
 
-const patch = z.object({ completed: z.boolean().optional(), steps: steps.optional() }).strict()
-  .refine(body => body.completed !== undefined || Object.keys(body.steps ?? {}).length > 0);
+const patch = z.object({ dismiss: z.literal(true).optional(), completed: z.boolean().optional(), steps: steps.optional() }).strict()
+  .refine(body => body.dismiss || body.completed !== undefined || Object.keys(body.steps ?? {}).length > 0);
 const stored = z.object({ completed: z.boolean(), steps, updatedAt: z.string().datetime() }).strict();
 const empty = { completed: false, steps: {}, updatedAt: new Date(0).toISOString() };
 
@@ -40,6 +40,7 @@ function progress(settings: Record<string, unknown>, jwt: JwtPayload) {
   const initialized = settings.onboarding !== undefined;
   return {
     ...(initialized ? stored.parse(settings.onboarding) : empty),
+    ...(Array.isArray(settings.setupDismissals) && settings.setupDismissals.includes(jwt.sub) && { dismissed: true }),
     initialized, tenantId: jwt.tenantId,
     canManage: checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.UPDATE),
   };
@@ -140,6 +141,8 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
         if (settings) {
           delete settings.workspace;
           if (current.workspace !== undefined) settings.workspace = current.workspace;
+          delete settings.setupDismissals;
+          if (current.setupDismissals !== undefined) settings.setupDismissals = current.setupDismissals;
           delete settings.onboarding;
           if (current.onboarding !== undefined) settings.onboarding = current.onboarding;
         }
@@ -190,6 +193,17 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
         const result = await prisma.$transaction(async tx => {
           const settings = await lockedSettings(tx, jwt.tenantId);
           const before = progress(settings, jwt);
+          if (parsed.data.dismiss) {
+            const previous = Array.isArray(settings.setupDismissals) ? settings.setupDismissals : [];
+            if (!previous.includes(jwt.sub)) {
+              await tx.tenant.update({
+                where: { id: jwt.tenantId },
+                data: { settings: { ...settings, setupDismissals: [...previous, jwt.sub] } as never },
+              });
+              await tx.auditLog.create({ data: audit(request, jwt, 'Setup dismissed', { dismissed: true }) });
+            }
+            return { ...before, dismissed: true };
+          }
           if (seed && before.initialized) return before;
           const onboarding = {
             completed: completed ?? before.completed,

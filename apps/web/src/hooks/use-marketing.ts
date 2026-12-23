@@ -57,6 +57,7 @@ export interface SegmentPreview {
   candidates: number;
   matched: number;
   sample: Array<Record<string, unknown>>;
+  excluded?: Array<{ name: string; reason: string }>;
 }
 
 export interface MarketingJourney {

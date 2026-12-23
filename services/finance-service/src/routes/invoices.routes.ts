@@ -1,3 +1,4 @@
+import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
 import { guardOrderRecord } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
@@ -58,7 +59,8 @@ export async function registerInvoicesRoutes(
             },
             { page: q.page, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir }
           );
-          return reply.send({ success: true, data: result });
+          const data = await invoiceLabels(prisma, jwt.tenantId, result.data);
+          return reply.send({ success: true, data: { ...result, data } });
         }
       );
 
@@ -120,7 +122,8 @@ export async function registerInvoicesRoutes(
               error: { code: 'NOT_FOUND', message: 'Invoice not found' },
             });
           }
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
+          return reply.send({ success: true, data: { ...detail, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 

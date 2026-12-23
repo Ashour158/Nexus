@@ -1,3 +1,33 @@
+import { setupAccess } from './setup-access';
+
+const modulePermission: Record<string, string> = {
+  leads: 'leads:read', contacts: 'contacts:read', accounts: 'accounts:read',
+  activities: 'activities:read', tasks: 'activities:read', calendar: 'activities:read',
+  deals: 'deals:read', pipeline: 'deals:read', forecast: 'deals:read',
+  quotes: 'quotes:read', rfqs: 'quotes:read', orders: 'quotes:read',
+  notes: 'notes:read', approvals: 'approvals:read', products: 'products:read',
+  invoices: 'invoices:read', contracts: 'contracts:read', billing: 'billing:read',
+  analytics: 'analytics:read', reporting: 'settings:read', commission: 'commission:read',
+  workflows: 'workflows:read', 'command-center': 'workflows:read', territories: 'settings:read',
+  campaigns: 'campaigns:read', chatbot: 'settings:read', portal: 'settings:read',
+  integrations: 'settings:read', 'org-chart': 'users:read', knowledge: 'knowledge:read',
+  tickets: 'tickets:read', inbox: 'mailboxes:manage', 'recycle-bin': 'data:read',
+  incentives: 'incentives:read', planning: 'users:read',
+};
+
+// Mirror entry permissions. Record scope and mutations remain server-authorized.
+export function moduleAccess(roles: string[], admin: boolean, can: (permission: string) => boolean) {
+  const setup = setupAccess(roles, admin, can);
+  return (path: string) => {
+    const root = path.split('/')[1];
+    if (root === 'settings') return setup.allowed(path);
+    if (admin) return true;
+    if (root === 'reports') return can('analytics:read') && can('deals:read');
+    const permission = modulePermission[root];
+    return !permission || can(permission);
+  };
+}
+
 const features: Record<string, string> = {
   deals: 'SALES_PIPELINES', pipeline: 'SALES_PIPELINES', products: 'PRODUCT_CATALOG',
   commission: 'COMMISSION_TRACKER', incentives: 'COMMISSION_TRACKER',

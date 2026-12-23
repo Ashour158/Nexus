@@ -16,6 +16,7 @@ const MemberItem = z.object({
 const AddBody = z.object({ members: z.array(MemberItem).min(1).max(5000) });
 
 const ListQuery = z.object({
+  memberId: z.string().cuid().optional(),
   status: z.enum(['PENDING', 'SENT', 'OPENED', 'CLICKED', 'BOUNCED', 'UNSUBSCRIBED', 'CONVERTED']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -41,7 +42,7 @@ export async function registerMembersRoutes(
   app.get('/api/v1/campaigns/:id/members', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
     const { id } = CampaignId.parse(request.params);
     const q = ListQuery.parse(request.query);
-    const data = await members.list(tenantOf(request), id, q.status, q.page, q.limit);
+    const data = await members.list(tenantOf(request), id, q.status, q.page, q.limit, q.memberId);
     return reply.send({ success: true, data: data.items, pagination: data.pagination });
   });
 

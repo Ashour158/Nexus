@@ -1,4 +1,6 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
+import { useMemo } from 'react';
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -15,7 +17,7 @@ interface ProbeDef {
 }
 
 // Each probe hits a read endpoint and is "done" when it returns ≥1 record.
-const PROBES: ProbeDef[] = [
+const ALL_PROBES: ProbeDef[] = [
   { id: 'users', label: 'Invite your first user', href: '/settings/users', endpoint: '/bff/auth/users' },
   { id: 'roles', label: 'Define a role', href: '/settings/roles', endpoint: '/bff/auth/roles' },
   { id: 'pipeline', label: 'Set up a pipeline', href: '/settings/company/pipelines', endpoint: '/bff/crm/pipelines' },
@@ -44,6 +46,8 @@ function hasItems(data: unknown): boolean {
 }
 
 export function SetupChecklist() {
+  const superAdmin = useAuthStore(s => s.roles.includes('SUPER_ADMIN'));
+  const PROBES = useMemo(() => ALL_PROBES.filter(p => p.id !== 'pipeline' || superAdmin), [superAdmin]);
   const { get } = useBff();
   const [dismissed, setDismissed] = useState(true); // start hidden to avoid a flash pre-hydration
   const [states, setStates] = useState<Record<string, ProbeState>>(
@@ -74,7 +78,7 @@ export function SetupChecklist() {
     return () => {
       cancelled = true;
     };
-  }, [get]);
+  }, [get, PROBES]);
 
   if (dismissed) return null;
 

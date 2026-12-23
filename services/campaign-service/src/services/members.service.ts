@@ -1,3 +1,4 @@
+import type { SegmentRecordSource } from '../segmentation/record-source.js';
 import { createHash } from 'node:crypto';
 import { NexusError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
@@ -11,7 +12,7 @@ export interface MemberInput {
   email: string;
 }
 
-export function createMembersService(prisma: CampaignPrisma, producer: NexusProducer, checkAudience?: (tenantId: string, members: MemberInput[]) => Promise<void>) {
+export function createMembersService(prisma: CampaignPrisma, producer: NexusProducer, checkAudience?: (tenantId: string, members: MemberInput[]) => Promise<void>, records?: SegmentRecordSource) {
   async function editable(tx: Pick<CampaignPrisma, '$queryRaw' | 'campaign'>, tenantId: string, campaignId: string) {
     await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id=${campaignId} AND "tenantId"=${tenantId} FOR UPDATE`;
     const campaign = await tx.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
@@ -22,8 +23,29 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
   }
 
   return {
-    async list(tenantId: string, campaignId: string, status: string | undefined, page: number, limit: number) {
-      const where = { tenantId, campaignId, ...(status ? { status: status as any } : {}) };
+    async list(tenantId: string, campaignId: string, status: string | undefined, page: number, limit: number, memberId?: string) {
+      const where = { tenantId, campaignId, ...(memberId && { id: memberId }), ...(status ? { status: status as any } : {}) };
+      // Saved email addresses are delivery snapshots, not grants. Resolve both
+      // identity and current field visibility through the caller's CRM session.
+      if (records) {
+        const types = await prisma.campaignMember.findMany({ where, distinct: ['entityType'], select: { entityType: true } });
+        const visible = new Map<string, string>();
+        const allowed = [];
+        for (const { entityType } of types) {
+          if (entityType !== 'LEAD' && entityType !== 'CONTACT') continue;
+          const rows = await records.list(tenantId, entityType === 'LEAD' ? 'lead' : 'contact', true);
+          for (const row of rows) visible.set(entityType + '/' + row.id, typeof row.email === 'string' ? row.email : '');
+          allowed.push({ entityType, entityId: { in: rows.map(row => String(row.id)) } });
+        }
+        const scoped = { ...where, OR: allowed };
+        const [total, pageRows] = await Promise.all([
+          prisma.campaignMember.count({ where: scoped }),
+          prisma.campaignMember.findMany({ where: scoped, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+            skip: (page - 1) * limit, take: limit }),
+        ]);
+        const items = pageRows.map(row => ({ ...row, email: visible.get(row.entityType + '/' + row.entityId) ?? '' }));
+        return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+      }
       const [total, items] = await Promise.all([
         prisma.campaignMember.count({ where }),
         prisma.campaignMember.findMany({

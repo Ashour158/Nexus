@@ -138,6 +138,13 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
         candidates: candidates.length,
         matched: matched.length,
         sample: matched.slice(0, sampleSize).map(snapshotOf),
+        excluded: candidates.filter(record => !matchesDefinition(record, definition)).map(record => ({
+          name: [record.firstName, record.lastName].filter(Boolean).join(' ') || record.name || 'Unnamed record',
+          reason: !String(record.email ?? '').trim() && definition.conditions.some(c => c.field === 'email')
+            ? 'No email address' : record.doNotEmail || record.doNotContact ? 'Opted out'
+            : definition.conditions.some(c => c.field === 'gdprConsent') && !record.gdprConsent
+              ? 'Consent not recorded' : 'Does not match conditions',
+        })),
       };
     },
 
@@ -236,13 +243,17 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
     },
 
     async members(tenantId: string, id: string, page: number, limit: number) {
-      await load(tenantId, id);
-      const where = { tenantId, segmentId: id };
+      const segment = await load(tenantId, id);
+      const module = (segment.definition as unknown as SegmentDefinition).module;
+      const visible = new Map((await deps.records.list(tenantId, module, true)).map(row => [String(row.id), row]));
+      const where = { tenantId, segmentId: id, entityId: { in: [...visible.keys()] } };
       const [total, items] = await Promise.all([
         prisma.segmentMember.count({ where }),
         prisma.segmentMember.findMany({ where, orderBy: { addedAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
       ]);
-      return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+      return { items: items.filter(row => visible.has(row.entityId)).map(row => ({
+        ...row, snapshot: snapshotOf(visible.get(row.entityId)!),
+      })), pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
     },
 
     async evaluations(tenantId: string, id: string, limit: number) {
@@ -275,9 +286,14 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
           `A campaign audience must be a contact or lead segment; this segment selects ${String(module).toLowerCase()} records.`
         );
       }
+      const visible = new Map((await deps.records.list(tenantId, module === 'CONTACT' ? 'contact' : 'lead'))
+        .map(row => [String(row.id), row]));
+      if (members.some(member => !visible.has(member.entityId))) {
+        throw new BusinessRuleError('Some members are unavailable. Review the segment before attaching it.');
+      }
       const rows = members.map((m) => {
-        const snap = (m.snapshot ?? {}) as Record<string, unknown>;
-        const email = typeof snap.email === 'string' ? snap.email : '';
+        const current = visible.get(m.entityId);
+        const email = typeof current?.email === 'string' ? current.email : '';
         return { tenantId, campaignId, entityType: module, entityId: m.entityId, email };
       });
       const withEmail = rows.filter((r) => r.email.length > 0);

@@ -1,5 +1,9 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
+import { directionFor, LOCALE_COOKIE, resolveLocale } from '@/i18n/config';
+import { useI18n } from '@/i18n/provider';
+import { currencies, withSaved } from '@/lib/profile-options';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { User, Users, Plug, Bell, Shield, Globe, Key, Loader2, ArrowUpRight } from 'lucide-react';
@@ -633,59 +637,56 @@ function IntegrationsTab() {
 }
 
 function LocalizationTab() {
+  const router = useRouter();
+  const { locale } = useI18n();
+  const {data: profile, isLoading} = useProfile();
+  const update = useUpdateProfile();
+  const [changes,setChanges] = useState<Record<string,string>>({});
+  if (isLoading) return <p role="status">Loading preferences…</p>;
+  if (!profile) return <p role="alert">Could not load your preferences.</p>;
+  const layout = profile.profile?.dashboardLayout ?? {};
+  const language = resolveLocale(changes.locale ?? profile.locale ?? locale);
+  const timezone = changes.timezone ?? profile.timezone ?? 'UTC';
+  const dateFormat = changes.dateFormat ?? String(layout.dateFormat ?? 'DD/MM/YYYY');
+  const currency = changes.currency ?? String(layout.currency ?? 'USD');
+  const zones = [...new Set(['UTC','Africa/Cairo',timezone, ...Intl.supportedValuesOf('timeZone')])];
+  const input = 'w-full rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface';
+  function save() {
+    update.mutate({ locale:language, timezone, dashboardLayout:{ ...layout, dateFormat, currency } }, {
+      onSuccess: () => {
+        document.cookie = `${LOCALE_COOKIE}=${language};path=/;max-age=31536000;samesite=lax`;
+        document.documentElement.lang = language;
+        document.documentElement.dir = directionFor(language);
+        router.refresh();
+      },
+    });
+  }
   return (
-    <div className="space-y-6">
-      <SectionCard title="Language & region" description="Set your preferred language, timezone, and date format.">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-lg">
-          <Field label="Language">
-            <select className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none">
-              <option value="en">English</option>
-              <option value="ar">العربية (Arabic)</option>
-              <option value="fr">Français</option>
-              <option value="es">Español</option>
-              <option value="de">Deutsch</option>
-              <option value="pt">Português</option>
-            </select>
-          </Field>
-          <Field label="Timezone">
-            <select className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none">
-              <option>UTC+03:00 — Riyadh</option>
-              <option>UTC+04:00 — Dubai</option>
-              <option>UTC+00:00 — London</option>
-              <option>UTC-05:00 — New York</option>
-              <option>UTC-08:00 — Los Angeles</option>
-            </select>
-          </Field>
-          <Field label="Date format">
-            <select className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none">
-              <option>DD/MM/YYYY</option>
-              <option>MM/DD/YYYY</option>
-              <option>YYYY-MM-DD</option>
-            </select>
-          </Field>
-          <Field label="Currency">
-            <select className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm text-on-surface focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none">
-              <option>SAR — Saudi Riyal</option>
-              <option>AED — UAE Dirham</option>
-              <option>USD — US Dollar</option>
-              <option>EUR — Euro</option>
-              <option>GBP — British Pound</option>
-            </select>
-          </Field>
-        </div>
-        <SaveButton />
-      </SectionCard>
-
-      <SectionCard title="Layout direction" description="RTL support for Arabic and other end-to-left languages.">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-sm font-medium text-on-surface">Right-to-left (RTL) mode</p>
-            <p className="text-xs text-on-surface-variant mt-0.5">Automatically enabled when Arabic is selected</p>
-          </div>
-          <Toggle enabled={false} onChange={() => {}} />
-        </div>
-      </SectionCard>
-    </div>
+    <SectionCard title="Language & region" description="Arabic uses right-to-left layout. Currency is a default for new deals when no account or pipeline currency applies.">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-lg">
+        <Field label="Language">
+          <select aria-label="Language" className={input} value={language} onChange={e => setChanges({...changes,locale:e.target.value})}>
+            <option value="en">English</option><option value="ar">العربية (Arabic)</option>
+          </select>
+        </Field>
+        <Field label="Timezone">
+          <select aria-label="Timezone" className={input} value={timezone} onChange={e => setChanges({...changes,timezone:e.target.value})}>
+            {zones.map(zone => <option key={zone}>{zone}</option>)}
+          </select>
+        </Field>
+        <Field label="Date format">
+          <select aria-label="Date format" className={input} value={dateFormat} onChange={e => setChanges({...changes,dateFormat:e.target.value})}>
+            <option>DD/MM/YYYY</option><option>MM/DD/YYYY</option><option>YYYY-MM-DD</option>
+          </select>
+        </Field>
+        <Field label="Currency">
+          <select aria-label="Currency" className={input} value={currency} onChange={e => setChanges({...changes,currency:e.target.value})}>
+            {withSaved(currencies,currency).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </Field>
+      </div>
+      <SaveButton onClick={save} disabled={update.isPending} />
+    </SectionCard>
   );
 }
 

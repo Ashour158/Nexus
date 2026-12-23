@@ -1,3 +1,4 @@
+import { TOPICS } from '@nexus/kafka';
 import type { PaginatedResult } from '@nexus/shared-types';
 import {
   BusinessRuleError,
@@ -71,6 +72,21 @@ function buildNoteWhere(
  *   at the route layer by passing `isAdmin=true` as `requestingUserId`
  *   short-circuit (see `notes.routes.ts`).
  */
+async function notifyMentions(tx: Pick<CrmPrisma, 'outboxMessage'>, note: Note, previous: string[] = []) {
+  const { tenantId, id, authorId, leadId, contactId, accountId, dealId } = note;
+  const actionUrl = leadId ? '/leads/' + leadId : dealId ? '/deals/' + dealId :
+    contactId ? '/contacts/' + contactId : accountId ? '/accounts/' + accountId : '/notes';
+  for (const userId of new Set(note.mentions)) {
+    if (userId === authorId || previous.includes(userId)) continue;
+    await tx.outboxMessage.create({ data: {
+      tenantId, topic: TOPICS.NOTIFICATIONS, eventType: 'note.mentioned', aggregateId: id, key: id,
+      headers: { tenantId, source: 'crm-service', eventType: 'note.mentioned' },
+      payload: { userId, noteId: id, authorId, actionUrl, title: 'You were mentioned in a note',
+        body: 'Open the related record to review the note.' },
+    } });
+  }
+}
+
 export function createNotesService(prisma: CrmPrisma) {
   async function loadOrThrow(tenantId: string, id: string): Promise<Note> {
     const row = await prisma.note.findFirst({ where: { id, tenantId } });
@@ -154,7 +170,7 @@ export function createNotesService(prisma: CrmPrisma) {
         checks.push(assertAccountExists(tenantId, data.accountId));
       await Promise.all(checks);
 
-      return prisma.note.create({
+      const input = {
         data: {
           tenantId,
           authorId: data.authorId,
@@ -168,6 +184,13 @@ export function createNotesService(prisma: CrmPrisma) {
           entityId: data.entityId ?? null,
           mentions: data.mentions ?? [],
         },
+      };
+      if (!data.mentions?.length) return prisma.note.create(input);
+      if (data.mentions.length > 10) throw new BusinessRuleError('Mention up to 10 people.');
+      return prisma.$transaction(async tx => {
+        const row = await tx.note.create(input);
+        await notifyMentions(tx, row);
+        return row;
       });
     },
 
@@ -185,7 +208,13 @@ export function createNotesService(prisma: CrmPrisma) {
       if (data.content !== undefined) updateData.content = data.content;
       if (data.isPinned !== undefined) updateData.isPinned = data.isPinned;
       if (data.mentions !== undefined) updateData.mentions = data.mentions;
-      return prisma.note.update({ where: { id }, data: updateData });
+      if (!data.mentions?.length) return prisma.note.update({ where: { id }, data: updateData });
+      if (data.mentions.length > 10) throw new BusinessRuleError('Mention up to 10 people.');
+      return prisma.$transaction(async tx => {
+        const row = await tx.note.update({ where: { id }, data: updateData });
+        await notifyMentions(tx, row, existing.mentions);
+        return row;
+      });
     },
 
     /**

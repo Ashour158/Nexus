@@ -131,11 +131,12 @@ function Toggle({
 }
 
 export default function NotificationSettingsPage() {
+  const canManage = useAuthStore(s => s.hasPermission('settings:update'));
   const accessToken = useAuthStore((s) => s.accessToken);
   const { data: prefs, isLoading } = useNotificationPreferences();
   const update = useUpdateNotificationPreference();
 
-  const [activeTab, setActiveTab] = useState<'reminders' | 'channels' | 'personal'>('reminders');
+  const [activeTab, setActiveTab] = useState<'reminders' | 'channels' | 'personal'>(canManage ? 'reminders' : 'personal');
   const [policies, setPolicies] = useState<ReminderPolicy[]>([]);
   const [loadingPolicies, setLoadingPolicies] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
@@ -269,10 +270,10 @@ export default function NotificationSettingsPage() {
         <div>
           <h1 className="text-2xl font-bold text-on-surface">Notifications &amp; System Reminders</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Control messaging &amp; email reminders across every CRM workflow. Every reminder and channel is optional (ON / OFF).
+            {canManage ? 'Manage workspace reminders and your notification preferences.' : 'Choose how you receive notifications.'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        {canManage && <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={savingKey === '__MASTER__'}
@@ -289,16 +290,16 @@ export default function NotificationSettingsPage() {
           >
             <Power className="h-3.5 w-3.5 text-error" /> Turn All Off
           </button>
-        </div>
+        </div>}
       </div>
 
       {/* Tabs */}
       <div className="flex gap-1 border-b border-outline-variant">
         {[
           { id: 'reminders' as const, label: `System Reminders (${enabledCount}/${policies.length})`, icon: Clock },
-          { id: 'channels' as const, label: 'Global Channels', icon: Bell },
+          { id: 'channels' as const, label: 'My Channels', icon: Bell },
           { id: 'personal' as const, label: 'My Event Matrix', icon: Sliders },
-        ].map((tab) => {
+        ].filter(tab => canManage || tab.id !== 'reminders').map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
@@ -320,7 +321,7 @@ export default function NotificationSettingsPage() {
       </div>
 
       {/* Tab 1: System Reminders (Mail & Messaging) */}
-      {activeTab === 'reminders' && (
+      {canManage && activeTab === 'reminders' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             {(['ALL', 'SALES', 'FINANCE', 'TASKS', 'GOVERNANCE', 'SUPPORT'] as const).map((g) => (

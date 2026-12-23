@@ -249,10 +249,19 @@ export async function registerActivitiesRoutes(
           const denied = await parentSharingRefusal(prisma, jwt, request.id,
             [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
-          const activity = await activities.createActivity(
-            jwt.tenantId,
-            parsed.data
-          );
+          const target = parsed.data.ownerId;
+          if (target !== jwt.sub) {
+            const token = request.headers.authorization;
+            if (!token || !await mayReassign(jwt, jwt.sub, target, token) ||
+                !await isActiveActivityOwner(authClient, jwt.tenantId, target, token)) {
+              return reply.code(403).send({ success: false, error: {
+                code: 'REASSIGN_FORBIDDEN', message: 'Choose an active member of your team.', requestId: request.id,
+              } });
+            }
+          }
+          const requestKey = z.string().uuid().optional().parse(request.headers['idempotency-key']);
+          const activity = await activities.createActivity(jwt.tenantId, parsed.data,
+            requestKey ? jwt.sub + '/' + requestKey : undefined, jwt.sub);
           return reply.code(201).send({ success: true, data: activity });
         }
       );

@@ -186,7 +186,7 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
       }
       let updated = 0;
       for (const row of local) {
-        const match = byEntity.get(row.entityId);
+        const match = byEntity.get(journey.workflowJourneyId.startsWith('cmd:') ? row.enrollmentId ?? '' : row.entityId);
         if (!match) continue;
         if (match.status === row.status && !match.error) continue;
         await prisma.marketingJourneyEnrollment.update({

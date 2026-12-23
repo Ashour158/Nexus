@@ -1,3 +1,4 @@
+import { taxCountry } from '../lib/tax-country.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 /**
  * billing's invoice.created -> the AR invoice finance issues for that billing period.
@@ -106,16 +107,17 @@ async function resolveTaxPercent(
     });
     if (r) return mk(r, 'tax-zone');
   }
-  if (account?.country) {
+  const country = taxCountry(account?.country);
+  if (country) {
     const zone = await db.taxZone.findFirst({
-      where: { tenantId, country: account.country, isActive: true },
+      where: { tenantId, country, isActive: true },
       select: { rates: { where: { isActive: true }, orderBy: { isDefault: 'desc' }, take: 1, select: { id: true, rate: true } } },
     });
     const r = zone?.rates?.[0];
     if (r && r.rate !== undefined && r.rate !== null) return mk(r, 'country');
   }
   const d = await db.taxRate.findFirst({
-    where: { tenantId, isDefault: true, isActive: true },
+    where: { tenantId, isDefault: true, isActive: true, zone: { isActive: true, country: null } },
     select: { id: true, rate: true },
   });
   if (d) return mk(d, 'tenant-default');

@@ -1,4 +1,6 @@
 'use client';
+import { memberLabel } from '@/lib/member-label';
+import { CustomFieldsSection } from '@/components/crm/CustomFieldsSection';
 
 import { DealAccountLink } from '@/components/deals/deal-handoff';
 import { ComplianceApproval } from '@/components/deals/compliance-approval';
@@ -191,6 +193,8 @@ function DealDetailPageContent() {
     ? insightsQuery.data.recommendations?.find(item => item.trim()) : undefined;
   const primaryTabs: DealTab[] = ['journey', 'notes', 'qualification', 'cpq', 'health'];
   const dealRecord = deal as unknown as AnyRecord;
+  const review = dealRecord.regulatoryReview as {approvedAt:string|null; approvedBy?:string; evidence?:string} | undefined;
+  const reviewer = usersQuery.data?.data.find(u => u.id === review?.approvedBy);
   const stageRecord = dealRecord.stage && typeof dealRecord.stage === 'object' ? dealRecord.stage as AnyRecord : {};
   const accountRecord = dealRecord.account && typeof dealRecord.account === 'object' ? dealRecord.account as AnyRecord : {};
   const stageName = String(stageRecord.name ?? 'Stage unavailable');
@@ -244,10 +248,11 @@ function DealDetailPageContent() {
         </dl>
       </section>
       <DealStagePath deal={deal} fallback={stageName} />
-      {Boolean(dealRecord.regulatoryReview) && (
+      {review && (
         <ComplianceApproval key={String(deal.updatedAt)} id={dealId} ownerId={deal.ownerId}
           updatedAt={String(deal.updatedAt)} valueVisible={deal.amount != null}
-          approvedAt={(dealRecord.regulatoryReview as {approvedAt:string|null}).approvedAt} />
+          approvedAt={review.approvedAt} closed={deal.status !== 'OPEN'}
+          reviewer={reviewer ? memberLabel(reviewer) : undefined} evidence={review.evidence} />
       )}
       {recommendation && (
         <aside aria-label="Recommended next step" className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-primary bg-primary-container/30 px-4 py-3">
@@ -286,6 +291,10 @@ function DealDetailPageContent() {
               </div>
             }
           />
+          {dealRecord.customFields != null && (
+            <CustomFieldsSection entityType="deal" customFields={dealRecord.customFields as Record<string, unknown>}
+              canUpdate={false} isSaving={false} onSave={() => undefined} />
+          )}
           <RenewalPanel deal={deal} canEdit={canUpdate} />
           <div className="rounded-xl border border-outline-variant bg-surface p-5">
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-on-surface-variant">Deal basics</h2>
@@ -331,7 +340,7 @@ function DealDetailPageContent() {
               labels={Object.fromEntries([
                 ...(pipelineNames.data ?? []).map(p => [p.id,p.name]),
                 ...(stageNames.data ?? []).map(stage => [stage.id,stage.name]),
-                ...(usersQuery.data?.data ?? []).map(user => [user.id,[user.firstName,user.lastName].join(' ').trim()]),
+                ...(usersQuery.data?.data ?? []).map(user => [user.id,memberLabel(user)]),
                 [deal.accountId,accountName],
               ])}
               objectId={dealId}

@@ -1,3 +1,4 @@
+import { taxCountry } from '../lib/tax-country.js';
 import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type {
@@ -604,6 +605,7 @@ export class CpqPricingEngine {
       if (result.data?.id !== req.accountId) throw new BusinessRuleError('Verify the billing account before calculating tax.');
       country = result.data.billingCountry?.trim() || result.data.country || country;
     }
+    country = taxCountry(country);
     const taxRate = await this.resolveTaxRate(req.tenantId, { taxZoneId: account?.taxZoneId, country });
     const taxMode: TaxMode = req.taxMode ?? 'EXCLUSIVE';
     const jurisdiction =

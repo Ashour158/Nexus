@@ -18,6 +18,8 @@ import {
   PaginationSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
+import { createContactsService } from '../services/contacts.service.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { createAccountsService } from '../services/accounts.service.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { uploadToStorage } from '../lib/storage.js';
@@ -245,11 +247,16 @@ export async function registerAccountsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const q = ContactsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
-          const result = await accounts.listAccountContacts(jwt.tenantId, id, {
-            page: q.page,
-            limit: q.limit,
-            search: q.search,
-          });
+          await requirePermission(PERMISSIONS.CONTACTS.READ)(request,reply);
+          if (reply.sent) return;
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', id]], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
+          const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
+          const team = access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization);
+          const result = await createContactsService(prisma, producer).listContacts(jwt.tenantId,
+            { accountId: id, search: q.search, isActive: true },
+            { page: q.page, limit: q.limit, sortDir: 'desc' }, access,
+            rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'contact', rows, team));
           return reply.send({ success: true, data: result });
         }
       );

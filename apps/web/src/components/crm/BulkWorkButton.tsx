@@ -1,5 +1,7 @@
 'use client';
 
+import { useI18n } from '@/i18n/provider';
+
 import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -10,6 +12,7 @@ type Props = { module: 'activities' | 'tickets'; rows: WorkRow[] };
 type Outcome = { changed: number; issues: WorkIssue[] };
 
 export function BulkWorkButton({ module, rows }: Props) {
+  const { t } = useI18n();
   const update = useAuthStore(s => s.hasPermission(module + ':update'));
   const archive = useAuthStore(s => module === 'activities' && s.hasPermission('activities:delete'));
   const qc = useQueryClient();
@@ -56,10 +59,10 @@ export function BulkWorkButton({ module, rows }: Props) {
 
   return <>
     <button type="button" disabled={!rows.length} onClick={open}
-      className="rounded-md border border-outline-variant px-3 py-1.5 text-sm disabled:opacity-50">Bulk edit</button>
+      className="rounded-md border border-outline-variant px-3 py-1.5 text-sm disabled:opacity-50">{t('dailySales.BulkEdit', undefined, 'Bulk edit')}</button>
     <dialog ref={dialog} aria-label="Bulk edit" onCancel={event => { if (busy) event.preventDefault(); }}
       className="m-auto w-[min(32rem,94vw)] rounded-xl bg-surface p-5 text-on-surface shadow-xl backdrop:bg-on-surface/40">
-      <h2 className="text-lg font-semibold">Bulk edit</h2>
+      <h2 className="text-lg font-semibold">{t('dailySales.BulkEdit', undefined, 'Bulk edit')}</h2>
       {outcome ? <div role="status" className="my-4">
         <p>{outcome.changed} of {ids.length} changes confirmed</p>
         <ul className="max-h-[45vh] space-y-2 overflow-auto text-sm">

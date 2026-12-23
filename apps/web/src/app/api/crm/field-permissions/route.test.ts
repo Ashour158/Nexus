@@ -87,6 +87,7 @@ describe('/api/crm/field-permissions', () => {
 
     expect(url).toBe(`${CRM}/api/v1/field-permissions/fp-1`);
     expect(init.method).toBe('DELETE');
+    expect(new Headers(init.headers).has('content-type')).toBe(false);
     expect(res.status).toBe(200);
   });
 });

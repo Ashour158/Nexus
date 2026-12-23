@@ -48,15 +48,24 @@ function pickEntityId(row: any): string {
   return String(row?.contactId ?? row?.entityId ?? row?.id ?? '');
 }
 
+function enrollmentPath(id: string) {
+  if (id.startsWith('cmd:')) {
+    const commandId = id.slice(4);
+    if (!/^c[a-z0-9]+$/.test(commandId)) throw new Error('Invalid command journey ID');
+    return '/api/v1/command-center/journeys/' + commandId + '/campaign-enroll';
+  }
+  return '/api/v1/journeys/' + encodeURIComponent(id) + '/enroll';
+}
+
 export function createHttpJourneyEngine(): JourneyEnginePort {
   return {
     async enroll(tenantId, workflowJourneyId, entityId, metadata) {
       const response = await fetch(
-        `${baseUrl()}/api/v1/journeys/${encodeURIComponent(workflowJourneyId)}/enroll`,
+        `${baseUrl()}${enrollmentPath(workflowJourneyId)}`,
         {
           method: 'POST',
           signal: AbortSignal.timeout(10000), headers: headers(tenantId),
-          body: JSON.stringify({ contactId: entityId, metadata: metadata ?? {} }),
+          body: JSON.stringify(workflowJourneyId.startsWith('cmd:') ? {entityId} : { contactId: entityId, metadata: metadata ?? {} }),
         }
       );
       if (!response.ok) {
@@ -69,7 +78,7 @@ export function createHttpJourneyEngine(): JourneyEnginePort {
 
     async listEnrollments(tenantId, workflowJourneyId, page, limit) {
       const response = await fetch(
-        `${baseUrl()}/api/v1/journeys/${encodeURIComponent(workflowJourneyId)}/enrollments?page=${page}&limit=${limit}`,
+        `${baseUrl()}${enrollmentPath(workflowJourneyId)}ments?page=${page}&limit=${limit}`,
         { signal: AbortSignal.timeout(10000), headers: headers(tenantId) }
       );
       if (!response.ok) {
@@ -86,7 +95,7 @@ export function createHttpJourneyEngine(): JourneyEnginePort {
           currentStepId: r.currentStepId ?? null,
           error: r.error ?? null,
         })),
-        total: Number(payload.pagination?.total ?? rows.length),
+        total: Number(payload.pagination?.total ?? payload.total ?? rows.length),
       };
     },
   };

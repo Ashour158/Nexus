@@ -1,5 +1,6 @@
 'use client';
 
+import { MentionPicker, mentionedIds, type Mention } from '@/components/mention-picker';
 import { RecordPicker } from '@/components/crm/record-picker';
 
 import { useState } from 'react';
@@ -37,6 +38,7 @@ export default function NotesPage() {
   const [authorId, setAuthorId] = useState('');
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<Note | null>(null);
+  const [mentions, setMentions] = useState<Mention[]>([]);
   const [draftContent, setDraftContent] = useState('');
   const [draftPinned, setDraftPinned] = useState(false);
   const [draftDealId, setDraftDealId] = useState('');
@@ -73,7 +75,7 @@ export default function NotesPage() {
 
   function startCreate() {
     setEditing(null);
-    setDraftContent('');
+    setDraftContent(''); setMentions([]);
     setDraftPinned(false);
     setDraftDealId('');
     setDraftContactId('');
@@ -82,6 +84,7 @@ export default function NotesPage() {
   }
 
   function startEdit(note: Note) {
+    setMentions([]);
     setEditing(note);
     setDraftContent(note.content);
     setDraftPinned(note.isPinned);
@@ -96,7 +99,8 @@ export default function NotesPage() {
     const payload = {
       content: draftContent.trim(),
       isPinned: draftPinned,
-      mentions: [] as string[],
+      mentions: Array.from(new Set([...(editing as (Note & { mentions?: string[] }) | null)?.mentions ?? [],
+        ...mentionedIds(draftContent, mentions)])),
       dealId: draftDealId.trim() || undefined,
       contactId: draftContactId.trim() || undefined,
       leadId: draftLeadId.trim() || undefined,
@@ -110,14 +114,14 @@ export default function NotesPage() {
         {
           onSuccess: () => {
             setEditing(null);
-            setDraftContent('');
+            setDraftContent(''); setMentions([]);
           },
         }
       );
     } else {
       createNote.mutate(payload, {
         onSuccess: () => {
-          setDraftContent('');
+          setDraftContent(''); setMentions([]);
           setDraftPinned(false);
           setDraftDealId('');
           setDraftContactId('');
@@ -174,6 +178,7 @@ export default function NotesPage() {
           placeholder={editing ? 'Edit note…' : 'Write a new note…'}
           className="mb-3"
         />
+        <MentionPicker text={draftContent} mentions={mentions} onChange={(text, next) => { setDraftContent(text); setMentions(next); }} />
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-sm text-on-surface-variant">
             <input

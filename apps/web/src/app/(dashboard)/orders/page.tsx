@@ -41,6 +41,7 @@ const STATUS_TONES: Record<string, 'slate' | 'amber' | 'blue' | 'emerald' | 'ros
 };
 
 export default function OrdersPage(): JSX.Element {
+  const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const [statusFilter, setStatusFilter] = useState<'ALL' | SalesOrderStatus>('ALL');
   const [page, setPage] = useState(1);
 
@@ -60,7 +61,7 @@ export default function OrdersPage(): JSX.Element {
         icon={PackageCheck}
         title="Orders"
         description={`${total} total sales orders`}
-        actions={<ExportButton module="orders" visible={orders} filters={{ status: statusFilter }} />}
+        actions={canExport && <ExportButton module="orders" visible={orders} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
       />
 
       {/* Filters */}

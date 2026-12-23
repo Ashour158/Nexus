@@ -229,6 +229,22 @@ export async function maskFieldPermissions<T extends Record<string, unknown>>(
       for (const field of blockedFields) {
         if (field in next) delete next[field];
       }
+      // A blocked source must also hide its canonical forms and lookup indexes.
+      if (objectType === 'contact' || objectType === 'lead') {
+        if (blockedFields.has('phone')) {
+          delete next.phoneRaw;
+          delete next.phoneE164;
+          delete next.phoneHash;
+        }
+        if (blockedFields.has('mobile')) {
+          delete next.mobileE164;
+          delete next.mobileHash;
+        }
+        if (blockedFields.has('email')) {
+          delete next.emailHash;
+          if ('emails' in next) next.emails = [];
+        }
+      }
       return next as T;
     });
 

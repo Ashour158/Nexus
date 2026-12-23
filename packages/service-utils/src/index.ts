@@ -1,6 +1,7 @@
 export * from './sales-calendar.js';
 export * from './prisma-client.js';
 export * from './server.js';
+export * from './setup-audit.js';
 export * from './provider-policy.js';
 export * from './http-client.js';
 export * from './resilience.js';

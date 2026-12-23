@@ -27,7 +27,7 @@ afterEach(cleanup);
 
 it('previews required evidence, preserves unsaved changes and sends the original revision', async () => {
   const client = new QueryClient({defaultOptions:{queries:{staleTime: Infinity}}});
-  client.setQueryData(['effective-fields','tenant','deal'],[]);
+  client.setQueryData(['effective-fields','tenant','deal','en'],[]);
   const { rerender } = render(<DealEditPage />, {wrapper:({children})=><QueryClientProvider client={client}>{children}</QueryClientProvider>});
   fireEvent.change(await screen.findByLabelText('Stage'), { target: { value: 'target' } });
   expect(screen.getByRole('link', { name: 'Economic Buyer name' })).toHaveAttribute('href', '#evidence-meddicicData.economicBuyer.name');
@@ -49,7 +49,7 @@ it('previews required evidence, preserves unsaved changes and sends the original
 it('reviews a full-page owner change before saving the deal', async () => {
   source.mutate.mockClear();
   const client = new QueryClient({defaultOptions:{queries:{staleTime: Infinity}}});
-  client.setQueryData(['effective-fields','tenant','deal'],[]);
+  client.setQueryData(['effective-fields','tenant','deal','en'],[]);
   render(<QueryClientProvider client={client}><DealEditPage /></QueryClientProvider>);
   fireEvent.change(await screen.findByDisplayValue('Ivy'), {target:{value:'new'}});
   fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));

@@ -1,5 +1,6 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
 import { currencyDigits } from '@/lib/currency';
 
 import Link from 'next/link';
@@ -44,7 +45,9 @@ interface Invoice {
   paidAmount: string | null;
   outstandingAmount: string;
   subtotal: string;
-  tax: string;
+  taxAmount: string;
+  accountName?: string | null;
+  issuerName?: string | null;
   total: string;
   currency: string;
   dueDate: string | null;
@@ -67,6 +70,8 @@ const STATUS_TONES: Record<string, BadgeTone> = {
 const STATUS_FILTERS = ['ALL', 'DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'UNCOLLECTIBLE', 'VOID'] as const;
 
 export default function InvoicesPage(): JSX.Element {
+  const canRead = useAuthStore(s => s.hasPermission('invoices:read'));
+  const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const canUpdate = useAuthStore(s => s.hasPermission('invoices:update'));
   const { confirm, ConfirmDialog } = useConfirm();
   const qc = useQueryClient();
@@ -78,6 +83,7 @@ export default function InvoicesPage(): JSX.Element {
     setStatusFilter(status);
   };
   const invoicesQuery = useQuery({
+    enabled: canRead,
     queryKey: ['invoices', 'list', 'balances', statusFilter, page],
     queryFn: () =>
       apiClients.finance.get<{ data: Invoice[]; total: number; balances?: CurrencyBalance[] }>('/invoices', {
@@ -116,6 +122,9 @@ export default function InvoicesPage(): JSX.Element {
   useEffect(() => {
     if (invoicesQuery.data && page > pages) setPage(pages);
   }, [invoicesQuery.data, page, pages]);
+  if (!canRead || accessDenied(invoicesQuery.error)) {
+    return <main className="p-6"><h1>Invoices</h1><p role="alert">You need permission to view invoices. Ask your workspace administrator for access.</p></main>;
+  }
   const balances = invoicesQuery.data?.balances;
   function metric(field: 'outstanding' | 'collected') {
     if (!balances?.length) return total ? 'Unavailable' : '—';
@@ -135,7 +144,7 @@ export default function InvoicesPage(): JSX.Element {
         actions={
           <>
             <Link className="text-sm font-semibold text-primary" href="/invoices/settlement">Credit &amp; settlement</Link>
-            <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter }} />
+             {canExport && <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
             <SavedViewsControl
               entityType="invoice"
               currentFilters={{ status: statusFilter }}
@@ -215,9 +224,12 @@ export default function InvoicesPage(): JSX.Element {
                 <tr key={inv.id} className="hover:bg-surface-container-low">
                   <td className="px-4 py-3 font-mono text-xs font-medium text-on-surface">
                     <Link href={`/invoices/${inv.id}`} className="text-primary hover:underline">{inv.invoiceNumber}</Link>
+                    {inv.status === 'DRAFT' && <div className="text-xs text-amber-800">
+                      {!inv.issuerName && 'Missing issuer. '}{!Number(inv.taxAmount) && 'Verify zero tax.'}
+                    </div>}
                   </td>
                   <td className="px-4 py-3 font-mono text-[11px] text-on-surface-variant">
-                    {inv.accountId.slice(0, 10)}…
+                    {inv.accountName || 'Customer unavailable'}
                   </td>
                   <td className="px-4 py-3">
                     <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status}</CRMStatusBadge>
@@ -239,7 +251,15 @@ export default function InvoicesPage(): JSX.Element {
                       {canUpdate && inv.status === 'DRAFT' && (
                         <Button
                           variant="secondary"
-                          onClick={() => sendInvoice.mutate(inv.id)}
+                          onClick={async () => {
+                            const warning = [
+                              !inv.issuerName && 'No issuing entity configured. Check Legal Entities.',
+                              !Number(inv.taxAmount) && 'No tax applied. Check tax settings or verify exemption.',
+                            ].filter(Boolean).join(' ');
+                            if (!warning || await confirm({ title: 'Issue invoice?', message: warning, confirmLabel: 'Issue anyway', danger: true })) {
+                              sendInvoice.mutate(inv.id);
+                            }
+                          }}
                           disabled={sendInvoice.isPending}
                         >
                           Send

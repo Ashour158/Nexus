@@ -337,7 +337,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'contacts:read',
     'accounts:read',
     'deals:read',
-    'quotes:read',
+    'quotes:read:own',
     'activities:read',
     'analytics:read',
     'campaigns:read',

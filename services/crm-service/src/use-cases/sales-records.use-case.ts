@@ -17,7 +17,7 @@ type LeadServiceAdapter = {
 };
 
 type DealServiceAdapter = {
-  create: (tenantId: string, data: Record<string, unknown>) => Promise<unknown>;
+  create: (tenantId: string, data: Record<string, unknown>, actor?: { userId: string; userEmail?: string }) => Promise<unknown>;
   get: (tenantId: string, id: string) => Promise<Record<string, unknown>>;
   update: (tenantId: string, id: string, data: Record<string, unknown>, actor?: { userId: string; userEmail?: string }, roles?: string[], ifMatch?: string) => Promise<unknown>;
   archive: (tenantId: string, id: string, deletedBy?: string, deletedByName?: string) => Promise<unknown>;
@@ -72,7 +72,7 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
 
   async function create(ctx: EngineContext, input: { entityType: 'lead'; data: Record<string, unknown>; force?: boolean } | { entityType: 'deal'; data: Record<string, unknown> }): Promise<unknown> {
     if (input.entityType === 'lead') return deps.leads.create(actor(ctx).tenantId, input.data, input.force);
-    return deps.deals.create(actor(ctx).tenantId, input.data);
+    return deps.deals.create(actor(ctx).tenantId, input.data, { userId: actor(ctx).userId, userEmail: actor(ctx).email });
   }
 
   async function get(ctx: EngineContext, input: { entityType: SalesEntityType; id: string }): Promise<Record<string, unknown>> {

@@ -15,8 +15,8 @@ vi.mock('@/hooks/use-org', () => ({
 vi.mock('@/hooks/use-pipelines', () => ({
   usePipelines: () => ({ data: [{ id: 'pipeline', name: 'Direct', currency: 'EGP' }] }),
   useStages: () => ({ data: [{ id: 'stage', name: 'Discovery', probability: 20, order: 1 }] }),
-  useArchivePipeline: vi.fn(), useCreatePipeline: () => ({}), useUpdatePipeline: vi.fn(),
-  useCreateStage: vi.fn(), useUpdateStage: vi.fn(), useDeleteStage: vi.fn(),
+  useArchivePipeline: () => ({isPending:false}), useCreatePipeline: () => ({}), useUpdatePipeline: () => ({isPending:false}),
+  useSaveStages: () => ({isPending:false,mutateAsync:vi.fn()}), useCreateStage: vi.fn(), useUpdateStage: vi.fn(), useDeleteStage: vi.fn(),
 }));
 
 vi.mock('@/stores/auth.store', () => ({
@@ -48,4 +48,14 @@ it('preserves read access but limits configuration controls to super administrat
   fixture.roles = ['SUPER_ADMIN'];
   render(<Pipelines />);
   expect(screen.getByRole('button', { name: /New Pipeline/ })).toBeTruthy();
+});
+
+it('keeps duplicate stage edits unsaved and explains why', () => {
+  fixture.roles = ['SUPER_ADMIN'];
+  render(<Pipelines />);
+  fireEvent.click(screen.getByRole('button',{ name: 'Edit stages' }));
+  fireEvent.click(screen.getByRole('button',{ name: /Add Stage/ }));
+  fireEvent.change(screen.getByDisplayValue('New stage'), {target:{ value:' discovery '}});
+  fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+  expect(screen.getByText(/Nothing saved/)).toBeTruthy();
 });

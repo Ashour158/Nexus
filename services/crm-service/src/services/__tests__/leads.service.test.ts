@@ -46,7 +46,7 @@ function makeLead(over: Partial<Record<string, unknown>> = {}) {
     utmContent: null,
     utmTerm: null,
     doNotContact: false,
-    gdprConsent: false,
+    gdprConsent: true,
     gdprConsentAt: null,
     customFields: {},
     tags: [] as string[],
@@ -373,13 +373,19 @@ describe('leads service hardening', () => {
     await expect(ctx.service.restoreLead(TENANT, 'missing')).rejects.toBeInstanceOf(NotFoundError);
   });
 
+  it('blocks conversion without recorded consent before creating related records', async () => {
+    ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead({ gdprConsent: false }));
+    await expect(ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false })).rejects.toThrow(/consent/i);
+    expect(ctx.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('rechecks consent and eligibility in the atomic claim before creating linked records', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValueOnce(makeLead());
     ctx.prisma.$transaction.mockImplementation(async (run: any) => run(ctx.prisma));
     ctx.prisma.lead.updateMany.mockResolvedValue({ count: 0 });
     await expect(ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false })).rejects.toThrow(/eligible/);
     expect(ctx.prisma.lead.updateMany.mock.calls[0][0].where).toMatchObject({
-      tenantId: TENANT, id: 'lead_1', deletedAt: null, doNotContact: false,
+      tenantId: TENANT, id: 'lead_1', deletedAt: null, doNotContact: false, gdprConsent: true,
       status: { notIn: ['CONVERTED', 'UNQUALIFIED'] },
     });
     expect(ctx.prisma.account.create).not.toHaveBeenCalled();

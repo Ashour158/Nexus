@@ -46,11 +46,20 @@ export async function registerJourneysRoutes(
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
         if (isPicker(request.query)) {
-          const items = await prisma.journey.findMany({
+          const start = (parsed.data.page - 1) * parsed.data.limit;
+          const take = start + parsed.data.limit;
+          const commands = await prisma.commandJourney.findMany({
+            where: { tenantId: jwt.tenantId, status: 'ACTIVE', entityType: 'contact',
+              entryTrigger: { path: ['event'], equals: 'campaign.enrolled' } },
+            select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }], take,
+          });
+          const legacy = await prisma.journey.findMany({
             where: { tenantId: jwt.tenantId, status: 'ACTIVE' },
             select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
-            skip: (parsed.data.page - 1) * parsed.data.limit, take: parsed.data.limit,
+            take,
           });
+          const items = [...commands.map(row => ({ id: 'cmd:' + row.id, name: row.name })), ...legacy]
+            .slice(start, take);
           return reply.send({ success: true, data: items });
         }
         const result = await journeys.listJourneys(jwt.tenantId, parsed.data.page, parsed.data.limit);

@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { accessDenied } from '@/lib/access-denied';
 
@@ -82,6 +83,7 @@ function BuilderEntry() {
 }
 
 function Builder({ initialDataset, template }: { initialDataset: Dataset; template?: ReportTemplate }) {
+  const canWrite = useAuthStore(s => s.hasPermission('analytics:export'));
   const [name, setName] = useState(template?.name ?? '');
   const [dataset, setDataset] = useState<Dataset>(initialDataset);
   const [nativeCurrency, setNativeCurrency] = useState('');
@@ -159,6 +161,14 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
       limit: Math.min(10_000, Math.max(1, limit || 200)),
     };
   }, [dataset, perRecord, nativeCurrency, joins, measures, dimensions, filters, sortField, sortDir, limit]);
+
+  const canRead = useAuthStore(s => s.hasPermission);
+  const readOnly = useAuthStore(s => s.roles.includes('READ_ONLY'));
+  const resources: Record<string, string> = { revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing' };
+  const canRun = [dataset, ...joins.map(j => j.dataset)].every(key => {
+    const resource = resources[key] ?? key;
+    return !(resource === 'deals' && readOnly) && canRead(resource + ':read:all');
+  });
 
   async function run() {
     setRunning(true);
@@ -601,13 +611,14 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
             <button
               type="button"
               onClick={() => void run()}
-              disabled={running}
+              disabled={running || !canRun}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:opacity-90 disabled:opacity-50"
             >
               <Play className="h-4 w-4" />
               {running ? 'Running Query…' : 'Run Report'}
             </button>
-            <div className="flex gap-2">
+            {!canRun && <p role="status">Select a dataset you can read across the workspace or use Sales reports for scoped results.</p>}
+            {canWrite && <div className="flex gap-2">
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -617,12 +628,12 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
               <button
                 type="button"
                 onClick={() => void save()}
-                disabled={!name.trim() || createReport.isPending}
+                disabled={!canRun || !name.trim() || createReport.isPending}
                 className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-sm font-semibold text-on-surface hover:bg-surface-container-high disabled:opacity-40"
               >
                 <Save className="h-4 w-4" /> Save
               </button>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -658,7 +669,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
                   );
                 })}
               </div>
-              {result && result.rows.length > 0 && (
+              {canWrite && result && result.rows.length > 0 && (
                 <button
                   type="button"
                   onClick={exportAdHocCsv}
@@ -832,7 +843,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
                       >
                         Load
                       </button>
-                      <button
+                      {canWrite && <><button
                         type="button"
                         onClick={() => setScheduling({ id: rep.id, name: rep.name })}
                         className="inline-flex items-center gap-1 rounded-md border border-outline-variant px-2 py-1 text-xs font-medium text-on-surface hover:bg-surface-container-high"
@@ -854,7 +865,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
                         aria-label={`Delete ${rep.name}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </button></>}
                     </div>
                   </div>
                 ))}

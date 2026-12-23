@@ -9,6 +9,41 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { parseSteps } from '../engine/journey-steps.js';
 
+export function validateJourney(entity: string, trigger: unknown, raw: unknown, active: boolean) {
+  const steps = parseSteps(raw);
+  const ids = new Set(steps.map(s => s.id));
+  if (!Array.isArray(raw) || raw.length !== steps.length || ids.size !== steps.length || ids.has('')) {
+    throw new ValidationError('Each step needs a unique ID.');
+  }
+  for (const step of steps) {
+    if (!['ACTION','WAIT','GOAL','EXIT','CONDITION','BRANCH','EMAIL'].includes(step.type)) {
+      throw new ValidationError('Choose a supported step type.');
+    }
+    if (step.type === 'EMAIL' && (step.config?.to || (step.config?.toField && step.config.toField !== 'email'))) {
+      throw new ValidationError('Use a verified record email or notify the owner.');
+    }
+    if (step.type === 'EMAIL' && active && !step.config?.body && !step.config?.template) {
+      throw new ValidationError('Write an email body before activating.');
+    }
+    if (step.type === 'ACTION') {
+      const action = String(step.config?.action ?? '').toLowerCase();
+      if (!['notify','set_field','setfield','assign','create_task','task','http'].includes(action)) {
+        throw new ValidationError('Choose a supported journey action.');
+      }
+      if (['set_field', 'setfield'].includes(action) && !step.config?.field) throw new ValidationError('Choose a field to edit.');
+      if (action === 'http' && !step.config?.url) throw new ValidationError('Provide a webhook URL.');
+    }
+    if (step.nextStepId && !ids.has(step.nextStepId)) throw new ValidationError('A linked step is missing.');
+  }
+  if (!active) return;
+  const event = (trigger as { event?: string } | null)?.event;
+  const allowed = ['manual', entity + '.created'];
+  if (entity === 'deal') allowed.push('deal.won','deal.lost','deal.stage_changed');
+  if (entity === 'contact') allowed.push('campaign.enrolled');
+  if (!event || !allowed.includes(event)) throw new ValidationError('Select an entry trigger before activating.');
+  if (!steps.length) throw new ValidationError('Add a step before activating.');
+}
+
 const ENTITY_TYPES = ['lead', 'contact', 'account', 'deal'] as const;
 type EntityType = (typeof ENTITY_TYPES)[number];
 
@@ -56,6 +91,7 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
       if (!ENTITY_TYPES.includes(data.entityType)) {
         throw new ValidationError(`entityType must be one of ${ENTITY_TYPES.join(', ')}`);
       }
+      validateJourney(data.entityType, data.entryTrigger, data.steps ?? [], false);
       return prisma.commandJourney.create({
         data: {
           tenantId,
@@ -70,7 +106,9 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
     },
 
     async updateJourney(tenantId: string, id: string, data: UpdateCommandJourneyInput) {
-      await getJourneyOrThrow(tenantId, id);
+      const prior = await getJourneyOrThrow(tenantId, id);
+      validateJourney(data.entityType ?? prior.entityType, data.entryTrigger ?? prior.entryTrigger,
+        data.steps ?? prior.steps, (data.status ?? prior.status) === 'ACTIVE');
       if (data.entityType && !ENTITY_TYPES.includes(data.entityType)) {
         throw new ValidationError(`entityType must be one of ${ENTITY_TYPES.join(', ')}`);
       }
@@ -89,7 +127,8 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
     },
 
     async activateJourney(tenantId: string, id: string) {
-      await getJourneyOrThrow(tenantId, id);
+      const current = await getJourneyOrThrow(tenantId, id);
+      validateJourney(current.entityType, current.entryTrigger, current.steps, true);
       return prisma.commandJourney.update({ where: { id }, data: { status: 'ACTIVE' } });
     },
 
@@ -117,6 +156,10 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
       context?: Record<string, unknown>
     ) {
       const journey = await getJourneyOrThrow(tenantId, journeyId);
+      if (journey.status !== 'ACTIVE' || journey.entityType !== entityType) {
+        throw new ValidationError('Choose an active journey for this record type.');
+      }
+      validateJourney(journey.entityType, journey.entryTrigger, journey.steps, true);
       const firstStepId = parseSteps(journey.steps)[0]?.id ?? null;
 
       const enrollment = await prisma.commandJourneyEnrollment.upsert({
@@ -130,7 +173,7 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
           entityId,
           currentStepId: firstStepId,
           status: 'ACTIVE',
-          context: (context ?? { entityType: entityType || journey.entityType, entityId }) as object,
+          context: { ...context, id: entityId, entityType, entityId, [entityType + 'Id']: entityId } as object,
           resumeAt: new Date(),
         },
         update: {}, // never clobber an existing enrollment

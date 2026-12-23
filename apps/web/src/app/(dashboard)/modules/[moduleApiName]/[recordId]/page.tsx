@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -33,6 +34,7 @@ export default function CustomModuleRecordDetailPage() {
   const params = useParams<{ moduleApiName: string; recordId: string }>();
   const router = useRouter();
   const apiName = params.moduleApiName;
+  const canWrite = useAuthStore(s => s.hasPermission('data:update') && s.hasPermission('data:read'));
   const recordId = params.recordId;
 
   const { data: modules, isLoading: modulesLoading } = useCustomModules();
@@ -147,6 +149,7 @@ export default function CustomModuleRecordDetailPage() {
               {isFetching ? 'Rebuilding…' : 'Rebuild rollups'}
             </Button>
           )}
+          {canWrite && <>
           <Button
             type="button"
             variant="secondary"
@@ -162,6 +165,7 @@ export default function CustomModuleRecordDetailPage() {
             <Trash2 className="mr-1.5 h-4 w-4" />
             Delete
           </Button>
+          </>}
         </div>
       </header>
 

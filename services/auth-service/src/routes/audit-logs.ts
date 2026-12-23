@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NotFoundError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { setupKeys, verifyInternalServiceToken, runInTenantScope, NotFoundError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import { IdParamSchema, PaginationSchema } from '@nexus/validation';
 import type { AuthPrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
@@ -15,6 +15,28 @@ export async function registerAuditLogsRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.post('/internal/setup-audit', async (request, reply) => {
+        const tenantId = request.headers['x-tenant-id'];
+        if (!verifyInternalServiceToken(request.headers['x-service-token']) || typeof tenantId !== 'string' || !tenantId.trim()) {
+          return reply.code(403).send({ success: false });
+        }
+        const snapshot = z.record(z.string(), z.union([z.string().max(2048), z.boolean(), z.number()]))
+          .refine(values => Object.keys(values).every(key => setupKeys.some(k => k === key)));
+        const entry = z.object({
+          id: z.string().uuid(), userId: z.string().min(1).max(120), action: z.enum(['CREATE','UPDATE','DELETE']),
+          resource: z.string().min(1).max(100), resourceId: z.string().max(120).optional(),
+          oldValue: snapshot.optional(), newValue: snapshot.optional(),
+        }).parse(request.body);
+        return runInTenantScope({ tenantId }, async () => {
+          const actor = await prisma.user.findFirst({ where: { tenantId, id: entry.userId }, select: { id: true } });
+          if (!actor) return reply.code(403).send({ success: false });
+          await prisma.auditLog.upsert({
+            where: { id_tenantId: { id: entry.id, tenantId } }, create: { tenantId, ...entry }, update: {},
+          });
+          return reply.send({ success: true });
+        });
+      });
+
       r.post('/audit-logs/setup-template', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
@@ -49,7 +71,7 @@ export async function registerAuditLogsRoutes(
               include:{user:{select:{firstName:true,lastName:true}}},
               skip: (q.page - 1) * q.limit,
               take: q.limit,
-              orderBy: { createdAt: q.sortDir === 'asc' ? 'asc' : 'desc' },
+              orderBy: [{ createdAt: q.sortDir === 'asc' ? 'asc' : 'desc' }, { id: 'desc' }],
             }),
           ]);
           return reply.send({

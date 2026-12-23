@@ -85,7 +85,7 @@ function TicketRegister() {
         icon={LifeBuoy}
         title="Tickets"
         description="Track support cases, SLAs, and customer conversations"
-        actions={<>
+        actions={<div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <BulkWorkButton module="tickets" rows={rows} />
             <ExportButton module="tickets" visible={rows} filters={{ status, priority, assigneeId, search }} />
           <SavedViewsControl
@@ -107,10 +107,10 @@ function TicketRegister() {
             </Link>
           ) : null}
           {canCreate && <Button type="button" onClick={() => setCreateOpen(true)}>New ticket</Button>}
-        </>}
+        </div>}
       />
 
-      <div className="space-y-4">
+      <div className="min-w-0 max-w-full space-y-4 overflow-x-auto">
         <CRMToolbar><FilterBar
           searchPlaceholder="Search by subject, number, description…"
           searchValue={search}

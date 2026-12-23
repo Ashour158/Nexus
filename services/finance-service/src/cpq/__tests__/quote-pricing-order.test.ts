@@ -391,6 +391,20 @@ describe('tax and totals agree with each other', () => {
     await expect(e.calculate(req)).rejects.toThrow('priced in EGP');
   });
 
+  it.each([['Saudi Arabia', 'SA', 150], [' Saudi Arabia ', 'SA', 150], ['sa', 'SA', 150], ['United States', 'US', 0]] as const)(
+    'matches the account billing country %s to its configured zone', async (country, code, tax) => {
+      const prisma = fakePrisma([{ id: 'p1', listPrice: 1000 }]);
+      Object.assign(prisma.account, { findFirst: async () => ({ country }) });
+      Object.assign(prisma.taxZone, { findFirst: async ({ where }: { where: { country: { equals: string } } }) =>
+        where.country.equals === 'SA' ? { rates: [{ rate: 0.15 }] } : null });
+      const pricing = await new CpqPricingEngine(prisma as never).calculate({
+        tenantId: TENANT, accountId: 'acc_1', currency: 'USD', items: [{ productId: 'p1', quantity: 1 }],
+      });
+      expect(pricing.taxJurisdiction).toBe(code);
+      expect(pricing.taxTotal).toBe(tax);
+      expect(pricing.total).toBe(1000 + tax);
+    });
+
   it('adds free BOGO units without taxing them', async () => {
     const e = engine(
       [{ id: 'p1', listPrice: 100, pricingRules: [{ type: 'BOGO' }] }],

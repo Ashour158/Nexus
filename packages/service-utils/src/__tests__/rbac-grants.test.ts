@@ -14,7 +14,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { PERMISSIONS, ROLE_PERMISSIONS } from '../rbac.js';
+import { PERMISSIONS, ROLE_PERMISSIONS, resolveRecordScope } from '../rbac.js';
 import { evaluateRouteAccess } from '../route-authorization.js';
 
 const ROLES = Object.keys(ROLE_PERMISSIONS);
@@ -91,4 +91,8 @@ it.each(ROLES)('%s can access its own notification inbox', (role) => {
   for (const action of ['read', 'update']) {
     expect(grants.some(p => ['*', 'notifications:*', 'notifications:' + action].includes(p))).toBe(true);
   }
+});
+
+it('scopes read-only users to their own commercial records', () => {
+  expect(resolveRecordScope(ROLE_PERMISSIONS.READ_ONLY ?? [], PERMISSIONS.QUOTES.READ)).toBe('own');
 });

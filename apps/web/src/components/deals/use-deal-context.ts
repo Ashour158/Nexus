@@ -45,7 +45,7 @@ export function useDealContext(deals: RegisterDeal[]) {
   const accounts = useQuery({
     queryKey: ['accounts', 'list', 'deal-context', tenant, user, accountIds],
     queryFn: ({ signal }) => lookup(accountIds, async id => {
-      const account = await apiClients.accounts.get<{ name: string }>('/accounts/' + encodeURIComponent(id), { signal });
+      const account = await apiClients.accounts.get<{ name: string }>('/accounts/' + encodeURIComponent(id), { signal, quietAccessDenied: true });
       return account.name;
     }, signal),
     enabled: accountIds.length > 0,

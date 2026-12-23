@@ -131,6 +131,8 @@ export interface TicketFilters {
 }
 
 export interface CreateTicketInput {
+  campaignHandoff?: { campaignId: string; memberId: string };
+  customFields?: Record<string, unknown>;
   subject: string;
   description?: string;
   priority?: TicketPriority;
@@ -247,10 +249,14 @@ export function useSlaPolicies(enabled = true) {
 export function useCreateTicket() {
   const qc = useQueryClient();
   return useMutation<Ticket, Error, CreateTicketInput>({
-    mutationFn: (data) => apiClients.tickets.post<Ticket>('/tickets', data),
-    onSuccess: () => {
+    mutationFn: ({campaignHandoff, ...data}) => campaignHandoff
+      ? apiClients.tickets.post<Ticket>('/tickets/campaign-handoff', {
+          ...campaignHandoff, subject: data.subject, description: data.description, channel: data.channel, priority: data.priority,
+        })
+      : apiClients.tickets.post<Ticket>('/tickets', data),
+    onSuccess: (ticket) => {
       qc.invalidateQueries({ queryKey: ticketKeys.lists() });
-      notify.success('Ticket created');
+      notify.success(ticket?.number ? 'Ticket created · ' + ticket.number : 'Ticket created');
     },
     onError: (err) => notify.error('Failed to create ticket', err.message),
   });
@@ -332,11 +338,12 @@ export function useTransitionTicket() {
 
 export function useAddTicketComment() {
   const qc = useQueryClient();
-  return useMutation<TicketComment, Error, { id: string; body: string; isInternal?: boolean }>({
-    mutationFn: ({ id, body, isInternal }) =>
+  return useMutation<TicketComment, Error, { id: string; body: string; isInternal?: boolean; mentions?: string[] }>({
+    mutationFn: ({ id, body, isInternal, mentions }) =>
       apiClients.tickets.post<TicketComment>(`/tickets/${id}/comments`, {
         body,
         isInternal: isInternal ?? false,
+        ...(mentions?.length && { mentions }),
       }),
     onSuccess: (_c, { id }) => {
       qc.invalidateQueries({ queryKey: ticketKeys.comments(id) });

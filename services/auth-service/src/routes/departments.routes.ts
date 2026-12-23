@@ -151,7 +151,7 @@ export async function registerDepartmentsRoutes(
 
           const existing = await (prisma as any).department.findFirst({
             where: { id, tenantId: jwt.tenantId },
-            select: { id: true },
+            select: { id: true, name: true },
           });
           if (!existing) {
             return reply.code(404).send({
@@ -196,6 +196,7 @@ export async function registerDepartmentsRoutes(
               action: 'UPDATE',
               resource: 'Department',
               resourceId: id,
+              oldValue: { name: existing.name },
               newValue: body as object,
               ipAddress: req.ip,
               userAgent: req.headers['user-agent'],
@@ -215,7 +216,7 @@ export async function registerDepartmentsRoutes(
 
           const existing = await (prisma as any).department.findFirst({
             where: { id, tenantId: jwt.tenantId },
-            select: { id: true },
+            select: { id: true, name: true },
           });
           if (!existing) {
             return reply.code(404).send({
@@ -249,6 +250,7 @@ export async function registerDepartmentsRoutes(
               action: 'DELETE',
               resource: 'Department',
               resourceId: id,
+              oldValue: { name: existing.name },
               ipAddress: req.ip,
               userAgent: req.headers['user-agent'],
             },

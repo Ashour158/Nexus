@@ -74,6 +74,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const userId = useAuthStore(s => s.userId);
   const {plural,singular}=useDealTerms();
   const many = plural.toLowerCase();
+  const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const canCreate=useAuthStore(s=>s.hasPermission('deals:create'));
   const canMove = useAuthStore(s => s.hasPermission('deals:update')) || process.env.NODE_ENV === 'development';
   const dealCols = useColumnVisibility('deals', columns);
@@ -211,7 +212,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         {view === 'list' && <ColumnChooser allColumns={dealCols.allColumns} visibleKeys={dealCols.visibleKeys}
           onChange={dealCols.setVisibleKeys} onReset={dealCols.reset} />}
         <ImportButton module="deals" onImported={refetch} />
-        <ExportButton module="deals" visible={pageDeals} />
+        {canExport && <ExportButton module="deals" visible={pageDeals} />}
         <SavedViewsControl entityType="deal" currentFilters={filters}
           onApply={f => {
             setView('list');

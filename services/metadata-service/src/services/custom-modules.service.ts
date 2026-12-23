@@ -223,11 +223,18 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
       const ids = order.map((o) => o.id);
       const existing = await prisma.customModuleField.findMany({ where: { tenantId, moduleId, id: { in: ids } } });
       const existingIds = new Set(existing.map((f) => f.id));
-      await prisma.$transaction(
-        order
-          .filter((o) => existingIds.has(o.id) && Number.isFinite(o.sortOrder))
-          .map((o) => prisma.customModuleField.update({ where: { id: o.id }, data: { sortOrder: o.sortOrder } }))
-      );
+      if (existingIds.size !== ids.length || new Set(ids).size !== ids.length ||
+          order.some(o => !Number.isSafeInteger(o.sortOrder))) {
+        throw new ValidationError('Choose distinct fields from this module and valid positions.');
+      }
+      await prisma.$transaction(async tx => {
+        for (const item of order) {
+          const changed = await tx.customModuleField.updateMany({
+            where: { tenantId, moduleId, id: item.id }, data: { sortOrder: item.sortOrder },
+          });
+          if (changed.count !== 1) throw new ValidationError('Field changed during reorder. Refresh and retry.');
+        }
+      });
       return prisma.customModuleField.findMany({ where: { tenantId, moduleId }, orderBy: { sortOrder: 'asc' } });
     },
 

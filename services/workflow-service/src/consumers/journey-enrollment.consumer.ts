@@ -92,8 +92,7 @@ export async function startJourneyEnrollmentConsumer(
       for (const j of active) {
         const trigger = (j.entryTrigger ?? {}) as EntryTrigger;
         // Journey opts into this event only if its entryTrigger.event matches
-        // (an empty/absent event means "any event for this entityType").
-        if (trigger.event && trigger.event !== event.type) continue;
+        if (trigger.event !== event.type) continue;
         if (!evaluateRuleSet(trigger, event.payload ?? {})) continue;
 
         await journeys

@@ -15,6 +15,7 @@ type TaxRate = { id: string; zoneId: string; name: string; code: string; rate: n
 export default function TaxSettingsPage(): JSX.Element {
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
+  const [zoneError, setZoneError] = useState('');
   const [zoneForm, setZoneForm] = useState({ name: '', country: '' });
   const [rateForm, setRateForm] = useState({
     zoneId: '',
@@ -51,7 +52,7 @@ export default function TaxSettingsPage(): JSX.Element {
       const res = await fetch('/api/finance/tax-zones', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(zoneForm),
+        body: JSON.stringify({ name: zoneForm.name.trim(), country: zoneForm.country || null }),
       });
       return res.json();
     },
@@ -60,7 +61,10 @@ export default function TaxSettingsPage(): JSX.Element {
         notify.success('Tax zone created');
         setZoneForm({ name: '', country: '' });
         qc.invalidateQueries({ queryKey: ['finance-tax-zones'] });
-      } else notify.error('Create failed', json.error);
+      } else notify.error('Create failed', typeof json.error === 'string' ? json.error : json.error?.message ?? 'Check the values and retry.');
+    },
+    onError: () => {
+      notify.error('Create failed', 'Check your connection and retry.');
     },
   });
 
@@ -77,7 +81,10 @@ export default function TaxSettingsPage(): JSX.Element {
       if (json.success) {
         notify.success('Tax rate created');
         qc.invalidateQueries({ queryKey: ['finance-tax-rates'] });
-      } else notify.error('Create failed', json.error);
+      } else notify.error('Create failed', typeof json.error === 'string' ? json.error : json.error?.message ?? 'Check the values and retry.');
+    },
+    onError: () => {
+      notify.error('Create failed', 'Check your connection and retry.');
     },
   });
 
@@ -89,8 +96,10 @@ export default function TaxSettingsPage(): JSX.Element {
         <h2 className="mb-2 text-sm font-semibold dark:text-outline">Add Tax Zone</h2>
         <div className="grid gap-2 md:grid-cols-3">
           <input
+            aria-label="Zone name"
+            aria-invalid={Boolean(zoneError)}
             value={zoneForm.name}
-            onChange={(e) => setZoneForm((s) => ({ ...s, name: e.target.value }))}
+            onChange={(e) => { setZoneError(''); setZoneForm((s) => ({ ...s, name: e.target.value })); }}
             className="rounded border bg-surface px-3 py-2 text-sm dark:border-outline-variant dark:bg-surface "
             placeholder="KSA VAT"
           />
@@ -103,7 +112,11 @@ export default function TaxSettingsPage(): JSX.Element {
             <option value="">Select VAT country</option>
             {taxCountries.map(({ value, label }) => <option key={value} value={value}>{label} ({value})</option>)}
           </select>
-          <Button onClick={() => createZone.mutate()}>Add Zone</Button>
+          <Button disabled={createZone.isPending} onClick={() => {
+            if (!zoneForm.name.trim()) return setZoneError('Enter the tax zone name.');
+            createZone.mutate();
+          }}>Add Zone</Button>
+          {zoneError && <p role="alert" className="text-sm text-error">{zoneError}</p>}
         </div>
       </section>
 

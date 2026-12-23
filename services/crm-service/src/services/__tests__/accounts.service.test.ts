@@ -138,6 +138,7 @@ describe('accounts service hardening', () => {
     expect(create).toHaveBeenCalledOnce();
     expect(create.mock.calls[0][0].data).toMatchObject({ownerId:'newowner',accountId:'account_1',customFields:{previousOwnerId:'user_1'}});
     expect(outbox.mock.calls.map(call=>call[0].data.eventType)).toEqual(['activity.created','notification.requested']);
+    expect(outbox.mock.calls[1][0].data.headers).toEqual({tenantId:TENANT,eventType:'notification.requested',source:'crm-service'});
     expect(outbox.mock.calls[1][0].data.payload).toMatchObject({recipientId:'newowner', actionUrl:'/accounts/account_1'});
   });
 

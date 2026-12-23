@@ -326,15 +326,21 @@ export async function scoreDeal(
     );
     const aiScore = Math.round(prediction.probability * 100);
 
-    await prisma.deal.updateMany({
-      where: { id: dealId, tenantId },
+    // A projection is not a business edit. Viewing a deal must not invalidate
+    // pending approvals or move its revision. Skip stale predictions if the
+    // seller edited it while inference was running.
+    const updatedAt = assembled.input.updatedAt;
+    const saved = await prisma.deal.updateMany({
+      where: { id: dealId, tenantId, updatedAt },
       data: {
+        updatedAt,
         aiWinProbability: insights.probability,
         aiScore,
         aiInsights: insights as unknown as object,
         aiScoredAt: new Date(),
       },
     });
+    if (saved.count !== 1) return null;
     return { probability: insights.probability, aiScore, insights };
   } catch (err) {
     console.warn('[ai-scoring] scoreDeal failed; skipping', { dealId, err });

@@ -4,6 +4,8 @@ import {
   NotFoundError,
 } from '@nexus/service-utils';
 import { Prisma } from '../../../../../node_modules/.prisma/crm-client/index.js';
+import { scoreDeal } from '../../lib/ai/scoring.service.js';
+import { createDealProductsService } from '../deal-products.service.js';
 import { createDealsService } from '../deals.service.js';
 
 const { mockAssertValidStageTransition } = vi.hoisted(() => ({
@@ -142,6 +144,38 @@ function makeService() {
 // ─── createDeal ──────────────────────────────────────────────────────────────
 
 describe('regulated closing', () => {
+  it('keeps the revision during scoring and discards predictions after a concurrent seller edit', async () => {
+    const deal = makeDeal();
+    const updateMany = vi.fn().mockResolvedValueOnce({count:1}).mockResolvedValueOnce({count:0});
+    const client = {
+      deal:{findFirst:vi.fn().mockResolvedValue(deal),updateMany},
+      activity:{findFirst:vi.fn().mockResolvedValue(null),count:vi.fn().mockResolvedValue(0)},
+      fieldChangeLog:{findMany:vi.fn().mockResolvedValue([])},
+      aiModel:{findFirst:vi.fn().mockResolvedValue(null)},
+    };
+    await expect(scoreDeal(client as never,TENANT,deal.id)).resolves.not.toBeNull();
+    expect(updateMany).toHaveBeenCalledWith({
+      where:{id:deal.id,tenantId:TENANT,updatedAt:deal.updatedAt},
+      data:expect.objectContaining({updatedAt:deal.updatedAt,aiScoredAt:expect.any(Date)}),
+    });
+    await expect(scoreDeal(client as never,TENANT,deal.id)).resolves.toBeNull();
+  });
+
+  it('rejects line-item changes that would alter an already approved win', async () => {
+    const deal = makeDeal({status:'WON',pipeline:{type:'regulated'}});
+    const tx = {
+      deal:{findFirst:vi.fn().mockResolvedValue(deal),update:vi.fn()},
+      dealProduct:{delete:vi.fn(),aggregate:vi.fn()},
+    };
+    const client = {
+      dealProduct:{findFirst:vi.fn().mockResolvedValue({id:'line',dealId:deal.id})},
+      $transaction:vi.fn(async work=>work(tx)),
+    };
+    const service = createDealProductsService(client as never,buildProducerMock() as never);
+    await expect(service.remove(TENANT,'line')).rejects.toThrow(/approved line items/);
+    expect(tx.deal.update).not.toHaveBeenCalled();
+  });
+
   it('protects patch, board, quote and explicit wins on legacy templates', async () => {
     const {service,prisma} = makeService();
     const pipeline = makePipeline({name:'Regulated sales pipeline'});

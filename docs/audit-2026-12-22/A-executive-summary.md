@@ -2,6 +2,8 @@
 
 **Decision: LIMITED PILOT ONLY.** Nexus is not ready for general sale. Score: **46 out of 100**.
 
+> **Newer results:** see the [23 December update](UPDATE-2026-12-23.md). Most critical issues below were fixed by pull request 430, but configured tax is still wrong.
+
 Build judged: `07280b37` on the staging pilot, 2026-12-22. All testers were AI agents using made-up companies in separate test workspaces.
 
 ## Verdict

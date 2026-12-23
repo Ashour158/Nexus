@@ -2,6 +2,8 @@
 
 **Decision: LIMITED PILOT ONLY. Score: 46 out of 100. Eight critical issues are fully open and two are partly fixed.**
 
+> **Newer results:** see the [23 December update](UPDATE-2026-12-23.md). Most critical issues below were fixed by pull request 430, but configured tax is still wrong.
+
 Start with the [executive summary](A-executive-summary.md).
 
 | | Report |

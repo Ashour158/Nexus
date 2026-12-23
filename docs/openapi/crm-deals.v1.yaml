@@ -597,6 +597,46 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Success' }
         default: { $ref: '#/components/responses/Error' }
+  /api/v1/deals/{id}/compliance-approval:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: crm_post_deals_id_compliance_approval
+      summary: Approve the current revision of an open regulated deal
+      description: |
+        Requires deals win permission, write access to the record and visibility of its amount.
+        The reviewer must be a sales manager, administrator or super administrator other than
+        the owner. Editing the deal invalidates this decision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [evidence, reason, updatedAt]
+              properties:
+                evidence: { type: string, format: uri, pattern: '^https://', maxLength: 1500 }
+                reason: { type: string, minLength: 10, maxLength: 1000 }
+                updatedAt: { type: string, format: date-time, description: Exact UTC timestamp from the deal being reviewed }
+      responses:
+        '201':
+          description: Approval recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, const: true }
+                  data:
+                    type: object
+                    required: [id, changedAt]
+                    properties:
+                      id: { type: string }
+                      changedAt: { type: string, format: date-time }
+        '403': { description: Insufficient reviewer privileges or scope }
+        '409': { description: Deal is stale, ineligible or owned by the reviewer }
+        default: { $ref: '#/components/responses/Error' }
   /api/v1/deals/{id}/won:
     parameters:
       - $ref: '#/components/parameters/id'

@@ -1,5 +1,6 @@
 'use client';
 
+import { ComplianceApproval } from '@/components/deals/compliance-approval';
 import { apiClients } from '@/lib/api-client';
 import { Trophy } from 'lucide-react';
 import { RecordTab } from '@/components/layout/record-tabs';
@@ -32,6 +33,7 @@ import {
   useConvertDealToRenewal,
 } from '@/hooks/use-deals';
 import { useDealActivities } from '@/hooks/use-activities';
+import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
 import type { UserRef } from '@/hooks/use-users';
 import type { DealHealth, DealScoringInsights } from '@/hooks/use-deals';
@@ -111,6 +113,8 @@ function DealDetailPageContent() {
   const insightsQuery = useDealScoringInsights(dealId);
   const notesQuery = useDealNotes(dealId, { limit: 50 });
   const usersQuery = useUsers({ limit: 100 });
+  const pipelineNames = usePipelines();
+  const stageNames = useStages(dealQuery.data?.pipelineId);
 
   const competitorsQuery = useQuery<{ data: Competitor[] }>({
     queryKey: ['deals', dealId, 'competitors'],
@@ -188,8 +192,8 @@ function DealDetailPageContent() {
   const dealRecord = deal as unknown as AnyRecord;
   const stageRecord = dealRecord.stage && typeof dealRecord.stage === 'object' ? dealRecord.stage as AnyRecord : {};
   const accountRecord = dealRecord.account && typeof dealRecord.account === 'object' ? dealRecord.account as AnyRecord : {};
-  const stageName = String(stageRecord.name ?? deal.stageId);
-  const accountName = String(accountRecord.name ?? dealRecord.accountName ?? deal.accountId);
+  const stageName = String(stageRecord.name ?? 'Stage unavailable');
+  const accountName = String(accountRecord.name ?? dealRecord.accountName ?? 'Account unavailable');
   const ownerRecord = dealRecord.owner && typeof dealRecord.owner === 'object' ? dealRecord.owner as AnyRecord : {};
   const ownerFromList = (usersQuery.data?.data ?? []).find((u) => u.id === deal.ownerId) as
     | { name?: string; firstName?: string; lastName?: string; email?: string }
@@ -199,7 +203,7 @@ function DealDetailPageContent() {
       (ownerRecord.firstName ? `${ownerRecord.firstName} ${ownerRecord.lastName ?? ''}`.trim() : undefined) ??
       dealRecord.ownerName ??
       (ownerFromList ? ownerFromList.name || `${ownerFromList.firstName ?? ''} ${ownerFromList.lastName ?? ''}`.trim() || ownerFromList.email : undefined) ??
-      deal.ownerId,
+      'Owner unavailable',
   );
 
   return (
@@ -239,6 +243,11 @@ function DealDetailPageContent() {
         </dl>
       </section>
       <DealStagePath deal={deal} fallback={stageName} />
+      {Boolean(dealRecord.regulatoryReview) && (
+        <ComplianceApproval key={String(deal.updatedAt)} id={dealId} ownerId={deal.ownerId}
+          updatedAt={String(deal.updatedAt)} valueVisible={deal.amount != null}
+          approvedAt={(dealRecord.regulatoryReview as {approvedAt:string|null}).approvedAt} />
+      )}
       {recommendation && (
         <aside aria-label="Recommended next step" className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-primary bg-primary-container/30 px-4 py-3">
           <div className="min-w-0 flex-1">
@@ -318,6 +327,12 @@ function DealDetailPageContent() {
           {tab === 'journey' && (
             <RecordTimeline
               objectType="deal"
+              labels={Object.fromEntries([
+                ...(pipelineNames.data ?? []).map(p => [p.id,p.name]),
+                ...(stageNames.data ?? []).map(stage => [stage.id,stage.name]),
+                ...(usersQuery.data?.data ?? []).map(user => [user.id,[user.firstName,user.lastName].join(' ').trim()]),
+                [deal.accountId,accountName],
+              ])}
               objectId={dealId}
               activities={(dealActivitiesQuery.data?.data ?? []).map((a) => ({
                 id: a.id,

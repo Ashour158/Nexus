@@ -63,7 +63,10 @@ export function buildEnvelope(
     type: event.type,
     tenantId,
     module,
-    payload,
+    // Subscribers share tenant rooms but can have different field permissions.
+    // Send invalidations only. The browser refetches through scoped endpoints.
+    payload: module === 'deals' || module === 'notifications' || module === 'activities' || module === 'quotes'
+      ? {} : payload,
     ts: new Date().toISOString(),
   };
   if (recordId) envelope.recordId = recordId;

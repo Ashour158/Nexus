@@ -139,6 +139,17 @@ async function open(entityData: unknown) {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Shared quote', () => {
+  it.each([['superseded', 'Quote no longer available'], ['accepted', 'Quote accepted']])(
+    'shows a read-only receipt after %s', async (decision, heading) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: { entityType: 'RECEIPT', decision } })));
+      render(await PortalPage(context));
+      expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
+      expect(screen.getByText(/Reference Q-/)).toBeInTheDocument();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByText(/pending/i)).toBeNull();
+    }
+  );
+
   it('keeps EGP on line and totals, then retries only the original decision', async () => {
     const send = await open(quote);
     expect(screen.getAllByText(/EGP\s*440,000/).length).toBeGreaterThan(2);

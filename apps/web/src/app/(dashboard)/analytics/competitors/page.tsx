@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useEffect, useState } from 'react';
 
 interface CompetitorStat {
@@ -11,13 +13,20 @@ interface CompetitorStat {
 }
 
 export default function CompetitorAnalyticsPage() {
+  const permitted = useAuthStore(s => s.hasPermission('deals:read'));
+  return permitted ? <SalesView /> : <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
+}
+
+function SalesView() {
+  const token = useAuthStore(s => s.accessToken);
   const [stats, setStats] = useState<CompetitorStat[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/crm/analytics/competitors')
+    fetch('/api/crm/analytics/competitors', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then(async (r) => {
+        if (r.status === 403) throw new Error('Ask your workspace administrator for sales reporting access.');
         if (!r.ok) throw new Error(`Competitor request failed (${r.status})`);
         return (await r.json()) as { data?: CompetitorStat[] };
       })
@@ -30,7 +39,7 @@ export default function CompetitorAnalyticsPage() {
         setError(err instanceof Error ? err.message : 'Unable to load competitor intelligence');
         setLoading(false);
       });
-  }, []);
+  }, [token]);
 
   return (
     <div className="max-w-3xl p-6">

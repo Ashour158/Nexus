@@ -1,12 +1,16 @@
 const DAY_MS = 86_400_000;
 
+export interface PipelineStage { id:string; name:string; order?:number; isWon?:boolean; isLost?:boolean }
 export interface CanonicalDeal {
+  pipelineStages?: PipelineStage[];
+  pipelineName?: string;
   id: string;
   name?: string;
   ownerId?: string;
   accountId?: string;
   pipelineId?: string;
   stageId?: string;
+  stageEnteredAt?: string;
   stage?: string;
   status?: string;
   value?: number;
@@ -204,12 +208,17 @@ export async function visibleDeals(authorization: string | undefined, from: Date
   };
   const [snapshot, pipelines] = await Promise.all([
     read<{ data: CanonicalDeal[]; total: number }>('deals?view=salesSnapshot'),
-    read<{ stages?: { id: string; name: string }[] }[]>('pipelines'),
+    read<{ id:string; name:string; stages?: PipelineStage[] }[]>('pipelines'),
   ]);
   if (snapshot.data.length !== snapshot.total) throw new Error('Incomplete CRM snapshot');
-  const stages = new Map(pipelines.flatMap(p => p.stages ?? []).map(s => [s.id, s.name]));
+  const byId = new Map(pipelines.map(p => [p.id,p]));
   return snapshot.data.filter(d => {
     const date = Date.parse(d.createdAt ?? '');
     return date >= from.getTime() && date <= to.getTime() && (!pipelineId || d.pipelineId === pipelineId);
-  }).map(d => ({ ...d, stage: stages.get(d.stageId ?? '') ?? 'Unspecified' }));
+  }).map(d => {
+    const pipeline = byId.get(d.pipelineId!);
+    const stages = pipeline?.stages ?? [];
+    return { ...d, stage: stages.find(s => s.id === d.stageId)?.name ?? 'Unspecified',
+      pipelineName: pipeline?.name, pipelineStages: stages };
+  });
 }

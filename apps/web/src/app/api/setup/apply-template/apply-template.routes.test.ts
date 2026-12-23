@@ -26,6 +26,7 @@ function fakeServices(store: Store) {
     const json = (payload: unknown, status = 200) =>
       new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
     const path = url.pathname;
+    if (path === '/api/v1/audit-logs/setup-template' && method === 'POST') return json({success:true}, 201);
     if (method === 'GET') {
       if (path === '/api/v1/pipelines') return json({ data: store.pipelines });
       if (path === '/api/v1/custom-modules/capacity') return json({ data: { allowed: true, mode: 'hard', used: 1, limit: 10 } });
@@ -141,6 +142,12 @@ describe('setup templates', () => {
         reports: template.reports.length,
       });
       expect(payload.data.steps.every((s) => s.status === 'created')).toBe(true);
+      const calls = vi.mocked(fetch).mock.calls;
+      const receipt = JSON.parse(String(calls[calls.length - 1][1]?.body));
+      expect(receipt).toMatchObject({template:template.id,status:'completed'});
+      expect(receipt.objects).toContainEqual({
+        label:'Stage · ' + template.pipeline.stages[0].name, id:'stage-1', status:'created',
+      });
       const retry = await route.POST(post(template.id));
       expect((await retry.json()).data.steps.every((s: {status: string}) => s.status === 'reused')).toBe(true);
       expect(store.pipelines).toHaveLength(1);
@@ -148,6 +155,16 @@ describe('setup templates', () => {
       expect(store.reports).toHaveLength(template.reports.length);
     });
   }
+
+  it('does not create anything when the authenticated installation cannot be logged', async () => {
+    const store = emptyStore();
+    const base = fakeServices(store);
+    vi.stubGlobal('fetch', vi.fn(async (input:RequestInfo|URL, init?:RequestInit) =>
+      String(input).endsWith('/audit-logs/setup-template') ? new Response(null,{status:403}) : base(input,init)));
+    const route = await import('./route');
+    expect((await route.POST(post('regulated'))).status).toBe(403);
+    expect(store).toEqual(emptyStore());
+  });
 
   it('rejects an unknown template without touching any service', async () => {
     const fetchMock = fakeServices(emptyStore());

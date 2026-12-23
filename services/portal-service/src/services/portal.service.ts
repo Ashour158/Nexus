@@ -9,6 +9,8 @@ type EntityType = 'QUOTE' | 'CONTRACT' | 'INVOICE' | 'ACCOUNT';
 
 // A repeated decision retries the same Finance transition. An opposite decision is never a retry.
 type PortalDecision = 'accepted' | 'rejected';
+const decisions = ['accepted', 'rejected', 'superseded', 'pending_accepted', 'pending_rejected'];
+
 
 /**
  * What the customer states when deciding a quote. The signer fields come with an
@@ -83,6 +85,7 @@ async function markQuoteViewedInFinance(
 }
 
 interface QuoteSnapshot {
+  superseded?: boolean;
   id: string;
   status: string;
   currency: string;
@@ -192,7 +195,7 @@ async function readPortalEntity(
       'name', 'productName', 'description', 'quantity', 'listPrice', 'unitPrice', 'discountPercent', 'discountAmount', 'total',
     ].map(key => [key, line[key]]));
   }) : [];
-  return { lineItems, ...Object.fromEntries([
+  return { lineItems, ...(quote.superseded === true && { superseded: true }), ...Object.fromEntries([
     'id', 'quoteNumber', 'name', 'status', 'version', 'validUntil', 'expiresAt',
     'currency', 'subtotal', 'discountAmount', 'taxAmount', 'total', 'terms', 'paymentTerms',
   ].map(key => [key, quote[key]])) };
@@ -230,7 +233,7 @@ export function createPortalService(
     ) {
       if (entityType !== 'QUOTE') throw new BusinessRuleError('Only quotes can be shared by link.');
       const quote = await readQuote(tenantId, entityId, ownOnly ? createdBy : undefined);
-      if (!quote || !['SENT', 'VIEWED'].includes(quote.status) || quote.version < 1 ||
+      if (!quote || quote.superseded || !['SENT', 'VIEWED'].includes(quote.status) || quote.version < 1 ||
           [quote.expiresAt, quote.validUntil].some(date => date && !(Date.parse(date) > Date.now()))) {
         throw new BusinessRuleError('Select a current sent quote before sharing.');
       }
@@ -255,12 +258,21 @@ export function createPortalService(
       const row = await findPortalTokenByToken(pinPrisma, token);
       if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE' || !row.quoteVersion) return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
+        // A converted quote may no longer be readable at the pinned revision.
+        // Return only the recorded outcome, never fresh pricing or signing rights.
+        const terminal = await prisma.portalAuditLog.findFirst({
+          where: { tenantId: row.tenantId, token, action: { in: ['accepted', 'rejected', 'superseded'] } },
+          select: { action: true, createdAt: true },
+        });
+        if (terminal) return { entityType: 'RECEIPT' as const, decision: terminal.action, recordedAt: terminal.createdAt };
         let entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
         if (!entityData || !matchesQuote(row, entityData)) return null;
+        if (entityData.superseded) return { entityType: 'RECEIPT' as const, decision: 'superseded' };
         if (entityData.status === 'SENT') {
           await markQuoteViewedInFinance(row.tenantId, row.entityId, row.id);
           entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
           if (!entityData || !matchesQuote(row, entityData)) return null;
+          if (entityData.superseded) return { entityType: 'RECEIPT' as const, decision: 'superseded' };
         }
         await prisma.portalToken.update({
           where: { id: row.id, tenantId: row.tenantId, expiresAt: { gt: new Date() } },
@@ -342,7 +354,7 @@ export function createPortalService(
       if (!row || row.entityType !== 'QUOTE' || row.expiresAt <= new Date()) return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
         const quote = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
-        if (!quote || !matchesQuote(row, quote)) return null;
+        if (!quote || quote.superseded || !matchesQuote(row, quote)) return null;
         await service.recordAction(row, 'downloaded', reqCtx);
         return true;
       });
@@ -350,9 +362,10 @@ export function createPortalService(
 
     async priorDecision(token: string): Promise<PortalDecision | null> {
       const last = await prisma.portalAuditLog.findFirst({
-        where: { token, action: { in: ['accepted', 'rejected', 'pending_accepted', 'pending_rejected'] } },
-        orderBy: { createdAt: 'desc' },
+        where: { token, action: { in: decisions } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
+      if (last?.action === 'superseded') return null;
       return last ? last.action.endsWith('accepted') ? 'accepted' : 'rejected' : null;
     },
 
@@ -362,7 +375,7 @@ export function createPortalService(
       if (!row || row.expiresAt <= new Date() || row.entityType !== 'QUOTE') return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
         const quote = await readQuote(row.tenantId, row.entityId);
-        if (!quote || !matchesQuote(row, quote)) throw new PortalQuoteChangedError();
+        if (!quote || quote.superseded || !matchesQuote(row, quote)) throw new PortalQuoteChangedError();
         const done = confirmed(quote.status, action);
         if (!done && (!['SENT', 'VIEWED'].includes(quote.status) ||
             (version !== undefined && version !== quote.version) ||
@@ -370,15 +383,17 @@ export function createPortalService(
           throw new PortalQuoteChangedError();
         }
         let decisionReason = reason;
-        const reserve = async (final: boolean) => prisma.$transaction(async tx => {
+        let confirmedPreviously = false;
+        const reserve = async (final: boolean | 'superseded') => prisma.$transaction(async tx => {
           // Serialize decisions for one token without holding a lock over a network request.
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "PortalToken"
             WHERE id = ${row.id} AND "expiresAt" > NOW() FOR UPDATE`;
           if (!locked.length) throw new PortalQuoteChangedError();
           const prior = await tx.portalAuditLog.findFirst({
-            where: { token, action: { in: ['accepted', 'rejected', 'pending_accepted', 'pending_rejected'] } },
-            orderBy: { createdAt: 'desc' },
+            where: { token, action: { in: decisions } },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           });
+          if (prior?.action === 'superseded') throw new PortalQuoteChangedError();
           if (prior) {
             const previous = prior.action.endsWith('accepted') ? 'accepted' : 'rejected';
             if (previous !== action) throw new IllegalPortalTransitionError(previous, action);
@@ -387,13 +402,17 @@ export function createPortalService(
             if (original && typeof original === 'object' && !Array.isArray(original)) {
               decisionReason = typeof original.reason === 'string' ? original.reason : undefined;
             }
-            if (!final || prior.action === action) return false;
+            if (prior.action === action) {
+              confirmedPreviously = true;
+              return false;
+            }
+            if (!final) return false;
           } else if (done) {
             return false;
           }
           await tx.portalAuditLog.create({
             data: { tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, token,
-              action: final ? action : 'pending_' + action,
+              action: final === 'superseded' ? final : final ? action : 'pending_' + action,
               ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null,
               ...(prior?.attestation != null
                 ? { attestation: prior.attestation }
@@ -402,7 +421,14 @@ export function createPortalService(
           return true;
         });
         await reserve(false);
-        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, decisionReason);
+        if (confirmedPreviously) return true;
+        const statusFlipped = done || await forwardDecisionToFinance(row.tenantId, quote, action, decisionReason)
+          .catch(async error => {
+            // A definitive refusal is not a pending acceptance. Keep the audit
+            // evidence and serialize the terminal record with competing retries.
+            if (error instanceof PortalQuoteChangedError) await reserve('superseded');
+            throw error;
+          });
         if (statusFlipped && await reserve(true)) {
           await emitPortalEngagement(producer, {
             tenantId: row.tenantId, entityType: row.entityType, entityId: row.entityId, action, token, reason: decisionReason,

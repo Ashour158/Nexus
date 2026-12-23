@@ -1,3 +1,4 @@
+import type { NexusProducer } from '@nexus/kafka';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -18,12 +19,12 @@ const typeDefs = readFileSync(join(__dirname, 'schema.graphql'), 'utf-8');
  * client would silently stop the web app's deal creations from reaching the
  * timeline. A raw client does not type-check here.
  */
-export function registerGraphQL(fastify: FastifyInstance, prisma: CrmPrisma) {
+export function registerGraphQL(fastify: FastifyInstance, prisma: CrmPrisma, producer?: NexusProducer) {
   const schema = buildSubgraphSchema([{ typeDefs: parse(typeDefs), resolvers: resolvers as any }]);
 
   const yoga = createYoga({
     schema,
-    context: buildContext(prisma),
+    context: buildContext(prisma,producer),
     logging: false,
     graphqlEndpoint: '/graphql',
     maskedErrors: {

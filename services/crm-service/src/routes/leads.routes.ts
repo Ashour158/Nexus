@@ -343,7 +343,7 @@ export async function registerLeadsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           await leads.getLeadById(jwt.tenantId, id);
-          const data = await getFieldHistory(prisma, jwt.tenantId, 'lead', id);
+          const data = await getFieldHistory(prisma, jwt.tenantId, 'lead', id, undefined, jwt.roles ?? []);
           return reply.send({ success: true, data });
         }
       );
@@ -356,7 +356,7 @@ export async function registerLeadsRoutes(
           const jwt = request.user as JwtPayload;
           await leads.getLeadById(jwt.tenantId, id);
           const [fieldChanges, attachmentsRows] = await Promise.all([
-            getFieldHistory(prisma, jwt.tenantId, 'lead', id),
+            getFieldHistory(prisma, jwt.tenantId, 'lead', id, undefined, jwt.roles ?? []),
             prisma.attachment.findMany({
               where: { tenantId: jwt.tenantId, module: 'lead', recordId: id },
               orderBy: { createdAt: 'desc' },

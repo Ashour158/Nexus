@@ -61,6 +61,8 @@
 #   scripts/ci/cold-start-gate.sh --timeout 900 --poll-interval 5
 #   scripts/ci/cold-start-gate.sh --migration-timeout 2400  # override the migration deadline
 #   scripts/ci/cold-start-gate.sh --unhealthy-grace 0   # no grace: unhealthy is fatal at once
+# The disposable cold-start workspaces use synthetic identities only.
+export NEXUS_REGISTRATION_MODE=pilot
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

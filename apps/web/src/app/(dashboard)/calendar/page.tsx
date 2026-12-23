@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
-import { useConnectorCatalog } from '@/hooks/use-integrations';
+import { useAuthStore } from '@/stores/auth.store';
 import { Modal } from '@/components/ui/modal';
 import { CalendarDays } from 'lucide-react';
 import {
@@ -52,13 +52,13 @@ export default function CalendarPage() {
     queryFn: () => apiClients.integration.get<CalendarEvent[]>('/integrations/calendar/events'),
   });
 
-  // Real connection state for the status badge below. `undefined` while the
-  // catalog is still loading, so the badge can say "checking" rather than
-  // asserting either state before it knows.
-  const connectors = useConnectorCatalog();
-  const googleConnected = connectors.data
-    ? connectors.data.some((c) => c.provider === 'google' && c.connected)
-    : undefined;
+  const hasPermission = useAuthStore(s => s.hasPermission);
+  const connection = useQuery({
+    queryKey: ['personal-calendar-status'],
+    queryFn: () => apiClients.integration.get<{ enabled: boolean; providers: string[] }>('/integrations/calendar/status'),
+  });
+  const linked = Boolean(connection.data?.providers.length);
+  const manage = hasPermission('integrations:manage');
 
   const sync = useMutation({
     mutationFn: () => apiClients.integration.post('/integrations/calendar/sync', {}),
@@ -120,23 +120,23 @@ export default function CalendarPage() {
           <select value={view} onChange={(e) => setView(e.target.value as 'day' | 'week' | 'month')} className="rounded border border-outline-variant px-2 py-2 text-sm">
             <option value="day">Day</option><option value="week">Week</option><option value="month">Month</option>
           </select>
-          <button onClick={() => setShowCreate(true)} className="rounded bg-primary px-3 py-2 text-sm font-medium text-on-primary">Create event</button>
+          <button disabled={!linked || !(manage || hasPermission("activities:create"))} onClick={() => setShowCreate(true)} className="rounded bg-primary px-3 py-2 text-sm font-medium text-on-primary">Create event</button>
         </>}
       />
 
+      {events.isError && <p role="alert">Calendar events could not be loaded.</p>}
+      {sync.isError && <p role="alert">Sync failed. Check your calendar connection.</p>}
       <CRMCard>
         <div className="mb-3 flex items-center justify-between rounded bg-surface-container-low p-3 text-sm">
           <div>
-            <span className="font-medium">Google Calendar</span>{' '}
-            {/* Derived from the connector catalog, not hardcoded. This badge
-                previously read "Connected" as static text for everyone,
-                including users who had never linked a calendar — so the page
-                asserted a connection that did not exist and the Sync button
-                appeared to be silently failing rather than having nothing to
-                sync. */}
-            {googleConnected === undefined ? (
+            <span className="font-medium">Calendar sync</span>{' '}
+            {connection.isError ? (
+              <CRMStatusBadge tone="amber">Status unavailable</CRMStatusBadge>
+            ) : !connection.data ? (
               <CRMStatusBadge tone="slate">Checking…</CRMStatusBadge>
-            ) : googleConnected ? (
+            ) : !connection.data.enabled ? (
+              <CRMStatusBadge tone="slate">External sync disabled</CRMStatusBadge>
+            ) : linked ? (
               <CRMStatusBadge tone="emerald">Connected</CRMStatusBadge>
             ) : (
               <CRMStatusBadge tone="amber">Not connected</CRMStatusBadge>
@@ -144,8 +144,8 @@ export default function CalendarPage() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-on-surface-variant">Last synced: {latestSync ? new Date(latestSync).toLocaleString() : 'Never'}</span>
-            <button onClick={() => sync.mutate()} className="rounded border border-outline-variant px-2 py-1" disabled={sync.isPending}>Sync</button>
-            <Link href="/settings/integrations" className="rounded border border-outline-variant px-2 py-1">Integrations</Link>
+            <button onClick={() => sync.mutate()} className="rounded border border-outline-variant px-2 py-1" disabled={!linked || sync.isPending || !(manage || hasPermission('activities:update'))}>Sync</button>
+            {hasPermission('integrations:read') && <Link href="/settings/integrations" className="rounded border border-outline-variant px-2 py-1">Integrations</Link>}
           </div>
         </div>
         <div className="grid gap-3 md:grid-cols-2">

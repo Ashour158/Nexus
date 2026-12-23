@@ -13,6 +13,7 @@ import {
 import { useCreateDeal, useUpdateDeal } from '@/hooks/use-deals';
 import { useAccounts } from '@/hooks/use-accounts';
 import { useContacts } from '@/hooks/use-contacts';
+import { usePipelineStore } from '@/stores/pipeline.store';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
@@ -163,6 +164,12 @@ export function DealForm({
   }, [initialValues, reset]);
 
   const pipelineId = watch('pipelineId');
+  const activePipeline = usePipelineStore(s => s.activePipelineId);
+  useEffect(() => {
+    if (mode === 'create' && !pipelineId && activePipeline && pipelinesQuery.data?.some(p => p.id === activePipeline)) {
+      setValue('pipelineId', activePipeline);
+    }
+  }, [activePipeline, mode, pipelineId, pipelinesQuery.data, setValue]);
   const stagesQuery = useStages(pipelineId || null);
 
   // ── Reset stageId when pipelineId changes ───────────────────────────────

@@ -93,4 +93,9 @@ await startService(app, port, async () => {
   await registerCustomButtonsRoutes(app, prisma, producer);
   await registerEnvironmentsRoutes(app, prisma);
   await registerPromotionsRoutes(app, prisma);
+  // Preserve the original direct service URLs and expose the versioned BFF routes.
+  await app.register(async (api) => {
+    await registerEnvironmentsRoutes(api, prisma);
+    await registerPromotionsRoutes(api, prisma);
+  }, { prefix: '/api/v1' });
 });

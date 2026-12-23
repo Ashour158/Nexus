@@ -180,6 +180,10 @@ export default function RegisterPage() {
           </p>
         ) : null}
 
+        <p className="mt-5 text-sm text-on-surface-variant">
+          Before creating a workspace, read the <a className="underline" href="/legal/terms" target="_blank" rel="noopener noreferrer">terms of service</a>
+          {' '}and <a className="underline" href="/legal/privacy" target="_blank" rel="noopener noreferrer">privacy notice</a>.
+        </p>
         <div className="mt-6 flex justify-end">
           <Button type="submit" disabled={submitting}>
             {submitting ? 'Creating workspace…' : 'Create workspace'}

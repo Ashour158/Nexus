@@ -1,3 +1,4 @@
+import { maskFieldPermissions } from '../lib/write-guards.js';
 import { RecordContactPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
@@ -242,7 +243,10 @@ export async function registerContactsRoutes(
           const q = ContactDealsPaginationQuery.safeParse(request.query);
           const pagination = q.success ? q.data : { page: 1, limit: 25 };
           const result = await contacts.listContactDeals(jwt.tenantId, id, pagination);
-          return reply.send({ success: true, data: result });
+          const visible = await filterReadableRecords(prisma,jwt.tenantId,jwt,'deal',result.data,
+            await resolveSubordinateIds(jwt,request.headers.authorization));
+          const rows = await maskFieldPermissions(prisma,jwt.tenantId,'deal',visible,jwt.roles ?? []);
+          return reply.send({ success: true, data: {...result,data:rows} });
         }
       );
 
@@ -319,7 +323,7 @@ export async function registerContactsRoutes(
         async (request, reply) => {
           const { id } = ExternalIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const data = await getFieldHistory(prisma, jwt.tenantId, 'contact', id);
+          const data = await getFieldHistory(prisma, jwt.tenantId, 'contact', id, undefined, jwt.roles ?? []);
           return reply.send({ success: true, data });
         }
       );
@@ -331,7 +335,7 @@ export async function registerContactsRoutes(
           const { id } = ExternalIdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const [fieldChanges, attachmentsRows] = await Promise.all([
-            getFieldHistory(prisma, jwt.tenantId, 'contact', id),
+            getFieldHistory(prisma, jwt.tenantId, 'contact', id, undefined, jwt.roles ?? []),
             prisma.attachment.findMany({
               where: { tenantId: jwt.tenantId, module: 'contact', recordId: id },
               orderBy: { createdAt: 'desc' },

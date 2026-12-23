@@ -1,3 +1,4 @@
+import { regulated, requireRegulatedReview } from '../lib/regulated-review.js';
 import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
@@ -317,8 +318,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
   }
 
   /** Loads a deal scoped to the tenant or throws `NotFoundError`. */
-  async function loadDealOrThrow(tenantId: string, id: string): Promise<Deal> {
-    const row = await prisma.deal.findFirst({ where: { id, tenantId } });
+  async function loadDealOrThrow(tenantId: string, id: string) {
+    const row = await prisma.deal.findFirst({ where: { id, tenantId }, include:{pipeline:{select:{type:true,name:true}}} });
     if (!row) {
       throw new NotFoundError('Deal', id);
     }
@@ -402,7 +403,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       // RR-H13: cache-aside. Key folds tenant + filters + pagination + ownership
       // scope + roles so RBAC-scoped / field-masked results never leak.
-      return cachedListRead(
+      const result = await cachedListRead(
         'deal',
         tenantId,
         { filters, pagination, ownership: access?.ownershipWhere ?? null, roles: access?.roles ?? null },
@@ -436,6 +437,9 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           return toPaginatedResult(masked, total, page, limit);
         }
       );
+      // An administrator can revoke access without changing the role or refreshing the cached page.
+      return { ...result, data: await maskFieldPermissions(prisma, tenantId, 'deal',
+        result.data as unknown as Record<string, unknown>[], access?.roles) as unknown as Deal[] };
     },
 
     /**
@@ -745,6 +749,17 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       const targetPipelineId = data.pipelineId ?? existing.pipelineId;
       const targetStageId = data.stageId ?? existing.stageId;
+      if (regulated(existing.pipeline) && existing.status === 'WON' && (
+        (data.amount !== undefined && Number(data.amount) !== Number(existing.amount)) ||
+        (data.currency !== undefined && data.currency !== existing.currency) ||
+        (data.accountId !== undefined && data.accountId !== existing.accountId) ||
+        (data.ownerId !== undefined && data.ownerId !== existing.ownerId)
+      )) {
+        throw new BusinessRuleError('Reopen this regulated deal before changing its approved terms.');
+      }
+      if (regulated(existing.pipeline) && targetPipelineId !== existing.pipelineId) {
+        throw new BusinessRuleError('Regulated deals must remain in their original pipeline.');
+      }
 
       if (data.pipelineId || data.stageId) {
         const [pipeline, stage] = await Promise.all([
@@ -752,6 +767,9 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           prisma.stage.findFirst({ where: { id: targetStageId, tenantId } }),
         ]);
         if (!pipeline) throw new NotFoundError('Pipeline', targetPipelineId);
+        if (regulated(pipeline) && targetPipelineId !== existing.pipelineId && (stage?.isWon || existing.status === 'WON')) {
+          throw new BusinessRuleError('Enter the regulated pipeline at an open stage before requesting approval.');
+        }
         if (!stage) throw new NotFoundError('Stage', targetStageId);
         if (stage.pipelineId !== pipeline.id) {
           throw new BusinessRuleError('Stage does not belong to the given pipeline');
@@ -895,6 +913,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         }, { toStageIsTerminal: Boolean(targetStage?.isWon || targetStage?.isLost) });
 
         if (!targetStage) throw new NotFoundError('Stage', data.stageId);
+        if (targetStage.isWon && regulated(existing.pipeline)) {
+          if (Number(candidate.amount) !== Number(existing.amount) || candidate.currency !== existing.currency ||
+              candidate.ownerId !== existing.ownerId || candidate.accountId !== existing.accountId || candidate.name !== existing.name) {
+            throw new BusinessRuleError('Save material changes and obtain a new review before closing this deal.');
+          }
+          await requireRegulatedReview(prisma, existing);
+        }
         stageOutcome = deriveStageOutcomeReconciliation(targetStage, {
           status: existing.status,
           lostReason: existing.lostReason,
@@ -928,7 +953,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       let updated: Awaited<ReturnType<typeof prisma.deal.update>>;
       try {
         updated = await prisma.deal.update({
-          where: { id, tenantId, version: expectedVersion, ...revision },
+          where: { id, tenantId, version: expectedVersion, ...revision,
+            ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },
           data: safeUpdateData,
         });
       } catch (error) {
@@ -1139,7 +1165,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         return;
       }
       await prisma.deal.update({
-        where: { id, tenantId, version: existing.version },
+        where: { id, tenantId, version: existing.version, ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },
         data: {
           deletedAt: new Date(),
           deletedBy: deletedBy ?? null,
@@ -1215,6 +1241,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           'Target stage does not belong to the deal pipeline'
         );
       }
+      if (stage.isWon && existing.stageId !== stageId) await requireRegulatedReview(prisma, existing);
       if (existing.stageId === stageId) {
         return existing;
       }
@@ -1270,7 +1297,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, ...stageData });
       const updated = await prisma.deal.update({
-        where: { id, tenantId, version: existing.version },
+        where: { id, tenantId, version: existing.version, ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },
         data: stageData,
       });
 
@@ -1400,6 +1427,9 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      */
     async markDealWon(tenantId: string, id: string, accepted?: {total:number; currency:string}): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
+      if (existing.status === 'OPEN' && regulated(existing.pipeline) && accepted && accepted.total !== Number(existing.amount)) {
+        throw new BusinessRuleError('The accepted total must match the independently approved deal value.');
+      }
       if (accepted) {
         if (accepted.currency !== existing.currency || !Number.isFinite(accepted.total) || accepted.total < 0)
           throw new BusinessRuleError('Accepted quote must match the deal currency.');
@@ -1412,6 +1442,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         throw new BusinessRuleError('Cannot mark a lost deal as won');
       }
 
+      await requireRegulatedReview(prisma, existing);
       // The destination must exist so closure cannot bypass Blueprint validation.
       const wonStage = await prisma.stage.findFirst({
         where: { tenantId, pipelineId: existing.pipelineId, isWon: true, deletedAt: null },
@@ -1456,7 +1487,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, stageId: wonStage.id, status: 'WON', probability: 100, forecastCategory: 'CLOSED' });
       const updated = await prisma.deal.update({
-        where: { id, tenantId, version: existing.version },
+        where: { id, tenantId, version: existing.version, ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },
         data: {
           status: 'WON',
           ...(accepted ? {amount: existing.amount} : {}),
@@ -1576,7 +1607,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
 
       await enforceValidationRules(prisma, tenantId, 'deal', { ...existing, stageId: lostStage.id, status: 'LOST', probability: 0, forecastCategory: 'OMITTED', lostReason: reason, closeReason: reason, lostDetail: detail ?? null });
       const updated = await prisma.deal.update({
-        where: { id, tenantId, version: existing.version },
+        where: { id, tenantId, version: existing.version, ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },
         data: {
           status: 'LOST',
           actualCloseDate: new Date(),
@@ -1858,12 +1889,12 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const created = await prisma.$transaction(async (tx) => {
         if (isPrimary) {
           await tx.dealContact.updateMany({
-            where: { dealId, isPrimary: true },
+            where: { tenantId, dealId, isPrimary: true },
             data: { isPrimary: false },
           });
         } else {
           await tx.dealContact.updateMany({
-            where: { dealId, id: '__noop__' },
+            where: { tenantId, dealId, id: '__noop__' },
             data: {},
           });
         }
@@ -1893,7 +1924,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
     ): Promise<void> {
       await loadDealOrThrow(tenantId, dealId);
       await prisma.dealContact.deleteMany({
-        where: { dealId, contactId },
+        where: { tenantId, dealId, contactId },
       });
     },
 

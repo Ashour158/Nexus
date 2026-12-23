@@ -23,10 +23,9 @@ export async function startNotificationConsumer(io: Server): Promise<NexusConsum
     // Canonical envelope stream for generic `subscribe({ module: 'notifications' })`
     // clients. Dropped when the event carries no tenantId.
     emitEnvelope(io, buildEnvelope('notifications', event, payload.notificationId));
-    if (!payload.userId) return;
-    // Legacy per-user channels the web client listens on — shapes preserved
-    // exactly (raw payload; `{ count }`) so existing handlers keep working.
-    io.to(userRoom(payload.userId)).emit('notification:new', event.payload);
+    if (!event.tenantId || !payload.userId) return;
+    // Never replay old rendered amounts to a user whose field policy has changed.
+    io.to(userRoom(payload.userId)).emit('notification:new', {});
     if (typeof payload.unreadCount === 'number') {
       io.to(userRoom(payload.userId)).emit('notification:unread_count', {
         count: payload.unreadCount,

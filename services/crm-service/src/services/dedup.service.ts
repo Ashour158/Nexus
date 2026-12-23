@@ -163,10 +163,20 @@ export function scoreContactPair(
   return nameSim * 0.4 + emailSim * 0.35 + companySim * 0.1;
 }
 
-export function scoreAccountPair(
-  a: { name: string; website?: string | null; phone?: string | null },
-  b: { name: string; website?: string | null; phone?: string | null }
-): number {
+type AccountIdentity = PhoneFields & { tenantId?: string; name: string; email?:string|null; website?:string|null };
+
+export function accountIdentityKeys(row: AccountIdentity): string[] {
+  const email = row.email?.trim().toLowerCase();
+  const phone = row.phone && normalizedNumber(row, 'phone');
+  return [...(email ? ['email:'+email] : []), ...(phone ? ['phone:'+phone] : [])];
+}
+
+export function scoreAccountPair(a: AccountIdentity, b: AccountIdentity): number {
+  if (a.email?.trim() && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase()) return 1;
+  if (a.phone && b.phone) {
+    const phone = normalizedNumber(a, 'phone');
+    if (phone && phone === normalizedNumber(b, 'phone')) return 1;
+  }
   const nameSim = tokenSimilarity(a.name, b.name);
   const domainA = a.website?.replace(/https?:\/\/(www\.)?/, '').split('/')[0] ?? '';
   const domainB = b.website?.replace(/https?:\/\/(www\.)?/, '').split('/')[0] ?? '';
@@ -287,8 +297,8 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
 
   async function scanAccounts(tenantId: string, limit = 500) {
     const accounts = await p.account.findMany({
-      where: { tenantId, status: 'ACTIVE' },
-      select: { id: true, name: true, website: true, phone: true },
+      where: { tenantId, deletedAt:null },
+      select: { id:true,tenantId:true,name:true,website:true,phone:true,email:true,country:true },
       take: limit,
       orderBy: { createdAt: 'desc' },
     });
@@ -296,6 +306,14 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     const groups: Array<{ records: Array<{ id: string; score: number }>; topScore: number }> = [];
     const processed = new Set<string>();
 
+    // Exact identity candidates must not depend on the fuzzy comparison window.
+    const byIdentity = new Map<string, number[]>();
+    const identities = accounts.map(accountIdentityKeys);
+    identities.forEach((keys:string[], index:number) => keys.forEach(key => {
+      const list = byIdentity.get(key) ?? [];
+      list.push(index);
+      byIdentity.set(key, list);
+    }));
     // Pre-bucket by domain to reduce comparisons
     const domainBuckets = new Map<string, string[]>();
     for (const a of accounts) {
@@ -311,6 +329,9 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       if (processed.has(accounts[i].id)) continue;
       const group: Array<{ id: string; score: number }> = [{ id: accounts[i].id, score: 1 }];
       const candidates = new Set<number>();
+      for (const key of identities[i]) {
+        for (const idx of byIdentity.get(key) ?? []) if (idx > i) candidates.add(idx);
+      }
       const domain = accounts[i].website?.replace(/https?:\/\/(www\.)?/, '').split('/')[0].toLowerCase();
       if (domain && domainBuckets.has(domain)) {
         for (const aid of domainBuckets.get(domain)!) {
@@ -395,7 +416,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     groups: Array<{ records: Array<{ id: string; score: number }>; topScore: number }>
   ) {
     // Preserve a deliberate dismissal across rescans of the same set of contacts.
-    if (entityType === 'contact' && groups.length) {
+    if ((entityType === 'account' || entityType === 'contact') && groups.length) {
       const dismissed = await prisma.duplicateGroup.findMany({
         where: { tenantId, entityType, status: 'dismissed' },
         select: { records: { select: { recordId: true } } },

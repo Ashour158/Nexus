@@ -1,3 +1,6 @@
+import type {JwtPayload} from '@nexus/shared-types';
+import {getReadBlockedFields} from '../lib/write-guards.js';
+import { removeDealProjectionCopies } from '../lib/deal-projection.js';
 import { registerGovernanceRoutes } from './internal-governance.routes.js';
 import { registerPublicObjectReads } from './public-object-reads.js';
 import type { FastifyInstance } from 'fastify';
@@ -63,6 +66,19 @@ export async function registerAllRoutes(
    *  app.deal_room_slug before any tenant is known. */
   pinClient: CrmPrisma = prisma
 ): Promise<void> {
+  // These aggregates and line-item totals can reconstruct a hidden deal value.
+  app.addHook('preHandler', async (request,reply) => {
+    const route = request.routeOptions.url?.replace(/^\/api\/v1/, '') || '';
+    if (!/^\/(?:forecast(?:\/|$)|analytics\/win-loss|deals\/:id\/products|deal-products\/|deals\/dedup)/.test(route)) return;
+    const jwt = request.user as JwtPayload | undefined;
+    if (!jwt?.tenantId) return;
+    const hidden = await getReadBlockedFields(prisma,jwt.tenantId,'deal',jwt.roles ?? []);
+    if (hidden.has('amount')) return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Deal value access required.',requestId:request.id}});
+  });
+  app.addHook('preSerialization', async (_request, _reply, payload) => {
+    removeDealProjectionCopies(payload);
+    return payload;
+  });
   const dedupService = createDedupService(prisma, producer);
   await registerAccountHierarchyRoutes(app, prisma);
   await registerAccountContactRelationsRoutes(app, prisma);

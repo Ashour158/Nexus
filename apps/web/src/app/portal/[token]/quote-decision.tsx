@@ -5,8 +5,8 @@ import { useState } from 'react';
 type Action = 'accept' | 'reject';
 type Decision = 'accepted' | 'rejected';
 
-export function QuoteDecision({ token, version, previous }: {
-  token: string; version: number; previous?: Decision | null;
+export function QuoteDecision({ token, version, previous, reference }: {
+  token: string; version: number; reference: string; previous?: Decision | null;
 }) {
   const [choice, setChoice] = useState<Action | null>(previous ? (previous === 'accepted' ? 'accept' : 'reject') : null);
   const [phase, setPhase] = useState<'ready' | 'sending' | 'pending' | 'confirmed' | 'unknown' | 'changed'>(previous ? 'pending' : 'ready');
@@ -108,6 +108,7 @@ export function QuoteDecision({ token, version, previous }: {
     <div role="status" className="flex w-full flex-wrap items-center gap-3 rounded-md bg-surface-container p-3 text-sm">
       {phase === 'sending' && 'Sending your decision…'}
       {phase === 'confirmed' && (choice === 'accept' ? `Quote accepted${signerName.trim() ? ` by ${signerName.trim()}` : ''}.` : 'Quote rejected.')}
+      {phase === 'confirmed' && <span>Reference {reference}. Save this for your records.</span>}
       {phase === 'pending' && `Your ${decision} was recorded. Confirmation from Finance is pending.`}
       {phase === 'unknown' && 'We could not confirm your response. Retry the same decision or check with your contact.'}
       {phase === 'changed' && <>The quote may have changed or expired. <button className="underline" onClick={() => window.location.reload()}>Reload quote</button></>}

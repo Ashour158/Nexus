@@ -140,6 +140,9 @@ model ForecastAggregate {
 }
 
 model DealForecastState {
+  // Both set only while waiting for an authoritative finance conversion.
+  pendingCurrency String?
+  pendingAmount Decimal? @db.Decimal(24, 6)
   id        String   @id @default(cuid())
   tenantId  String
   dealId    String

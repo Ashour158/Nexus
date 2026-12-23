@@ -1,3 +1,4 @@
+import { activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
 import { accountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
@@ -139,6 +140,15 @@ function computeHealth(
 }
 
 // ─── Service Factory ────────────────────────────────────────────────────────
+
+export function validateLifecycle(status: string, stage?: string | null) {
+  const lifecycle = stage?.trim().toUpperCase();
+  if ((lifecycle === 'CHURNED' && status !== 'CHURNED') ||
+      (lifecycle === 'ACTIVE' && (status === 'CHURNED' || status === 'INACTIVE')) ||
+      (lifecycle === 'INACTIVE' && status === 'ACTIVE')) {
+    throw new BusinessRuleError('Status and lifecycle conflict. To reactivate, set both to Active together.');
+  }
+}
 
 export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer) {
   async function loadOrThrow(tenantId: string, id: string): Promise<Account> {
@@ -286,6 +296,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     },
 
     async createAccount(tenantId: string, data: CreateAccountInput): Promise<Account> {
+      validateLifecycle(data.status ?? 'ACTIVE', data.lifecycleStage);
       if (data.parentAccountId) {
         // BL-03: existence + cycle guard. No self yet on create, so selfId=null.
         await assertValidParent(tenantId, data.parentAccountId, null);
@@ -511,9 +522,36 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
 
       await validateCustomFields(prisma,tenantId,'account',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
 
-      const updated = await prisma.account.update({
-        where: { id, tenantId, ...revision }, data: safeUpdate,
-      }).catch(error => revisionFailure(error, ifMatch));
+      const candidate = { ...existing, ...permResult.update } as Account;
+      validateLifecycle(candidate.status, candidate.lifecycleStage);
+      if (existing.status === 'CHURNED' && candidate.status === 'ACTIVE' &&
+          String(permResult.update.lifecycleStage).trim().toUpperCase() !== 'ACTIVE') {
+        throw new BusinessRuleError('To reactivate, set both status and lifecycle to Active together.');
+      }
+      const ownerChanged = candidate.ownerId !== existing.ownerId;
+      const where = { id, tenantId, ...revision,
+        ...(ownerChanged ? { ownerId: existing.ownerId } : {}),
+        ...(safeUpdate.status !== undefined || safeUpdate.lifecycleStage !== undefined
+          ? { status: existing.status, lifecycleStage: existing.lifecycleStage } : {}) };
+      const updated = await (ownerChanged ? activityEventScope.run(true, () => prisma.$transaction(async tx => {
+        const row = await tx.account.update({ where, data: safeUpdate });
+        const pending = await tx.activity.count({where:{tenantId,accountId:id,deletedAt:null,
+          status:{in:['PLANNED','IN_PROGRESS','DEFERRED']}}});
+        const task = await tx.activity.create({data:{
+          tenantId, ownerId:row.ownerId, accountId:id, type:'TASK',
+          subject:'Review account handoff and confirm next steps',
+          description:`Review the previous owner's commitments. Open actions at transfer: ${pending}.`,
+          dueDate:new Date(Date.now()+86400000), customFields:{previousOwnerId:existing.ownerId, handoff:true},
+        }});
+        await recordActivityEvent(tx,task,'activity.created');
+        await tx.outboxMessage.create({data:{
+          tenantId, topic:TOPICS.NOTIFICATIONS, eventType:'notification.requested', aggregateId:task.id, key:id,
+          payload:{channel:'in_app',recipientId:row.ownerId, notificationType:'account.assigned',
+            title:'Account assigned to you',body:`Review the handoff task and ${pending} open actions.`,
+            entityType:'account',entityId:id,actionUrl:'/accounts/'+id, metadata:{taskId:task.id}},
+        }});
+        return row;
+      })) : prisma.account.update({where,data:safeUpdate})).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'account', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }

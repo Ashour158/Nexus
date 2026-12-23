@@ -1,5 +1,7 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -7,6 +9,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { navigationVisible } from '@/config/navigation-visibility';
 
 export function BuilderLinks() {
+  const tr = useWorkspaceLabel();
   const tenant = useAuthStore(s => s.tenantId);
   const user = useAuthStore(s => s.userId);
   const allowed = useAuthStore(s => s.hasPermission?.('analytics:read'));
@@ -27,9 +30,9 @@ export function BuilderLinks() {
   }, [allowed, tenant, user, refetch]);
   if (!allowed || !data || !navigationVisible('/analytics', data)) return null;
   return (
-    <nav aria-label="Analytics tools" className="flex flex-wrap gap-2 text-sm font-medium text-primary">
-      <Link className="rounded-md border border-outline-variant px-3 py-2 hover:underline" href="/analytics/dashboards">Dashboard builder</Link>
-      <Link className="rounded-md border border-outline-variant px-3 py-2 hover:underline" href="/analytics/reports/builder">Report builder</Link>
+    <nav aria-label={tr('Analytics tools')} className="flex flex-wrap gap-2 text-sm font-medium text-primary">
+      <Link className="rounded-md border border-outline-variant px-3 py-2 hover:underline" href="/analytics/dashboards">{tr('Dashboard builder')}</Link>
+      <Link className="rounded-md border border-outline-variant px-3 py-2 hover:underline" href="/analytics/reports/builder">{tr('Report builder')}</Link>
     </nav>
   );
 }

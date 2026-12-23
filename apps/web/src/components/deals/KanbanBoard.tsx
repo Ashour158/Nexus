@@ -74,7 +74,8 @@ export function KanbanBoard({ stages, deals, owners, onMove, canMove = true }: K
   return (
     <div
       data-testid="kanban-board"
-      className="flex gap-3 overflow-x-auto pb-4"
+      role="region" aria-label="Deal board" tabIndex={0}
+      className="flex w-full min-w-0 max-w-full gap-3 overflow-x-auto pb-4 focus-visible:outline-primary"
       style={{ direction: 'inherit' }}
     >
       {columns.map(({ stage, deals: columnDeals }) => {

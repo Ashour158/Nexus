@@ -34,6 +34,20 @@ export interface PaginatedNotifications {
   hasPrevPage: boolean;
 }
 
+// Notification delivery does not carry the viewer's current CRM field policy.
+// Old rows can include both a rendered amount and machine-readable metadata.
+export function safeNotification(row: Notification): Notification {
+  if (row.type === 'deal.won') {
+    return {...row, body:'Congratulations! You won this deal. Open it to review the next steps.', metadata:{}};
+  }
+  if (row.type === 'DEAL_CREATED' || row.type === 'deal.created') {
+    return {...row, body:'A new deal was created. Open it to review the details.', metadata:{}};
+  }
+  return [row.title,row.body].some(value=>value?.includes('"ciphertext"'))
+    ? {...row,title:'Follow-up reminder',body:'Open the linked record to review the next step.',metadata:{}}
+    : row;
+}
+
 export function createNotificationsService(prisma: NotificationPrisma) {
   return {
     async listNotifications(
@@ -68,11 +82,7 @@ export function createNotificationsService(prisma: NotificationPrisma) {
       });
       const totalPages = Math.max(1, Math.ceil(total / limit));
       return {
-        // Legacy trigger rows copied encrypted names into the rendered title/body.
-        // Keep their destination but never render the serialized envelope.
-        data: rows.map(row => [row.title,row.body].some(value=>value?.includes('"ciphertext"'))
-          ? {...row,title:'Follow-up reminder',body:'Open the linked record to review the next step.',metadata:{}}
-          : row),
+        data: rows.map(safeNotification),
         total,
         page,
         limit,
@@ -97,11 +107,11 @@ export function createNotificationsService(prisma: NotificationPrisma) {
         where: { id, tenantId, userId },
       });
       if (!existing) throw new NotFoundError('Notification', id);
-      if (existing.isRead) return existing;
-      return prisma.notification.update({
+      if (existing.isRead) return safeNotification(existing);
+      return safeNotification(await prisma.notification.update({
         where: { id },
         data: { isRead: true, readAt: new Date() },
-      });
+      }));
     },
 
     async markAllRead(

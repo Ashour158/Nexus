@@ -125,15 +125,27 @@ async function maybeCreateStripeSubscription(
  * Ensures a billing Plan exists for the finance product/plan and returns its id.
  * Plans are keyed by (tenantId, name); name is derived from the finance plan.
  */
-async function ensurePlan(
+export async function ensurePlan(
   prisma: BillingPrisma,
   tenantId: string,
-  args: { name: string; amount: number; currency: string; interval: string }
+  args: { name: string; amount: number; currency: string; interval: string; productId?: string; taxRate?: unknown; trialDays?: number; features?: unknown }
 ): Promise<{ id: string; stripePriceId: string | null }> {
   const existing = await prisma.plan.findFirst({
     where: { tenantId, name: args.name },
   });
   if (existing) {
+    // Finance can sell the same product to two accounts on different negotiated
+    // totals. Never overwrite an existing price, inherit a Stripe price id, or
+    // use a variant to work around a retired plan or a cadence/currency change.
+    if (args.productId && existing.isActive && !existing.deletedAt && !existing.stripePriceId &&
+        existing.currency === args.currency && existing.interval === args.interval &&
+        !toDecimal(existing.amount).eq(args.amount)) {
+      const variant = [args.name, args.currency, toDecimal(args.amount).toFixed(2), args.interval].join(' / ');
+      return ensurePlan(prisma, tenantId, {
+        ...args, name: variant, productId: undefined,
+        taxRate: existing.taxRate, trialDays: existing.trialDays, features: existing.features,
+      });
+    }
     if (existing.currency !== args.currency || existing.interval !== args.interval ||
         !toDecimal(existing.amount).eq(args.amount) || existing.deletedAt || !existing.isActive) {
       throw new Error('Existing billing plan differs from the finance terms. Reconcile before billing.');
@@ -145,6 +157,9 @@ async function ensurePlan(
       data: {
         tenantId,
         name: args.name,
+        ...(args.taxRate != null ? { taxRate: String(args.taxRate) } : {}),
+        ...(args.trialDays != null ? { trialDays: args.trialDays } : {}),
+        ...(args.features != null ? { features: args.features as object } : {}),
         amount: args.amount,
         currency: args.currency,
         interval: args.interval,
@@ -211,6 +226,7 @@ export async function handleFinanceSubscriptionCreated(
 
   const plan = await ensurePlan(prisma, tenantId, {
     name: planName,
+    productId: toStr(payload.productId),
     amount: planAmount,
     currency,
     interval,

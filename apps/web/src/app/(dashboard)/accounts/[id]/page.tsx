@@ -38,6 +38,7 @@ import {
   useAccountQuotes,
   useUpdateAccount,
 } from '@/hooks/use-accounts';
+import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
 import { FollowButton } from '@/components/crm/FollowButton';
@@ -127,6 +128,10 @@ function AccountDetailPageContent() {
   const ordersQuery = useAccountOrders(accountId, { enabled: tab === 'orders' });
   const healthQuery = useAccountHealth(accountId);
   const usersQuery = useUsers({ limit: 100 });
+  const canReadTasks = useAuthStore(s => s.hasPermission('activities:read'));
+  const actions = useActivities({accountId,type:'TASK',status:'OPEN',limit:100}, {enabled:canReadTasks && !!accountId});
+  const handoff = actions.data?.data.find(task => task.customFields?.handoff && task.ownerId === accountQuery.data?.ownerId);
+  const previous = usersQuery.data?.data.find(u => u.id === handoff?.customFields.previousOwnerId);
   const updateAccount = useUpdateAccount();
   useRealtimeAccount(accountId);
 
@@ -280,7 +285,7 @@ function AccountDetailPageContent() {
         <div className="grid gap-6 p-6 xl:grid-cols-[320px_minmax(0,1fr)]">
           <aside className="space-y-4">
             <div className="rounded-xl border border-outline-variant bg-surface p-5">
-              <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? 'Not assigned'}</p>
+              <p className="font-mono text-xs font-bold uppercase tracking-wider text-primary">{account.code ?? 'No account code'}</p>
               <RecordTab title={account.name} />
               <h1 className="mt-2 text-2xl font-semibold text-on-surface">{account.name}</h1>
               <p className="mt-1 text-sm text-on-surface-variant">{account.accountKind === 'INDIVIDUAL' ? 'Individual customer' : account.legalName ?? account.tradeName ?? 'Legal name not captured'}</p>
@@ -330,7 +335,7 @@ function AccountDetailPageContent() {
               <InfoCard title="Account Identity" icon={<Building2 className="h-4 w-4" />}>
                 <DetailItem label="Account name" value={account.name} />
                 <DetailItem label="Customer kind" value={account.accountKind === 'INDIVIDUAL' ? 'Individual' : 'Organization'} />
-                <DetailItem label="Code" value={account.code ?? 'Not assigned'} />
+                <DetailItem label="Code" value={account.code ?? 'No account code'} />
                 <DetailItem label="Industry" value={[account.industry, account.subIndustry].filter(Boolean).join(' / ') || 'Not set'} />
                 <DetailItem label="Lifecycle" value={account.lifecycleStage ?? 'Not set'} />
                 <DetailItem label="Founded" value={account.foundedYear?.toString() ?? 'Not set'} />
@@ -398,6 +403,14 @@ function AccountDetailPageContent() {
           ))}
         </div>
         <div className="p-6">
+          {tab === 'overview' && handoff && <aside className="mb-4 rounded-lg bg-primary-container p-4">
+            <strong>Account handoff</strong>
+            <p>Previous owner · {previous ? [previous.firstName,previous.lastName].join(' ') : 'Owner unavailable'}</p>
+            <p>{handoff.description}</p>
+            <ul>{actions.data?.data.filter(task=>task.id !== handoff.id).slice(0,5).map(task=>
+              <li key={task.id}>{task.subject} {task.dueDate && formatDate(task.dueDate)}</li>)}</ul>
+            <Link href="/tasks" className="underline">Review pending tasks</Link>
+          </aside>}
           {tab === 'overview' && <OverviewTab account={account} health={health} ownerName={ownerName} />}
           {tab === 'enrichment' && (
             <EnrichmentPanel entityType="account" entityId={account.id} canEnrich={canUpdate} />
@@ -928,7 +941,15 @@ function AccountEditPanel({
           </select></label>)}
         <EditField label="Industry" name="industry" value={account.industry} />
         <EditField label="Sub industry" name="subIndustry" value={account.subIndustry} />
-        <EditField label="Lifecycle" name="lifecycleStage" value={account.lifecycleStage} />
+        <div><EditField label="Lifecycle" name="lifecycleStage" value={account.lifecycleStage} />
+          <p className="mt-1 text-xs">Set both status and lifecycle to Churned when a customer leaves.</p>
+          {account.status === 'CHURNED' && <button className="text-primary underline" type="button"
+            onClick={e => {
+              const form=e.currentTarget.form!;
+              (form.elements.namedItem('status') as HTMLSelectElement).value='ACTIVE';
+              (form.elements.namedItem('lifecycleStage') as HTMLInputElement).value='Active';
+            }}>Reactivate customer on save</button>}
+        </div>
         <EditField label="Email" name="email" value={account.email} />
         <EditField label="Phone" name="phone" value={account.phone} />
         <EditField label="Fax" name="fax" value={account.fax} />

@@ -81,7 +81,9 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const pipelines = pipelinesQuery.data ?? [];
   const activePipeline = usePipelineStore(s => s.activePipelineId);
   const setActivePipeline = usePipelineStore(s => s.setActivePipeline);
-  const pipelineId = pipelines.find(p => p.id === activePipeline)?.id ?? pipelines[0]?.id;
+  const [requestedPipeline, setRequestedPipeline] = useState(params.get('pipelineId'));
+  const pipelineId = pipelines.find(p => p.id === requestedPipeline)?.id
+    ?? pipelines.find(p => p.id === activePipeline)?.id ?? pipelines[0]?.id;
   const stagesQuery = useStages(pipelineId);
   const stages = stagesQuery.data ?? [];
   const owners = useUsers({ limit: 100 }).data?.data ?? [];
@@ -201,7 +203,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         />
         {pipelines.length > 1 && (
           <select aria-label={uiLabel("Select pipeline")} value={scoped ? '' : pipelineId ?? ''}
-            onChange={e => { reset(); setActivePipeline(e.target.value); }}>
+            onChange={e => { reset(); setRequestedPipeline(null); setActivePipeline(e.target.value); }}>
             {scoped && <option disabled value="">{uiLabel("All pipelines")}</option>}
             {pipelines.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>

@@ -76,6 +76,7 @@ export async function startNotificationRequestConsumer(
   consumer.on('notification.requested' as never, tenantBound('notification.requested' as never, (async (event: {
     tenantId: string;
     payload?: unknown;
+    eventId?: string;
   }) => {
     const payload = (event.payload ?? {}) as NotificationRequestedPayload;
     if (payload.channel === 'reminder') {
@@ -100,6 +101,9 @@ export async function startNotificationRequestConsumer(
     // durable, always-available delivery surface (the bell + realtime badge).
     if (recipientId) {
       await deps.inApp.send({
+        eventId:event.eventId,
+        ...(type === 'account.assigned' && payload.metadata?.taskId
+          ? {dedupKey:`handoff:${payload.metadata.taskId}:${recipientId}`} : {}),
         tenantId: event.tenantId,
         userId: recipientId,
         type,

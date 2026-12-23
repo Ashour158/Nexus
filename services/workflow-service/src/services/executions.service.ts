@@ -74,7 +74,25 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       // No event id means no identity to dedupe on (the framework falls back to
       // the Kafka offset, which the handler does not receive). Create as before
       // rather than drop the trigger; the caller logs the gap.
-      await usageGuard.check(tenantId, 'workflow_runs', workflowId + ':' + (triggerEventId || randomUUID()));
+      try {
+        await usageGuard.check(tenantId, 'workflow_runs', workflowId + ':' + (triggerEventId || randomUUID()));
+      } catch (error) {
+        // A definitive plan denial cannot succeed on broker redelivery. Record
+        // the decision once in run history, without executing any nodes.
+        if ((error as { code?: string } | null)?.code !== 'PLAN_LIMIT_REACHED') throw error;
+        try {
+          await prisma.workflowExecution.create({
+            data: {
+              tenantId, workflowId, triggerType, triggerEventId: triggerEventId || null,
+              triggerPayload: {}, status: 'FAILED', completedAt: new Date(),
+              error: 'Workflow run limit reached. Review workspace usage before starting a new run.',
+            },
+          });
+        } catch (writeError) {
+          if (!triggerEventId || (writeError as { code?: string } | null)?.code !== 'P2002') throw writeError;
+        }
+        return null;
+      }
       if (triggerEventId.length === 0) {
         return prisma.workflowExecution.create({
           data: {

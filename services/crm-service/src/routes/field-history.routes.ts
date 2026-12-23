@@ -4,6 +4,7 @@ import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 import { getFieldHistory, getFieldHistoryPaged, type TrackedObject } from '../lib/field-history.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { getReadBlockedFields } from '../lib/write-guards.js';
 
 async function gateHistoryPermission(
@@ -51,7 +52,7 @@ const HistoryQuery = z.object({
 export async function registerFieldHistoryRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
     async (r) => {
-      // Legacy shape (kept for back-compat): flat, unpaginated, non-masked list.
+      // Legacy shape (kept for back-compat): flat, unpaginated, with the same field and record checks.
       r.get(
         '/history/:objectType/:objectId',
         { preHandler: gateHistoryPermission },
@@ -68,7 +69,9 @@ export async function registerFieldHistoryRoutes(app: FastifyInstance, prisma: C
           if (!ot) {
             return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid objectType', requestId: request.id } });
           }
-          const history = await getFieldHistory(prisma, jwt.tenantId, ot, objectId, field);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [[ot, objectId]], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
+          const history = await getFieldHistory(prisma, jwt.tenantId, ot, objectId, field, jwt.roles ?? []);
           return reply.send({ success: true, data: history });
         }
       );
@@ -95,6 +98,8 @@ export async function registerFieldHistoryRoutes(app: FastifyInstance, prisma: C
           }
           const jwt = request.user as JwtPayload;
           const q = HistoryQuery.parse(request.query);
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [[ot, id]], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
 
           // FLS: fields the caller cannot READ are hidden from the timeline. Reuses
           // the same DEFAULT-ALLOW / most-permissive-role-wins evaluation as the

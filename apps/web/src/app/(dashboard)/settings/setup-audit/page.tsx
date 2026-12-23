@@ -33,7 +33,7 @@ export default function SetupAuditTrailPage() {
   const [page,setPage]=useState(1);
   const administration=useQuery({
     queryKey:['admin-history',page],
-    queryFn:()=>apiClients.auth.get<{data:Array<{id:string;action:string;createdAt:string;resource:string;resourceId?:string;user?:{firstName:string;lastName:string}}>;totalPages:number}>('/audit-logs',{params:{page,limit:50,sortDir:'desc'}}),
+    queryFn:()=>apiClients.auth.get<{data:Array<{id:string;action:string;createdAt:string;resource:string;resourceId?:string;newValue?:{objects?:Array<{label:string;status:string}>};user?:{firstName:string;lastName:string}}>;totalPages:number}>('/audit-logs',{params:{page,limit:50,sortDir:'desc'}}),
   });
   const [search, setSearch] = useState('');
 
@@ -70,7 +70,9 @@ export default function SetupAuditTrailPage() {
     const q = search.trim().toLowerCase();
     const records:SetupAuditEntry[]=(administration.data?.data??[]).map(row=>({
       id:row.id,timestamp:row.createdAt,actor:row.user?[row.user.firstName,row.user.lastName].join(' '):'System',
-      action:row.action,target:row.resource,status:'Recorded',summary:row.resourceId ?? 'Workspace',
+      action:row.action,target:row.resource,status:'Recorded',summary:row.resource === 'Guided setup'
+        ? [row.resourceId, ...(row.newValue?.objects ?? []).map(item => item.label + ' (' + item.status + ')')].join(' · ')
+        : row.resourceId ?? 'Workspace',
     }));
     const rows = [...records,...(auditQuery.data??[])].sort((a,b)=>Date.parse(b.timestamp)-Date.parse(a.timestamp));
     if (!q) return rows;

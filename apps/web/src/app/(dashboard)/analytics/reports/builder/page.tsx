@@ -1,5 +1,7 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
+
 import { useSearchParams } from 'next/navigation';
 import { Suspense, type ReactElement, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -97,7 +99,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
-  const { data: catalog } = useFieldCatalog(dataset);
+  const { data: catalog, error: catalogError } = useFieldCatalog(dataset);
   const { data: reports } = useReports();
   const createReport = useCreateReport();
   const deleteReport = useDeleteReport();
@@ -165,7 +167,10 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
       setResult(null);
       const report = await runAdHocReport(spec);
       if (report.analyticsAvailable === false) {
-        throw new Error('Report unavailable. Check dataset access, exchange rates and query limits.');
+        if (!nativeCurrency && (dataset === 'invoices' || dataset === 'deals')) {
+          throw new Error('No combined total is available. Enter one native currency (for example, AED) and run again. For combined totals, check exchange rates, access and query limits.');
+        }
+        throw new Error('Report unavailable. Check dataset access and query limits.');
       }
       setResult(report);
     } catch (err) {
@@ -280,6 +285,16 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
         (c) => c.type === 'number' || c.type === 'money' || c.type === 'currency' || c.key.startsWith('sum_') || c.key.startsWith('count_')
       ),
     [result]
+  );
+
+  if (accessDenied(catalogError)) return (
+    <main className="space-y-4">
+      <h1 className="text-xl font-semibold">Report builder</h1>
+      <p role="alert">This dataset needs workspace-wide read access. Choose another dataset or ask your workspace administrator.</p>
+      <select aria-label="Dataset" value={dataset} onChange={event => onDatasetChange(event.target.value as Dataset)} className={selectCls}>
+        {DATASETS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+      </select>
+    </main>
   );
 
   const labelCol = result?.columns.find((c) => !numericCols.includes(c)) ?? result?.columns[0];

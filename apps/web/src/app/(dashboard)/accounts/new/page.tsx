@@ -45,9 +45,12 @@ export default function NewAccountPage() {
     try {
       setChecking(true);
       if (canRead) {
-        const matches = await apiClients.accounts.get<{data:{name:string}[]}>('/accounts',{ params:{search:result.data.name,limit:50} });
-        if (matches.data.some(row=>row.name.trim().toLowerCase()===result.data.name.trim().toLowerCase()) &&
-            !window.confirm('A company or individual with this name already exists. Create another record anyway?')) return;
+        const matches = await apiClients.accounts.post<{name:string;reason:string}[]>('/accounts/possible-matches', {
+          name:result.data.name,email:result.data.email,phone:result.data.phone,country:result.data.country,
+        });
+        if (matches.length && !window.confirm('Possible duplicate accounts\n' +
+          matches.map(row => row.name + ' · same ' + row.reason).join('\n') +
+          '\nCreate a separate account anyway? Only continue for a distinct person or a shared contact.')) return;
       }
       const account = await create.mutateAsync(result.data);
       router.push('/accounts/' + account.id);

@@ -1,5 +1,7 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
+
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -84,7 +86,7 @@ export function AnalyticsExplorer() {
         <h2 className="font-semibold">{subject} by {dimension} <small className="font-normal text-on-surface-variant">{dataset === 'invoices' ? 'Latest 10 months with data' : 'Top 10 by count'}</small></h2>
         {template && <Link className="text-sm text-primary underline" href={'/analytics/reports/builder?template=' + template.id}>Customize report</Link>}
       </div>
-      {query.isError ? <p role="alert">Chart unavailable. Check access to {subject}. <button type="button" className="underline" onClick={() => void query.refetch()}>Retry</button></p>
+      {accessDenied(query.error) ? <p role="alert">Choose another dataset or ask your workspace administrator for access to {subject}.</p> : query.isError ? <p role="alert">Chart unavailable. Check access to {subject}. <button type="button" className="underline" onClick={() => void query.refetch()}>Retry</button></p>
         : query.isPending ? <p role="status">Loading chart…</p>
           : !query.data.length ? <p role="status">No records returned for {subject}.</p>
             : <ul className="space-y-2 text-sm">

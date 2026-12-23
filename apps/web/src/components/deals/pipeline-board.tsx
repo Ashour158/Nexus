@@ -215,7 +215,7 @@ export function PipelineBoard({
           </div>
         </header>
 
-        <div className="flex items-stretch gap-3 overflow-x-auto pb-4" style={{ direction: 'inherit' }}>
+        <div role="region" aria-label="Pipeline stages" tabIndex={0} className="flex w-full min-w-0 max-w-full items-stretch gap-3 overflow-x-auto pb-4" style={{ direction: 'inherit' }}>
           {columns.map(({ stage, deals: columnDeals }) => (
             <PipelineColumn
               key={stage.id}
@@ -258,7 +258,7 @@ function BoardLoadingSkeleton({
         <Skeleton className="h-4 w-24" />
         <Skeleton className="h-4 w-32" />
       </div>
-      <div className="flex items-stretch gap-3 overflow-x-auto pb-4" style={{ direction: 'inherit' }}>
+      <div role="region" aria-label="Pipeline stages" tabIndex={0} className="flex w-full min-w-0 max-w-full items-stretch gap-3 overflow-x-auto pb-4" style={{ direction: 'inherit' }}>
         {Array.from({ length: columnCount }).map((_, colIdx) => (
           <div
             key={colIdx}

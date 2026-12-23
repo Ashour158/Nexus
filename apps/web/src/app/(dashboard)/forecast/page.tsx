@@ -337,6 +337,13 @@ export default function ForecastPage() {
         ) : undefined}
       />
 
+      {data && (!data.baseCurrency || missing.length > 0) && (
+        <p role="alert" className="mb-4 rounded-lg border border-warning px-4 py-3 text-sm">
+          {!data.baseCurrency ? 'Confirm a base currency before forecasting.' : 'Some currencies cannot be converted.'}
+          {' '}Ask a finance administrator to <a className="underline" href="/settings/currencies">review base currency and rates</a>.
+          {' '}Reload this forecast after setup to recalculate existing deals.
+        </p>
+      )}
       {canRead && teamData && !teamLoading && !reps.some(rep => rep.repId !== userId) && (
         <p role="status" className="mb-4 rounded-lg border border-outline-variant p-3 text-sm">
           No other contributors in your reporting scope for this period. Check team assignments and active quotas.

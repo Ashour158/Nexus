@@ -145,6 +145,12 @@ jobs:
             NEXUS_SWEEPER_DB_PASSWORD="$SWEEPER_PW" \
               bash scripts/prod/verify-rls-posture.sh --posture "$POSTURE" "${RLS_ARGS[@]}"
 
+            # Drain stale prepared plans after column type migrations. RECONNECT
+            # lets in-flight transactions finish before recycling server sessions.
+            if [[ -n "$(nexus_compose ps --status running -q pgbouncer)" ]]; then
+              nexus_compose exec -T pgbouncer psql -X -w -h /tmp -U pgbouncer -p 6432 -d pgbouncer -v ON_ERROR_STOP=1 -c 'RECONNECT'
+            fi
+
             echo "Starting services"
             NEXUS_ENV_FILE=/etc/nexus/staging.env \
               docker compose -f docker-compose.yml -f docker-compose.prod.yml \

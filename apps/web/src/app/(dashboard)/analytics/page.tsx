@@ -123,6 +123,7 @@ function SalesPerformance(): ReactElement {
         ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
         ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
       } });
+      if (res.status === 403) throw new Error('Access denied');
       if (!res.ok) throw new Error('Analytics data is not available');
       const body = await res.json();
       if (!Array.isArray(body?.performance)) throw Error('Incomplete performance report');
@@ -192,6 +193,7 @@ function SalesPerformance(): ReactElement {
     return <div className="rounded-xl border border-outline-variant bg-surface p-10 text-center text-sm text-on-surface-variant">Loading analytics...</div>;
   }
 
+  if (error?.message === 'Access denied') return <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
   if (error || !data) {
     return (
       <CRMErrorState

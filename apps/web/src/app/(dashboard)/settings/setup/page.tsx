@@ -4,7 +4,7 @@ import { ReadinessPreview } from '@/components/settings/readiness-preview';
 import Link from 'next/link';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Layers, ListChecks, Loader2, Sparkles } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
@@ -35,7 +35,7 @@ interface TemplateSummary {
 
 interface Manifest {
   templateId: string;
-  steps: Array<{ step: string; status: 'created' | 'reused' | 'failed'; id?: string; error?: string }>;
+  steps: Array<{ step: string; label?: string; status: 'created' | 'reused' | 'failed'; id?: string; error?: string }>;
   created: { pipeline: number; stages: number; modules: number; fields: number; reports: number };
   template?: { id: string; name: string; nameAr: string };
   summary?: string[];
@@ -50,6 +50,8 @@ function authHeaders(): Record<string, string> {
 }
 
 export default function SetupPage() {
+  const queries = useQueryClient();
+  const tenant = useAuthStore(s => s.tenantId);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canConfigurePipeline = useAuthStore(s => Boolean(s.roles?.includes('SUPER_ADMIN')));
   const canApply = hasPermission('settings:update');
@@ -63,6 +65,17 @@ export default function SetupPage() {
       const res = await fetch('/api/setup/apply-template', { headers: authHeaders() });
       if (!res.ok) throw new Error(`Could not load templates (${res.status})`);
       return (await res.json()) as { data: TemplateSummary[] };
+    },
+  });
+
+  const currency = useQuery({
+    queryKey: ['setup-forecast-currency', tenant],
+    enabled: canConfigurePipeline,
+    queryFn: async () => {
+      const res = await fetch('/api/finance/currencies', { headers: authHeaders(), cache: 'no-store' });
+      if (!res.ok) throw new Error('Currency setup unavailable');
+      const rows = (await res.json()).data as Array<{code:string; isBase:boolean; isActive:boolean}>;
+      return rows.find(c => c.isBase && c.isActive)?.code ?? null;
     },
   });
 
@@ -84,6 +97,7 @@ export default function SetupPage() {
         if (body.data) setResult(body.data);
         throw new Error(body.error?.message ?? `Setup failed (${res.status})`);
       }
+      await Promise.all(['pipelines','admin-history'].map(key => queries.invalidateQueries({queryKey:[key]})));
       setResult(body.data ?? null);
       return body.data;
     },
@@ -184,11 +198,21 @@ export default function SetupPage() {
               </li>
             ))}
           </ul>
+          {canConfigurePipeline && <p className="mt-3 text-sm">
+            {currency.data ? 'Forecast base currency · ' + currency.data
+              : currency.isLoading ? 'Checking forecast currency…'
+              : 'Set an active base currency before installing a pipeline. Without it, forecasts exclude existing deals.'}
+            {' '}<Link href="/settings/currencies" className="underline">Review currency setup</Link>
+          </p>}
+          {active.id === 'regulated' && <p className="mt-3 text-sm">
+            Enforced review · An independent manager must approve the current deal with evidence before it can be won.
+            Editing the deal invalidates the approval. There is no override.
+          </p>}
           <div className="mt-4 flex items-center gap-3">
             <Button
               onClick={() => applyTemplate.mutate(active.id)}
               isLoading={applyTemplate.isPending}
-              disabled={!canConfigurePipeline || applyTemplate.isPending}
+              disabled={!canConfigurePipeline || !currency.data || applyTemplate.isPending}
             >
               {!canConfigurePipeline ? 'Super administrator required' : applyTemplate.isPending ? 'Applying…' : 'Apply this template'}
             </Button>
@@ -235,13 +259,13 @@ export default function SetupPage() {
                 ) : (
                   <Loader2 className="h-3 w-3 text-error" aria-hidden="true" />
                 )}
-                <span className="font-mono">{step.step}</span> {step.status === 'reused' ? 'Already configured' : ''}
+                <span>{step.label ?? step.step.replace(/[_:.]/g,' ')}</span> {step.status === 'reused' ? 'Already configured' : ''}
                 {step.error ? <span className="text-error">— {step.error}</span> : null}
               </li>
             ))}
           </ul>
           {!failure && <Link
-            href="/deals"
+            href={'/deals?pipelineId=' + encodeURIComponent(result.steps.find(item => item.step === 'pipeline')?.id ?? '')}
             className="mt-4 inline-block text-sm font-semibold text-primary underline-offset-4 hover:underline"
           >
             Open the pipeline

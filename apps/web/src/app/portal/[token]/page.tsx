@@ -98,7 +98,7 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
             <p className="text-sm text-on-surface-variant">{ctx.branding.companyName ?? 'Nexus'}</p>
             <h1 className="text-2xl font-semibold">Quote {String(quote.quoteNumber ?? '')}</h1>
             <p className="text-sm text-on-surface-variant">
-              {quote.validUntil ? 'Valid until ' + formatDate(String(quote.validUntil), COPY_LOCALE) + ' · ' : ''}{quote.currency} · {quote.status}
+              {quote.validUntil ? 'Valid until ' + formatDate(String(quote.validUntil), COPY_LOCALE) + ' · ' : ''}{quote.currency}{!canRespond(quote) && ' · ' + quote.status}
             </p>
           </div>
           {ctx.branding.logoUrl ? (

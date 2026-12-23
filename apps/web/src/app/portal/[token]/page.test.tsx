@@ -161,6 +161,7 @@ describe('Shared quote', () => {
     expect(screen.queryByText('Reject Quote')).toBeNull();
     fireEvent.click(screen.getByText('Retry acceptance'));
     await screen.findByText('Quote accepted.');
+    expect(screen.queryByText(/VIEWED|SENT/)).toBeNull();
     expect(send.mock.calls[1]?.[1].body).toEqual(send.mock.calls[2]?.[1].body);
   });
 

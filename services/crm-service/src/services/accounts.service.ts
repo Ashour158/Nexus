@@ -546,6 +546,8 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         await recordActivityEvent(tx,task,'activity.created');
         await tx.outboxMessage.create({data:{
           tenantId, topic:TOPICS.NOTIFICATIONS, eventType:'notification.requested', aggregateId:task.id, key:id,
+          // The relay builds the Kafka envelope from headers, not row columns.
+          headers:{tenantId, eventType:'notification.requested', source:'crm-service'},
           payload:{channel:'in_app',recipientId:row.ownerId, notificationType:'account.assigned',
             title:'Account assigned to you',body:`Review the handoff task and ${pending} open actions.`,
             entityType:'account',entityId:id,actionUrl:'/accounts/'+id, metadata:{taskId:task.id}},

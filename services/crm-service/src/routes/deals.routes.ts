@@ -117,7 +117,7 @@ export async function registerDealsRoutes(
       },
     });
     const [subordinates, blocked] = await Promise.all([
-      resolveSubordinateIds(jwt, authorization),
+      access.teamIds ?? resolveSubordinateIds(jwt, authorization),
       getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles),
     ]);
     const rows: Record<string, unknown>[] = [];
@@ -386,7 +386,7 @@ export async function registerDealsRoutes(
             jwt,
             'deal',
             result.data as unknown as Record<string, unknown>[],
-            await resolveSubordinateIds(jwt, request.headers.authorization)
+            access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
           );
           return reply.send({ success: true, data: { ...result, data: filtered } });
         }

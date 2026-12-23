@@ -140,7 +140,7 @@ export async function ensurePlan(
     if (args.productId && existing.isActive && !existing.deletedAt && !existing.stripePriceId &&
         existing.currency === args.currency && existing.interval === args.interval &&
         !toDecimal(existing.amount).eq(args.amount)) {
-      const variant = [args.name, args.productId, args.currency, toDecimal(args.amount).toFixed(2), args.interval].join(' / ');
+      const variant = [args.name, args.currency, toDecimal(args.amount).toFixed(2), args.interval].join(' / ');
       return ensurePlan(prisma, tenantId, {
         ...args, name: variant, productId: undefined,
         taxRate: existing.taxRate, trialDays: existing.trialDays, features: existing.features,

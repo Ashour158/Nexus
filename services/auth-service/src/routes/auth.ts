@@ -133,7 +133,7 @@ export async function registerAuthRoutes(
        * built-in roles + the first SUPER_ADMIN user, then signs the caller in.
        */
       r.post('/auth/register', async (request, reply) => {
-        if (process.env.NEXUS_REGISTRATION_MODE === 'public' && !publishedDocuments(process.env)) {
+        if (process.env.NEXUS_REGISTRATION_MODE && process.env.NEXUS_REGISTRATION_MODE !== 'pilot' && !publishedDocuments(process.env)) {
           return reply.code(503).send({ success: false, error: {
             code: 'REGISTRATION_CLOSED', message: 'Registration is closed pending publication of the terms and privacy notice.',
           } });

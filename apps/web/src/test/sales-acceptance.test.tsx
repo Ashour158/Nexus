@@ -6,6 +6,10 @@ import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { CookieConsent } from '@/components/consent/cookie-consent';
 import { CONSENT_STORAGE_KEY } from '@/lib/consent';
 import Reports from '@/app/(dashboard)/reports/page';
+import CampaignDetail from '@/app/(dashboard)/campaigns/[id]/page';
+import Segments from '@/app/(dashboard)/campaigns/segments/page';
+import Attribution from '@/app/(dashboard)/campaigns/attribution/page';
+import SalesReports from '@/app/(dashboard)/reports/sales/page';
 import Campaigns from '@/app/(dashboard)/campaigns/page';
 import Journeys from '@/app/(dashboard)/campaigns/journeys/page';
 import Products from '@/app/(dashboard)/products/page';
@@ -14,10 +18,17 @@ import Funnel from '@/app/(dashboard)/analytics/funnel/page';
 import { useAuthStore } from '@/stores/auth.store';
 import { accessDenied } from '@/lib/access-denied';
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/portal/abc', useRouter: () => ({}) }));
+vi.mock('next/navigation', () => ({ useParams: () => ({id:'campaign-1'}), usePathname: () => '/portal/abc', useRouter: () => ({}) }));
 vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [] } }) }));
-vi.mock('@/hooks/use-campaigns', () => ({ useCampaigns: () => ({ data: [] }) }));
+vi.mock('@/hooks/use-campaigns', () => ({
+  useCampaigns: () => ({ data: [] }),
+  useCampaign: () => ({ data: { name: 'North Labs', type: 'EMAIL', status: 'DRAFT', createdAt:'2026-10-12' } }),
+  useUpdateCampaign: () => ({}), useChangeCampaignStatus: () => ({}),
+  useSendCampaign: () => ({}), useDeleteCampaign: () => ({}),
+}));
 vi.mock('@/hooks/use-marketing', () => ({
+  useAttributionSummary: () => ({ data: [] }), useCampaignAttribution: () => ({}),
+  useCreateSegment: () => ({}), useEvaluateSegment: () => ({}), useSegmentMembers: () => ({}),
   useJourneys: () => ({ data: [] }), useSegments: () => ({ data: [] }),
   usePreviewSegment: () => ({}), useCreateJourney: () => ({}), useJourneyEnrollments: () => ({}),
   useRefreshJourney: () => ({}), useLaunchJourney: () => ({}),
@@ -91,3 +102,35 @@ it.each([['Accept all', 'accepted'], ['Reject non-essential', 'rejected']])(
     expect(screen.queryByRole('dialog')).toBeNull();
   },
 );
+
+
+it('localizes editable campaign controls without translating campaign names', () => {
+  show(<CampaignDetail />);
+  expect(screen.getByText('North Labs')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'تعديل المسودة' }));
+  expect(screen.getByRole('button', { name: 'حفظ المسودة' })).toBeInTheDocument();
+  expect(screen.getByLabelText('اسم الحملة')).toHaveValue('North Labs');
+});
+
+it('localizes empty segments and attribution with usable controls', () => {
+  const view = show(<Segments />);
+  expect(screen.getByText('لا توجد شرائح بعد')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'إضافة شرط' }));
+  expect(screen.getAllByRole('button', { name: 'إزالة الشرط' })).toHaveLength(2);
+  view.unmount();
+  show(<Attribution />);
+  expect(screen.getByText('لا توجد حملات بعد')).toBeInTheDocument();
+  expect(screen.getByText('اختر حملة')).toBeInTheDocument();
+});
+
+it('distinguishes Arabic access denials from report outages', async () => {
+  vi.spyOn(useAuthStore.getState(), 'hasPermission').mockReturnValue(false);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {status:403})));
+  const view = show(<Reports />);
+  await screen.findByText(/لا يتيح دورك عرض هذا التقرير/);
+  expect(screen.queryByText('إعادة المحاولة')).toBeNull();
+  view.unmount();
+  show(<SalesReports />);
+  await screen.findByText(/اطلب من المسؤول منحك صلاحية قراءة هذا التقرير/);
+  expect(screen.queryByText('إعادة المحاولة')).toBeNull();
+});

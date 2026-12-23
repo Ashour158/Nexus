@@ -1,3 +1,6 @@
+import {registerFieldHistoryRoutes} from './field-history.routes.js';
+import {registerCoreLoopRoutes} from './core-loop.routes.js';
+import {registerAccountsRoutes} from './accounts.routes.js';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,7 +34,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
     let actingId = ownerId;
     const app = Fastify();
     app.addHook('preHandler', async request => {
-      Object.assign(request, { user: { tenantId, sub: actingId, email: 'rep@example.test', roles: ['REP'], permissions: [actingId === ownerId ? 'deals:read:own' : 'deals:read:team'] } });
+      Object.assign(request, { user: { tenantId, sub: actingId, email: 'rep@example.test', roles: ['REP'], permissions: ['accounts:read:own',actingId === ownerId ? 'deals:read:own' : 'deals:read:team'] } });
     });
     async function recordsFor(tenantId: string) {
       const account = await db.account.create({ data: { tenantId, ownerId, name: 'QA Company', tags: [] } });
@@ -41,6 +44,9 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
     }
     try {
       await registerDealsRoutes(app, db as never, { publish: vi.fn() } as never);
+      await registerFieldHistoryRoutes(app,db as never);
+      await registerCoreLoopRoutes(app,db as never,{publish:vi.fn()} as never);
+      await registerAccountsRoutes(app,db as never,{publish:vi.fn()} as never);
       const base = await recordsFor(tenantId);
       const other = await recordsFor(otherTenant);
       await db.deal.createMany({ data: [
@@ -79,11 +85,29 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(managed.json().data.openTotals).toEqual({ EGP: 450001, USD: 2500 });
       const summary = await app.inject({ method: 'GET', url: '/api/v1/deals/executive-summary?currency=EGP' });
       expect(summary.json().data).toMatchObject({ totalRevenue: 50000, pipeline: 450001 });
+      actingId = ownerId;
+      const targetDeal = await db.deal.findFirstOrThrow({where:{tenantId,name:'Old renewal'}});
+      const change = {tenantId,objectType:'deal',objectId:targetDeal.id,fieldName:'amount',changedBy:ownerId};
+      await db.fieldChangeLog.create({data:{...change,newValue:'440000'}});
+      const history = '/api/v1/history/deal/' + targetDeal.id;
+      expect((await app.inject({method:'GET',url:history})).payload).toContain('440000');
+      await db.fieldPermission.create({data:{tenantId,module:'deal',roleName:'REP',field:'amount',canRead:false,canEdit:false}});
+      await db.fieldChangeLog.create({data:{...change,newValue:'490000'}});
+      for (const url of [history,history+'?field=amount','/api/v1/deals/'+targetDeal.id+'/history',
+        '/api/v1/deals/'+targetDeal.id+'/field-history','/api/v1/deals/'+targetDeal.id+'/audit',
+        '/api/v1/deals/'+targetDeal.id+'/outbox','/api/v1/deals/export','/api/v1/deals?view=salesSnapshot',
+        '/api/v1/accounts/'+base.accountId+'/deals']) {
+        const restricted = await app.inject({method:'GET',url});
+        expect(restricted.statusCode,url+' '+restricted.payload.slice(0,100)).toBe(200);
+        expect(restricted.payload,url).not.toMatch(/440000|490000|"amount":/);
+      }
     } finally {
       team.clear();
       await app.close();
       try {
         await db.$transaction([
+          db.fieldPermission.deleteMany({where:tenants}),
+          db.fieldChangeLog.deleteMany({where:tenants}),
           db.deal.deleteMany({ where: tenants }),
           db.stage.deleteMany({ where: tenants }),
           db.pipeline.deleteMany({ where: tenants }),

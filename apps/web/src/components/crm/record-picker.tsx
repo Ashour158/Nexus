@@ -1,5 +1,7 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
 import { useEffect, useId, useState } from 'react';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { useProducts } from '@/hooks/use-products';
@@ -44,17 +46,18 @@ function Options({ value, onChange, field, onSearchChange, id, options, query }:
   options: ComboboxOption[];
   query: { isLoading: boolean; isError: boolean; isPlaceholderData: boolean };
 }) {
+  const tr = useWorkspaceLabel();
   // Keep the chosen label visible even when a later search returns another page.
   const [selected, setSelected] = useState<ComboboxOption>();
   return (
     <Combobox
       id={id}
       value={value}
-      placeholder={`Search ${labels[field].toLowerCase()}…`}
+      placeholder={tr(`Search ${labels[field].toLowerCase()}…`)}
       options={options}
       selectedLabel={selected?.id === value ? selected.label : undefined}
       isLoading={query.isLoading || query.isPlaceholderData}
-      emptyLabel={query.isError ? 'Search unavailable. Try again.' : 'No matches'}
+      emptyLabel={tr(query.isError ? 'Search unavailable. Try again.' : 'No matches')}
       onSearchChange={onSearchChange}
       onChange={(next) => {
         setSelected(options.find((option) => option.id === next));
@@ -124,6 +127,7 @@ function Products(props: SearchProps) {
 const pickers = { productId: Products, accountId: Accounts, dealId: Deals, contactId: Contacts, leadId: Leads, ownerId: Owners };
 
 export function RecordPicker(props: PickerProps) {
+  const tr = useWorkspaceLabel();
   const generatedId = useId();
   const id = props.id ?? generatedId;
   const [text, setText] = useState('');
@@ -136,7 +140,7 @@ export function RecordPicker(props: PickerProps) {
   const Picker = pickers[props.field];
   return (
     <div className="min-w-0" onBlur={() => setText('')}>
-      <label htmlFor={id} className="mb-1 block text-sm font-medium text-on-surface">{props.label ?? labels[props.field]}</label>
+      <label htmlFor={id} className="mb-1 block text-sm font-medium text-on-surface">{props.label ?? tr(labels[props.field])}</label>
       <Picker {...props} id={id} search={search} onSearchChange={setText} />
     </div>
   );

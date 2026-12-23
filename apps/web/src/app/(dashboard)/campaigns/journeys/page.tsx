@@ -1,7 +1,6 @@
 'use client';
 
-import { useContext } from 'react';
-import { NavigationLocale, useWorkspaceLabel } from '@/components/layout/navigation-locale';
+import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -44,8 +43,7 @@ const ENROLLMENT_TONE: Record<string, 'emerald' | 'amber' | 'rose' | 'slate'> = 
 };
 
 export default function JourneysPage() {
-  const tr = useWorkspaceLabel();
-  const locale = useContext(NavigationLocale);
+  const { tr, locale, explain } = useMarketingCopy();
   const tenantId = useAuthStore(s => s.tenantId);
   const userId = useAuthStore(s => s.userId);
   const canCreate = useAuthStore(s => s.hasPermission('campaigns:create'));
@@ -163,13 +161,13 @@ export default function JourneysPage() {
             >
               {tr('Create journey')}
             </button>
-            {create.error && <p className="text-sm text-red-600">{create.error.message}</p>}
+            {create.error && <p className="text-sm text-red-600">{explain(create.error)}</p>}
           </div>
         </CRMCard> : <p>{tr('Ask your workspace administrator for permission to create journeys.')}</p>}
 
         <CRMCard title={tr('Journeys')} description={tr('Launch one to enroll its audience in the engine.')}>
           {journeys.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
-          {journeys.error && <CRMErrorState description={(journeys.error as Error).message} />}
+          {journeys.error && <CRMErrorState description={explain(journeys.error)} />}
           {journeys.data && journeys.data.length === 0 && (
             <CRMEmptyState icon={Route} title={tr('No journeys yet')} description={tr('Create one on the left.')} />
           )}
@@ -208,15 +206,15 @@ export default function JourneysPage() {
               </div>
             ))}
           </div>
-          {launch.error && <p className="mt-2 text-sm text-red-600">{launch.error.message}</p>}
-          {refresh.error && <p className="mt-2 text-sm text-red-600">{refresh.error.message}</p>}
+          {launch.error && <p className="mt-2 text-sm text-red-600">{explain(launch.error)}</p>}
+          {refresh.error && <p className="mt-2 text-sm text-red-600">{explain(refresh.error)}</p>}
         </CRMCard>
       </div>
 
       {selected && (
         <CRMCard title={tr('Enrollments')} description={tr('Where each person actually is in the workflow engine.')}>
           {enrollments.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
-          {enrollments.error && <CRMErrorState description={(enrollments.error as Error).message} />}
+          {enrollments.error && <CRMErrorState description={explain(enrollments.error)} />}
           {enrollments.data && enrollments.data.length === 0 && (
             <CRMEmptyState icon={Users} title={tr('Nobody enrolled yet')} description={tr('Launch the journey to enroll its audience.')} />
           )}

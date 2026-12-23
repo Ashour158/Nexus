@@ -1,5 +1,7 @@
 'use client';
 
+import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
@@ -131,25 +133,28 @@ export function useSegmentMembers(id: string | null) {
 }
 
 export function useCreateSegment() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<Segment, Error, { name: string; description?: string; definition: SegmentDefinition }>({
     mutationFn: (data) => apiClients.campaigns.post<Segment>('/segments', data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: marketingKeys.segments });
-      notify.success('Segment saved');
+      notify.success(tr('Segment saved'));
     },
-    onError: (err) => notify.error('Could not save the segment', err.message),
+    onError: (err) => notify.error(tr('Could not save the segment'), explain(err)),
   });
 }
 
 export function usePreviewSegment() {
+  const { tr, explain } = useMarketingCopy();
   return useMutation<SegmentPreview, Error, SegmentDefinition>({
     mutationFn: (definition) => apiClients.campaigns.post<SegmentPreview>('/segments/preview', definition),
-    onError: (err) => notify.error('Could not preview the segment', err.message),
+    onError: (err) => notify.error(tr('Could not preview the segment'), explain(err)),
   });
 }
 
 export function useEvaluateSegment() {
+  const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     { evaluationId: string; candidates: number; matched: number; added: number; removed: number; description: string },
@@ -160,9 +165,9 @@ export function useEvaluateSegment() {
     onSuccess: (result, id) => {
       qc.invalidateQueries({ queryKey: marketingKeys.segments });
       qc.invalidateQueries({ queryKey: marketingKeys.segmentMembers(id) });
-      notify.success(`Segment evaluated: ${result.matched} of ${result.candidates} records matched`);
+      notify.success(locale === 'ar' ? `طابَق ${result.matched} من ${result.candidates} سجلًا` : `Segment evaluated: ${result.matched} of ${result.candidates} records matched`);
     },
-    onError: (err) => notify.error('Could not evaluate the segment', err.message),
+    onError: (err) => notify.error(tr('Could not evaluate the segment'), explain(err)),
   });
 }
 
@@ -185,6 +190,7 @@ export function useJourneyEnrollments(id: string | null) {
 }
 
 export function useCreateJourney() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     MarketingJourney,
@@ -194,34 +200,36 @@ export function useCreateJourney() {
     mutationFn: (data) => apiClients.campaigns.post<MarketingJourney>('/marketing/journeys', data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: marketingKeys.journeys });
-      notify.success('Journey created');
+      notify.success(tr('Journey created'));
     },
-    onError: (err) => notify.error('Could not create the journey', err.message),
+    onError: (err) => notify.error(tr('Could not create the journey'), explain(err)),
   });
 }
 
 export function useLaunchJourney() {
+  const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<{ enrolled: number; failed: number; audience: number }, Error, string>({
     mutationFn: (id) => apiClients.campaigns.post(`/marketing/journeys/${id}/launch`, {}),
     onSuccess: (result, id) => {
       qc.invalidateQueries({ queryKey: marketingKeys.journeys });
       qc.invalidateQueries({ queryKey: marketingKeys.enrollments(id) });
-      notify.success(`Enrolled ${result.enrolled} of ${result.audience} people`);
+      notify.success(locale === 'ar' ? `تم تسجيل ${result.enrolled} من ${result.audience} شخصًا` : `Enrolled ${result.enrolled} of ${result.audience} people`);
     },
-    onError: (err) => notify.error('Could not launch the journey', err.message),
+    onError: (err) => notify.error(tr('Could not launch the journey'), explain(err)),
   });
 }
 
 export function useRefreshJourney() {
+  const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<{ updated: number; total: number; engineTotal?: number }, Error, string>({
     mutationFn: (id) => apiClients.campaigns.post(`/marketing/journeys/${id}/refresh`, {}),
     onSuccess: (result, id) => {
       qc.invalidateQueries({ queryKey: marketingKeys.enrollments(id) });
-      notify.success(`Updated ${result.updated} of ${result.total} enrollments from the engine`);
+      notify.success(locale === 'ar' ? `تم تحديث ${result.updated} من ${result.total} تسجيلًا` : `Updated ${result.updated} of ${result.total} enrollments from the engine`);
     },
-    onError: (err) => notify.error('Could not refresh from the engine', err.message),
+    onError: (err) => notify.error(tr('Could not refresh from the engine'), explain(err)),
   });
 }
 
@@ -244,6 +252,7 @@ export function useCampaignAttribution(id: string | null) {
 }
 
 export function useRecordAttribution() {
+  const { tr, explain } = useMarketingCopy();
   const qc = useQueryClient();
   return useMutation<
     unknown,
@@ -253,8 +262,8 @@ export function useRecordAttribution() {
     mutationFn: ({ campaignId, ...body }) => apiClients.campaigns.post(`/campaigns/${campaignId}/attribution`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: marketingKeys.attribution });
-      notify.success('Deal credited to the campaign');
+      notify.success(tr('Deal credited to the campaign'));
     },
-    onError: (err) => notify.error('Could not credit the deal', err.message),
+    onError: (err) => notify.error(tr('Could not credit the deal'), explain(err)),
   });
 }

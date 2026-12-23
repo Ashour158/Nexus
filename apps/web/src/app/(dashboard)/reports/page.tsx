@@ -38,12 +38,12 @@ export default function ReportsPage() {
           ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
           ...(accessToken ? { Authorization: 'Bearer ' + accessToken } : {}),
         },
-      });
+      }).catch(() => { throw new Error('Sales data is unavailable. Please retry.'); });
       if (res.status === 403) throw new Error('Your role cannot view this report. Ask your workspace administrator for access.');
       if (res.status === 401) throw new Error('Your session has expired. Sign in to view reports.');
       if (!res.ok) throw new Error('Sales data is unavailable. Please retry.');
-      const body = await res.json();
-      if (!Array.isArray(body.performance)) throw new Error('Incomplete sales report. Please retry.');
+      const body = await res.json().catch(() => null);
+      if (!Array.isArray(body?.performance)) throw new Error('Incomplete sales report. Please retry.');
       return body;
     },
     retry: false,

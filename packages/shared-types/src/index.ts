@@ -1117,7 +1117,7 @@ export function publishedDocuments(env: Record<string, string | undefined>) {
     try {
       const url = new URL(raw ?? '');
       if (url.protocol !== 'https:' || url.username || url.password ||
-          /^\/legal\/(terms|privacy)\/?$/.test(url.pathname) && url.hostname === env.DOMAIN ||
+          /^\/legal\/(terms|privacy)\/?$/.test(url.pathname) && (!env.DOMAIN || url.hostname === env.DOMAIN) ||
           /(^|\.)example\.(com|net|org)$/.test(url.hostname)) return null;
       return url.href;
     } catch { return null; }

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
+import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 
 type Currency = {
@@ -158,7 +159,33 @@ export default function CurrenciesPage(): JSX.Element {
           </tbody>
         </table>
       </section>
+      <ExchangeRates currencies={list.data ?? []} />
     </main>
   );
 }
 
+
+type Rate = {id:string;fromCurrency:string;toCurrency:string;rate:number;effectiveFrom:string;effectiveTo?:string};
+function ExchangeRates({currencies}:{currencies:Currency[]}) {
+  const canEdit = useAuthStore(s=>s.hasPermission('settings:update'));
+  const base = currencies.find(c=>c.isBase)?.code;
+  const options = currencies.filter(c=>c.isActive && c.code!==base);
+  const [source,setSource] = useState('');
+  const [rate,setRate] = useState('');
+  const rates = useQuery({queryKey:['finance-exchange-rates'],queryFn:()=>apiClients.finance.get<Rate[]>('/exchange-rates')});
+  const save = useMutation({mutationFn:()=>apiClients.finance.post('/exchange-rates',{fromCurrency:source,toCurrency:base,rate:Number(rate)}),
+    onSuccess:()=>{setRate('');void rates.refetch();notify.success('Exchange rate recorded');}});
+  return <section className="mt-6 border-t pt-4">
+    <h2 className="text-lg font-semibold">Exchange rates</h2>
+    {!base || !options.length ? <p>Add a base currency and another active currency first.</p> :
+      canEdit && <form className="my-4 flex flex-wrap items-center gap-3" onSubmit={event=>{event.preventDefault();save.mutate();}}>
+        <span>1</span><select required aria-label="From currency" value={source} onChange={e=>setSource(e.target.value)}>
+          <option value="">Currency</option>{options.map(c=><option key={c.code}>{c.code}</option>)}</select>
+        <span>=</span><input className="rounded border p-2" aria-label="Exchange rate" type="number" min="0.00000001" step="any" required value={rate} onChange={e=>setRate(e.target.value)}/>
+        <span>{base}</span><button className="rounded bg-primary px-3 py-2 text-on-primary" disabled={save.isPending || !source || !(Number(rate)>0)}>Record rate</button>
+      </form>}
+    <p className="my-2 text-sm">New rates take effect now. Earlier entries remain in the rate history.</p>
+    {rates.isError ? <p role="alert">Unable to read exchange rates.</p> : rates.isLoading ? <p>Loading rates…</p> : !rates.data?.length ? <p>No rates recorded.</p> :
+      <ul>{rates.data.map(r=><li key={r.id}>1 {r.fromCurrency} = {String(r.rate)} {r.toCurrency} · {new Date(r.effectiveFrom).toLocaleString()}</li>)}</ul>}
+  </section>;
+}

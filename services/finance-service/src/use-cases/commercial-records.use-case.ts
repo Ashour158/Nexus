@@ -32,7 +32,8 @@ import { buildQuoteDocxBuffer } from '../lib/docx-generator.js';
 import { generatePDF } from '../lib/pdf-generator.js';
 import type { DiscountRequestsService } from '../services/discount-requests.service.js';
 import { currentPolicy, assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
-import { replaceQuoteLines } from '../services/quotes.service.js';
+import { callInternalService } from '@nexus/service-utils';
+import { guardDealAcceptance, replaceQuoteLines } from '../services/quotes.service.js';
 import type { QuotesService } from '../services/quotes.service.js';
 import { allocateDocumentNumber, type SqlRunner } from '../lib/document-sequence.js';
 
@@ -580,7 +581,7 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
       const unit = Number(line.unitPrice ?? 0);
       const total = Number(line.total ?? qty * unit);
       return `<tr>
-        <td>${escapeHtml(line.productName ?? line.name ?? line.productId)}</td>
+        <td>${escapeHtml(line.productName ?? line.name ?? 'Item')}</td>
         <td>${escapeHtml(line.description ?? line.notes ?? '')}</td>
         <td class="num">${qty}</td>
         <td class="num">${formatMoney(unit, currency)}</td>
@@ -626,7 +627,7 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
       </div>
     </div>
     <h1>${escapeHtml(quote.name)}</h1>
-    <p>Account: ${escapeHtml(quote.accountId)} | Deal: ${escapeHtml(quote.dealId)}</p>
+    ${quote.accountName ? '<p>Account: ' + escapeHtml(quote.accountName) + '</p>' : ''}
     <table>
       <thead><tr><th>Item</th><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Discount</th><th class="num">Total</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -653,7 +654,7 @@ function replaceTemplateVariables(template: string, quote: Record<string, unknow
   return template.replaceAll(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_match, key: string) => {
     if (key === 'lineItems') {
       return '<ul>' + quoteLines({ lineItems: quote.lineItems }).map(line =>
-        '<li>' + escapeHtml(line.productName ?? line.name ?? line.productId) + ' × ' +
+        '<li>' + escapeHtml(line.productName ?? line.name ?? 'Item') + ' × ' +
         escapeHtml(line.quantity) + ' · ' + escapeHtml(formatMoney(line.total ?? Number(line.quantity) * Number(line.unitPrice),
           String(quote.currency))) + '</li>').join('') + '</ul>';
     }
@@ -3086,6 +3087,14 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           tenantId, accountId: quote.accountId, actorId: actor(ctx).userId,
           entityType: 'QUOTE', entityId: quote.id, currency: quote.currency, amount: quote.total.toString(),
         }, async tx => {
+          // Serialize sibling quotes as well as retries of the same quote.
+          if (quote.dealId && tx.$queryRaw) {
+            await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${tenantId + ':deal-order:' + quote.dealId},0))`;
+            const sibling = await tx.salesOrder.findFirst({ where: {
+              tenantId, dealId: quote.dealId, quoteId: { not: quote.id }, status: { not: 'CANCELLED' },
+            }, select: { id: true } });
+            if (sibling) throw new BusinessRuleError('This deal already has an order. Cancel that order or use a separate deal.');
+          }
           // STARTED may survive an interrupted pre-migration request. Only
           // resume after all current approval, revision and exposure checks.
           const existing = await tx.cpqTransitionLedger.findFirst({ where: key });
@@ -3237,7 +3246,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (templateId && !template?.body) {
         throw new BusinessRuleError('The selected template is unavailable. Choose another active template.');
       }
-      const quotePayload = quote as unknown as Record<string, unknown>;
+      const account = await callInternalService<{ data?: { id:string; name:string } }>({
+        service:'crm-service', tenantId, baseUrl:process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+        path:'/api/v1/internal/accounts/'+encodeURIComponent(quote.accountId),timeoutMs:2500,
+      }).catch(()=>null);
+      const quotePayload: Record<string,unknown> = { ...quote,
+        accountName:account?.data?.id === quote.accountId ? account.data.name : undefined };
       const renderedHtml = template?.body
         ? replaceTemplateVariables(template.body, quotePayload)
         : renderDefaultQuoteHtml(quotePayload);
@@ -3445,6 +3459,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           // Only commit the signature if the same approved quote is still current.
           // The new revision is also the prerequisite for CONVERT_TO_ORDER.
           const updated = await prisma.$transaction(async tx => {
+            await guardDealAcceptance(tx, quote);
             const accepted = await tx.quote.update({
               where: {
                 id: quote.id, tenantId, status: quote.status, version: quote.version,

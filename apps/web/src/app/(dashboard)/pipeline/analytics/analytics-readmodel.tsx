@@ -8,6 +8,7 @@
  * state and never fabricate numbers.
  */
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { BarChart3, DollarSign, Layers, Percent } from 'lucide-react';
 import { StatCard } from '@/components/dashboard/StatCard';
 import { formatCurrency } from '@/lib/format';
@@ -16,6 +17,7 @@ import { usePipelineSummary, useRevenueSummary } from '@/hooks/use-analytics';
 const currentYear = new Date().getFullYear();
 
 export function AnalyticsReadModelSection() {
+  const uiLabel = useWorkspaceLabel();
   const summary = usePipelineSummary();
   const revenue = useRevenueSummary(currentYear);
 
@@ -26,7 +28,7 @@ export function AnalyticsReadModelSection() {
     <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-on-surface">Analytics read-model</h2>
+          <h2 className="text-sm font-semibold text-on-surface">{uiLabel("Analytics read-model")}</h2>
           <p className="text-xs text-on-surface-variant">
             {summary.data?.baseCurrency ? 'Base currency ' + summary.data.baseCurrency + ' · Rates as of ' + summary.data.fxAsOf?.slice(0, 10) : 'Base currency unavailable'}
             {summary.data?.excludedCount ? ' · Closed deals excluded for missing rates ' + summary.data.excludedCount : ''}
@@ -46,24 +48,24 @@ export function AnalyticsReadModelSection() {
         </div>
       ) : isError ? (
         <div className="rounded-lg border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
-          Analytics read-model is not available. The analytics service may be offline.
+          {uiLabel("Analytics read-model is not available. The analytics service may be offline.")}
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <StatCard
-            label="Closed deals"
+            label={uiLabel("Closed deals")}
             value={summary.data?.totalDeals ?? 0}
             icon={<Layers className="h-5 w-5" />}
             iconBg="bg-primary-container text-primary"
           />
           <StatCard
-            label="Closed deal value"
+            label={uiLabel("Closed deal value")}
             value={summary.data?.baseCurrency ? formatCurrency(summary.data.totalValue, summary.data.baseCurrency) : 'Unavailable'}
             icon={<DollarSign className="h-5 w-5" />}
             iconBg="bg-success-container text-success"
           />
           <StatCard
-            label="Avg deal size"
+            label={uiLabel("Avg deal size")}
             value={summary.data?.baseCurrency ? formatCurrency(summary.data.avgDealSize, summary.data.baseCurrency) : 'Unavailable'}
             icon={<DollarSign className="h-5 w-5" />}
             iconBg="bg-primary-container text-primary"
@@ -80,8 +82,8 @@ export function AnalyticsReadModelSection() {
 
       {!isLoading && !isError && revenue.data ? (
         <p className="text-xs text-on-surface-variant">
-          Won deal value {revenue.data.baseCurrency ? formatCurrency(revenue.data.totalRevenue, revenue.data.baseCurrency) : 'unavailable'} across{' '}
-          {revenue.data.wonDeals} won / {revenue.data.lostDeals} lost deals in {currentYear}.
+          {uiLabel("Won deal value")} {revenue.data.baseCurrency ? formatCurrency(revenue.data.totalRevenue, revenue.data.baseCurrency) : 'unavailable'} {uiLabel("across")}{' '}
+          {revenue.data.wonDeals} {uiLabel("won /")} {revenue.data.lostDeals} {uiLabel("lost deals in")} {currentYear}.
           {revenue.data.excludedCount ? ' Pending FX ' + revenue.data.excludedCount + ' · ' + revenue.data.missingCurrencies?.join(', ') : ''}
         </p>
       ) : null}

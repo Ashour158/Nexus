@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useConfirm } from '@/hooks/use-confirm';
 import {
   DndContext,
@@ -109,12 +110,13 @@ type DeskView = { search: string; page: number; statusFilter: 'ALL' | LeadStatus
 type DeskRow = Lead & { ownerName?: string };
 
 function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
+  const uiLabel = useWorkspaceLabel();
   const due = lead.firstTouchDueAt && !lead.firstTouchComplete && !['CONVERTED','UNQUALIFIED'].includes(lead.status)
     ? new Date(lead.firstTouchDueAt) : null;
   return (
     <div className="mt-1 max-w-64 space-y-1 whitespace-normal text-xs text-on-surface-variant">
       {owner && <p className="font-medium">{lead.needsAssignment ? 'Custodian' : 'Owner'} · {lead.ownerName}</p>}
-      {lead.needsAssignment && <p className="font-bold text-warning">Unassigned</p>}
+      {lead.needsAssignment && <p className="font-bold text-warning">{uiLabel("Unassigned")}</p>}
       {lead.assignmentReason && <p>{lead.assignmentReason}</p>}
       {due && <p className={due.getTime() < Date.now() ? 'font-semibold text-error' : ''}>
         {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {due.toLocaleString()}
@@ -124,7 +126,7 @@ function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
           : 'Outreach logged · No response recorded'}
       </p>}
       {lead.firstTouchComplete && <p className={lead.firstTouchLate ? 'text-warning' : ''}>
-        First touch complete{!lead.firstTouchDueAt ? '' : lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
+        {uiLabel("First touch complete")}{!lead.firstTouchDueAt ? '' : lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
         {lead.firstTouchAt && ' · ' + new Date(lead.firstTouchAt).toLocaleString()}
       </p>}
     </div>
@@ -185,6 +187,7 @@ function KanbanColumn({
   canDrag: boolean;
   total: number;
 }): ReactElement {
+  const uiLabel = useWorkspaceLabel();
   const { setNodeRef, isOver } = useDroppable({ id: status });
   return (
     <div
@@ -196,7 +199,7 @@ function KanbanColumn({
     >
       <div className="mb-3 flex items-start justify-between gap-3 px-1">
         <div>
-          <div className="text-sm font-semibold text-on-surface">{label}</div>
+          <div className="text-sm font-semibold text-on-surface">{uiLabel(label)}</div>
           <div className="mt-0.5 text-xs text-on-surface-variant">{hint}</div>
         </div>
         <span className="rounded-lg bg-surface px-2.5 py-1 text-xs font-bold text-on-surface-variant shadow-card">
@@ -225,6 +228,7 @@ function KanbanColumn({
 }
 
 export default function LeadsPage(): ReactElement {
+  const uiLabel = useWorkspaceLabel();
   const viewMode = useUiStore((s) => s.leadsViewMode);
   const setViewMode = useUiStore((s) => s.setLeadsViewMode);
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -395,16 +399,16 @@ export default function LeadsPage(): ReactElement {
     <div className="space-y-6">
       {receipt && <div role="status" className="flex items-center justify-between gap-3 rounded-lg bg-primary-container p-3 text-sm text-on-surface">
         {receipt}
-        <button type="button" onClick={dismiss} className="font-semibold text-primary">Dismiss</button>
+        <button type="button" onClick={dismiss} className="font-semibold text-primary">{uiLabel("Dismiss")}</button>
       </div>}
       <CRMPageHeader
-        eyebrow="Sales"
+        eyebrow={uiLabel("Sales")}
         icon={Target}
-        title="Leads"
-        description="Capture prospects, qualify intent, assign ownership, and convert cleanly into accounts, contacts, and deals."
+        title={uiLabel("Leads")}
+        description={uiLabel("Capture prospects, qualify intent, assign ownership, and convert cleanly into accounts, contacts, and deals.")}
         badges={
           <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
-            Codes, routing, scoring, conversion
+            {uiLabel("Codes, routing, scoring, conversion")}
           </span>
         }
         actions={
@@ -413,15 +417,15 @@ export default function LeadsPage(): ReactElement {
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
           >
             <UserPlus className="h-4 w-4" />
-            New Lead
+            {uiLabel("New Lead")}
           </Link>
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={Users} label="Total leads" value={stats.total.toLocaleString()} note={`${leads.length} visible`} />
-            <CRMMetricCard icon={CheckCircle2} label="Qualified" value={stats.qualified.toLocaleString()} note="ready handoff" tone="emerald" />
-            <CRMMetricCard icon={ListChecks} label="Working" value={stats.working.toLocaleString()} note="active follow-up" tone="amber" />
-            <CRMMetricCard icon={Sparkles} label="Avg score" value={String(stats.averageScore)} note={`${stats.converted} converted`} />
+            <CRMMetricCard icon={Users} label={uiLabel("Total leads")} value={stats.total.toLocaleString()} note={`${leads.length} visible`} />
+            <CRMMetricCard icon={CheckCircle2} label={uiLabel("Qualified")} value={stats.qualified.toLocaleString()} note="ready handoff" tone="emerald" />
+            <CRMMetricCard icon={ListChecks} label={uiLabel("Working")} value={stats.working.toLocaleString()} note="active follow-up" tone="amber" />
+            <CRMMetricCard icon={Sparkles} label={uiLabel("Avg score")} value={String(stats.averageScore)} note={`${stats.converted} converted`} />
           </CRMMetricGrid>
         }
       />
@@ -456,13 +460,13 @@ export default function LeadsPage(): ReactElement {
 
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
               <label className="relative block min-w-0 lg:w-80">
-                <span className="sr-only">Search leads</span>
+                <span className="sr-only">{uiLabel("Search leads")}</span>
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
                 <input
                   type="search"
                   value={search}
                   onChange={(event) => changeView({ search: event.target.value })}
-                  placeholder="Search name, company, email, code..."
+                  placeholder={uiLabel("Search name, company, email, code...")}
                   className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-low pl-10 pr-3 text-sm text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
                 />
               </label>
@@ -492,33 +496,33 @@ export default function LeadsPage(): ReactElement {
               onChange={setViewMode}
             />
             <label className="inline-flex items-center gap-2 text-sm text-on-surface-variant">
-              <Filter className="h-4 w-4" /> Queue
+              <Filter className="h-4 w-4" /> {uiLabel("Queue")}
               <select value={queue} className="rounded-lg border border-outline-variant bg-surface px-2 py-2"
                 onChange={event => changeView({ queue: event.target.value as DeskView['queue'] })}>
-                <option value="">All leads</option>
-                <option value="unassigned">Unassigned</option>
-                <option value="overdue">First touch overdue</option>
+                <option value="">{uiLabel("All leads")}</option>
+                <option value="unassigned">{uiLabel("Unassigned")}</option>
+                <option value="overdue">{uiLabel("First touch overdue")}</option>
               </select>
             </label>
-            <nav aria-label="Lead pages" className="inline-flex items-center gap-3 text-sm">
+            <nav aria-label={uiLabel("Lead pages")} className="inline-flex items-center gap-3 text-sm">
               <button type="button" className="text-primary disabled:opacity-50" disabled={page <= 1}
-                onClick={() => changeView({ page: Math.min(page - 1, pages) })}>Previous</button>
-              <span aria-live="polite">Page {page} of {pages}</span>
+                onClick={() => changeView({ page: Math.min(page - 1, pages) })}>{uiLabel("Previous")}</button>
+              <span aria-live="polite">{uiLabel("Page")} {page} {uiLabel("of")} {pages}</span>
               <button type="button" className="text-primary disabled:opacity-50" disabled={page >= pages}
-                onClick={() => changeView({ page: page + 1 })}>Next</button>
+                onClick={() => changeView({ page: page + 1 })}>{uiLabel("Next")}</button>
             </nav>
           </CRMToolbar>
 
           <button type="button" aria-expanded={showSla} className="text-sm font-medium text-primary"
-            onClick={() => setShowSla(value => !value)}>{showSla ? 'Hide' : 'Show'} first-touch SLA</button>
-          {showSla && sla && <section aria-label="First-touch SLA" className="space-y-1 rounded-lg border border-outline-variant p-3 text-sm">
-            <h3 className="font-semibold">All matching leads · {measured ? Math.round(100 * sla.onTime / measured) + '% on time' : 'No measured deadlines'}</h3>
-            <p>{sla.onTime} on time · {sla.late} late · {sla.overdue} overdue without outreach</p>
-            <p>{sla.contacted} with outreach{sla.responded !== null && ' · ' + sla.responded + ' with a logged connection or reply'}</p>
-            <p className="text-on-surface-variant">Excluded from rate · {sla.pending} pending · {sla.noDeadline} without deadline · {sla.unknown} unknown timing · {sla.closedUntouched} closed without outreach</p>
+            onClick={() => setShowSla(value => !value)}>{showSla ? 'Hide' : 'Show'} {uiLabel("first-touch SLA")}</button>
+          {showSla && sla && <section aria-label={uiLabel("First-touch SLA")} className="space-y-1 rounded-lg border border-outline-variant p-3 text-sm">
+            <h3 className="font-semibold">{uiLabel("All matching leads ·")} {measured ? Math.round(100 * sla.onTime / measured) + '% on time' : 'No measured deadlines'}</h3>
+            <p>{sla.onTime} {uiLabel("on time ·")} {sla.late} {uiLabel("late ·")} {sla.overdue} {uiLabel("overdue without outreach")}</p>
+            <p>{sla.contacted} {uiLabel("with outreach")}{sla.responded !== null && ' · ' + sla.responded + ' with a logged connection or reply'}</p>
+            <p className="text-on-surface-variant">{uiLabel("Excluded from rate ·")} {sla.pending} {uiLabel("pending ·")} {sla.noDeadline} {uiLabel("without deadline ·")} {sla.unknown} {uiLabel("unknown timing ·")} {sla.closedUntouched} {uiLabel("closed without outreach")}</p>
           </section>}
           {data?.summary && !data.summary.deadlineConfigured && (
-            <p role="status" className="text-sm text-on-surface-variant">First touch deadline not configured. Only existing deadlines can appear in the overdue queue.</p>
+            <p role="status" className="text-sm text-on-surface-variant">{uiLabel("First touch deadline not configured. Only existing deadlines can appear in the overdue queue.")}</p>
           )}
           {isLoading || search !== query ? (
             <CRMTableShell>
@@ -526,7 +530,7 @@ export default function LeadsPage(): ReactElement {
             </CRMTableShell>
           ) : isError ? (
             <CRMErrorState
-              title="Failed to load leads"
+              title={uiLabel("Failed to load leads")}
               description={error instanceof Error ? error.message : 'Unknown error'}
               action={
                 <button
@@ -534,7 +538,7 @@ export default function LeadsPage(): ReactElement {
                   onClick={() => void refetch()}
                   className="inline-flex h-10 items-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
                 >
-                  Try again
+                  {uiLabel("Try again")}
                 </button>
               }
             />
@@ -542,8 +546,8 @@ export default function LeadsPage(): ReactElement {
             <CRMTableShell>
               <CRMEmptyState
                 icon={Target}
-                title="No leads match this view"
-                description="Adjust the filters, import leads, or create a new lead to start the pipeline."
+                title={uiLabel("No leads match this view")}
+                description={uiLabel("Adjust the filters, import leads, or create a new lead to start the pipeline.")}
                 action={
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <Link
@@ -551,13 +555,13 @@ export default function LeadsPage(): ReactElement {
                       className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
                     >
                       <UserPlus className="h-4 w-4" />
-                      Add Lead
+                      {uiLabel("Add Lead")}
                     </Link>
                     <Link
                       href="/settings/migration"
                       className="inline-flex h-9 items-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
                     >
-                      Import CSV
+                      {uiLabel("Import CSV")}
                     </Link>
                   </div>
                 }
@@ -608,9 +612,9 @@ export default function LeadsPage(): ReactElement {
             <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary-container text-primary">
               <Briefcase className="h-5 w-5" />
             </div>
-            <h2 className="mt-4 text-xl font-semibold text-on-surface">Convert lead?</h2>
+            <h2 className="mt-4 text-xl font-semibold text-on-surface">{uiLabel("Convert lead?")}</h2>
             <p className="mt-2 text-sm leading-6 text-on-surface-variant">
-              This will create linked CRM records for <span className="font-bold">{displayName(convertTarget)}</span> and mark the lead as converted.
+              {uiLabel("This will create linked CRM records for")} <span className="font-bold">{displayName(convertTarget)}</span> {uiLabel("and mark the lead as converted.")}
             </p>
             <div className="mt-6 flex justify-end gap-2">
               <button
@@ -619,7 +623,7 @@ export default function LeadsPage(): ReactElement {
                 onClick={() => setConvertTarget(null)}
                 disabled={convertLead.isPending}
               >
-                Cancel
+                {uiLabel("Cancel")}
               </button>
               <button
                 type="button"
@@ -668,17 +672,18 @@ function LeadTable({
   canConvert: boolean;
   setConvertTarget: (lead: Lead) => void;
 }) {
+  const uiLabel = useWorkspaceLabel();
   const canRate = useAuthStore(s => s.hasPermission('leads:update'));
   const canArchive = useAuthStore(s => s.hasPermission('leads:delete'));
   return (
     <div className="space-y-3">
       {selectedIds.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/20 bg-primary-container p-3 text-sm shadow-card">
-          <span className="font-bold text-primary">{selectedIds.length} selected</span>
+          <span className="font-bold text-primary">{selectedIds.length} {uiLabel("selected")}</span>
           <EnrollInCadence objectType="LEAD" ids={selectedIds} onDone={() => setSelectedIds([])} />
           {canRate && <>
-          <select aria-label="Update lead rating" value="" onChange={event => void onRate(event.target.value)} className="h-9 rounded-lg bg-surface px-3 text-xs">
-            <option value="">Change rating…</option>
+          <select aria-label={uiLabel("Update lead rating")} value="" onChange={event => void onRate(event.target.value)} className="h-9 rounded-lg bg-surface px-3 text-xs">
+            <option value="">{uiLabel("Change rating…")}</option>
             {['HOT','WARM','COLD'].map(rating => <option key={rating}>{rating}</option>)}
           </select>
           <select
@@ -686,7 +691,7 @@ function LeadTable({
             value={massOwnerId}
             onChange={(event) => setMassOwnerId(event.target.value)}
           >
-            <option value="">Change owner</option>
+            <option value="">{uiLabel("Change owner")}</option>
             {users.map((user) => (
               <option key={user.id} value={user.id}>
                 {user.firstName} {user.lastName}
@@ -694,13 +699,13 @@ function LeadTable({
             ))}
           </select>
           <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-on-surface" onClick={() => void onMassOwnerChange()}>
-            Change Owner
+            {uiLabel("Change Owner")}
           </button></>}
           {canArchive && <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-error" onClick={() => void onMassDelete()}>
-            Archive
+            {uiLabel("Archive")}
           </button>}
           <button type="button" className="rounded-lg bg-surface px-3 py-2 text-xs font-bold text-on-surface-variant" onClick={() => setSelectedIds([])}>
-            Clear
+            {uiLabel("Clear")}
           </button>
         </div>
       ) : null}
@@ -714,17 +719,17 @@ function LeadTable({
                     type="checkbox"
                     checked={leads.length > 0 && selectedIds.length === leads.length}
                     onChange={(event) => setSelectedIds(event.target.checked ? leads.map((lead) => lead.id) : [])}
-                    aria-label="Select all leads"
+                    aria-label={uiLabel("Select all leads")}
                   />
                 </th>
-                {visibleColumns.includes('name') ? <th className="px-5 py-3">Lead</th> : null}
-                {visibleColumns.includes('company') ? <th className="px-5 py-3">Company</th> : null}
-                {visibleColumns.includes('score') ? <th className="px-5 py-3">Score</th> : null}
-                {visibleColumns.includes('status') ? <th className="px-5 py-3">Status</th> : null}
-                {visibleColumns.includes('source') ? <th className="px-5 py-3">Source</th> : null}
-                {visibleColumns.includes('owner') ? <th className="px-5 py-3">Owner</th> : null}
-                {visibleColumns.includes('created') ? <th className="px-5 py-3">Created</th> : null}
-                <th className="px-5 py-3 text-right">Actions</th>
+                {visibleColumns.includes('name') ? <th className="px-5 py-3">{uiLabel("Lead")}</th> : null}
+                {visibleColumns.includes('company') ? <th className="px-5 py-3">{uiLabel("Company")}</th> : null}
+                {visibleColumns.includes('score') ? <th className="px-5 py-3">{uiLabel("Score")}</th> : null}
+                {visibleColumns.includes('status') ? <th className="px-5 py-3">{uiLabel("Status")}</th> : null}
+                {visibleColumns.includes('source') ? <th className="px-5 py-3">{uiLabel("Source")}</th> : null}
+                {visibleColumns.includes('owner') ? <th className="px-5 py-3">{uiLabel("Owner")}</th> : null}
+                {visibleColumns.includes('created') ? <th className="px-5 py-3">{uiLabel("Created")}</th> : null}
+                <th className="px-5 py-3 text-right">{uiLabel("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
@@ -822,7 +827,7 @@ function LeadTable({
                           onClick={() => setConvertTarget(lead)}
                           className="rounded-lg border border-outline-variant bg-surface px-3 py-2 text-xs font-bold text-on-surface transition hover:bg-primary-container hover:text-primary"
                         >
-                          Convert
+                          {uiLabel("Convert")}
                         </button>
                       ) : null}
                     </div>

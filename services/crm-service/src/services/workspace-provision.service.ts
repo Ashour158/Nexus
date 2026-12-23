@@ -237,6 +237,12 @@ export function createWorkspaceProvisionService(prisma: CrmPrisma) {
         })),
       });
 
+      // A visible, revocable rule for the billing desk in new workspaces only.
+      // Never override an existing workspace's chosen sharing policy.
+      if (prisma.sharingRule) await prisma.sharingRule.create({data:{
+        tenantId, module:'account', name:'Finance account directory', sourceType:'ALL', sourceValue:'account',
+        targetType:'ROLE', targetValue:'FINANCE', accessLevel:'READ',
+      }});
       const stageRows = [...(pipeline.stages ?? [])].sort((a, b) => a.order - b.order);
       const ensured = await ensureSamples(tenantId, spec, pipeline.id, stageRows);
 

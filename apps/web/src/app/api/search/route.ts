@@ -43,7 +43,7 @@ function toDealHit(d: Record<string, any>): FlatHit {
     id,
     type: 'deal',
     title: d.name ?? `Deal ${id}`,
-    subtitle: typeof d.amount === 'number' ? `$${d.amount.toLocaleString()}` : (d.stageId ?? ''),
+    subtitle: typeof d.amount === 'number' ? `${d.currency ?? ''} ${d.amount.toLocaleString()}`.trim() : (d.stageId ?? ''),
     href: `/deals/${id}`,
     _index: 'deals',
   };

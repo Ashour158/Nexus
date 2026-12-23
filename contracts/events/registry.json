@@ -15,6 +15,7 @@
   {"type":"activity.overdue","context":"customer","topics":["nexus.crm.activities"],"version":1,"payload":"envelope"},
   {"type":"activity.updated","context":"customer","topics":["nexus.crm.activities"],"version":1,"payload":"envelope","webhook":true},
   {"type":"approval.request.approved","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},
+  {"type":"approval.request.cancelled","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},
   {"type":"approval.request.created","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},
   {"type":"approval.request.escalated","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},
   {"type":"approval.request.rejected","context":"automation","topics":["nexus.automation.workflows"],"version":1,"payload":"envelope"},

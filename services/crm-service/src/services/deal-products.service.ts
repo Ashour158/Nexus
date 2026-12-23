@@ -31,17 +31,18 @@ type TxClient = Parameters<Parameters<CrmPrisma['$transaction']>[0]>[0];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** lineTotal = quantity * unitPrice * (1 - discountPercent/100), rounded to 2dp. */
+/** lineTotal = quantity * unitPrice * (1 - discountPercent/100), rounded to the document currency scale. */
 function computeLineTotal(
   quantity: Prisma.Decimal | number,
   unitPrice: Prisma.Decimal | number,
-  discountPercent: Prisma.Decimal | number
+  discountPercent: Prisma.Decimal | number,
+  currency: string
 ): Prisma.Decimal {
   const q = new Prisma.Decimal(quantity);
   const p = new Prisma.Decimal(unitPrice);
   const d = new Prisma.Decimal(discountPercent);
   const factor = new Prisma.Decimal(1).minus(d.dividedBy(100));
-  return q.times(p).times(factor).toDecimalPlaces(2);
+  return q.times(p).times(factor).toDecimalPlaces(['KWD','BHD','OMR'].includes(currency) ? 3 : 2);
 }
 
 // ─── Service Factory ────────────────────────────────────────────────────────
@@ -100,7 +101,7 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
         pipelineId: deal.pipelineId,
         stageId: deal.stageId,
         status: deal.status,
-        amount: Number(deal.amount.toFixed(2)),
+        amount: Number(deal.amount.toString()),
         currency: deal.currency,
         dealVersion: deal.version,
         expectedCloseDate: deal.expectedCloseDate?.toISOString() ?? null,
@@ -127,7 +128,7 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
     ): Promise<DealProduct> {
       const deal = await loadDealOrThrow(tenantId, dealId);
       const discountPercent = input.discountPercent ?? 0;
-      const lineTotal = computeLineTotal(input.quantity, input.unitPrice, discountPercent);
+      const lineTotal = computeLineTotal(input.quantity, input.unitPrice, discountPercent, deal.currency);
 
       const created = await prisma.$transaction(async (tx: TxClient) => {
         const row = await tx.dealProduct.create({
@@ -161,7 +162,7 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
       const quantity = input.quantity ?? existing.quantity;
       const unitPrice = input.unitPrice ?? existing.unitPrice;
       const discountPercent = input.discountPercent ?? existing.discountPercent;
-      const lineTotal = computeLineTotal(quantity, unitPrice, discountPercent);
+      const lineTotal = computeLineTotal(quantity, unitPrice, discountPercent, existing.currency);
 
       const data: Prisma.DealProductUpdateInput = { lineTotal };
       if (input.productId !== undefined) data.productId = input.productId;

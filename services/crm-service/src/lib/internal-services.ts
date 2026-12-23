@@ -7,7 +7,7 @@ import { callInternalService } from '@nexus/service-utils';
  * and every internal call in this service resolves the same way.
  */
 export function dataServiceBaseUrl(): string {
-  return (process.env.DATA_SERVICE_URL ?? 'http://localhost:3015').replace(/\/$/, '');
+  return (process.env.DATA_SERVICE_URL ?? 'http://data-service:3015').replace(/\/$/, '');
 }
 
 export type RecycleFileInput = {

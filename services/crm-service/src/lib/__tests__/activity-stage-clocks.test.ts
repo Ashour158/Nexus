@@ -82,8 +82,10 @@ it.skipIf(!url)('tracks account completion and alerts once per stage stay under 
         ...Array.from({ length: 2001 }, () => sample),
         { ...sample, deletedAt: new Date() }, { ...sample, status: 'LOST' }, { ...sample, status: 'WON' },
       ] });
+      await client.deal.create({ data: { ...sample, currency: 'KWD', amount: '1.125' } });
       const totals = await openPipelineStages(client, tenantId, pipeline.id);
       expect(totals).toContainEqual(expect.objectContaining({ stage: first.name, dealCount: 2001, totalValue: '20.01' }));
+      expect(totals).toContainEqual(expect.objectContaining({ stage: first.name, currency: 'KWD', dealCount: 1, totalValue: '1.125' }));
       expect(await openPipelineStages(client, tenantId, 'absent')).toEqual([]);
       expect(await poller.runOnce(tenantId)).toBe(0);
     });

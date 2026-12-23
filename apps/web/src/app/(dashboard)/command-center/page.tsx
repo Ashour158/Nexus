@@ -30,7 +30,7 @@ const STATUS_STYLES: Record<JourneyStatus, string> = {
 };
 
 export default function CommandCenterPage() {
-  const { data: journeys, isLoading } = useJourneys();
+  const { data: journeys, isLoading, isError: unavailable, refetch } = useJourneys();
   const createJourney = useCreateJourney();
   const deleteJourney = useDeleteJourney();
   const activate = useActivateJourney();
@@ -93,6 +93,9 @@ export default function CommandCenterPage() {
     }
   };
 
+  if (unavailable) return <section role="alert" className="p-6"><h1>Command Center</h1>
+    <p>Journeys could not be loaded. Check your access or try again.</p>
+    <button className="underline" onClick={()=>void refetch()}>Retry</button></section>;
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">

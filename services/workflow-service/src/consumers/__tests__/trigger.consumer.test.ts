@@ -68,7 +68,7 @@ vi.mock('@nexus/kafka', () => ({
 }));
 
 // eslint-disable-next-line import/first
-import { startTriggerConsumer } from '../trigger.consumer.js';
+import { startTriggerConsumer, handleEscalationEvent } from '../trigger.consumer.js';
 
 interface TemplateRow {
   id: string;
@@ -115,6 +115,7 @@ function createFakePrisma(state: State) {
   let stepSeq = 0;
 
   const prisma = {
+    escalationRule: { findMany: async () => [] },
     workflowTemplate: {
       findMany: vi.fn(async ({ where }: any) =>
         state.templates.filter(
@@ -351,4 +352,28 @@ describe('trigger consumer idempotency (defect 1)', () => {
 
     expect(state.executions).toHaveLength(0);
   });
+});
+
+it('starts one scoped escalation per matching record and resolves it when won', async () => {
+  const rule = { id: 'tier', module: 'deal', criteria: [], createdBy: 'manager',
+    tiers: [{ afterMinutes: 10, action: 'NOTIFY' }] };
+  const escalationInstance = {
+    findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValue({ id: 'instance' }),
+    create: vi.fn(), updateMany: vi.fn(),
+  };
+  const prisma = { escalationInstance,
+    escalationRule: { findMany: vi.fn().mockResolvedValue([rule]), findFirst: vi.fn().mockResolvedValue(rule) }
+  } as unknown as Parameters<typeof handleEscalationEvent>[0];
+  const event = { tenantId: 'tenant1', type: 'deal.created', payload: { dealId: 'sale', ownerId: 'rep' } };
+  await handleEscalationEvent(prisma, event);
+  await handleEscalationEvent(prisma, event);
+  expect(escalationInstance.create).toHaveBeenCalledTimes(1);
+  expect(escalationInstance.create).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ tenantId: 'tenant1', recordId: 'sale', ruleId: 'tier',
+      recordData: expect.objectContaining({ ownerId: 'rep' }) })
+  }));
+  await handleEscalationEvent(prisma, { ...event, type: 'deal.won' });
+  expect(escalationInstance.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: { tenantId: 'tenant1', module: 'deal', recordId: 'sale', status: 'ACTIVE' }
+  }));
 });

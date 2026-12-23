@@ -85,7 +85,7 @@ describe('search-service', () => {
     expect(harness.meili.health).toHaveBeenCalled();
   });
 
-  it('runs an authenticated global search against all primary indexes', async () => {
+  it('queries the scoped list routes under the caller identity without exposing indexed rows', async () => {
     const app = harness.state.app!;
     const token = (app as any).jwt.sign({
       sub: 'user_1',
@@ -94,6 +94,9 @@ describe('search-service', () => {
       roles: ['ADMIN'],
     });
 
+    const scoped = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => Response.json({
+      data:{ data:String(url).includes('/contacts?') ? [{id:'one',firstName:'Acme',privateField:'redact'}] : [], total:String(url).includes('/contacts?') ? 1 : 0, hits:[] }
+    }));
     const response = await app.inject({
       method: 'GET',
       url: '/api/v1/search?q=acme',
@@ -105,17 +108,18 @@ describe('search-service', () => {
       success: true,
       data: {
         deals: [],
-        contacts: [],
+        contacts: [{id:'one',firstName:'Acme'}],
         accounts: [],
         leads: [],
-        total: 0,
+        total: 1,
       },
     });
-    expect(harness.meili.index).toHaveBeenCalledTimes(4);
-    expect(harness.index.search).toHaveBeenCalledWith('acme', {
-      filter: "tenantId = 'tenant_1'",
-      limit: 20,
-      offset: 0,
-    });
+    expect(harness.meili.index).not.toHaveBeenCalled();
+    expect(response.body).not.toContain('privateField');
+    for (const type of ['accounts','leads','contacts','deals']) {
+      const match=scoped.mock.calls.find(([input])=>String(input).includes('/'+type+'?'));
+      expect(match?.[1]?.headers).toMatchObject({authorization:'Bearer '+token});
+    }
+    scoped.mockRestore();
   });
 });

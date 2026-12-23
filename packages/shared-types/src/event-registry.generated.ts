@@ -18,6 +18,7 @@ export const EVENT_CONTRACTS = {
   'activity.overdue': { type: 'activity.overdue', topics: ["nexus.crm.activities"], version: 1, payload: 'envelope', canonical: 'customer.activity.overdue.v1' },
   'activity.updated': { type: 'activity.updated', topics: ["nexus.crm.activities"], version: 1, payload: 'envelope', canonical: 'customer.activity.updated.v1' },
   'approval.request.approved': { type: 'approval.request.approved', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.approval.request.approved.v1' },
+  'approval.request.cancelled': { type: 'approval.request.cancelled', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.approval.request.cancelled.v1' },
   'approval.request.created': { type: 'approval.request.created', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.approval.request.created.v1' },
   'approval.request.escalated': { type: 'approval.request.escalated', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.approval.request.escalated.v1' },
   'approval.request.rejected': { type: 'approval.request.rejected', topics: ["nexus.automation.workflows"], version: 1, payload: 'envelope', canonical: 'automation.approval.request.rejected.v1' },

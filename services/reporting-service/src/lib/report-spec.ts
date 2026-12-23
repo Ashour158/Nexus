@@ -169,9 +169,9 @@ export function validateReportSpec(input: unknown): ValidationResult {
     errors.push(`dataset must be one of: ${DATASETS.join(', ')}`);
   }
 
-  if (input.nativeCurrency !== undefined && (dataset !== 'deals' || typeof input.nativeCurrency !== 'string' ||
+  if (input.nativeCurrency !== undefined && ((dataset !== 'deals' && dataset !== 'invoices') || typeof input.nativeCurrency !== 'string' ||
       !/^[A-Z]{3}$/.test(input.nativeCurrency) || (Array.isArray(input.joins) && input.joins.length))) {
-    errors.push('Native reports require a single deal currency without joins');
+    errors.push('Native reports require a single invoice or deal currency without joins');
   }
   if (input.perRecord !== undefined && typeof input.perRecord !== 'boolean') {
     errors.push('perRecord must be boolean');

@@ -37,7 +37,7 @@ async function plan(job: CrmImport, token: string | undefined, identity: Identit
         (key === 'amount' && Number(previous) === Number(next)) ||
         (key.endsWith('Date') && Date.parse(String(previous)) === Date.parse(String(next))))) continue;
     if (protectedFields.has(key)) throw Error(key + ' cannot change during import.');
-    before[key] = key === 'amount' && previous != null ? Number(previous) : previous;
+    before[key] = (key === 'amount' || key === 'annualRevenue') && previous != null ? Number(previous) : previous;
     patch[key] = next;
   }
   return { before, patch, review: { keyHash: identity.keyHash, updatedAt: String(current.updatedAt), fields: Object.keys(patch).sort() } };

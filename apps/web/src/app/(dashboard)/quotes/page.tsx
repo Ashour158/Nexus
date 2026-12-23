@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
 
 import { useOfferSummaries } from '@/components/finance/offer-followup';
@@ -39,6 +40,7 @@ import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
 
 export default function QuotesPage(): JSX.Element {
+  const uiLabel = useWorkspaceLabel();
   const { prompt, PromptDialog } = usePrompt();
   const [status, setStatus] = useState<Quote['status'] | ''>('');
   const [ownerId, setOwnerId] = useState('');
@@ -130,14 +132,14 @@ export default function QuotesPage(): JSX.Element {
   return (
     <CRMModuleShell className="space-y-6">
       <CRMPageHeader
-        eyebrow="Commercial"
+        eyebrow={uiLabel("Commercial")}
         icon={FileSignature}
-        title="Quotes"
-        description="Review pricing, approvals and delivery status."
+        title={uiLabel("Quotes")}
+        description={uiLabel("Review pricing, approvals and delivery status.")}
         badges={
           view === 'archived' ? (
             <span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">
-              Archived quotes · Restore resets the quote to draft and clears prior approvals
+              {uiLabel("Archived quotes · Restore resets the quote to draft and clears prior approvals")}
             </span>
           ) : null
         }
@@ -157,19 +159,19 @@ export default function QuotesPage(): JSX.Element {
                 setPage(1);
               }}
             />
-            {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">Quote templates</Link>}
-            <Link className="self-center text-sm text-primary underline" href="/rfqs">Start from RFQ</Link>
+            {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">{uiLabel("Quote templates")}</Link>}
+            <Link className="self-center text-sm text-primary underline" href="/rfqs">{uiLabel("Start from RFQ")}</Link>
             {canUseStandaloneQuoteBuilder ? (
-              <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary" href="/quotes/new">New quote</Link>
-            ) : <span className="text-xs">Ask an administrator for quote creation access.</span>}
+              <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary" href="/quotes/new">{uiLabel("New quote")}</Link>
+            ) : <span className="text-xs">{uiLabel("Ask an administrator for quote creation access.")}</span>}
           </>
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={FileText} label="Total quotes" value={total} note="matching filters" />
-            <CRMMetricCard icon={Hourglass} label="Pending approval" value={rowStats.pendingApproval} note="on this page" tone="amber" />
-            <CRMMetricCard icon={CheckCircle2} label="Accepted" value={rowStats.accepted} note="on this page" tone="emerald" />
-            <CRMMetricCard icon={Archive} label="Drafts" value={rowStats.draft} note="on this page" tone="slate" />
+            <CRMMetricCard icon={FileText} label={uiLabel("Total quotes")} value={total} note="matching filters" />
+            <CRMMetricCard icon={Hourglass} label={uiLabel("Pending approval")} value={rowStats.pendingApproval} note="on this page" tone="amber" />
+            <CRMMetricCard icon={CheckCircle2} label={uiLabel("Accepted")} value={rowStats.accepted} note="on this page" tone="emerald" />
+            <CRMMetricCard icon={Archive} label={uiLabel("Drafts")} value={rowStats.draft} note="on this page" tone="slate" />
           </CRMMetricGrid>
         }
       />
@@ -190,7 +192,7 @@ export default function QuotesPage(): JSX.Element {
 
         <div className="grid w-full gap-3 md:grid-cols-4 xl:max-w-3xl">
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>Status</span>
+            <span>{uiLabel("Status")}</span>
             <select
               value={status}
               onChange={(e) => {
@@ -199,7 +201,7 @@ export default function QuotesPage(): JSX.Element {
               }}
               className="h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm normal-case text-on-surface outline-none transition focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
             >
-              <option value="">All</option>
+              <option value="">{uiLabel("All")}</option>
               {statusOptions.map((s) => (
                 <option key={s} value={s}>
                   {s}
@@ -209,17 +211,17 @@ export default function QuotesPage(): JSX.Element {
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>Owner ID</span>
+            <span>{uiLabel("Owner ID")}</span>
             <Input value={ownerId} onChange={(e) => setOwnerId(e.target.value)} placeholder="cuid..." />
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>Date from</span>
+            <span>{uiLabel("Date from")}</span>
             <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>Date to</span>
+            <span>{uiLabel("Date to")}</span>
             <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
           </label>
         </div>
@@ -231,30 +233,30 @@ export default function QuotesPage(): JSX.Element {
         ) : query.isError ? (
           <div className="p-5">
             <CRMErrorState
-              title="Unable to load quotes"
-              description="The finance service did not respond. Try again in a moment."
+              title={uiLabel("Unable to load quotes")}
+              description={uiLabel("The finance service did not respond. Try again in a moment.")}
             />
           </div>
         ) : rows.length === 0 ? (
           <CRMEmptyState
             icon={FileSignature}
-            title="No quotes found"
-            description="No quotes match the current filters. Adjust the status, owner, or date range."
+            title={uiLabel("No quotes found")}
+            description={uiLabel("No quotes match the current filters. Adjust the status, owner, or date range.")}
           />
         ) : (
           <table className="min-w-full text-sm">
             <thead className="bg-surface-container-low text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
-                <th className="px-3 py-2 text-start">Quote #</th>
-                <th className="px-3 py-2 text-start">Account</th>
-                <th className="px-3 py-2 text-start">Contact</th>
-                <th className="px-3 py-2 text-start">Status</th>
-                <th className="px-3 py-2 text-end">Total</th>
-                <th className="px-3 py-2 text-start">Approval</th>
-                <th className="px-3 py-2 text-start">Valid Until</th>
-                <th className="px-3 py-2 text-start">Owner</th>
-                <th className="px-3 py-2 text-start">Created</th>
-                <th className="px-3 py-2 text-end">Actions</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Quote #")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Account")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Contact")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Status")}</th>
+                <th className="px-3 py-2 text-end">{uiLabel("Total")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Approval")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Valid Until")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Owner")}</th>
+                <th className="px-3 py-2 text-start">{uiLabel("Created")}</th>
+                <th className="px-3 py-2 text-end">{uiLabel("Actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -292,15 +294,15 @@ export default function QuotesPage(): JSX.Element {
                     <div className="flex justify-end gap-1">
                       {view === 'archived' ? (
                         hasPermission('quotes:update') && <Button type="button" variant="secondary" onClick={() => restoreQuote.mutate(q.id)} isLoading={restoreQuote.isPending}>
-                          Restore as draft
+                          {uiLabel("Restore as draft")}
                         </Button>
                       ) : (
                         <>
                           {['DRAFT','APPROVED','PENDING_APPROVAL'].includes(q.status) && (
-                            <Link className="self-center px-2 text-primary underline" href={'/quotes/' + q.id}>Review next step</Link>
+                            <Link className="self-center px-2 text-primary underline" href={'/quotes/' + q.id}>{uiLabel("Review next step")}</Link>
                           )}
                           {hasPermission('quotes:create') && <Button type="button" variant="secondary" onClick={() => duplicateQuote.mutate(q.id)}>
-                            Duplicate
+                            {uiLabel("Duplicate")}
                           </Button>}
                           {hasPermission('quotes:update') && ['DRAFT', 'SENT', 'VIEWED'].includes(q.status) && <Button
                             type="button"
@@ -310,7 +312,7 @@ export default function QuotesPage(): JSX.Element {
                               if (reason) voidQuote.mutate({ id: q.id, reason });
                             }}
                           >
-                            Void &amp; archive
+                            {uiLabel("Void & archive")}
                           </Button>}
                         </>
                       )}
@@ -326,14 +328,14 @@ export default function QuotesPage(): JSX.Element {
       {PromptDialog}
       <footer className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-3 text-sm shadow-card">
         <p className="text-on-surface-variant">
-          {rows.length} shown / {total} total
+          {rows.length} {uiLabel("shown /")} {total} {uiLabel("total")}
         </p>
         <div className="flex items-center gap-2">
           <Button type="button" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            Previous
+            {uiLabel("Previous")}
           </Button>
           <span className="text-on-surface-variant">
-            Page {page} / {totalPages}
+            {uiLabel("Page")} {page} / {totalPages}
           </span>
           <Button
             type="button"
@@ -341,7 +343,7 @@ export default function QuotesPage(): JSX.Element {
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
           >
-            Next
+            {uiLabel("Next")}
           </Button>
         </div>
       </footer>
@@ -350,12 +352,13 @@ export default function QuotesPage(): JSX.Element {
 }
 
 function ApprovalCell({ quote }: { quote: Quote }) {
+  const uiLabel = useWorkspaceLabel();
   const q = quote as { requiredApprovalLevel?: number; approvalLevel?: number; approvalRequired?: boolean };
   const req = q.requiredApprovalLevel ?? 0;
   const cur = q.approvalLevel ?? 0;
   if (!req && !q.approvalRequired) return <span className="text-xs text-on-surface-variant">—</span>;
   if (req && cur >= req) {
-    return <CRMStatusBadge tone="emerald">Approved</CRMStatusBadge>;
+    return <CRMStatusBadge tone="emerald">{uiLabel("Approved")}</CRMStatusBadge>;
   }
   return <CRMStatusBadge tone="amber">{req ? `L${cur}/${req} pending` : 'Pending'}</CRMStatusBadge>;
 }

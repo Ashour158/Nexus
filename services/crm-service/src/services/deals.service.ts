@@ -224,7 +224,7 @@ function resolveSortField(
 }
 
 function decimalToNumber(value: Prisma.Decimal): number {
-  return Number(value.toFixed(2));
+  return Number(value.toString());
 }
 
 /**
@@ -1398,8 +1398,13 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      * probability=100. Publishes `deal.won` to `TOPICS.DEALS` so downstream
      * services (finance, analytics, notifications) can react.
      */
-    async markDealWon(tenantId: string, id: string): Promise<Deal> {
+    async markDealWon(tenantId: string, id: string, accepted?: {total:number; currency:string}): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
+      if (accepted) {
+        if (accepted.currency !== existing.currency || !Number.isFinite(accepted.total) || accepted.total < 0)
+          throw new BusinessRuleError('Accepted quote must match the deal currency.');
+        existing.amount = new Prisma.Decimal(accepted.total);
+      }
       if (existing.status === 'WON') {
         return existing;
       }
@@ -1454,6 +1459,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         where: { id, tenantId, version: existing.version },
         data: {
           status: 'WON',
+          ...(accepted ? {amount: existing.amount} : {}),
           actualCloseDate: new Date(),
           probability: 100,
           forecastCategory: 'CLOSED',

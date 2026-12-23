@@ -1,5 +1,6 @@
 'use client';
 
+import { useDeactivateUser } from '@/hooks/use-users';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -30,6 +31,16 @@ export default function AdminUserDetailPage() {
   const [permissions, setPermissions] = useState<Record<string, { read: boolean; write: boolean; delete: boolean }>>(
     Object.fromEntries(RESOURCES.map((r) => [r, { read: true, write: r !== 'reports', delete: false }]))
   );
+  const suspend = useDeactivateUser();
+  async function suspendAccount() {
+    if (!await confirm('Suspend this account and invalidate its sessions?', 'Suspend account')) return;
+    try {
+      await suspend.mutateAsync(String(params.id));
+      setBanner('Account suspended. Sessions have been revoked.');
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : 'Unable to suspend the account.');
+    }
+  }
   const [banner, setBanner] = useState('');
 
   useEffect(() => {
@@ -84,7 +95,7 @@ export default function AdminUserDetailPage() {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">User #{params.id}</h1>
-      {banner ? <div className="rounded border border-outline-variant bg-inverse-surface px-3 py-2 text-sm text-outline">{banner}</div> : null}
+      {banner ? <div role="status" className="rounded border border-outline-variant bg-inverse-surface px-3 py-2 text-sm text-outline">{banner}</div> : null}
       <section className="rounded-xl border border-outline-variant bg-inverse-surface p-4">
         <h3 className="mb-3 font-semibold">Profile</h3>
         <div className="grid gap-2 md:grid-cols-2">
@@ -132,7 +143,7 @@ export default function AdminUserDetailPage() {
       <section className="rounded-xl border border-error bg-error-container/30 p-4">
         <h3 className="font-semibold text-error">Danger zone</h3>
         <div className="mt-2 flex gap-2">
-          <button onClick={() => void updateCurrent({ status: 'Suspended' }, 'Account suspended')} className="rounded border border-error px-3 py-1.5 text-sm text-error">Suspend account</button>
+          <button disabled={suspend.isPending} onClick={() => void suspendAccount()} className="rounded border border-error px-3 py-1.5 text-sm text-error">Suspend account</button>
           <button onClick={() => void deleteCurrent()} className="rounded border border-error px-3 py-1.5 text-sm text-error">Delete account</button>
         </div>
       </section>

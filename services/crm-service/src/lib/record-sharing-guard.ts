@@ -118,9 +118,9 @@ export function recordSharingGuard(prisma: CrmPrisma) {
     // quietly becomes decoration.
     // Only the restore command must read an archived parent. Keep the same
     // tenant/sharing checks and leave all other subresources active-only.
-    const restoringLead = request.method === 'POST' && /^(?:\/api\/v1)?\/leads\/:id\/restore\/?$/.test(pattern);
-    const record = restoringLead
-      ? await prisma.lead.findFirst({ where: { tenantId: jwt.tenantId, id, deletedAt: { not: null } } })
+    const restoring = request.method === 'POST' && /^(?:\/api\/v1)?\/(?:leads|accounts|contacts|deals)\/:id\/restore\/?$/.test(pattern);
+    const record = restoring
+      ? await (prisma[module as 'lead'|'account'|'contact'|'deal'] as typeof prisma.lead).findFirst({ where: { tenantId: jwt.tenantId, id, deletedAt: { not: null } } })
       : await loadRecordForAccess(prisma, jwt.tenantId, module as never, id);
     if (!record) {
       void reply.code(404).send({
@@ -136,7 +136,7 @@ export function recordSharingGuard(prisma: CrmPrisma) {
       jwt,
       module as never,
       record as unknown as Record<string, unknown>,
-      restoringLead ? 'write' : 'read',
+      restoring ? 'write' : 'read',
       record.ownerId && record.ownerId !== jwt.sub
         ? new Set(await resolveTeamMemberIds(jwt.sub, request.headers?.authorization, jwt.tenantId))
         : undefined

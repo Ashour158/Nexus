@@ -46,7 +46,20 @@ describe('deal and setup surfaces only call routes that exist', () => {
     it(`${surface} has a handler for every endpoint it calls`, () => {
       const source = readFileSync(path.join(SRC, surface), 'utf8');
       const paths = apiPathsIn(source);
-      expect(paths.length).toBeGreaterThan(0);
+      if (surface === 'app/(dashboard)/deals/[id]/page.tsx') {
+        // The deal page now delegates to storage via a rewrite rather than a Next API handler.
+        expect(source).toContain("useLinkedFiles('DEAL', dealId");
+        const hook = readFileSync(path.join(SRC, 'hooks/use-documents.ts'), 'utf8');
+        const config = readFileSync(path.resolve(SRC, '../next.config.mjs'), 'utf8');
+        expect(config).toContain("source: '/bff/storage/:path*', destination: 'http://storage-service:3010/api/v1/:path*'");
+        const routes = readFileSync(path.resolve(SRC, '../../../services/storage-service/src/routes/files.routes.ts'), 'utf8');
+        for (const endpoint of ['/files/upload', '/files/${entityType}/${entityId}', '/files/${id}/download-url']) {
+          expect(hook).toContain(endpoint);
+          expect(routes).toContain(endpoint.replace(/\$\{(\w+)\}/g, ':$1'));
+        }
+      } else {
+        expect(paths.length).toBeGreaterThan(0);
+      }
 
       const missing = paths.filter((p) => !existsSync(routeFileFor(p)));
       expect(missing).toEqual([]);

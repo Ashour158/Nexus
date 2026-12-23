@@ -401,7 +401,7 @@ model Deal {
   stageEnteredAt    DateTime          @default(now())
   rottenAlertedAt   DateTime?
   name              String
-  amount            Decimal           @default(0) @db.Decimal(18, 2)
+  amount            Decimal           @default(0) @db.Decimal(19, 3)
   currency          String            @default("USD")
   probability       Int               @default(0)
   expectedCloseDate DateTime?
@@ -573,9 +573,9 @@ model DealProduct {
   productId       String?
   name            String
   quantity        Decimal  @default(1) @db.Decimal(18, 4)
-  unitPrice       Decimal  @default(0) @db.Decimal(18, 2)
+  unitPrice       Decimal  @default(0) @db.Decimal(19, 3)
   discountPercent Decimal  @default(0) @db.Decimal(5, 2)
-  lineTotal       Decimal  @default(0) @db.Decimal(18, 2)
+  lineTotal       Decimal  @default(0) @db.Decimal(19, 3)
   currency        String   @default("USD")
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -1085,7 +1085,7 @@ model QuoteProjection {
   rfqId                String?
   quoteNumber          String?
   status               String
-  totalAmount          Decimal   @default(0) @db.Decimal(18, 2)
+  totalAmount          Decimal   @default(0) @db.Decimal(19, 3)
   currency             String    @default("USD")
   currentRevisionId    String?
   validUntil           DateTime?

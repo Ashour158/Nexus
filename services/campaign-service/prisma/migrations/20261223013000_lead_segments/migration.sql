@@ -1,0 +1,1 @@
+ALTER TYPE "SegmentModule" ADD VALUE IF NOT EXISTS 'LEAD';

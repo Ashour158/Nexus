@@ -36,6 +36,7 @@ function canReadDataset(jwt: JwtPayload, dataset: Dataset) {
   const resources: Partial<Record<Dataset, string>> = {
     revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing',
   };
+  if (jwt.roles?.includes('READ_ONLY') && ['deals','revenue'].includes(dataset)) return false;
   return checkPermission(jwt.permissions ?? [], `${resources[dataset] ?? dataset}:read:all`);
 }
 

@@ -128,7 +128,7 @@ function buildTierAction(
         action: {
           type: 'NOTIFY',
           config: {
-            userIdField: '__escalationRecipient',
+            userIdField: tier.target ? '__escalationRecipient' : 'ownerId',
             title: (params.title as string) ?? 'Escalation',
             body: (params.body as string) ?? 'A record has escalated and needs attention.',
             entityIdField: 'id',

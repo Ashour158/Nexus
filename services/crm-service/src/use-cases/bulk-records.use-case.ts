@@ -1,3 +1,4 @@
+import { leadDirectory } from '../lib/lead-routing.js';
 import { InvariantDomainError, NotFoundDomainError, PermissionDomainError, ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import type { NexusProducer } from '@nexus/kafka';
 import { topicsForEvent, type JwtPayload } from '@nexus/shared-types';
@@ -109,7 +110,7 @@ function jwtFromCtx(ctx: EngineContext): JwtPayload {
 
 function requireManagerOrAdmin(ctx: EngineContext): void {
   const roles = new Set(actor(ctx).roles.map((role) => role.toLowerCase()));
-  if (!roles.has('admin') && !roles.has('manager')) {
+  if (!['admin','super_admin','manager','sales_manager'].some(role=>roles.has(role))) {
     throw new PermissionDomainError('BULK_REASSIGN_FORBIDDEN', 'Only admins and managers can bulk reassign');
   }
 }
@@ -231,7 +232,7 @@ export function createBulkRecordsUseCase(deps: BulkRecordsUseCaseDeps) {
   async function bulkReassign(ctx: EngineContext, input: BulkReassignInput): Promise<{ results: Record<string, number>; skipped: RowIssue[] }> {
     requireManagerOrAdmin(ctx);
 
-    const targetUser = await deps.prisma.user.findFirst({ where: { id: input.toUserId, tenantId: actor(ctx).tenantId, isActive: true } });
+    const targetUser = input.authorization ? (await leadDirectory(input.authorization, input.entityType === "lead")).has(input.toUserId) : await deps.prisma.user.findFirst({ where: { id: input.toUserId, tenantId: actor(ctx).tenantId, isActive: true } });
     if (!targetUser) {
       throw new NotFoundDomainError('TARGET_USER_NOT_IN_TENANT', 'Target user does not exist in this tenant');
     }

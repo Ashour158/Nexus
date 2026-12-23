@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useCompany } from '@/hooks/use-org';
 import { useAccounts } from '@/hooks/use-accounts';
 import { usePipelines } from '@/hooks/use-pipelines';
@@ -33,6 +34,7 @@ const ITEMS: ChecklistItem[] = [
 ];
 
 export function OnboardingChecklist() {
+  const uiLabel = useWorkspaceLabel();
   const { data: state, isLoading, refetch } = useOnboarding();
   const [dismissed, setDismissed] = useState(false);
 
@@ -43,13 +45,13 @@ export function OnboardingChecklist() {
     const label = state.personal.role.includes('MANAGER') ? 'Complete a team coaching follow-up'
       : state.personal.role.includes('SUPPORT') ? 'Complete a customer check-in' : 'Complete your first follow-up';
     return <section className="mb-5 flex flex-wrap items-center gap-4 rounded-lg border border-outline-variant bg-surface p-4">
-      <div className="flex-1"><h2 className="text-sm font-semibold">{label}</h2>
+      <div className="flex-1"><h2 className="text-sm font-semibold">{uiLabel(label)}</h2>
         <p className="text-xs text-on-surface-variant">{state.personal.available
           ? 'Open Activities, choose a task assigned to you and mark it complete.'
           : 'We could not verify your activities. Check your access and try again.'}</p></div>
-      <Link className="text-sm font-medium text-primary" href="/activities">Open activities</Link>
-      <button type="button" className="text-sm" onClick={() => void refetch()}>Check progress</button>
-      <button type="button" aria-label="Dismiss checklist" onClick={() => setDismissed(true)}><X size={16} /></button>
+      <Link className="text-sm font-medium text-primary" href="/activities">{uiLabel("Open activities")}</Link>
+      <button type="button" className="text-sm" onClick={() => void refetch()}>{uiLabel("Check progress")}</button>
+      <button type="button" aria-label={uiLabel("Dismiss checklist")} onClick={() => setDismissed(true)}><X size={16} /></button>
     </section>;
   }
   if (state.completed || !state.canManage) return null;
@@ -57,6 +59,7 @@ export function OnboardingChecklist() {
 }
 
 function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, boolean>; setDismissed: (value: boolean) => void }) {
+  const uiLabel = useWorkspaceLabel();
   const [collapsed, setCollapsed] = useState(false);
   const company = useCompany();
   const pipelines = usePipelines();
@@ -64,7 +67,7 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
   const accounts = useAccounts({ limit: 1 });
   const checks = [company, pipelines, team, accounts];
   if (checks.some(check => check.isLoading)) return null;
-  if (checks.some(check => check.isError)) return <Link href="/onboarding">Unable to verify setup progress. Review setup</Link>;
+  if (checks.some(check => check.isError)) return <Link href="/onboarding">{uiLabel("Unable to verify setup progress. Review setup")}</Link>;
   const steps: Record<string, boolean> = {
     profile: !!(saved.profile || (company.data?.name && company.data.industry)),
     pipeline: !!(saved.pipeline || pipelines.data?.length),
@@ -86,9 +89,9 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
             {progress}%
           </div>
           <div>
-            <p className="text-sm font-semibold text-on-surface">Get started with NEXUS</p>
+            <p className="text-sm font-semibold text-on-surface">{uiLabel("Get started with NEXUS")}</p>
             <p className="text-xs text-on-surface-variant">
-              {completedCount} of {ITEMS.length} steps completed
+              {completedCount} {uiLabel("of")} {ITEMS.length} {uiLabel("steps completed")}
             </p>
           </div>
         </div>
@@ -98,7 +101,7 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
             onClick={(e) => e.stopPropagation()}
             className="hidden rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary sm:inline-block"
           >
-            {completedCount > 0 ? 'Resume setup' : 'Start setup'}
+            {uiLabel(completedCount > 0 ? 'Resume setup' : 'Start setup')}
           </Link>
           {collapsed ? (
             <ChevronDown className="h-4 w-4 text-on-surface-variant" />
@@ -111,7 +114,7 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
               setDismissed(true);
             }}
             className="rounded-md p-1 transition-colors hover:bg-surface-container-high"
-            aria-label="Dismiss checklist"
+            aria-label={uiLabel("Dismiss checklist")}
           >
             <X className="h-4 w-4 text-on-surface-variant" />
           </button>
@@ -145,9 +148,9 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
                       done ? 'text-on-surface-variant line-through' : 'text-on-surface'
                     }`}
                   >
-                    {item.label}
+                    {uiLabel(item.label)}
                   </span>
-                  <p className="mt-0.5 text-xs text-on-surface-variant">{item.description}</p>
+                  <p className="mt-0.5 text-xs text-on-surface-variant">{uiLabel(item.description)}</p>
                 </div>
               </Link>
             );
@@ -157,7 +160,7 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
               onClick={() => setDismissed(true)}
               className="text-xs text-on-surface-variant hover:text-on-surface-variant"
             >
-              Skip for now
+              {uiLabel("Skip for now")}
             </button>
           </div>
         </div>

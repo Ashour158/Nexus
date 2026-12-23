@@ -226,6 +226,13 @@ export function useOrgChart() {
 // User org assignment
 // ---------------------------------------------------------------------------
 
+export function useUserAssignment(userId: string) {
+  return useQuery({
+    queryKey: ['users', userId, 'org'],
+    queryFn: () => apiClients.auth.get<UserOrgAssignment>(`/users/${userId}/org`),
+  });
+}
+
 export function useAssignUserOrg() {
   const qc = useQueryClient();
   return useMutation<unknown, Error, { id: string; data: UserOrgAssignment }>({

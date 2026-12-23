@@ -2,8 +2,8 @@ import { NexusMark } from '@/components/ui/nexus-mark';
 import { CheckCircle2, Circle, FileText } from 'lucide-react';
 
 async function getDealRoom(slug: string) {
-  const base = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
-  const res = await fetch(`${base}/api/v1/deal-rooms/${slug}/public`, { cache: 'no-store' });
+  const base = process.env.CRM_SERVICE_URL || 'http://crm-service:3001';
+  const res = await fetch(`${base}/api/v1/deal-rooms/${encodeURIComponent(slug)}/public`, { cache: 'no-store' });
   if (!res.ok) return null;
   const json = (await res.json()) as { data?: PublicRoom };
   return json.data ?? null;

@@ -8,6 +8,7 @@ import {
   useDepartments,
   useLevels,
   useAssignUserOrg,
+  useUserAssignment,
   type Department,
   type UserOrgAssignment,
 } from '@/hooks/use-org';
@@ -24,7 +25,7 @@ const inputClass =
  */
 export function OrgAssignmentPanel({
   userId,
-  initial,
+  initial: supplied,
 }: {
   userId: string;
   initial?: UserOrgAssignment;
@@ -35,8 +36,11 @@ export function OrgAssignmentPanel({
   const usersQuery = useUsers({ limit: 200 });
   const { data: departments } = useDepartments(false);
   const { data: levels } = useLevels();
+  const assignment = useUserAssignment(userId);
+  const initial = supplied ?? assignment.data;
   const assign = useAssignUserOrg();
 
+  const [dirty, setDirty] = useState<Partial<Record<keyof UserOrgAssignment,boolean>>>({});
   const [managerId, setManagerId] = useState(initial?.managerId ?? '');
   const [departmentId, setDepartmentId] = useState(initial?.departmentId ?? '');
   const [levelId, setLevelId] = useState(initial?.levelId ?? '');
@@ -44,13 +48,15 @@ export function OrgAssignmentPanel({
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    if (initial) {
+    if (initial && !Object.keys(dirty).length) {
       setManagerId(initial.managerId ?? '');
       setDepartmentId(initial.departmentId ?? '');
       setLevelId(initial.levelId ?? '');
       setJobTitle(initial.jobTitle ?? '');
     }
-  }, [initial]);
+  }, [initial, dirty]);
+
+  if (!initial) return <p>{assignment.isError ? 'Could not load organization details.' : 'Loading organization…'}</p>;
 
   const users = (usersQuery.data?.data ?? []).filter((u) => u.id !== userId);
   const depts = (departments ?? []) as Department[];
@@ -59,13 +65,15 @@ export function OrgAssignmentPanel({
   async function save() {
     setBanner(null);
     const payload: UserOrgAssignment = {
-      managerId: managerId || null,
-      departmentId: departmentId || null,
-      levelId: levelId || null,
-      jobTitle: jobTitle.trim() || null,
+      ...(dirty.managerId ? { managerId: managerId || null } : {}),
+      ...(dirty.departmentId ? { departmentId: departmentId || null } : {}),
+      ...(dirty.levelId ? { levelId: levelId || null } : {}),
+      ...(dirty.jobTitle ? { jobTitle: jobTitle.trim() || null } : {}),
     };
     try {
       await assign.mutateAsync({ id: userId, data: payload });
+      await assignment.refetch();
+      setDirty({});
       setBanner({ kind: 'ok', text: 'Org assignment saved.' });
     } catch (err) {
       setBanner({ kind: 'err', text: err instanceof Error ? err.message : 'Save failed.' });
@@ -92,7 +100,7 @@ export function OrgAssignmentPanel({
           <select
             className={inputClass}
             value={managerId}
-            onChange={(e) => setManagerId(e.target.value)}
+            onChange={(e) => { setManagerId(e.target.value); setDirty(d=>({...d,managerId:true})); }}
             disabled={!canEdit}
           >
             <option value="">— None —</option>
@@ -108,7 +116,7 @@ export function OrgAssignmentPanel({
           <select
             className={inputClass}
             value={departmentId}
-            onChange={(e) => setDepartmentId(e.target.value)}
+            onChange={(e) => { setDepartmentId(e.target.value); setDirty(d=>({...d,departmentId:true})); }}
             disabled={!canEdit}
           >
             <option value="">— Unassigned —</option>
@@ -124,7 +132,7 @@ export function OrgAssignmentPanel({
           <select
             className={inputClass}
             value={levelId}
-            onChange={(e) => setLevelId(e.target.value)}
+            onChange={(e) => { setLevelId(e.target.value); setDirty(d=>({...d,levelId:true})); }}
             disabled={!canEdit}
           >
             <option value="">— Unassigned —</option>
@@ -140,7 +148,7 @@ export function OrgAssignmentPanel({
           <input
             className={inputClass}
             value={jobTitle}
-            onChange={(e) => setJobTitle(e.target.value)}
+            onChange={(e) => { setJobTitle(e.target.value); setDirty(d=>({...d,jobTitle:true})); }}
             disabled={!canEdit}
             placeholder="e.g. Account Executive"
           />

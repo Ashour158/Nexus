@@ -7,7 +7,8 @@ import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLinkedFiles } from '@/hooks/use-documents';
+import { useQuery } from '@tanstack/react-query';
 import type { Account, AccountHealthInsight, Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import type { UpdateAccountInput } from '@nexus/validation';
 import {
@@ -29,7 +30,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import {
-  useAccount,
+  useAccount, useAccounts,
   useAccountContacts,
   useAccountDeals,
   useAccountHealth,
@@ -116,7 +117,7 @@ function AccountDetailPageContent() {
   const [tab, setTab] = useState<AccountTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
   const documentInputRef = useRef<HTMLInputElement>(null);
-  const queryClient = useQueryClient();
+
   const canSeeDelivery = useAuthStore(s => s.isAdmin());
   const canUpdate = useAuthStore((s) => s.hasPermission('accounts:update'));
   const accountQuery = useAccount(accountId);
@@ -174,18 +175,7 @@ function AccountDetailPageContent() {
     queryFn: ({ signal }) => loadAccountRelations(accountId, 'tickets', signal),
     enabled: Boolean(accountId) && tab === 'tickets',
   });
-  const uploadDocument = useMutation({
-    mutationFn: async (file: File) => {
-      const contentBase64 = await fileToBase64(file);
-      return api.post(`/accounts/${accountId}/attachments`, {
-        fileName: file.name,
-        fileSize: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        contentBase64,
-      });
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['accounts', accountId, 'attachments'] }),
-  });
+  const {uploadDocument, rows:storedFiles, library} = useLinkedFiles('ACCOUNT', accountId, tab === 'documents');
 
   const account = accountQuery.data;
   const health = healthQuery.data;
@@ -314,7 +304,7 @@ function AccountDetailPageContent() {
             </InfoCard>
 
             <InfoCard title="Tags" icon={<Tag className="h-4 w-4" />}>
-              <TagCloud values={account.tags} />
+              <TagCloud values={account.tags ?? []} />
             </InfoCard>
           </aside>
 
@@ -328,9 +318,9 @@ function AccountDetailPageContent() {
                 account={account}
                 isSaving={updateAccount.isPending}
                 onCancel={() => setEditOpen(false)}
-                onSave={(data) =>
+                onSave={(data, ifMatch) =>
                   updateAccount.mutate(
-                    { id: account.id, data },
+                    { id: account.id, data, ifMatch },
                     { onSuccess: () => setEditOpen(false) }
                   )
                 }
@@ -440,8 +430,8 @@ function AccountDetailPageContent() {
           {tab === 'tickets' && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab
-              rows={documentsQuery.data ?? []}
-              isLoading={documentsQuery.isLoading}
+              rows={[...storedFiles, ...(documentsQuery.data ?? [])]}
+              isLoading={library.isLoading || documentsQuery.isLoading}
               canUpdate={canUpdate}
               inputRef={documentInputRef}
               onUpload={(file) => uploadDocument.mutate(file)}
@@ -789,7 +779,7 @@ function DocumentsTab({
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-on-surface">{String(row.fileName ?? row.name ?? 'Document')}</p>
+                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(row.id))+'/content'}>{String(row.fileName)}</a> : String(row.fileName ?? row.name ?? 'Document')}</p>
                   <p className="mt-1 text-xs text-on-surface-variant">
                     {String(row.mimeType ?? row.type ?? 'file')} · {formatFileSize(row.fileSize ?? row.size)}
                   </p>
@@ -842,8 +832,11 @@ function AccountEditPanel({
   account: Account;
   isSaving: boolean;
   onCancel: () => void;
-  onSave: (data: UpdateAccountInput) => void;
+  onSave: (data: UpdateAccountInput, ifMatch: string) => void;
 }) {
+  const owners = useUsers({limit:100});
+  const parents = useAccounts({limit:100});
+  const [revision] = useState(() => String(account.updatedAt));
   const creditManager = useAuthStore(s => s.hasPermission('invoices:update') && s.hasPermission('billing:credit'));
   const canSetCurrency = creditManager || account.creditLimit == null;
   return (
@@ -854,6 +847,11 @@ function AccountEditPanel({
         const form = new FormData(event.currentTarget);
         const data: UpdateAccountInput = {
           name: text(form, 'name'),
+          ...(form.get('ownerId') && form.get('ownerId')!==account.ownerId ? {ownerId:String(form.get('ownerId'))} : {}),
+          ...(form.get('parentAccountId') && form.get('parentAccountId')!==account.parentAccountId ? {parentAccountId:String(form.get('parentAccountId'))} : {}),
+          type: form.get('type') as UpdateAccountInput['type'],
+          tier: form.get('tier') as UpdateAccountInput['tier'],
+          status: form.get('status') as UpdateAccountInput['status'],
           accountKind: form.get('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION',
           legalName: text(form, 'legalName'),
           tradeName: text(form, 'tradeName'),
@@ -862,7 +860,7 @@ function AccountEditPanel({
           subIndustry: text(form, 'subIndustry'),
           lifecycleStage: text(form, 'lifecycleStage'),
           email: text(form, 'email'),
-          phone: text(form, 'phone'),
+          phone: text(form, 'phone') ?? '',
           fax: text(form, 'fax'),
           website: text(form, 'website'),
           linkedInUrl: text(form, 'linkedInUrl'),
@@ -893,7 +891,7 @@ function AccountEditPanel({
           shippingInstructions: text(form, 'shippingInstructions'),
           tags: text(form, 'tags')?.split(',').map((tag) => tag.trim()).filter(Boolean),
         };
-        onSave(data);
+        onSave(data, revision);
       }}
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -916,6 +914,18 @@ function AccountEditPanel({
         <EditField label="Account code" name="code" value={account.code} />
         <EditField label="Legal name" name="legalName" value={account.legalName} />
         <EditField label="Trade name" name="tradeName" value={account.tradeName} />
+        <label>Owner<select name="ownerId" className="block w-full rounded border p-2" defaultValue="">
+          <option value="">Keep current owner</option>
+          {owners.data?.data.filter(u=>u.isActive).map(u=><option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}
+        </select></label>
+        <label>Parent company<select name="parentAccountId" className="block w-full rounded border p-2" defaultValue="">
+          <option value="">Keep current relationship</option>
+          {parents.data?.data.filter(a=>a.id!==account.id).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+        </select></label>
+        {([['type',['PROSPECT','CUSTOMER','PARTNER','COMPETITOR','OTHER']],['tier',['SMB','MID_MARKET','ENTERPRISE','STRATEGIC']],['status',['ACTIVE','INACTIVE','AT_RISK','CHURNED']]] as const).map(([key,values])=>
+          <label key={key} className="capitalize">{key}<select className="block w-full rounded border p-2" name={key} defaultValue={account[key]}>
+            {values.map(value=><option key={value} value={value}>{value.replaceAll('_',' ')}</option>)}
+          </select></label>)}
         <EditField label="Industry" name="industry" value={account.industry} />
         <EditField label="Sub industry" name="subIndustry" value={account.subIndustry} />
         <EditField label="Lifecycle" name="lifecycleStage" value={account.lifecycleStage} />
@@ -1023,18 +1033,6 @@ function formatFileSize(value: unknown) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
-}
 
 function text(form: FormData, name: string) {
   const value = String(form.get(name) ?? '').trim();

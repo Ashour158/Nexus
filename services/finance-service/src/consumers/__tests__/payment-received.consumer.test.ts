@@ -93,7 +93,7 @@ describe('finance records money billing collected, once', () => {
     await expect(handlePaymentReceived(prisma as never, log, { ...event, amount: 101 })).rejects.toThrow(/conflicts/);
     await expect(handlePaymentReceived(prisma as never, log, {
       ...event, stripeInvoiceId: 'unapplied-unsupported', invoiceId: undefined, currency: 'KWD',
-    })).rejects.toThrow(/not supported/);
+    })).rejects.toThrow(/not enabled for contract or external billing/);
     expect(await paymentsFor('unapplied-unsupported')).toHaveLength(0);
 
     const payments = await paymentsFor('in_stripe_1');

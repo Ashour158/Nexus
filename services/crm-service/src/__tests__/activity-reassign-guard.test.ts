@@ -59,7 +59,7 @@ describe('activity PATCH owner checks', () => {
     app.addHook('preHandler', async req => {
       req.user = { tenantId: 'tenant', sub: 'admin', permissions: ['activities:update'] } as never;
     });
-    fetchOwner.mockReset().mockImplementation(async () => new Response(JSON.stringify({ success: true, data: owner }), {
+    fetchOwner.mockReset().mockImplementation(async () => new Response(JSON.stringify({ success: true, data: {data: owner ? [owner] : []} }), {
       headers: { 'content-type': 'application/json' },
     }));
 
@@ -91,7 +91,7 @@ describe('activity PATCH owner checks', () => {
   it('uses the caller identity and pins the authorized snapshot through the write', async () => {
     const { response, fetchOwner } = await patch(active);
     expect(response.statusCode).toBe(200);
-    expect(fetchOwner).toHaveBeenCalledWith(expect.stringContaining('/api/v1/users/' + target),
+    expect(fetchOwner).toHaveBeenCalledWith(expect.stringContaining('/api/v1/me/directory?userId=' + target),
       expect.objectContaining({ headers: expect.objectContaining({ authorization: 'Bearer test' }) }));
     expect(updateActivity).toHaveBeenCalledWith('tenant', id, { ownerId: target }, '"' + version.toISOString() + '"');
   });

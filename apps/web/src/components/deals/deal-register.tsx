@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { Deal, Stage } from '@nexus/shared-types';
@@ -27,12 +28,13 @@ function Picker({ label, options, value, onChange, children, disabled }: {
   label: string; options: Option[]; value: string; onChange: (s: string) => void;
   children: ReactNode; disabled?: boolean;
 }) {
+  const uiLabel = useWorkspaceLabel();
   return (
     <span className="reg-picker" title={label}>
       {children}
       {!disabled && options.length > 0 && (
         <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>
-          {!options.some(opt => opt.value === value) && <option disabled value={value}>Select…</option>}
+          {!options.some(opt => opt.value === value) && <option disabled value={value}>{uiLabel("Select…")}</option>}
           {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
         </select>
       )}
@@ -106,6 +108,7 @@ type Props = {
 };
 
 function Compare({ records }: { records: RegisterRecord[] }) {
+  const uiLabel = useWorkspaceLabel();
   const rows: Array<[string, (row: RegisterRecord) => ReactNode]> = [
     ['Account', r => r.company || '—'],
     ['Deal', r => <Link href={'/deals/' + r.id}>{r.name}</Link>],
@@ -117,7 +120,7 @@ function Compare({ records }: { records: RegisterRecord[] }) {
     ['Status', r => statusOptions[r.status]],
   ];
   return (
-    <table className="reg-compare" aria-label="Deal comparison">
+    <table className="reg-compare" aria-label={uiLabel("Deal comparison")}>
       <tbody>
         {rows.map(([label, render]) => (
           <tr key={label}><th scope="row">{label}</th>{records.map(r => <td key={r.id}>{render(r)}</td>)}</tr>
@@ -129,6 +132,7 @@ function Compare({ records }: { records: RegisterRecord[] }) {
 
 export function DealRegister({ deals, allMatches, owners, visible, editable, sortBy, ascending, sort, showStatus,
   page, setPage, total, pageSize, compact, setCompact }: Props) {
+  const uiLabel = useWorkspaceLabel();
   const { plural, singular } = useDealTerms();
   const many = plural.toLowerCase();
   const account = useTerm('termAccounts', 'Accounts').replace(/s$/i, '');
@@ -203,48 +207,48 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
       {lossPrompt.dialog}
       {count > 0 && (
         <div className="reg-selection">
-          <button type="button" aria-label="Clear selection" className="reg-tool" disabled={busy}
+          <button type="button" aria-label={uiLabel("Clear selection")} className="reg-tool" disabled={busy}
             onClick={() => { setIds(new Set()); setCompare(false); }}><X size={15} /></button>
-          <strong aria-live="polite">{count} selected · {dealTotals(selected)}</strong>
+          <strong aria-live="polite">{count} {uiLabel("selected ·")} {dealTotals(selected)}</strong>
           <div className="reg-spacer" />
           {deletable && (
-            <button type="button" className="reg-tool text-error" disabled={busy} onClick={() => void bulk()} aria-label={'Delete selected ' + many} title={'Delete selected ' + many}>
+            <button type="button" className="reg-tool text-error" disabled={busy} onClick={() => void bulk()} aria-label={uiLabel('Delete selected ' + many)} title={uiLabel('Delete selected ' + many)}>
               <Trash2 size={15} />
             </button>
           )}
           {editable && (samePipeline ? (
-            <Picker value="" label={'Move selected ' + many} disabled={busy}
+            <Picker value="" label={uiLabel('Move selected ' + many)} disabled={busy}
               options={targets.map(s => ({ value: s.id, label: s.name }))}
               onChange={id => { const target = targets.find(s => s.id === id); if (target) void bulk(target); }}>
-              <ArrowRightLeft size={15} /> Move stage
+              <ArrowRightLeft size={15} /> {uiLabel("Move stage")}
             </Picker>
-          ) : <small>Move deals within one pipeline</small>)}
+          ) : <small>{uiLabel("Move deals within one pipeline")}</small>)}
           {count === 2 && (
             <button className="reg-primary" type="button" onClick={() => setCompare(!compare)}>
-              <Columns2 size={15} /> {comparing ? 'Back to ' + many : 'Compare'}
+              <Columns2 size={15} /> {uiLabel(comparing ? 'Back to ' + many : 'Compare')}
             </button>
           )}
         </div>
       )}
       {comparing ? <Compare records={selected} /> : (
-        <table className="reg-table" aria-label="Deals" data-compact={compact}>
+        <table className="reg-table" aria-label={uiLabel("Deals")} data-compact={compact}>
           <thead>
             <tr>
-              <th className="reg-check" scope="col"><input type="checkbox" aria-label="Select all deals on this page"
+              <th className="reg-check" scope="col"><input type="checkbox" aria-label={uiLabel("Select all deals on this page")}
                 checked={count === records.length && count > 0} disabled={busy || !records.length}
                 ref={node => { if (node) node.indeterminate = count > 0 && count < records.length; }}
                 onChange={e => setIds(new Set(e.target.checked ? records.map(d => d.id) : []))} /></th>
-              <th className="reg-account" scope="col">{show('account') ? account + ' / ' + singular : singular[0]?.toUpperCase() + singular.slice(1)}</th>
-              {show('stage') && <th className="reg-stage" scope="col">Stage</th>}
+              <th className="reg-account" scope="col">{show('account') ? uiLabel(account) + ' / ' + uiLabel(singular) : uiLabel(singular[0]?.toUpperCase() + singular.slice(1))}</th>
+              {show('stage') && <th className="reg-stage" scope="col">{uiLabel("Stage")}</th>}
               {show('amount') && <th className="reg-value" scope="col" aria-sort={sorted('amount')}>
-                <button onClick={() => sort('amount')}>Value{money ? ' (' + money + ')' : ''}{arrow('amount')}</button>
+                <button onClick={() => sort('amount')}>{uiLabel("Value")}{money ? ' (' + money + ')' : ''}{arrow('amount')}</button>
               </th>}
               {show('expectedCloseDate') && <th className="reg-date" scope="col" aria-sort={sorted('expectedCloseDate')}>
-                <button onClick={() => sort('expectedCloseDate')}>Close date{arrow('expectedCloseDate')}</button>
+                <button onClick={() => sort('expectedCloseDate')}>{uiLabel("Close date")}{arrow('expectedCloseDate')}</button>
               </th>}
-              {show('nextStep') && <th className="reg-step" scope="col">Next step</th>}
-              {showStatus && show('status') && <th className="reg-status" scope="col">Status</th>}
-              {show('owner') && <th className="reg-owner" scope="col">Owner</th>}
+              {show('nextStep') && <th className="reg-step" scope="col">{uiLabel("Next step")}</th>}
+              {showStatus && show('status') && <th className="reg-status" scope="col">{uiLabel("Status")}</th>}
+              {show('owner') && <th className="reg-owner" scope="col">{uiLabel("Owner")}</th>}
             </tr>
           </thead>
           <tbody>
@@ -281,7 +285,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                   {show('expectedCloseDate') && <td className="reg-date" data-late={date.late > 0}>
                     <EditField type="date" label={'Close date for ' + r.name} disabled={disabled||r.status==='WON'||r.status==='LOST'}
                       value={r.expectedCloseDate?.slice(0, 10) ?? ''} save={day => patch({ expectedCloseDate: new Date(day).toISOString() })}>
-                      <span title={r.status==='WON'||r.status==='LOST'?'Actual close':'Expected close'}>{date.text}</span>{date.late > 0 && <small>{date.late}d late</small>}
+                      <span title={r.status==='WON'||r.status==='LOST'?'Actual close':'Expected close'}>{date.text}</span>{date.late > 0 && <small>{date.late}{uiLabel("d late")}</small>}
                     </EditField>
                   </td>}
                   {show('nextStep') && <td className="reg-step">{r.step || '—'}</td>}
@@ -305,12 +309,12 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
         </table>
       )}
       <footer className="reg-footer">
-        <span>{comparing ? '2 ' + many : (pageCount > 1 ? records.length + ' of ' : '') + total + (total === 1 ? ' ' + singular : ' ' + many)} · {dealTotals(comparing ? selected : allMatches ?? records)}{!comparing && pageCount > 1 && (allMatches ? ' across all pages' : ' on this page')}</span>
+        <span>{comparing ? '2 ' + uiLabel(many) : (pageCount > 1 ? records.length + ' ' + uiLabel('of') + ' ' : '') + total + ' ' + uiLabel(total === 1 ? singular : many)} · {dealTotals(comparing ? selected : allMatches ?? records)}{!comparing && pageCount > 1 && ' ' + uiLabel(allMatches ? 'across all pages' : 'on this page')}</span>
         <div className="reg-spacer" />
         {!comparing && pageCount > 1 && <>
-          <button className="reg-tool" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+          <button className="reg-tool" disabled={page <= 1} onClick={() => setPage(page - 1)}>{uiLabel("Previous")}</button>
           {page} / {pageCount}
-          <button className="reg-tool" disabled={page >= pageCount} onClick={() => setPage(page + 1)}>Next</button>
+          <button className="reg-tool" disabled={page >= pageCount} onClick={() => setPage(page + 1)}>{uiLabel("Next")}</button>
         </>}
         {!comparing && <button type="button" className="reg-tool" aria-pressed={compact} onClick={() => setCompact(!compact)}>
           <Rows3 size={15} /> {compact ? 'Standard rows' : 'Compact rows'}

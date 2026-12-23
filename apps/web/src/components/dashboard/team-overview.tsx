@@ -1,3 +1,4 @@
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import Link from 'next/link';
 import { useState } from 'react';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
@@ -21,6 +22,7 @@ interface TeamProps {
 }
 
 export function TeamOverview({ openTotal, records, activities, stages, owners, currency, today }: TeamProps) {
+  const uiLabel = useWorkspaceLabel();
   const [owner, setOwner] = useState('');
   const [stage, setStage] = useState('');
   const [periodId, setPeriodId] = useState<Period['id'] | null>('week');
@@ -64,29 +66,29 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
     <>
       <div className="snapshot">
         <div className="overview">
-          <h2>Open pipeline</h2>
-          <Link className="gross" href={registerUrl(currency, owner)} aria-label="View open pipeline">
+          <h2>{uiLabel("Open pipeline")}</h2>
+          <Link className="gross" href={registerUrl(currency, owner)} aria-label={uiLabel("View open pipeline")}>
             <span>{currency}</span><strong>{amount(!owner && openTotal != null ? openTotal : total(byOwner))}</strong>
           </Link>
           <div className="overviewLine">
-            <Link href={registerUrl(currency, owner)}>{byOwner.length} open {byOwner.length === 1 ? 'deal' : 'deals'}</Link>
+            <Link href={registerUrl(currency, owner)}>{byOwner.length} {uiLabel("open")} {byOwner.length === 1 ? 'deal' : 'deals'}</Link>
             <span>·</span>
-            <select aria-label="Dashboard owner" value={owner} onChange={(e) => {
+            <select aria-label={uiLabel("Dashboard owner")} value={owner} onChange={(e) => {
               setOwner(e.target.value); setStage(''); setPeriodId(null);
             }}>
-              <option value="">All owners</option>
+              <option value="">{uiLabel("All owners")}</option>
               {ownerIds.map((id) => <option key={id} value={id}>{owners.get(id)}</option>)}
             </select>
           </div>
         </div>
         <div className="segments">
           <div className="ln apart">
-            <h2>Pipeline by stage</h2>
-            {stage && <button className="clearStage" onClick={() => setStage('')}>Clear stage</button>}
+            <h2>{uiLabel("Pipeline by stage")}</h2>
+            {stage && <button className="clearStage" onClick={() => setStage('')}>{uiLabel("Clear stage")}</button>}
           </div>
           {groups.length ? (
             <>
-              <div className="ribbon" role="group" aria-label="Value by stage">
+              <div className="ribbon" role="group" aria-label={uiLabel("Value by stage")}>
                 {groups.filter((g) => g.value > 0).map((g) => (
                   <button key={g.id} {...g.props} className={stage && stage !== g.id ? 'piece ghost' : 'piece'}
                     style={{ backgroundColor: g.color, flexGrow: g.value }} />
@@ -101,25 +103,25 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
                 ))}
               </div>
             </>
-          ) : <p className="quiet">No open deals in this view.</p>}
+          ) : <p className="quiet">{uiLabel("No open deals in this view.")}</p>}
         </div>
       </div>
       <div className="analysis">
         <section className="closeplot">
           <div className="ln apart">
-            <h2>Expected closes</h2>
-            <div className="metricSwitch" role="group" aria-label="Chart measure">
-              <button aria-pressed={!count} onClick={() => setCount(false)}>Value</button>
-              <button aria-pressed={count} onClick={() => setCount(true)}>Count</button>
+            <h2>{uiLabel("Expected closes")}</h2>
+            <div className="metricSwitch" role="group" aria-label={uiLabel("Chart measure")}>
+              <button aria-pressed={!count} onClick={() => setCount(false)}>{uiLabel("Value")}</button>
+              <button aria-pressed={count} onClick={() => setCount(true)}>{uiLabel("Count")}</button>
             </div>
           </div>
-          <div className="barset" role="group" aria-label="Close period">
+          <div className="barset" role="group" aria-label={uiLabel("Close period")}>
             {series.map(({ period, deals, value }) => (
               <button key={period.id} aria-pressed={selected === period}
                 aria-label={[period.name, dealCount(deals.length), currency + ' ' + amount(total(deals))].join(' · ')}
                 onClick={() => setPeriodId(selected === period ? null : period.id)}>
                 <span className={period.id === 'overdue' ? 'bname late' : 'bname'}>
-                  {period.name}<small>{period.detail}</small>
+                  {uiLabel(period.name)}<small>{period.detail}</small>
                 </span>
                 <span className="track"><span style={{ width: (value * 100 / peak) + '%' }} /></span>
                 <b>{amount(value)}</b>
@@ -128,7 +130,7 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
           </div>
         </section>
         <section className="attention">
-          <div className="ln apart"><h2>Needs attention</h2><span className="small">Cairo time</span></div>
+          <div className="ln apart"><h2>{uiLabel("Needs attention")}</h2><span className="small">{uiLabel("Cairo time")}</span></div>
           <div className="risks">
             {alerts.map((d) => (
               <Link key={d.id} className={closeDay(d) < today ? 'issue urgent' : 'issue'} href={'/deals/' + d.id}>
@@ -139,15 +141,15 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
                 <ChevronRight size={15} />
               </Link>
             ))}
-            {!alerts.length && <p className="quiet">No overdue deals or closes due this week.</p>}
+            {!alerts.length && <p className="quiet">{uiLabel("No overdue deals or closes due this week.")}</p>}
           </div>
         </section>
       </div>
       <section className="focusDeals">
         <div className="focusTitle ln">
-          <h2>{title}</h2>
+          <h2>{uiLabel(title)}</h2>
           <span className="small" aria-live="polite">{dealCount(focus.length)} · {currency} {amount(total(focus))}</span>
-          <Link className="showRows ln end" href={registerUrl(currency, owner, stage, selected)}>Open in Deals <ArrowUpRight size={14} /></Link>
+          <Link className="showRows ln end" href={registerUrl(currency, owner, stage, selected)}>{uiLabel("Open in Deals")} <ArrowUpRight size={14} /></Link>
         </div>
         {focus.slice(0, 25).map((d) => (
           <Link className="closeItem" key={d.id} href={'/deals/' + d.id}>
@@ -162,8 +164,8 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
             <OwnerMark name={owners.get(d.ownerId) || 'Unassigned'} size={26} className="face" />
           </Link>
         ))}
-        {focus.length > 25 && <Link className="block py-3 text-primary underline" href={registerUrl(currency, owner, stage, selected)}>View all {focus.length} deals</Link>}
-        {!focus.length && <p className="quiet">No deals match this selection. {selected && <button className="text-primary underline" onClick={() => setPeriodId(null)}>Show all dates</button>}</p>}
+        {focus.length > 25 && <Link className="block py-3 text-primary underline" href={registerUrl(currency, owner, stage, selected)}>{uiLabel("View all")} {focus.length} {uiLabel("deals")}</Link>}
+        {!focus.length && <p className="quiet">{uiLabel("No deals match this selection.")} {selected && <button className="text-primary underline" onClick={() => setPeriodId(null)}>{uiLabel("Show all dates")}</button>}</p>}
       </section>
       <Performance records={records.filter((d) => !owner || d.ownerId === owner)} owners={owners} currency={currency} today={today} />
     </>
@@ -171,6 +173,7 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
 }
 
 function Performance({ records, owners, currency, today }: Omit<TeamProps, 'activities' | 'stages'>) {
+  const uiLabel = useWorkspaceLabel();
   const wins = records.filter((d) => d.status === 'WON').sort((a, b) => Number(b.amount) - Number(a.amount));
   const closed = wins.length + records.filter((d) => d.status === 'LOST').length;
   const month = new Date(today);
@@ -185,12 +188,12 @@ function Performance({ records, owners, currency, today }: Omit<TeamProps, 'acti
   const max = Math.max(1, ...revenue.map((m) => m.value));
   return (
     <details className="border-t border-outline-variant p-5">
-      <summary className="cursor-pointer font-semibold">Won deal value and top wins · {currency} {amount(total(wins))}</summary>
+      <summary className="cursor-pointer font-semibold">{uiLabel("Won deal value and top wins ·")} {currency} {amount(total(wins))}</summary>
       <p className="my-3 text-on-surface-variant">
         {closed ? Math.round(100 * wins.length / closed) + '% win rate on closed deals' : 'No closed deals'}
         {wins.length > 0 && ' · Average win ' + currency + ' ' + amount(total(wins) / wins.length)}
       </p>
-      <h2>Won deal value by close month</h2>
+      <h2>{uiLabel("Won deal value by close month")}</h2>
       {revenue.map((m) => (
         <div className="ln py-1" key={m.key}>
           <span>{m.key}</span>

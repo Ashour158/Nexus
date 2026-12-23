@@ -140,6 +140,7 @@ model SegmentEvaluation {
 }
 
 enum SegmentModule {
+  LEAD
   CONTACT
   ACCOUNT
   DEAL

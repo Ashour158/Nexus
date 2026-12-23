@@ -99,6 +99,7 @@ function ContactDetailPageContent() {
   const queryClient = useQueryClient();
   const contactId = params.id as string;
   const [tab, setTab] = useState<ContactTab>('overview');
+  const [editRevision, setEditRevision] = useState<string>();
   const [editOpen, setEditOpen] = useState(false);
   const [documentOpen, setDocumentOpen] = useState(false);
   const canUpdate = useAuthStore((s) => s.hasPermission('contacts:update'));
@@ -145,7 +146,7 @@ function ContactDetailPageContent() {
   });
 
   const updateContact = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => api.patch<Contact>(`/contacts/${contactId}`, payload),
+    mutationFn: (payload: Record<string, unknown>) => api.patch<Contact>(`/contacts/${contactId}`, payload,editOpen && editRevision ? {headers:{'If-Match':JSON.stringify(editRevision)}} : undefined),
     onSuccess: async () => {
       notify.success('Contact updated');
       setEditOpen(false);
@@ -260,7 +261,7 @@ function ContactDetailPageContent() {
                     <Upload className="h-4 w-4" />
                     Upload Document
                   </Button>
-                  <Button onClick={() => setEditOpen(true)}>
+                  <Button onClick={() => {setEditRevision(String(contact.updatedAt));setEditOpen(true)}}>
                     <Edit3 className="h-4 w-4" />
                     Edit Contact
                   </Button>

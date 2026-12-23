@@ -1,7 +1,11 @@
 'use client';
 
+import { MentionPicker, mentionedIds, type Mention } from '@/components/mention-picker';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useEffect, useState } from 'react';
+import { useContact } from '@/hooks/use-contacts';
+import { useCampaign } from '@/hooks/use-campaigns';
+import { useAccount } from '@/hooks/use-accounts';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Lock, MessageSquare, History as HistoryIcon } from 'lucide-react';
@@ -32,6 +36,22 @@ type Tab = 'comments' | 'history';
 
 const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-primary)' } as const;
 
+function TicketLinks({contactId, campaignId}: {contactId?: string | null; campaignId?: unknown}) {
+  const canReadContact = useAuthStore(s => s.hasPermission('contacts:read'));
+  const canReadCampaign = useAuthStore(s => s.hasPermission('campaigns:read'));
+  const safeId = (id: unknown) => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id) ? id : '';
+  const contact = useContact(canReadContact ? safeId(contactId) : '');
+  const campaign = useCampaign(canReadCampaign ? safeId(campaignId) : '');
+  return <>
+    <div className="text-sm">Requester contact · {canReadContact && contact.data
+      ? <Link className="text-primary underline" href={`/contacts/${contact.data.id}`}>{contact.data.firstName} {contact.data.lastName}</Link>
+      : contactId ? 'Linked contact' : '—'}</div>
+    {safeId(campaignId) && <div className="text-sm">Source · {canReadCampaign && campaign.data
+      ? <Link className="text-primary underline" href={`/campaigns/${campaign.data.id}`}>{campaign.data.name}</Link>
+      : 'Campaign'}</div>}
+  </>;
+}
+
 export default function TicketDetailPage() {
   const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
   if (!canRead) {
@@ -50,6 +70,8 @@ function TicketDetailPageContent() {
   const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canAssign = useAuthStore((s) => s.hasPermission('tickets:assign'));
   const ticketQuery = useTicket(ticketId);
+  const canReadAccount = useAuthStore(s => s.hasPermission('accounts:read'));
+  const account = useAccount(canReadAccount ? ticketQuery.data?.accountId ?? '' : '');
   const usersQuery = useUsers({ limit: 100 });
   const users = usersQuery.data?.data ?? [];
   const userName = (id?: string | null) => {
@@ -247,8 +269,10 @@ function TicketDetailPageContent() {
         <aside className="space-y-4">
           <InfoCard title="Requester & account">
             <InfoRow label="Requester email" value={ticket.requesterEmail ?? '—'} />
-            <InfoRow label="Requester contact" value={ticket.requesterContactId ?? '—'} mono />
-            <InfoRow label="Account" value={ticket.accountId ?? '—'} mono />
+            <TicketLinks contactId={ticket.requesterContactId} campaignId={ticket.customFields?.campaignId} />
+            <div className="text-sm">Account · {ticket.accountId && canReadAccount && account.data
+              ? <Link className="text-primary underline" href={`/accounts/${account.data.id}`}>{account.data.name}</Link>
+              : ticket.accountId ? 'Account unavailable' : '—'}</div>
           </InfoCard>
 
           <InfoCard title="Assignment">
@@ -337,6 +361,7 @@ function CommentsTab({
 }) {
   const commentsQuery = useTicketComments(ticketId);
   const addComment = useAddTicketComment();
+  const [mentions, setMentions] = useState<Mention[]>([]);
   const [drafts, setDrafts] = useState({ note: '', reply: '' });
   const [isInternal, setIsInternal] = useState(false);
   const [receipt, setReceipt] = useState('');
@@ -350,9 +375,10 @@ function CommentsTab({
     if (!canUpdate || !body.trim() || addComment.isPending) return;
     setReceipt('');
     addComment.mutate(
-      { id: ticketId, body: body.trim(), isInternal },
+      { id: ticketId, body: body.trim(), isInternal, ...(isInternal && mentions.length > 0 && { mentions: mentionedIds(body, mentions) }) },
       { onSuccess: comment => {
         setDrafts(current => ({ ...current, [draft]: '' }));
+        if (isInternal) setMentions([]);
         setReceipt(replyState(comment));
       } }
     );
@@ -376,6 +402,9 @@ function CommentsTab({
             value={body}
             onChange={e => { setReceipt(''); setDrafts({ ...drafts, [draft]: e.target.value }); }}
           />
+          {isInternal && <MentionPicker text={body} mentions={mentions} onChange={(text, next) => {
+            setDrafts({ ...drafts, note: text }); setMentions(next);
+          }} />}
           <p className="text-xs text-on-surface-variant">
             {isInternal
               ? 'For agents only. Hidden from the requester.'
@@ -465,10 +494,14 @@ const EVENT_LABEL: Record<string, string> = {
   sla_breached: 'SLA breached',
 };
 
-function describe(e: TicketEvent): string {
+function describe(e: TicketEvent, userName: (id: string) => string): string {
   const d = e.data ?? {};
   if (e.type === 'status_changed' && d.from && d.to) {
     return `${String(d.from)} → ${String(d.to)}${d.reopen ? ' (reopen)' : ''}${d.disposition ? ' · ' + String(d.disposition).replace('_', ' ') + ' · ' + String(d.resolution) : ''}`;
+  }
+  if (e.type === 'assigned' || e.type === 'routed') {
+    const name = (id: unknown) => typeof id === 'string' && id ? userName(id) : 'Unassigned';
+    return ('previousAssigneeId' in d ? name(d.previousAssigneeId) + ' → ' : '') + name(d.assigneeId);
   }
   if (e.type === 'comment_added') return d.isInternal ? 'Internal note' : 'Public reply';
   if (e.type === 'updated' && Array.isArray(d.fields)) return `Fields: ${(d.fields as string[]).join(', ')}`;
@@ -525,9 +558,9 @@ function HistoryTab({
               {formatDateTime(e.createdAt)}
             </span>
           </div>
-          {describe(e) ? (
+          {describe(e, userName) ? (
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {describe(e)}
+              {describe(e, userName)}
             </p>
           ) : null}
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>

@@ -1396,6 +1396,7 @@ services:
       NEXUS_TENANT_ENFORCEMENT: ${NEXUS_TENANT_ENFORCEMENT:-on}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      CAMPAIGN_SERVICE_URL: http://campaign-service:3025
       PORT: '3029'
       TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket
       # The SLA breach sweep runs on its own role, which crosses tenants by policy

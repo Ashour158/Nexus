@@ -7,6 +7,11 @@ const row: SalesRow = {
 };
 
 describe('sales report amounts', () => {
+  it('retains three decimal places through aggregation and distinguishes a masked value from zero', () => {
+    expect(summarizeSales([{ ...row, currency: 'KWD', dealValue: 1000.125 }, { ...row, currency: 'KWD', dealValue: null }]))
+      .toMatchObject([{ currency: 'KWD', won: 1000.125, count: 1 }]);
+  });
+
   it('keeps currencies apart and omits masked values', () => {
     expect(summarizeSales([row, { ...row, dealValue: 0.2 }, { ...row, currency: 'USD', status: 'IN PROGRESS', probability: 50 },
       { ...row, currency: 'GBP', dealValue: null }])).toMatchObject([

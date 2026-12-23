@@ -125,7 +125,7 @@ export default function JourneysPage() {
               {campaigns.isError || segments.isError || workflows.isError ? <p role="alert">{tr('Some choices are unavailable. Ask your administrator to check marketing and journey access.')}</p> : null}
               {[
                 {href:'/campaigns/new', link:'Create campaign', label:'Campaign', value:campaignId, set:setCampaignId, options:campaigns.data},
-                {href:canBuild ? '/command-center' : null, link:'Create and activate workflow journey', label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
+                {href:canBuild ? '/command-center' : null, link:'Activate a contact journey with the Marketing campaign enrollment trigger', label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
                 {href:'/campaigns/segments', link:'Create contact segment', label:'Audience segment', value:segmentId, set:setSegmentId, options:segments.data?.filter(s=>s.status!=='ARCHIVED' && s.module==='CONTACT')},
               ].map(({label,value,set,options,href,link})=><div key={label} className="mb-3 text-sm"><label>{tr(label)}
                 <select className="mt-1 w-full rounded-md border bg-surface p-2" value={value} onChange={e=>{preview.reset();set(e.target.value)}}>

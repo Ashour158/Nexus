@@ -1,4 +1,5 @@
 import { ValidationError } from '@nexus/service-utils';
+import { resolveOptions } from './field-catalog.js';
 import type { CrmPrisma } from '../prisma.js';
 
 /**
@@ -74,6 +75,7 @@ export async function validateCustomFields(
 
   if (!defs || defs.length === 0) return;
 
+  await resolveOptions(tenantId, defs);
   const errors: Record<string, string> = {};
   const provided = payload ?? {};
 

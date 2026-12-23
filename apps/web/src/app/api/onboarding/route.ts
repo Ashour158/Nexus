@@ -74,6 +74,7 @@ const progress = z.object({ completed: z.boolean(), steps, updatedAt: z.string()
 const result = z.object({
   success: z.literal(true),
   data: progress.extend({
+    dismissed: z.boolean().optional(),
     tenantId: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/), canManage: z.boolean(), initialized: z.boolean(),
   }),
 });
@@ -96,7 +97,7 @@ async function legacyProgress(tenant: string) {
   }
 }
 
-async function proxy(req: NextRequest, patch?: { completed?: boolean; steps?: z.infer<typeof steps> }) {
+async function proxy(req: NextRequest, patch?: { dismiss?: boolean; completed?: boolean; steps?: z.infer<typeof steps> }) {
   const authorization = req.headers.get('authorization');
   if (!authorization || !/^Bearer \S+$/i.test(authorization)) return error(401, 'Sign in to access setup.');
   const tenant = req.headers.get('x-tenant-id');
@@ -121,7 +122,7 @@ async function proxy(req: NextRequest, patch?: { completed?: boolean; steps?: z.
   try {
     let state = await send(patch);
     if (state instanceof NextResponse) return state;
-    if (!patch && state.canManage && !state.initialized) {
+    if (!patch && state.canManage && !state.initialized && !state.dismissed) {
       const legacy = await legacyProgress(state.tenantId);
       if (legacy) {
         state = await send(legacy, true);
@@ -141,7 +142,7 @@ async function proxy(req: NextRequest, patch?: { completed?: boolean; steps?: z.
         completed: true, steps: {}, updatedAt, canManage, personal: await personal(user),
       }, { headers: { 'Cache-Control': 'no-store' } });
     }
-    return NextResponse.json({ completed, steps, updatedAt, canManage, cohorts: await cohorts(state.tenantId) }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ completed, steps, updatedAt, canManage, dismissed: state.dismissed, cohorts: await cohorts(state.tenantId) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
     return error(503, 'Could not access workspace setup. Try again.');
   }
@@ -152,7 +153,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  const body = z.object({ completed: z.boolean().optional(), steps: steps.optional() }).strict()
+  const body = z.object({ dismiss: z.literal(true).optional(), completed: z.boolean().optional(), steps: steps.optional() }).strict()
     .safeParse(await req.json().catch(() => null));
   if (!body.success) return error(400, 'Invalid setup progress.');
   return proxy(req, body.data);

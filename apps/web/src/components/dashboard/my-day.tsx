@@ -280,7 +280,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
               <CompanyMark name={deal ? companyName(deal) : active.subject} size={37} />
               <div>
                 <h2>{deal ? companyName(deal) : active.subject}</h2>
-                <div className="small">{deal ? [deal.name, deal.currency + ' ' + amount(Number(deal.amount)), stages.get(deal.stageId)?.name].filter(Boolean).join(' · ') : active.priority}</div>
+                <div className="small">{deal ? [deal.name, deal.amount == null ? '—' : deal.currency + ' ' + amount(Number(deal.amount)), stages.get(deal.stageId)?.name].filter(Boolean).join(' · ') : active.priority}</div>
               </div>
               <Link className="end p-2 text-primary" href={link} aria-label={active.dealId ? 'Open deal' : 'Open tasks'}><ArrowUpRight size={18} /></Link>
             </div>
@@ -341,7 +341,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
         )}
       </div>
       <Link className="mine ln" href={registerUrl(currency, userId)}>
-        <span>{uiLabel("My open pipeline")}</span><b>{dealCount(mine.length)} · {currency} {amount(total(mine))}</b><ArrowUpRight size={16} />
+        <span>{uiLabel("My open pipeline")}</span><b>{dealCount(mine.length)} · {mine.some(d => d.amount == null) ? '—' : currency + ' ' + amount(total(mine))}</b><ArrowUpRight size={16} />
       </Link>
     </>
   );

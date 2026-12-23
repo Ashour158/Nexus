@@ -1,3 +1,5 @@
+import { customerLabel } from './commercial-labels.js';
+import { approvalLines } from './quote-pricing.js';
 import { precision } from '../lib/settlement-engine.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError, callInternalService } from '@nexus/service-utils';
@@ -184,6 +186,7 @@ export function createDiscountRequestsService(
       const reasonLabel =
         DISCOUNT_REASON_LABELS[data.reasonCode] ?? data.reasonCode;
 
+      const customerName = await customerLabel(tenantId, quote.accountId);
       const withApproval = await prisma.$transaction(async (tx) => {
         const request = await tx.discountRequest.create({
           data: {
@@ -228,6 +231,7 @@ export function createDiscountRequestsService(
           requestedById,
           data: {
             quoteId: quote.id,
+            customerName, reviewLines: approvalLines(quote.lineItems), currentTaxAmount: quote.taxAmount?.toString(),
             quoteNumber: quote.quoteNumber, quoteVersion: quote.version, ownerId: quote.ownerId,
             accountId: quote.accountId,
             contactId: quote.contactId,

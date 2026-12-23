@@ -129,7 +129,8 @@ export default function SegmentsPage() {
 
             {(module==='lead'||module==='contact') && <div className="text-sm">
               <button type="button" className="underline" onClick={()=>{setMatch('ALL');setConditions([
-                ...conditions.filter(c=>c.field!=='gdprConsent' && c.field!=='doNotContact' && c.field!=='doNotEmail' && c.value!==''),
+                ...conditions.filter(c=>!(c.field==='email' && c.operator==='exists') && c.field!=='gdprConsent' && c.field!=='doNotContact' && c.field!=='doNotEmail' && c.value!==''),
+                {field:'email',operator:'exists'},
                 {field:'gdprConsent',operator:'eq',value:'true'},
                 {field:module==='contact'?'doNotEmail':'doNotContact',operator:'eq',value:'false'},
               ]);}}>{tr('Require email consent and exclude opt-outs')}</button>
@@ -222,6 +223,11 @@ export default function SegmentsPage() {
                 <p className="mt-1 text-slate-500">
                   {preview.data.matched} {tr('of')} {preview.data.candidates} {tr('records match right now.')}
                 </p>
+                {!!preview.data.excluded?.length && <details className="mt-2">
+                  <summary>{tr('Excluded')} ({preview.data.excluded.length})</summary>
+                  <ul className="max-h-52 overflow-auto">{preview.data.excluded.map((row, i) =>
+                    <li key={i}>{row.name} · {tr(row.reason)}</li>)}</ul>
+                </details>}
               </div>
             )}
             {preview.error && <p className="text-sm text-red-600">{explain(preview.error)}</p>}

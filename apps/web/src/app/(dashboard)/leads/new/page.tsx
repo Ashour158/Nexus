@@ -1,4 +1,8 @@
 'use client';
+
+import { useI18n } from '@/i18n/provider';
+import { useExpiryDraft } from '@/hooks/use-expiry-draft';
+import { memberLabel } from '@/lib/member-label';
 import { RecordFields } from '@/components/crm/record-fields';
 
 import { DuplicateWarning } from '@/components/crm/DuplicateWarning';
@@ -104,18 +108,23 @@ const initialDraft: LeadDraft = {
 };
 
 export default function NewLeadPage() {
+  const { t } = useI18n();
   const router = useRouter();
   const createLead = useCreateLead();
-  const users = useUsers();
+  const users = useUsers({ forLead: true });
   const currentUserId = useAuthStore((s) => s.userId);
   const [matches, setMatches] = useState<Array<{ id: string; firstName: string; lastName: string; matchReason: string }>>([]);
   const [custom,setCustom]=useState<Record<string,unknown>>({});
   const [draft, setDraft] = useState<LeadDraft>(initialDraft);
+  useExpiryDraft(() => ({draft, custom}), saved => {
+    setDraft({...initialDraft, ...saved.draft});
+    setCustom(saved.custom);
+  });
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const ownerOptions = useMemo(() => {
     const loaded = users.data?.data ?? [];
-    return loaded.map((user) => ({ value: user.id, label: `${user.firstName} ${user.lastName}` }));
+    return loaded.map((user) => ({ value: user.id, label: memberLabel(user) }));
   }, [users.data]);
 
   // Default the owner to the signed-in user once the store hydrates, so a lead is
@@ -139,14 +148,14 @@ export default function NewLeadPage() {
 
   function validate() {
     const next: Record<string, string> = {};
-    if (!draft.firstName.trim()) next.firstName = 'First name is required';
-    if (!draft.lastName.trim()) next.lastName = 'Last name is required';
-    if (!draft.ownerId.trim()) next.ownerId = 'Owner is required';
+    if (!draft.firstName.trim()) next.firstName = t('dailySales.Firstnameisrequired', undefined, 'First name is required');
+    if (!draft.lastName.trim()) next.lastName = t('dailySales.Lastnameisrequired', undefined, 'Last name is required');
+    if (!draft.ownerId.trim()) next.ownerId = t('dailySales.Ownerisrequired', undefined, 'Owner is required');
     if (draft.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) {
-      next.email = 'Enter a valid email address';
+      next.email = t('dailySales.Enteravalidemailaddress', undefined, 'Enter a valid email address');
     }
     if (draft.website.trim() && !/^https?:\/\/.+\..+/.test(draft.website.trim())) {
-      next.website = 'Use a full URL, for example https://example.com';
+      next.website = t('dailySales.UseafullURLforexamplehttpsexamplecom', undefined, 'Use a full URL, for example https://example.com');
     }
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -199,34 +208,33 @@ export default function NewLeadPage() {
   return (
     <div className="space-y-3">
       <CRMPageHeader
-        eyebrow="Lead intake"
+        eyebrow={t('dailySales.LeadIntake', undefined, 'Lead intake')}
         icon={Target}
-        title="Create lead"
-        description="Create a clean, coded lead record with ownership, source, consent, and qualification context ready for routing."
-        badges={<span className="rounded-lg bg-surface-container-high px-3 py-2 text-xs font-semibold text-on-surface-variant">Shared CRM form pattern</span>}
+        title={t('dailySales.Createlead', undefined, 'Create lead')}
+        description={t('dailySales.Createacleancodedleadrecordwithownershipso', undefined, 'Create a clean, coded lead record with ownership, source, consent, and qualification context ready for routing.')}
         actions={
           <Link
             href="/leads"
             className="inline-flex h-11 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to Leads
+            {t('dailySales.BacktoLeads', undefined, 'Back to Leads')}
           </Link>
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={UserPlus} label="Record" value="Lead" note="creates coded CRM item" />
-            <CRMMetricCard icon={ShieldCheck} label="Consent" value={draft.gdprConsent ? 'Yes' : 'No'} note="privacy captured" tone={draft.gdprConsent ? 'emerald' : 'amber'} />
-            <CRMMetricCard icon={CheckCircle2} label="Owner" value={auto ? 'Auto' : draft.ownerId ? 'Set' : 'Open'} note="routing ready" />
-            <CRMMetricCard icon={FileText} label="Rating" value={draft.rating} note="Score calculated on save" />
+            <CRMMetricCard icon={UserPlus} label={t('dailySales.Record', undefined, 'Record')} value={t('dailySales.Lead', undefined, 'Lead')} note={t('dailySales.createscodedCRMitem', undefined, 'creates coded CRM item')} />
+            <CRMMetricCard icon={ShieldCheck} label={t('dailySales.Consent', undefined, 'Consent')} value={draft.gdprConsent ? t('dailySales.Yes', undefined, 'Yes') : t('dailySales.No', undefined, 'No')} note={t('dailySales.privacycaptured', undefined, 'privacy captured')} tone={draft.gdprConsent ? 'emerald' : 'amber'} />
+            <CRMMetricCard icon={CheckCircle2} label={t('dailySales.Owner', undefined, 'Owner')} value={auto ? t('dailySales.Auto', undefined, 'Auto') : draft.ownerId ? t('dailySales.Set', undefined, 'Set') : t('dailySales.Open', undefined, 'Open')} note={t('dailySales.routingready', undefined, 'routing ready')} />
+            <CRMMetricCard icon={FileText} label={t('dailySales.Rating', undefined, 'Rating')} value={t('dailySales.' + draft.rating[0] + draft.rating.slice(1).toLowerCase(), undefined, draft.rating)} note={t('dailySales.Scorecalculatedonsave', undefined, 'Score calculated on save')} />
           </CRMMetricGrid>
         }
       />
 
       {matches.length > 0 && (
         <section role="alert" className="rounded-lg border border-warning bg-warning-container p-4 text-sm">
-          <strong>Possible matches found. No new lead was created.</strong>
-          <p>Open an existing record or correct the details below.</p>
+          <strong>{t('dailySales.PossiblematchesfoundNonewleadwascreated', undefined, 'Possible matches found. No new lead was created.')}</strong>
+          <p>{t('dailySales.Openanexistingrecordorcorrectthedetailsbel', undefined, 'Open an existing record or correct the details below.')}</p>
           {matches.map(match => (
             <Link key={match.id} className="mt-2 block underline" href={'/leads/' + encodeURIComponent(match.id)}>
               {match.firstName} {match.lastName} · matched by {match.matchReason}
@@ -237,73 +245,73 @@ export default function NewLeadPage() {
       <form onSubmit={onSubmit} className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-3">
           <CRMFormSection
-            title="Identity"
-            description="Required fields are kept minimal so sales teams can capture quickly without losing quality."
+            title={t('dailySales.Identity', undefined, 'Identity')}
+            description={t('dailySales.Requiredfieldsarekeptminimalsosalesteamsca', undefined, 'Required fields are kept minimal so sales teams can capture quickly without losing quality.')}
           >
             <CRMFieldGrid>
-              <TextField label="First name" required value={draft.firstName} error={errors.firstName} onChange={(value) => update('firstName', value)} />
-              <TextField label="Last name" required value={draft.lastName} error={errors.lastName} onChange={(value) => update('lastName', value)} />
-              <TextField label="Email" type="email" value={draft.email} error={errors.email} onChange={(value) => update('email', value)} />
-              <TextField label="Phone" value={draft.phone} onChange={(value) => update('phone', value)} />
+              <TextField label={t('dailySales.Firstname', undefined, 'First name')} required value={draft.firstName} error={errors.firstName} onChange={(value) => update('firstName', value)} />
+              <TextField label={t('dailySales.Lastname', undefined, 'Last name')} required value={draft.lastName} error={errors.lastName} onChange={(value) => update('lastName', value)} />
+              <TextField label={t('dailySales.Email', undefined, 'Email')} type="email" value={draft.email} error={errors.email} onChange={(value) => update('email', value)} />
+              <TextField label={t('dailySales.Phone', undefined, 'Phone')} value={draft.phone} onChange={(value) => update('phone', value)} />
             </CRMFieldGrid>
             <DuplicateWarning type="lead" firstName={draft.firstName} lastName={draft.lastName} email={draft.email} phone={draft.phone} />
           </CRMFormSection>
 
           <CRMFormSection
-            title="Company and qualification"
-            description="Use firmographic and source details to drive assignment, scoring, reports, and follow-up."
+            title={t('dailySales.Companyandqualification', undefined, 'Company and qualification')}
+            description={t('dailySales.Usefirmographicandsourcedetailstodriveassi', undefined, 'Use firmographic and source details to drive assignment, scoring, reports, and follow-up.')}
           >
             <CRMFieldGrid>
-              <TextField label="Company" value={draft.company} onChange={(value) => update('company', value)} />
-              <TextField label="Job title" value={draft.jobTitle} onChange={(value) => update('jobTitle', value)} />
-              <SelectField label="Source" value={draft.source} options={SOURCE_OPTIONS} onChange={(value) => update('source', value as LeadSource)} />
-              <SelectField label="Rating" value={draft.rating} options={RATING_OPTIONS} onChange={(value) => update('rating', value as LeadRating)} />
-              <TextField label="Country" value={draft.country} hint="Used for territory matching" onChange={(value) => update('country', value)} />
-              <TextField label="City" value={draft.city} onChange={(value) => update('city', value)} />
-              <TextField label="Industry" value={draft.industry} onChange={(value) => update('industry', value)} />
-              <TextField label="Website" value={draft.website} error={errors.website} onChange={(value) => update('website', value)} />
-              <TextField label="Annual revenue" type="number" value={draft.annualRevenue} onChange={(value) => update('annualRevenue', value)} />
-              <TextField label="Employee count" type="number" value={draft.employeeCount} onChange={(value) => update('employeeCount', value)} />
+              <TextField label={t('dailySales.Company', undefined, 'Company')} value={draft.company} onChange={(value) => update('company', value)} />
+              <TextField label={t('dailySales.Jobtitle', undefined, 'Job title')} value={draft.jobTitle} onChange={(value) => update('jobTitle', value)} />
+              <SelectField label={t('dailySales.Source', undefined, 'Source')} value={draft.source} options={SOURCE_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('source', value as LeadSource)} />
+              <SelectField label={t('dailySales.Rating', undefined, 'Rating')} value={draft.rating} options={RATING_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('rating', value as LeadRating)} />
+              <TextField label={t('dailySales.Country', undefined, 'Country')} value={draft.country} hint={t('dailySales.Usedforterritorymatching', undefined, 'Used for territory matching')} onChange={(value) => update('country', value)} />
+              <TextField label={t('dailySales.City', undefined, 'City')} value={draft.city} onChange={(value) => update('city', value)} />
+              <TextField label={t('dailySales.Industry', undefined, 'Industry')} value={draft.industry} onChange={(value) => update('industry', value)} />
+              <TextField label={t('dailySales.Website', undefined, 'Website')} value={draft.website} error={errors.website} onChange={(value) => update('website', value)} />
+              <TextField label={t('dailySales.Annualrevenue', undefined, 'Annual revenue')} type="number" value={draft.annualRevenue} onChange={(value) => update('annualRevenue', value)} />
+              <TextField label={t('dailySales.Employeecount', undefined, 'Employee count')} type="number" value={draft.employeeCount} onChange={(value) => update('employeeCount', value)} />
             </CRMFieldGrid>
           </CRMFormSection>
 
           <CRMFormSection
-            title="Routing and governance"
-            description="Every lead should have a responsible owner and clear communication permissions."
+            title={t('dailySales.Routingandgovernance', undefined, 'Routing and governance')}
+            description={t('dailySales.Everyleadshouldhavearesponsibleownerandcle', undefined, 'Every lead should have a responsible owner and clear communication permissions.')}
           >
             <CRMFieldGrid>
               {draft.source !== 'IMPORT' && (
-                <SelectField label="Assignment" required value={draft.assignmentMode} options={[
-                  { value: 'auto', label: 'Auto-route' }, { value: 'manual', label: 'Assign explicitly' },
+                <SelectField label={t('dailySales.Assignment', undefined, 'Assignment')} required value={draft.assignmentMode} options={[
+                  { value: 'auto', label: t('dailySales.Autoroute', undefined, 'Auto-route') }, { value: 'manual', label: t('dailySales.Assignexplicitly', undefined, 'Assign explicitly') },
                 ]} onChange={value => update('assignmentMode', value === 'manual' ? 'manual' : 'auto')} />
               )}
               {auto ? (
-                <p className="text-sm text-on-surface-variant">We’ll check assignment rules and territory capacity. If no one matches, you keep custody and the lead appears in Unassigned.</p>
+                <p className="text-sm text-on-surface-variant">{t('dailySales.Wellcheckassignmentrulesandterritorycapaci', undefined, 'We’ll check assignment rules and territory capacity. If no one matches, you keep custody and the lead appears in Unassigned.')}</p>
               ) : (
-                <SelectField label="Owner" required value={draft.ownerId} error={errors.ownerId} options={ownerOptions} onChange={(value) => update('ownerId', value)} />
+                <SelectField label={t('dailySales.Owner', undefined, 'Owner')} required value={draft.ownerId} error={errors.ownerId} options={ownerOptions} onChange={(value) => update('ownerId', value)} />
               )}
-              <TextField label="Tags" value={draft.tags} hint="Comma separated, for example enterprise, priority" onChange={(value) => update('tags', value)} />
+              <TextField label={t('dailySales.Tags', undefined, 'Tags')} value={draft.tags} hint={t('dailySales.Commaseparatedforexampleenterprisepriority', undefined, 'Comma separated, for example enterprise, priority')} onChange={(value) => update('tags', value)} />
               <div className="grid gap-3 rounded-lg border border-outline-variant bg-surface-container-low p-4">
-                <CheckboxField label="GDPR consent captured" checked={draft.gdprConsent} onChange={(value) => update('gdprConsent', value)} />
-                <CheckboxField label="Do not contact" checked={draft.doNotContact} onChange={(value) => update('doNotContact', value)} />
+                <CheckboxField label={t('dailySales.GDPRconsentcaptured', undefined, 'GDPR consent captured')} checked={draft.gdprConsent} onChange={(value) => update('gdprConsent', value)} />
+                <CheckboxField label={t('dailySales.Donotcontact', undefined, 'Do not contact')} checked={draft.doNotContact} onChange={(value) => update('doNotContact', value)} />
               </div>
             </CRMFieldGrid>
-            <RecordFields entity="lead" value={custom} onChange={setCustom}/><TextareaField label="Notes" value={draft.notes} onChange={(value) => update('notes', value)} />
+            <RecordFields entity="lead" value={custom} onChange={setCustom}/><TextareaField label={t('dailySales.Notes', undefined, 'Notes')} value={draft.notes} onChange={(value) => update('notes', value)} />
           </CRMFormSection>
         </div>
 
         <div className="space-y-3">
-          <CRMSidePanel title="Creation checklist" description="Confirm ownership and contact preferences before saving.">
+          <CRMSidePanel title={t('dailySales.Creationchecklist', undefined, 'Creation checklist')} description={t('dailySales.Confirmownershipandcontactpreferencesbefor', undefined, 'Confirm ownership and contact preferences before saving.')}>
             <div className="space-y-3 text-sm">
-              <CheckItem done={Boolean(draft.firstName && draft.lastName)} label="Identity captured" />
-              <CheckItem done={Boolean(draft.ownerId)} label={auto ? 'Auto-routing selected' : 'Owner assigned'} />
-              <CheckItem done={Boolean(draft.source)} label="Source selected" />
-              <CheckItem done={draft.gdprConsent || draft.doNotContact} label="Contact policy clear" />
+              <CheckItem done={Boolean(draft.firstName && draft.lastName)} label={t('dailySales.Identitycaptured', undefined, 'Identity captured')} />
+              <CheckItem done={Boolean(draft.ownerId)} label={auto ? t('dailySales.Autoroutingselected', undefined, 'Auto-routing selected') : t('dailySales.Ownerassigned', undefined, 'Owner assigned')} />
+              <CheckItem done={Boolean(draft.source)} label={t('dailySales.Sourceselected', undefined, 'Source selected')} />
+              <CheckItem done={draft.gdprConsent || draft.doNotContact} label={t('dailySales.Contactpolicyclear', undefined, 'Contact policy clear')} />
             </div>
           </CRMSidePanel>
 
-          <CRMCard title="How scoring works">
-            <p className="text-sm text-on-surface-variant">Nexus calculates the initial score from contact details, role, company profile and size. Review the score on the saved lead.</p>
+          <CRMCard title={t('dailySales.Howscoringworks', undefined, 'How scoring works')}>
+            <p className="text-sm text-on-surface-variant">{t('dailySales.Nexuscalculatestheinitialscorefromcontactd', undefined, 'Nexus calculates the initial score from contact details, role, company profile and size. Review the score on the saved lead.')}</p>
           </CRMCard>
 
           <div className="sticky bottom-4 rounded-xl border border-outline-variant bg-surface p-4 shadow-lg">
@@ -313,7 +321,7 @@ export default function NewLeadPage() {
               className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white transition hover:bg-[#4f46e5] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <UserPlus className="h-4 w-4" />
-              {createLead.isPending ? 'Creating...' : 'Create Lead'}
+              {createLead.isPending ? t('dailySales.Creating', undefined, 'Creating...') : t('dailySales.CreateLead', undefined, 'Create Lead')}
             </button>
           </div>
         </div>

@@ -34,7 +34,7 @@ export default function SetupLayout({ children }: { children: React.ReactNode })
   if (!access.allowed(pathname)) return (
     <section role="alert" className="p-6">
       <h1 className="text-xl font-semibold">Restricted settings</h1>
-      <p>Ask your workspace administrator for access.</p>
+      <p>{pathname.startsWith('/settings/company/pipelines') ? 'Only a Super Admin can manage company pipelines.' : 'Ask your workspace administrator for access.'}</p>
       <Link className="text-primary underline" href="/settings">Open my settings</Link>
     </section>
   );

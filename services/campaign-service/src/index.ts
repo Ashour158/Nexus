@@ -44,7 +44,7 @@ const prisma = getPrisma();
 const producer = new NexusProducer('campaign-service');
 
 const campaigns = createCampaignsService(prisma, producer);
-const members = createMembersService(prisma, producer, checkAudience);
+const members = createMembersService(prisma, producer, checkAudience, createHttpRecordSource());
 const metrics = createMetricsService(prisma);
 const engagement = createEngagementService(prisma);
 

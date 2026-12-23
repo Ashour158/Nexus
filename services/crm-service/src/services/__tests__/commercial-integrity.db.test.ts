@@ -129,7 +129,7 @@ it.skipIf(!url)('releases one assignment across conversion retries, reassignment
       expect(rows.map(r => r.activeLeads)).toEqual([one, two]);
     };
     const capture = (name: string, mode: 'auto' | 'manual' = 'auto') => service.createLead(tenantId, {
-      firstName: name, lastName: 'Buyer', country: 'EG', company: name,
+      firstName: name, lastName: 'Buyer', gdprConsent: true, country: 'EG', company: name,
       assignmentMode: mode, ownerId: mode === 'auto' ? ownerId : reps[1].userId,
       tags: [], customFields: {}, source: 'MANUAL', rating: 'COLD',
     }, true);

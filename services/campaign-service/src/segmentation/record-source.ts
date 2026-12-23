@@ -15,7 +15,7 @@ import type { SegmentModule } from './definition.js';
 
 export interface SegmentRecordSource {
   /** Candidate records for a module in a tenant. */
-  list(tenantId: string, module: SegmentModule): Promise<Array<Record<string, unknown>>>;
+  list(tenantId: string, module: SegmentModule, hideDenied?: boolean): Promise<Array<Record<string, unknown>>>;
 }
 
 export interface SegmentFieldCatalog {
@@ -55,7 +55,7 @@ function extractRows(body: unknown, page: number): { rows: Array<Record<string, 
 
 export function createHttpRecordSource(): SegmentRecordSource {
   return {
-    async list(tenantId, module) {
+    async list(tenantId, module, hideDenied = false) {
       const base = MODULE_BASE_URL[module]?.();
       if (!base) {
         throw new Error(`No service URL configured for module "${module}" (set the owning service's *_SERVICE_URL)`);
@@ -70,6 +70,7 @@ export function createHttpRecordSource(): SegmentRecordSource {
             'x-tenant-id': tenantId,
           },
         });
+        if (hideDenied && response.status === 403) return [];
         if (!response.ok) {
           throw new Error(`${module} record source returned ${response.status} for ${path}`);
         }

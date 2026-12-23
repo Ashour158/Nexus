@@ -9,7 +9,8 @@ const save = vi.hoisted(() => vi.fn().mockResolvedValue({ id: 'quote' }));
 const price = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock('@/components/finance/LiveMarginPreviewCard', () => ({ LiveMarginPreviewCard: () => null }));
 vi.mock('@/hooks/use-products', () => ({ useProducts: catalog }));
-vi.mock('@/hooks/use-deal-products', () => ({ useDealProducts: () => ({ isSuccess: true, data: [] }) }));
+const dealProducts = vi.hoisted(() => vi.fn().mockReturnValue({ isSuccess: true, data: [] }));
+vi.mock('@/hooks/use-deal-products', () => ({ useDealProducts: dealProducts }));
 vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({
   mutateAsync: price, variables: price.mock.calls.at(-1)?.[0],
   data: { policy: { policyVersion: 1 }, totals: { subtotal: 10 }, total: 10 },
@@ -60,4 +61,17 @@ it('prices using template terms and sends the reviewed terms on creation', async
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
     templateId: 'template', paymentTerms: 'NET_60', terms: 'Renew by written consent',
   })));
+});
+
+it('explains a pricing restriction without offering a futile retry', async () => {
+  dealProducts.mockReturnValue({ isError: true, error: { response: { status: 403 } } });
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+    await screen.findByText('Renewal');
+    fireEvent.change(screen.getByLabelText('Select deal'), { target: { value: 'deal' } });
+    expect(await screen.findByText(/Quote creation requires access/)).toBeInTheDocument();
+    expect(screen.queryByText('retry')).not.toBeInTheDocument();
+  } finally {
+    dealProducts.mockReturnValue({ isSuccess: true, data: [] });
+  }
 });

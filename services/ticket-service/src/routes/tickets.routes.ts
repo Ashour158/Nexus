@@ -87,6 +87,7 @@ const SlaStatusQuery = z.object({
 const CommentBody = z.object({
   body: z.string().trim().min(1),
   isInternal: z.boolean().default(false),
+  mentions: z.array(z.string().cuid()).max(10).optional(),
 });
 
 function ctx(request: FastifyRequest) {
@@ -116,6 +117,35 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const data = await tickets.createTicket(tenantId, actorId, body);
     return reply.code(201).send({ success: true, data });
   });
+
+  // A marketer can hand off a visible campaign contact, without gaining ticket
+  // browsing, arbitrary requester/owner selection or write access to existing cases.
+  app.post('/api/v1/tickets/campaign-handoff', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) },
+    async (request, reply) => {
+      const { tenantId, actorId } = ctx(request);
+      const { campaignId, memberId, subject, description, channel, priority } = z.object({
+        campaignId: z.string().cuid(), memberId: z.string().cuid(),
+        subject: z.string().trim().min(1).max(255), description: z.string().max(10000).optional(),
+        channel: z.enum(CHANNELS).optional(), priority: z.enum(PRIORITIES).optional(),
+      }).strict().parse(request.body);
+      const base = (process.env.CAMPAIGN_SERVICE_URL ?? 'http://campaign-service:3025').replace(/\/$/, '');
+      const response = await fetch(base + '/api/v1/campaigns/' + encodeURIComponent(campaignId) +
+        '/members?limit=1&memberId=' + encodeURIComponent(memberId), {
+        headers: { authorization: request.headers.authorization ?? '', 'x-tenant-id': tenantId },
+        signal: AbortSignal.timeout(10000), redirect: 'error',
+      });
+      if (!response.ok) return reply.code(response.status >= 500 ? 503 : 403).send({ success: false,
+        error: { code: 'CAMPAIGN_UNAVAILABLE', message: 'Unable to verify this campaign member.' } });
+      const record = z.object({ data: z.array(z.object({ id: z.literal(memberId), campaignId: z.literal(campaignId),
+        tenantId: z.literal(tenantId), entityType: z.literal('CONTACT'), entityId: z.string().cuid(),
+        email: z.string().email() })).length(1) }).safeParse(await response.json());
+      if (!record.success) return reply.code(403).send({ success: false,
+        error: { code: 'CONTACT_UNAVAILABLE', message: 'Choose a visible contact with an email address.' } });
+      const member = record.data.data[0]!;
+      const ticket = await tickets.createTicket(tenantId, actorId, { subject, description, priority, channel,
+        requesterEmail: member.email, requesterContactId: member.entityId, customFields: { campaignId } });
+      return reply.code(201).send({ success: true, data: { number: ticket.number } });
+    });
 
   // SLA queue view. Registered before `/:id` so `sla-status` is not captured as
   // a ticket id. `status`=at_risk|breached selects the queue.
@@ -205,7 +235,7 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
     const body = CommentBody.parse(request.body);
-    const data = await tickets.addComment(tenantId, id, actorId, body.body, body.isInternal);
+    const data = await tickets.addComment(tenantId, id, actorId, body.body, body.isInternal, body.mentions);
     if (data === null) return notFound(reply, request);
     return reply.code(201).send({ success: true, data });
   });

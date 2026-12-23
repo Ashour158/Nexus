@@ -15,7 +15,7 @@ import { QuickCreateFab } from '@/components/quick-create-fab';
 import { useUiStore } from '@/stores/ui.store';
 import { useNavLabel } from './navigation-locale';
 import { ModuleDirectory } from './module-directory';
-import { navigationVisible } from '@/config/navigation-visibility';
+import { moduleAccess, navigationVisible } from '@/config/navigation-visibility';
 import { assigned, workspaces } from '@/components/dashboard/workspace-model';
 import { AccountMenu } from './account-menu';
 
@@ -78,7 +78,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     '/deals': terms.termDeals, '/quotes': terms.termQuotes, '/contacts': terms.termContacts,
     '/accounts': terms.termAccounts, '/leads': terms.termLeads, '/tickets': terms.termTickets,
   };
-  const visible = (href: string) => navigationVisible(href, current?.flags);
+
   const catalogAllowed = useAuthStore(s=>s.hasPermission?.('settings:read') || s.hasPermission?.('data:read'));
   const [custom, setCustom] = useState<Destination[]>([]);
   useEffect(() => {
@@ -97,6 +97,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   }, [tenantId, userId, catalogAllowed]);
   const roles = useAuthStore(s => s.roles);
   const can = useAuthStore(s => s.hasPermission);
+  const admin = useAuthStore(s => s.isAdmin());
+  const allowed = moduleAccess(roles ?? [], admin, can ?? (() => false));
+  const visible = (href: string) => allowed(href) && navigationVisible(href, current?.flags);
   const role = assigned(roles ?? [])[0]!;
   const home = workspaces[role];
   const specialist = ['FINANCE', 'MARKETING', 'CUSTOMER_SUCCESS', 'ADMIN'].includes(role);

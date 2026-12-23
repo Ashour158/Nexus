@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth.store';
  */
 
 export interface OnboardingState {
+  dismissed?: boolean;
   personal?: { role: string; firstSeen: string; activatedAt: string | null; available: boolean };
   cohorts?: { month: string; role: string; started: number; activated: number }[];
   completed: boolean;
@@ -17,6 +18,7 @@ export interface OnboardingState {
 }
 
 export interface OnboardingPatch {
+  dismiss?: boolean;
   completed?: boolean;
   steps?: Record<string, boolean>;
 }

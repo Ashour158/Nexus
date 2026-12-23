@@ -7,7 +7,8 @@ function harness() {
   type Comment = { id: string; body: string; isInternal: boolean; createdAt: Date };
   const rows: Comment[] = [];
   const db = {
-    ticket: { findFirst: vi.fn().mockResolvedValue({ id: 't', firstRespondedAt: null }), updateMany: vi.fn() },
+    slaPolicy: {findFirst: vi.fn()},
+    ticket: { update: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 't', firstRespondedAt: null }), updateMany: vi.fn() },
     ticketEvent: { create: vi.fn() },
     ticketComment: {
       create: vi.fn(({ data }: { data: Comment }) => {
@@ -25,6 +26,34 @@ function harness() {
 }
 
 describe('ticket visibility and delivery receipts', () => {
+  it('notifies the new owner exactly once with a deep link and records the handoff', async () => {
+    const { service, db, publish } = harness();
+    db.ticket.findFirst.mockResolvedValue({ id: 't', number: 'T-7', assigneeId: 'old' });
+    db.ticket.update.mockResolvedValue({ id: 't', assigneeId: 'new' });
+    await service.assign('tenant','t','manager',{assigneeId:'new'});
+    db.ticket.findFirst.mockResolvedValue({ id: 't', number: 'T-7', assigneeId: 'new' });
+    await service.assign('tenant','t','manager',{assigneeId:'new'});
+    expect(publish.mock.calls.filter(([,e]) => e.type === 'notification.requested').map(([,e]) => e.payload))
+      .toEqual([expect.objectContaining({recipientId:'new', actionUrl:'/tickets/t'})]);
+    expect(db.ticketEvent.create.mock.calls[0][0].data.data).toMatchObject({previousAssigneeId:'old',assigneeId:'new'});
+  });
+
+  it('mentions alert teammates without sending the internal comment text', async () => {
+    const { service, publish } = harness();
+    await service.addComment('tenant','t','agent','private text',true,['agent','peer','peer']);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(publish.mock.calls[0][1].payload).toMatchObject({recipientId:'peer', actionUrl:'/tickets/t'});
+    expect(JSON.stringify(publish.mock.calls)).not.toContain('private text');
+  });
+
+  it('rejects an impossible SLA on create and partial update', async () => {
+    const { service, db } = harness();
+    const policy = {name:'bad', firstResponseMins:240, resolutionMins:60};
+    await expect(service.createPolicy('tenant',policy)).rejects.toThrow(/Resolution/);
+    db.slaPolicy.findFirst.mockResolvedValue({...policy,resolutionMins:300});
+    await expect(service.updatePolicy('tenant','p',{resolutionMins:10})).rejects.toThrow(/Resolution/);
+  });
+
   it('records private history without making an SLA response or notifying automation', async () => {
     const { db, service, publish } = harness();
     const note = await service.addComment('tenant', 't', 'agent', 'Private escalation context', true);

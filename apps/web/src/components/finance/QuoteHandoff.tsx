@@ -35,7 +35,7 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     queryFn: () => apiClients.crm.get<{ data: Contact[] }>('/contacts', { params: { accountId: quote.accountId, limit: 100 } }),
   });
   const sent = ['SENT','VIEWED'].includes(quote.status);
-  const track = sent || Boolean(quote.sentAt);
+  const track = quote.status !== 'SUPERSEDED' && (sent || Boolean(quote.sentAt));
   const path = '/quote-delivery/' + quote.id;
   const receipt = useQuery({
     queryKey: ['quotes', 'delivery', quote.tenantId, actor, quote.id, quote.version], enabled: track,
@@ -62,7 +62,8 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     retry: false,
   });
   const assignee = actor && actor === quote.ownerId ? 'You' : owner.data ? [owner.data.firstName, owner.data.lastName].join(' ') : quote.ownerId || 'Unassigned';
-  const next = sent ? (receipt.isLoading ? 'Checking delivery…' : deliveryAction(email?.status))
+  const next = quote.status === 'SUPERSEDED' ? 'This offer was superseded. Do not follow up on this version.'
+    : sent ? (receipt.isLoading ? 'Checking delivery…' : deliveryAction(email?.status))
     : actions.signaturePending ? 'Complete or void the open signature request before conversion.'
     : quote.status === 'PENDING_APPROVAL' ? (quote.approvalStatus === 'REQUEST_FAILED' ? 'Approval routing failed. Retry submission.' : 'Waiting for a reviewer.')
     : quote.status === 'ACCEPTED' ? actions.blocked.CONVERT_TO_ORDER ?? 'Buyer accepted. Convert to an order.'

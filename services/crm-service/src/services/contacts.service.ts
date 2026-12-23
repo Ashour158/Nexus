@@ -28,6 +28,7 @@ import {
   enforceValidationRules,
   applyFieldPermissions,
   maskFieldPermissions,
+  getReadBlockedFields,
   mergeForValidation,
 } from '../lib/write-guards.js';
 import type { ReadAccessContext } from './deals.service.js';
@@ -69,14 +70,6 @@ function matchesQuery(row: Record<string, unknown>, q: string, fields: string[])
   });
 }
 
-/**
- * Hard cap on rows pulled for a decrypt-side search/sort pass. Substring search
- * over encrypted columns cannot run in SQL, so we page through up to this many
- * tenant rows and filter after the read-path decryption. Beyond this scale the
- * search-service (OpenSearch) is the intended path for free-text lookup.
- */
-const DECRYPT_SEARCH_CAP = 5000;
-
 function resolveSortField(
   sortBy: string | undefined
 ): keyof Prisma.ContactOrderByWithRelationInput {
@@ -115,83 +108,55 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       tenantId: string,
       filters: ContactListFilters,
       pagination: ListPagination,
-      access?: ReadAccessContext
+      access?: ReadAccessContext,
+      readable?: (rows: Contact[]) => Promise<Contact[]>
     ): Promise<PaginatedResult<Contact>> {
       // Ownership scope is intersected into the tenant+filter where (additive).
       const where = {
-        ...buildWhere(tenantId, filters),
-        ...(access?.ownershipWhere ?? {}),
+        tenantId,
+        AND: [buildWhere(tenantId, filters), access?.ownershipWhere ?? {}],
       } as Prisma.ContactWhereInput;
       const sortField = resolveSortField(pagination.sortBy);
       const orderBy: Prisma.ContactOrderByWithRelationInput = {
         [sortField]: pagination.sortDir,
       };
-      // RR-H13: cache-aside; key folds tenant + filters + pagination + ownership
-      // scope + roles so RBAC-scoped / field-masked results never leak.
-      return cachedListRead(
-        'contact',
-        tenantId,
-        { filters, pagination, ownership: access?.ownershipWhere ?? null, roles: access?.roles ?? null },
-        async () => {
-          const q = filters.search?.trim();
-          // Encrypted columns: substring search and name ORDER BY can only be
-          // done after decryption (which the read path applies automatically).
-          const encryptedSort = sortField === 'lastName' || sortField === 'firstName';
-          if (q || encryptedSort) {
-            const all = await prisma.contact.findMany({
-              where,
-              include: { consents: { where: { tenantId }, select: evidence } },
-              take: DECRYPT_SEARCH_CAP,
-              orderBy: { createdAt: 'desc' },
-            });
-            let rows = q
-              ? (all as unknown as Record<string, unknown>[]).filter((r) =>
-                  matchesQuery(r, q, ['firstName', 'lastName', 'email', 'phone'])
-                )
-              : (all as unknown as Record<string, unknown>[]);
-            if (encryptedSort) {
-              const dir = pagination.sortDir === 'desc' ? -1 : 1;
-              rows = [...rows].sort((a, b) =>
-                String(a[sortField] ?? '').localeCompare(String(b[sortField] ?? '')) * dir
-              );
-            }
-            const total = rows.length;
-            const page = rows.slice(
-              (pagination.page - 1) * pagination.limit,
-              pagination.page * pagination.limit
-            );
-            await projectPreferences(tenantId, page as unknown as Contact[]);
-            const masked = (await maskFieldPermissions(
-              prisma,
-              tenantId,
-              'contact',
-              page,
-              access?.roles
-            )) as unknown as Contact[];
-            return toPaginatedResult(masked, total, pagination.page, pagination.limit);
+      // Evaluate sharing before pagination and counting. An owner predicate alone
+      // does not capture private/default and rule-based sharing.
+      const load = async () => {
+        const q = filters.search?.trim();
+        const blocked = await getReadBlockedFields(prisma, tenantId, 'contact', access?.roles);
+        const searchable = ['firstName', 'lastName', 'email', 'phone'].filter(key => !blocked.has(key));
+        const encryptedSort = sortField === 'lastName' || sortField === 'firstName';
+        const offset = (pagination.page - 1) * pagination.limit;
+        let cursor: string | undefined;
+        let total = 0;
+        const retained: Contact[] = [];
+        for (;;) {
+          const batch: Contact[] = await prisma.contact.findMany({
+            where, include: { consents: { where: { tenantId }, select: evidence } },
+            orderBy: [encryptedSort || blocked.has(sortField) ? { createdAt: 'desc' } : orderBy, { id: 'asc' }],
+            take: 500,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+          for (const row of readable ? await readable(batch) : batch) {
+            if (q && !matchesQuery(row, q, searchable)) continue;
+            if (encryptedSort || (total >= offset && retained.length < pagination.limit)) retained.push(row);
+            total++;
           }
-
-          const [total, rows] = await Promise.all([
-            prisma.contact.count({ where }),
-            prisma.contact.findMany({
-              where,
-              include: { consents: { where: { tenantId }, select: evidence } },
-              skip: (pagination.page - 1) * pagination.limit,
-              take: pagination.limit,
-              orderBy,
-            }),
-          ]);
-          await projectPreferences(tenantId, rows);
-          const masked = (await maskFieldPermissions(
-            prisma,
-            tenantId,
-            'contact',
-            rows as unknown as Record<string, unknown>[],
-            access?.roles
-          )) as unknown as Contact[];
-          return toPaginatedResult(masked, total, pagination.page, pagination.limit);
+          if (batch.length < 500) break;
+          cursor = batch[batch.length - 1]!.id;
         }
-      );
+        if (encryptedSort && !blocked.has(sortField)) {
+          const dir = pagination.sortDir === 'desc' ? -1 : 1;
+          retained.sort((a, b) => String(a[sortField] ?? '').localeCompare(String(b[sortField] ?? '')) * dir);
+        }
+        const page = encryptedSort ? retained.slice(offset, offset + pagination.limit) : retained;
+        await projectPreferences(tenantId, page);
+        const masked = await maskFieldPermissions(prisma, tenantId, 'contact', page, access?.roles);
+        return toPaginatedResult(masked as Contact[], total, pagination.page, pagination.limit);
+      };
+      if (readable || access) return load();
+      return cachedListRead('contact', tenantId, { filters, pagination }, load);
     },
 
     async getContactById(tenantId: string, id: string, access?: ReadAccessContext): Promise<Contact & { emails: unknown[]; addresses: unknown[] }> {

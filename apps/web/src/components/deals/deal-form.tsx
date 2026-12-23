@@ -1,5 +1,6 @@
 'use client';
 
+import { memberLabel } from '@/lib/member-label';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Controller, useForm, type Resolver, type SubmitHandler } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -25,6 +26,7 @@ import { MultiSelect, type MultiSelectOption } from '@/components/ui/multi-selec
 import { Select } from '@/components/ui/select';
 import { TagInput } from '@/components/ui/tag-input';
 import { currencies } from '@/lib/profile-options';
+import { useProfile } from '@/hooks/use-profile';
 import { currencyDigits } from '@/lib/currency';
 import { RecordFields } from '@/components/crm/record-fields';
 import { useDealTerms } from '@/hooks/use-terms';
@@ -206,7 +208,7 @@ export function DealForm({
     () =>
       (usersQuery.data?.data ?? []).map((u) => ({
         id: u.id,
-        label: `${u.firstName} ${u.lastName}`.trim() || u.email,
+        label: memberLabel(u),
         email: u.email,
       })),
     [usersQuery.data],
@@ -220,8 +222,18 @@ export function DealForm({
   const accountId = watch('accountId');
   const currency = watch('currency');
   const pipelineCurrency = pipelines.find((p) => p.id === pipelineId)?.currency;
+  const preferredCurrency = useProfile().data?.profile?.dashboardLayout?.currency;
   const accountCurrency = accountsQuery.data?.data?.find((a) => a.id === accountId)?.currency;
   const [chosen, setChosen] = useState<{ id: string; currency?: string | null }>();
+  const appliedPreference = useRef(false);
+  useEffect(() => {
+    if (!appliedPreference.current && typeof preferredCurrency === 'string' && /^[A-Z]{3}$/.test(preferredCurrency)) {
+      appliedPreference.current = true;
+      if (!pipelineCurrency && !accountId && !initialValues?.currency && !watch('amount') && watch('currency') === 'USD') {
+        setValue('currency', preferredCurrency);
+      }
+    }
+  }, [preferredCurrency, pipelineCurrency, accountId, initialValues?.currency, setValue, watch]);
   const customerCurrency = accountCurrency ?? (chosen?.id === accountId ? chosen.currency : null);
   const mismatch = Boolean(
     (customerCurrency && customerCurrency !== currency) ||

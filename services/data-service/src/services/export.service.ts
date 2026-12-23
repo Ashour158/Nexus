@@ -72,7 +72,7 @@ const EXPORT_COLUMNS: Record<string, string[]> = {
   commissions: ['id', 'ownerId', 'dealId', 'periodMonth', 'basis', 'baseAmount', 'ratePercent', 'currency', 'commissionAmount', 'status', 'approvedAt', 'paidAt', 'adjustmentDue', 'holdReason', 'updatedAt'],
   quotes: ['id', 'quoteNumber', 'name', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'subtotal', 'taxAmount', 'total', 'validUntil', 'sentAt', 'acceptedAt'],
   orders: ['id', 'orderNumber', 'name', 'status', 'accountId', 'quoteId', 'ownerId', 'currency', 'total', 'orderedAt', 'expectedFulfillmentAt', 'fulfilledAt', 'cancelledAt'],
-  invoices: ['id', 'invoiceNumber', 'status', 'accountId', 'orderId', 'currency', 'subtotal', 'taxAmount', 'total', 'paidAmount', 'issuedAt', 'dueDate', 'sentAt', 'paidAt', 'clearedAt', 'voidedAt'],
+  invoices: ['id', 'invoiceNumber', 'status', 'accountId', 'accountName', 'issuerName', 'orderId', 'orderNumber', 'currency', 'subtotal', 'discountAmount', 'taxAmount', 'total', 'paidAmount', 'creditedAmount', 'netPayableAmount', 'pendingChequeAmount', 'withholdingAmount', 'outstandingAmount', 'issuedAt', 'dueDate', 'sentAt', 'paidAt', 'clearedAt', 'voidedAt'],
   rfqs: ['id', 'rfqNumber', 'title', 'status', 'accountId', 'dealId', 'ownerId', 'currency', 'requiredByDate', 'convertedQuoteId'],
   products: ['id', 'sku', 'name', 'type', 'category', 'currency', 'listPrice', 'billingType', 'billingPeriod', 'isActive'],
   contracts: ['id', 'contractNumber', 'name', 'status', 'accountId', 'ownerId', 'currency', 'totalValue', 'startDate', 'endDate', 'signedAt', 'autoRenew'],

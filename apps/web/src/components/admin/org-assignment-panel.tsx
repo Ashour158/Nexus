@@ -14,11 +14,11 @@ import {
 } from '@/hooks/use-org';
 
 const inputClass =
-  'mt-1 w-full rounded border border-outline-variant bg-inverse-surface px-2 py-2 text-sm text-inverse-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60';
+  'mt-1 w-full rounded border border-outline-variant bg-surface px-2 py-2 text-sm text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60';
 
 /**
  * Org assignment (manager / department / level / job title) for a single user.
- * PATCHes `/users/:id/org` on auth-service. Styled for the dark admin shell.
+ * PATCHes `/users/:id/org` on auth-service.
  *
  * `initial` seeds the current assignment when the caller already has it; the
  * fields are otherwise editable from empty. Gated on `users:update`.
@@ -81,7 +81,7 @@ export function OrgAssignmentPanel({
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-outline-variant bg-inverse-surface p-4">
+    <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4">
       <h3 className="font-semibold">Organization</h3>
       {banner ? (
         <div
@@ -95,7 +95,7 @@ export function OrgAssignmentPanel({
         </div>
       ) : null}
       <div className="grid gap-3 md:grid-cols-2">
-        <label className="text-sm text-outline">
+        <label className="text-sm text-on-surface-variant">
           Manager
           <select
             className={inputClass}
@@ -111,7 +111,7 @@ export function OrgAssignmentPanel({
             ))}
           </select>
         </label>
-        <label className="text-sm text-outline">
+        <label className="text-sm text-on-surface-variant">
           Department
           <select
             className={inputClass}
@@ -127,7 +127,7 @@ export function OrgAssignmentPanel({
             ))}
           </select>
         </label>
-        <label className="text-sm text-outline">
+        <label className="text-sm text-on-surface-variant">
           Level
           <select
             className={inputClass}
@@ -143,7 +143,7 @@ export function OrgAssignmentPanel({
             ))}
           </select>
         </label>
-        <label className="text-sm text-outline">
+        <label className="text-sm text-on-surface-variant">
           Job title
           <input
             className={inputClass}

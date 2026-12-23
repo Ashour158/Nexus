@@ -1,4 +1,5 @@
 'use client';
+import { memberLabel } from '@/lib/member-label';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
@@ -540,7 +541,7 @@ export default function ContactsPage(): ReactElement {
           >
             <option value="">{uiLabel("All owners")}</option>
             {users.map((user) => (
-              <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
+              <option key={user.id} value={user.id}>{memberLabel(user)}</option>
             ))}
           </select>
           <select
@@ -672,6 +673,7 @@ export default function ContactsPage(): ReactElement {
                     <td className="px-6 py-4 text-right">
                       <button
                         type="button"
+                        aria-label={`View details for ${contact.firstName} ${contact.lastName}`}
                         onClick={() => setActive(contact)}
                         className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-container-high hover:text-primary"
                       >
@@ -747,7 +749,7 @@ export default function ContactsPage(): ReactElement {
         selectedIds={selectedIds}
         onClear={() => setSelectedIds([])}
         queryKey={[...contactKeys.lists()]}
-        ownerOptions={users.map((u) => ({ id: u.id, name: `${u.firstName} ${u.lastName}` }))}
+        ownerOptions={users.map((u) => ({ id: u.id, name: memberLabel(u) }))}
       />
       {ConfirmDialog}
     </CRMModuleShell>
@@ -783,7 +785,7 @@ function ContactPanel({
             <h2 className="text-lg font-bold text-on-surface">{contact.firstName} {contact.lastName}</h2>
             <p className="text-sm text-on-surface-variant">{contact.jobTitle ?? 'Stakeholder'}</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container-high">
+          <button type="button" aria-label={uiLabel("Close")} onClick={onClose} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container-high">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -959,7 +961,7 @@ function ContactFormPanel({
       <form onSubmit={onSubmit} className="flex w-full max-w-md flex-col bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
           <h2 className="text-lg font-bold text-on-surface">{mode === 'edit' ? 'Edit contact' : 'New contact'}</h2>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container-high">
+          <button type="button" aria-label={uiLabel("Close")} onClick={onClose} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container-high">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -987,7 +989,7 @@ function ContactFormPanel({
             >
               <option value="">{uiLabel("Select owner")}</option>
               {users.map((user) => (
-                <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
+                <option key={user.id} value={user.id}>{memberLabel(user)}</option>
               ))}
             </select>
             {fieldErrors.ownerId ? <p className="mt-1 text-xs text-error">{fieldErrors.ownerId}</p> : null}

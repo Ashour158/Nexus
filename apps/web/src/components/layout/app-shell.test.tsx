@@ -9,7 +9,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: testUser.navigate }),
 }));
 vi.mock('@/stores/auth.store', () => {
-  const session = { displayName: 'Test Rep', userId: 'u', tenantId: 't', roles: ['REP'], isAdmin: () => testUser.admin };
+  const session = { displayName: 'Test Rep', userId: 'u', tenantId: 't', roles: ['SALES_REP'], hasPermission: (permission: string) => testUser.admin || ['quotes:read', 'deals:read', 'accounts:read'].includes(permission), isAdmin: () => testUser.admin };
   return { useAuthStore: Object.assign((select: (s: typeof session) => unknown) => select(session), {
     getState: () => session,
   }) };
@@ -38,6 +38,7 @@ describe('Workspace navigation', () => {
     const directory = within(screen.getByRole('dialog'));
     expect(directory.getAllByRole('link', { name: 'Quotes' })).toHaveLength(1);
     expect(directory.queryByRole('link', { name: 'Users' })).toBeNull();
+    expect(directory.queryByRole('link', { name: 'Invoices' })).toBeNull();
     fireEvent.change(directory.getByRole('searchbox'), { target: { value: 'companies' } });
     expect(directory.getByRole('link', { name: 'Accounts' })).toHaveAttribute('href', '/accounts');
     fireEvent.keyDown(document, { key: 'Escape' });

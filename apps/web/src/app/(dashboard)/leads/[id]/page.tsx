@@ -1,4 +1,5 @@
 'use client';
+import { memberLabel } from '@/lib/member-label';
 import {RecordFields} from '@/components/crm/record-fields';
 
 import { CallButton } from '@/components/crm/call-button';
@@ -71,8 +72,10 @@ function LeadDetailPageContent() {
   const canConvert = isDevPreview || hasPermission('leads:convert') || hasPermission('leads:*');
   const canUpdate = isDevPreview || hasPermission('leads:update') || hasPermission('leads:*');
   const leadQuery = useLead(leadId);
-  const { data: assignees } = useUsers({ limit: 100 });
+  const { data: assignees } = useUsers({ forLead: true });
   const assign = useUpdateLead();
+  const editLead = useUpdateLead();
+  const [editing, setEditing] = useState(false);
   const [selectedOwner, setSelectedOwner] = useState('');
   const me = useAuthStore(s => s.userId);
   const notesQuery = useLeadNotes(leadId);
@@ -230,7 +233,7 @@ function LeadDetailPageContent() {
                           <option value="">Choose an owner</option>
                           {me && <option value={me}>Myself</option>}
                           {(assignees?.data ?? []).filter(person => person.id !== me && person.isActive !== false).map(person =>
-                            <option key={person.id} value={person.id}>{person.firstName} {person.lastName}</option>)}
+                            <option key={person.id} value={person.id}>{memberLabel(person)}</option>)}
                         </select>
                       </label>
                       <Button type="button" disabled={!selectedOwner || assign.isPending}
@@ -266,6 +269,31 @@ function LeadDetailPageContent() {
               <ReadinessItem label="Company fit" ok={readiness.companyFit} />
               <ReadinessItem label="Routing" ok={readiness.routing} />
               <ReadinessItem label="Consent" ok={readiness.consent} />
+              {canUpdate && !alreadyConverted && <div className="mt-3">
+                <button type="button" className="font-semibold text-primary" onClick={() => setEditing(!editing)}>
+                  {editing ? 'Cancel edit' : 'Edit lead and consent'}
+                </button>
+                {editing && <form className="grid gap-3 py-3" onSubmit={event => {
+                  event.preventDefault();
+                  const fields = new FormData(event.currentTarget);
+                  editLead.mutate({ id: leadId, data: {
+                    firstName: String(fields.get('firstName')).trim(),
+                    lastName: String(fields.get('lastName')).trim(),
+                    ...(fields.get('email') && {email: String(fields.get('email')).trim()}),
+                    ...(fields.get('phone') && {phone: String(fields.get('phone')).trim()}),
+                    ...(!leadRecord.doNotContact && fields.has('consent') !== (leadRecord.gdprConsent === true) && { gdprConsent: fields.has('consent') }),
+                  } }, {onSuccess: () => { setEditing(false); void leadQuery.refetch(); }});
+                }}>
+                  <label>First name<input className="w-full border p-2" name="firstName" required defaultValue={lead.firstName} /></label>
+                  <label>Last name<input className="w-full border p-2" name="lastName" required defaultValue={lead.lastName} /></label>
+                  <label>Email<input type="email" className="w-full border p-2" name="email" defaultValue={lead.email ?? ''} /></label>
+                  <label>Phone<input className="w-full border p-2" name="phone" defaultValue={lead.phone ?? ''} /></label>
+                  <label><input type="checkbox" name="consent" disabled={Boolean(leadRecord.doNotContact)} defaultChecked={readiness.consent} /> I have verified consent for this lead</label>
+                  {Boolean(leadRecord.doNotContact) && <p>Do not contact is active. Consent cannot override this preference.</p>}
+                  {editLead.isError && <p role="alert">{editLead.error.message}</p>}
+                  <button className="rounded bg-primary p-2 text-on-primary" disabled={editLead.isPending}>Save lead</button>
+                </form>}
+              </div>}
             </div>
           </div>
         </div>

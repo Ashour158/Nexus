@@ -23,6 +23,7 @@ export function formatCurrency(
   currency: string = 'USD',
   locale: string = 'en-US'
 ): string {
+  if (amount == null || amount === '') return '—';
   return formatCurrencyValue(parseDecimal(amount), currency, locale);
 }
 

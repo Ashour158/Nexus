@@ -1,3 +1,4 @@
+import { customerLabel } from './commercial-labels.js';
 import { createHash } from 'node:crypto';
 import { BusinessRuleError, callInternalService } from '@nexus/service-utils';
 import type { Quote, Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -130,12 +131,17 @@ export function canSubmitQuote(quote: Quote): boolean {
 export async function requestQuoteDecision(tenantId: string, quote: Quote, requestedBy: string, version: number) {
   const snapshot = fields(quote.pricingBreakdown);
   const metrics = computeQuoteMetrics(quote);
+  // Preserve the submitted revision for the assigned reviewer without granting
+  // access to another team's account, live quote, or internal product costs.
+  const customerName = await customerLabel(tenantId, quote.accountId);
+  const reviewLines = approvalLines(quote.lineItems);
   const response = await callInternalService<{ data?: { id?: string } }>({
     service: 'approval-service', baseUrl: process.env.APPROVAL_SERVICE_URL ?? 'http://localhost:3014',
     path: '/api/v1/internal/approval/requests', method: 'POST', tenantId, timeoutMs: 5000,
     body: { module: 'quote', recordId: quote.id, requestedBy, data: {
       entityType: 'quote', entityId: quote.id, quoteVersion: version, quoteNumber: quote.quoteNumber,
-      quoteName: quote.name, accountId: quote.accountId, subtotal: quote.subtotal.toString(),
+      customerName, reviewLines, taxAmount: quote.taxAmount?.toString(),
+      total: quote.total.toString(), quoteName: quote.name, accountId: quote.accountId, subtotal: quote.subtotal.toString(),
       ownerId: quote.ownerId, policyVersion: snapshot.policyVersion,
       discountAmount: quote.discountAmount.toString(), marginTotal: quote.marginTotal?.toString() ?? null,
       ...metrics, discountPercent: metrics.discountPct, amountExact: quote.total.toString(),
@@ -161,4 +167,13 @@ export function assertBoundDecision(quote: Quote, requestId?: string, actorId?: 
   check(requestId && info.approvalRequestId === requestId && info.approvalVersion === quote.version,
     'Approval decision does not match this quote revision.');
   check(actorId && actorId !== quote.ownerId && actorId !== 'approval-service', 'An independent named approver is required.');
+}
+
+export function approvalLines(items: unknown) {
+  return Array.isArray(items) ? items.map(item => {
+    const line = fields(item);
+    return { name: String(line.productName || line.name || line.description || 'Item'),
+      quantity: String(line.quantity ?? ''), unitPrice: String(line.unitPrice ?? line.listPrice ?? ''),
+      total: String(line.lineTotal ?? line.total ?? '') };
+  }) : [];
 }

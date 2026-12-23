@@ -67,3 +67,25 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
     return NextResponse.json(apiSuccess(null), { status: 202 });
   }
 }
+
+export async function PUT(req: NextRequest, {params}: {params: Promise<{id:string}>}) {
+  const { id } = await params;
+  const body = await req.text();
+  if (DEV_PREVIEW_ENABLED) {
+    const pipeline = getDevPreviewState().pipelines.find(p => p.id === id);
+    if (!pipeline) return NextResponse.json(apiError('Pipeline not found','NOT_FOUND'),{status:404});
+    const rows = JSON.parse(body) as (typeof pipeline.stages);
+    const next = rows.map((row,i) => ({
+      ...pipeline.stages.find(s => s.id === row.id), ...row,
+      order: i+1, color: row.color ?? '#64748b', id: row.id ?? createId('stage'),
+    }));
+    pipeline.stages.splice(0,pipeline.stages.length,...next);
+    return NextResponse.json(apiSuccess(next));
+  }
+  try {
+    const res = await fetch(`${C}/api/v1/pipelines/${encodeURIComponent(id)}/stages`, { method: 'PUT', headers: fwd(req), body });
+    return NextResponse.json(await res.json(), {status:res.status});
+  } catch {
+    return NextResponse.json({success:false,error:'Cannot confirm stage changes. Refresh and check before retrying.'},{status:503});
+  }
+}

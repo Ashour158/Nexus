@@ -1,3 +1,4 @@
+import { recordActivityEvent } from '../lib/activity-events.js';
 import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { previewLeadRoute } from '../lib/lead-routing.js';
 import { grant, suppressedLeads, emailKey } from '../lib/outreach-identity.js';
@@ -99,6 +100,23 @@ function firstTouch(tenantId: string): Prisma.ActivityWhereInput {
     tenantId, deletedAt: null, status: 'COMPLETED',
     type: { in: ['CALL', 'EMAIL', 'MEETING', 'DEMO', 'FOLLOW_UP', 'PROPOSAL', 'NEGOTIATION'] },
   };
+}
+
+async function leadHandoff(tx: Pick<CrmPrisma, 'activity' | 'outboxMessage'>, row: Lead) {
+  const { tenantId } = row;
+  const task = await tx.activity.create({ data: {
+    tenantId, ownerId: row.ownerId, type: 'TASK', leadId: row.id,
+    subject: 'Review assigned lead and contact preferences',
+    dueDate: new Date(Date.now() + 86400000), customFields: { handoff: true },
+  } });
+  await recordActivityEvent(tx, task, 'activity.created');
+  await tx.outboxMessage.create({ data: {
+    tenantId, topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested', aggregateId: task.id, key: row.id,
+    headers: { tenantId, source: 'crm-service', eventType: 'notification.requested' },
+    payload: { channel: 'in_app', recipientId: row.ownerId, notificationType: 'lead.assigned',
+      title: 'Lead assigned to you', body: 'Review contact preferences before following up.',
+      entityType: 'lead', entityId: row.id, actionUrl: '/leads/' + row.id, metadata: { taskId: task.id } },
+  } });
 }
 
 function leadMatchesQuery(row: Lead, needle: string): boolean {
@@ -346,7 +364,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return duplicates;
     },
 
-    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; directory?: ReadonlySet<string> }, force = false): Promise<Lead> {
+    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; assignedBy?: string; directory?: ReadonlySet<string> }, force = false): Promise<Lead> {
       await validateCustomFields(prisma,tenantId,'lead',data.customFields);
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
@@ -370,7 +388,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       const score = scoreLead(data as Partial<Lead>);
       const blocked = data.doNotContact || (await suppressedLeads(prisma, tenantId, [emailKey(data.email)])).has(emailKey(data.email));
       const imported = data.source === 'IMPORT';
-      const manual = imported || data.assignmentMode === 'manual';
+      const manual = imported || data.assignmentMode === 'manual' ||
+        (data.assignmentMode !== 'auto' && !!data.assignedBy && data.assignedBy !== data.ownerId);
       const createdAt = new Date();
       const initial: Prisma.LeadUncheckedCreateInput = {
           createdAt, firstTouchDueAt: firstTouchDueAt(createdAt, tenantId),
@@ -434,6 +453,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (route && route.strategy !== 'LOAD_BALANCED') {
           await tx.assignmentRule.update({ where: { id: route.ruleId, tenantId }, data: { cursor: { increment: 1 } } });
         }
+        if (!imported && data.assignedBy && data.assignedBy !== row.ownerId) await leadHandoff(tx, row);
         await syncCapacity(tx, tenantId, row.assignedTo);
         return row;
       }) : await prisma.lead.create({ data: initial });
@@ -695,6 +715,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
               needsAssignment: false, assignmentReason: 'Assigned explicitly' } : {}),
           } as Prisma.LeadUncheckedUpdateInput,
         });
+        if (reassigned && !row.convertedAt) {
+          await leadHandoff(tx, row);
+        }
         await syncCapacity(tx, tenantId, existing.assignedTo, row.assignedTo);
         return row;
       }) : prisma.lead.update({
@@ -867,6 +890,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (lead.doNotContact) {
           throw new BusinessRuleError('Cannot convert a Do Not Contact lead.');
         }
+        if (lead.gdprConsent !== true) {
+          throw new BusinessRuleError('Record consent before converting this lead.');
+        }
         if (input.createDeal && (!input.pipelineId || !input.stageId)) {
           throw new BusinessRuleError('Select a pipeline and starting stage to create a deal.');
         }
@@ -902,7 +928,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         // the status change and every new record roll back together.
         const claim = await tx.lead.updateMany({
           where: {
-            tenantId, id, deletedAt: null, doNotContact: false,
+            tenantId, id, deletedAt: null, doNotContact: false, gdprConsent: true,
             status: { notIn: ['CONVERTED', 'UNQUALIFIED'] },
           },
           data: { status: 'CONVERTED', convertedAt: new Date() },

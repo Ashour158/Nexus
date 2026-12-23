@@ -114,11 +114,11 @@ function SetupWizard() {
       router.replace('/dashboard');
       return;
     }
-    if (state?.completed) {
+    if (state?.completed || state?.dismissed) {
       document.cookie = 'nexus_onboarded=1; path=/; max-age=31536000; samesite=lax; secure';
       router.replace('/dashboard');
     }
-  }, [state?.completed, state?.canManage, router]);
+  }, [state?.completed, state?.dismissed, state?.canManage, router]);
 
   useEffect(() => {
     if (!state || state.completed || state.canManage === false) return;
@@ -268,12 +268,12 @@ function SetupWizard() {
             previous version was 12px grey text whose hover state was the SAME
             colour, giving no affordance at all. */}
         <div className="mt-6 flex justify-center">
-          <Link
-            href="/dashboard"
+          <button type="button" disabled={updateOnboarding.isPending} onClick={() => updateOnboarding.mutate({ dismiss: true }, { onSuccess: () => router.push('/dashboard') })}
             className="inline-flex h-10 items-center justify-center rounded-lg border border-outline-variant bg-surface px-4 text-sm font-semibold text-on-surface transition hover:bg-surface-container-high focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
             Skip setup — go to dashboard
-          </Link>
+          </button>
+          {updateOnboarding.isError && <p role="alert">Could not save your preference. Please retry.</p>}
         </div>
       </div>
     </main>

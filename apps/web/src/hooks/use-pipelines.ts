@@ -253,3 +253,20 @@ export function useDeleteStage() {
       qc.invalidateQueries({ queryKey: pipelineKeys.stages(pipelineId) }),
   });
 }
+
+export function useSaveStages() {
+  const qc = useQueryClient();
+  const headers = useHeaders();
+  return useMutation({
+    mutationFn: async ({ pipelineId, stages }: {pipelineId: string; stages: Array<{
+      id?:string; name:string; probability:number; rottenDays:number; isWon:boolean; isLost:boolean;
+    }>}) => {
+      const result = await apiFetchJson<{success:boolean;data: Stage[]}>(
+        `/api/crm/pipelines/${encodeURIComponent(pipelineId)}/stages`,
+        {method:'PUT', body:JSON.stringify(stages)},headers);
+      if (!result.success || !Array.isArray(result.data)) throw new Error('Could not confirm the stage changes');
+      return result.data;
+    },
+    onSuccess: async () => { await qc.invalidateQueries({queryKey:pipelineKeys.all}); },
+  });
+}

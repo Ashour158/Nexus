@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { GroupReport } from './group-report';
 import { RecordCorrections } from './record-corrections';
@@ -32,6 +33,7 @@ import {
 export default function ModuleRecordsPage() {
   const params = useParams<{ moduleApiName: string }>();
   const apiName = params.moduleApiName;
+  const canWrite = useAuthStore(s => s.hasPermission('data:update') && s.hasPermission('data:read'));
 
   const { data: modules, isLoading: modulesLoading } = useCustomModules();
   const mod = useMemo(() => modules?.find((m) => m.apiName === apiName), [modules, apiName]);
@@ -39,6 +41,7 @@ export default function ModuleRecordsPage() {
 
   const [search, setSearch] = useState('');
   const [selected,setSelected] = useState<CustomRecord[]>([]);
+  const canConfigure = useAuthStore(s => s.isAdmin() && s.hasPermission('settings:update'));
   const [archived, setArchived] = useState(false);
   const archive = useArchiveRecord(moduleId ?? '');
   const [page, setPage] = useState(1);
@@ -132,11 +135,11 @@ export default function ModuleRecordsPage() {
           {mod.description && <p className="mt-1 text-sm text-on-surface-variant">{mod.description}</p>}
         </div>
         <div className="flex items-center gap-2">
-          <Link href={`/settings/modules/${mod.id}`}>
+          {canConfigure && <Link href={`/settings/modules/${mod.id}`}>
             <Button variant="secondary"><Settings2 className="h-4 w-4" /> Configure</Button>
-          </Link>
+          </Link>}
           {!archived && !search && <ExportButton module="custom-records" filters={{ moduleId: mod.id }} />}
-          <Button onClick={openCreate}><Plus className="h-4 w-4" /> New {mod.label.toLowerCase()}</Button>
+          {canWrite && <Button onClick={openCreate}><Plus className="h-4 w-4" /> New {mod.label.toLowerCase()}</Button>}
         </div>
       </div>
 
@@ -151,30 +154,30 @@ export default function ModuleRecordsPage() {
       </div>
 
       {!archived && <GroupReport moduleId={mod.id} fields={fields ?? []} />}
-      {!archived && selected.length > 0 && <RecordCorrections key={selected.map(row => row.id).join(',')}
+      {canWrite && !archived && selected.length > 0 && <RecordCorrections key={selected.map(row => row.id).join(',')}
         moduleId={mod.id} rows={selected} fields={fields ?? []} clear={() => setSelected([])} />}
       {recordsLoading ? (
         <TableSkeleton rows={5} cols={Math.max(2, columns.length)} />
       ) : rows.length === 0 ? (
-        archived ? <p>No archived records</p> : <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
+        archived ? <p>No archived records</p> : !canWrite ? <p>No visible records</p> : <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">
             <thead className="border-b border-outline-variant bg-surface-container-low text-left text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
-                {!archived && <th className="px-3"><input aria-label="Select this page" type="checkbox"
+                {canWrite && !archived && <th className="px-3"><input aria-label="Select this page" type="checkbox"
                   checked={rows.every(row => selected.some(item => item.id === row.id))}
                   onChange={e => setSelected(e.target.checked ? rows : [])} /></th>}
                 {columns.map((f) => (
                   <th key={f.id} className="px-4 py-3">{f.label}</th>
                 ))}
-                <th className="px-4 py-3 text-right">Actions</th>
+                {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
               {rows.map((record) => (
                 <tr key={record.id} className="hover:bg-surface-container-low">
-                  {!archived && <td className="px-3"><input type="checkbox" aria-label={'Select ' + record.id}
+                  {canWrite && !archived && <td className="px-3"><input type="checkbox" aria-label={'Select ' + record.id}
                     checked={selected.some(item => item.id === record.id)}
                     onChange={e => setSelected(e.target.checked ? [...selected,record] : selected.filter(item => item.id !== record.id))} /></td>}
                   {columns.map((f, idx) => (
@@ -191,7 +194,7 @@ export default function ModuleRecordsPage() {
                       )}
                     </td>
                   ))}
-                  <td className="px-4 py-3 text-right">
+                  {canWrite && <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-1">
                       <Button size="sm" variant="secondary" disabled={archive.isPending}
                         onClick={() => archive.mutate({ id: record.id, archived: !archived }, {
@@ -208,7 +211,7 @@ export default function ModuleRecordsPage() {
                       </button>
                       </>}
                     </div>
-                  </td>
+                  </td>}
                 </tr>
               ))}
             </tbody>

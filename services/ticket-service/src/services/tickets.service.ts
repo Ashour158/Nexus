@@ -417,6 +417,10 @@ export function createTicketsService(
         entitlementId: ticket.entitlementId,
         supportLevel: ticket.supportLevel,
       });
+      if (ticket.assigneeId) {
+        await requestNotification(tenantId, ticket.assigneeId, 'ticket.assigned', 'Ticket assigned to you',
+          String(ticket.number), ticket.id);
+      }
       if (routing.queueId) {
         await emit(tenantId, 'ticket.routed', {
           ticketId: ticket.id,
@@ -543,6 +547,7 @@ export function createTicketsService(
           },
         });
         await record(tx as any, tenantId, id, 'assigned', actorId, {
+          previousAssigneeId: existing.assigneeId,
           assigneeId: nextAssignee,
           teamId: nextTeam,
         });
@@ -553,6 +558,9 @@ export function createTicketsService(
         assigneeId: updated.assigneeId,
         teamId: updated.teamId,
       });
+      if (nextAssignee && nextAssignee !== existing.assigneeId) {
+        await requestNotification(tenantId, nextAssignee, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
+      }
       return updated;
     },
 
@@ -634,6 +642,9 @@ export function createTicketsService(
       });
       if (!result) return null;
       const { updated, decision, assigneeId } = result;
+      if (assigneeId && assigneeId !== existing.assigneeId) {
+        await requestNotification(tenantId, assigneeId, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
+      }
       await emit(tenantId, 'ticket.routed', {
         ticketId: id,
         queueId: decision.queueId,
@@ -764,7 +775,8 @@ export function createTicketsService(
       id: string,
       authorId: string,
       body: string,
-      isInternal: boolean
+      isInternal: boolean,
+      mentions: string[] = []
     ) {
       const ticket = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!ticket) return null;
@@ -793,6 +805,12 @@ export function createTicketsService(
       });
 
       if (breach) await notifyMiss(tenantId, breach);
+      if (isInternal) {
+        for (const recipient of new Set(mentions)) {
+          if (recipient !== authorId) await requestNotification(tenantId, recipient, 'ticket.mentioned',
+            'You were mentioned in a ticket', String(ticket.number), id);
+        }
+      }
       // Only public replies may trigger customer-facing automation. Publishing
       // metadata is not evidence that a delivery was queued or acknowledged.
       if (!isInternal) {
@@ -835,6 +853,7 @@ export function createTicketsService(
       }
     ) {
       return prisma.$transaction(async (tx) => {
+        if (input.resolutionMins < input.firstResponseMins) throw new BusinessRuleError('Resolution cannot precede first response.');
         if (input.isDefault) {
           await tx.slaPolicy.updateMany({ where: { tenantId, isDefault: true }, data: { isDefault: false } });
         }
@@ -879,6 +898,9 @@ export function createTicketsService(
       const existing = await prisma.slaPolicy.findFirst({ where: { tenantId, id } });
       if (!existing) return null;
       return prisma.$transaction(async (tx) => {
+        if ((patch.resolutionMins ?? existing.resolutionMins) < (patch.firstResponseMins ?? existing.firstResponseMins)) {
+          throw new BusinessRuleError('Resolution cannot precede first response.');
+        }
         if (patch.isDefault) {
           await tx.slaPolicy.updateMany({
             where: { tenantId, isDefault: true, NOT: { id } },

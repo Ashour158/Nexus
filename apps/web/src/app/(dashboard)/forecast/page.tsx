@@ -437,7 +437,7 @@ export default function ForecastPage() {
                 {gaps.map(item => {
                   const saved = teamData.freezeExceptions?.find(entry => entry.key === item.key);
                   return <div key={item.key} className="flex flex-wrap items-center gap-2">
-                    <span>{item.repName} · {item.repId} · Missing {item.gaps.join(' and ')}</span>
+                    <span>{item.repName} · Missing {item.gaps.join(' and ')}</span>
                     {saved && <span>Exception by {saved.actorId} · {saved.reason}</span>}
                     {canFreeze && !teamData.frozenAt && <input aria-label={'Exception for ' + item.repName + ' ' + item.repId}
                       placeholder="Reason for exception" className="rounded border border-outline-variant px-2 py-1"
@@ -479,7 +479,7 @@ export default function ForecastPage() {
                   <tbody>
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
-                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.repId} · {rep.submitted ? 'Submitted' : 'Live'}</td>
+                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
                         <td className="px-4 py-3 text-end text-on-surface"> {rep.submitted ? fmt(rep.repCommit, teamData.baseCurrency) : 'Not submitted'}</td>
                         <td className="px-4 py-3 text-end">{rep.override == null ? '—' :
                           (rep.adjustmentDelta > 0 ? '+' : '') + fmt(rep.adjustmentDelta, teamData.baseCurrency)}</td>

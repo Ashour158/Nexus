@@ -6,14 +6,14 @@ import type { FinancePrisma } from '../prisma.js';
 import { rateFraction } from '../lib/tax-rate.js';
 
 const ZoneSchema = z.object({
-  name: z.string().min(1),
-  country: z.string().max(2).optional().nullable(),
+  name: z.string().trim().min(1),
+  country: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase().optional().nullable(),
   isActive: z.boolean().optional(),
 });
 
 const RateSchema = z.object({
   zoneId: z.string().cuid(),
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   code: z.string().min(1),
   rate: rateFraction,
   taxType: z.string().optional(),

@@ -1,4 +1,5 @@
 'use client';
+import { useI18n } from '@/i18n/provider';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
@@ -21,10 +22,11 @@ export function RecordFields({
   value: Fields;
   onChange: (next: Fields) => void;
 }) {
+  const {locale,t} = useI18n();
   const tenant = useAuthStore((s) => s.tenantId);
   const query = useQuery({
-    queryKey: ['effective-fields', tenant, entity],
-    queryFn: () => api.get<Definition[]>('/custom-fields', { params: { entityType: entity } }),
+    queryKey: ['effective-fields', tenant, entity,locale],
+    queryFn: () => api.get<Definition[]>('/custom-fields', { params: { entityType: entity, locale } }),
   });
   if (query.isError)
     return (
@@ -38,14 +40,14 @@ export function RecordFields({
   if (!query.data?.length) return null;
   return (
     <fieldset className="col-span-full grid gap-3 p-3">
-      <legend className="font-medium">Additional details</legend>
+      <legend className="font-medium">{locale === 'ar' ? 'بيانات إضافية' : 'Additional details'}</legend>
       {query.data.map(({ id, apiKey, name, fieldType, required, options }) => {
         const current = value[apiKey];
         const update = (v: unknown) => onChange({ ...value, [apiKey]: v });
         const multi = fieldType === 'multiselect';
         const style = 'block w-full rounded-md border border-outline-variant bg-surface p-2 text-sm';
         const choices = Array.isArray(options)
-          ? options.filter((o): o is string => typeof o === 'string')
+          ? options.map(o => typeof o === 'string' ? o : String(o?.value ?? '')).filter(Boolean)
           : [];
         return (
           <label key={id} className="text-sm">
@@ -67,11 +69,11 @@ export function RecordFields({
                   )
                 }
               >
-                {!multi && <option value="">Select…</option>}
+                {!multi && <option value="">{locale === 'ar' ? 'اختر…' : 'Select…'}</option>}
                 {fieldType === 'checkbox' ? (
                   <>
-                    <option value="true">Yes</option>
-                    <option value="false">No</option>
+                    <option value="true">{t('dailySales.Yes',undefined,'Yes')}</option>
+                    <option value="false">{t('dailySales.No',undefined,'No')}</option>
                   </>
                 ) : (
                   choices.map((o) => <option key={o}>{o}</option>)

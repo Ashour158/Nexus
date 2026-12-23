@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { type ReactElement, useState } from 'react';
 import Link from 'next/link';
@@ -7,6 +8,7 @@ import { cn } from '@/lib/cn';
 import { useCreateDashboard, useDashboards, useDeleteDashboard } from '@/hooks/use-bi';
 
 export default function DashboardsListPage(): ReactElement {
+  const canWrite = useAuthStore(s => s.hasPermission('analytics:export'));
   const { data: dashboards, isLoading, error } = useDashboards();
   const createDashboard = useCreateDashboard();
   const deleteDashboard = useDeleteDashboard();
@@ -41,13 +43,13 @@ export default function DashboardsListPage(): ReactElement {
             <BarChart3 className="h-4 w-4" />
             Report builder
           </Link>
-          <button
+          {canWrite && <button
             onClick={() => setShowCreate(true)}
             className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary"
           >
             <Plus className="h-4 w-4" />
             New dashboard
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -60,7 +62,7 @@ export default function DashboardsListPage(): ReactElement {
           Failed to load dashboards. {(error as Error).message}
         </div>
       ) : !dashboards?.length ? (
-        <EmptyState onCreate={() => setShowCreate(true)} />
+        canWrite ? <EmptyState onCreate={() => setShowCreate(true)} /> : <p>No dashboards have been shared with you.</p>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {dashboards.map((dashboard) => (
@@ -85,7 +87,7 @@ export default function DashboardsListPage(): ReactElement {
                   )}
                 </div>
               </Link>
-              <button
+              {canWrite && <button
                 onClick={() => {
                   if (confirm(`Delete "${dashboard.name}"?`)) deleteDashboard.mutate(dashboard.id);
                 }}
@@ -93,7 +95,7 @@ export default function DashboardsListPage(): ReactElement {
                 title="Delete dashboard"
               >
                 <Trash2 className="h-4 w-4" />
-              </button>
+              </button>}
             </div>
           ))}
         </div>

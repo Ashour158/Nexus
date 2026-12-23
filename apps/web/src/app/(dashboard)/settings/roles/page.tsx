@@ -259,14 +259,18 @@ export default function AdminRolesPage() {
                           <td className="px-3 py-2 font-medium capitalize">{res}</td>
                           {actions.map((a) => {
                             const perm = `${res}:${a}`;
+                            const scope = a === 'read' && !has(perm)
+                              ? ['all','team','own'].find(s => perms.has(perm + ':' + s)) : undefined;
                             return (
                               <td key={a} className="px-3 py-2 text-center">
                                 <input
                                   type="checkbox"
-                                  checked={has(perm)}
-                                  disabled={selected.isSystem || perms.has('*') || perms.has(`${res}:*`)}
+                                  aria-label={res + ' ' + a}
+                                  checked={has(perm) || Boolean(scope)}
+                                  disabled={selected.isSystem || Boolean(scope) || perms.has('*') || perms.has(`${res}:*`)}
                                   onChange={(e) => toggle(perm, e.target.checked)}
                                 />
+                                {scope && <span className="ms-1 text-xs">{scope}</span>}
                               </td>
                             );
                           })}

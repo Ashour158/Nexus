@@ -900,6 +900,7 @@ const QuoteStatusEnum = z.enum([
   'EXPIRED',
   'VOID',
   'CONVERTED',
+  'SUPERSEDED',
 ]);
 
 export const DiscountReasonCodeEnum = z.enum([

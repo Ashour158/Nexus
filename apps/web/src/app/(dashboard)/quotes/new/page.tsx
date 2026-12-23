@@ -1,5 +1,6 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
 import { useEffect, useRef, useState, type JSX } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -756,6 +757,9 @@ export default function NewQuotePage(): JSX.Element {
         <section className="space-y-4">
           <div className="rounded-lg border border-outline-variant bg-surface p-4">
             <h2 className="text-sm font-semibold text-on-surface">Review</h2>
+            {pricingResult?.taxWarnings?.map(warning => <p key={warning} role="alert" className="mt-2 text-sm text-amber-800">
+              {warning} Check the buyer’s tax region and applicable rate before creating this quote.
+            </p>)}
             <div className="mt-3 grid gap-3 md:grid-cols-2">
               <FormField label="Quote name">
                 {({ id }) => (
@@ -809,7 +813,9 @@ export default function NewQuotePage(): JSX.Element {
       ) : null}
 
       {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
-      {selectedDealId && products.isError && <p role="alert">Could not load deal products. Please <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>}
+      {selectedDealId && products.isError && (accessDenied(products.error)
+        ? <p role="alert">Quote creation requires access to this deal’s products and pricing. Ask your manager for access or choose another deal.</p>
+        : <p role="alert">Could not load deal products. Please <button type="button" onClick={() => void products.refetch()}>retry</button>.</p>)}
       {!supported && <p role="alert">Commercial documents do not support {currency}. Choose another currency to continue.</p>}
       {stale.length > 0 && <section role="alert" className="rounded-md border border-warning p-3 text-sm">
         <p>Deal terms changed for {stale.map(line => line.productName).join(', ')}. Refresh deal lines to continue.</p>

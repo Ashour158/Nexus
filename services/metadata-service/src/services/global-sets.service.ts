@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError } from '@nexus/service-utils';
+import { ValidationError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type { CreateGlobalPicklistSetInput, UpdateGlobalPicklistSetInput } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { GlobalPicklistSet } from '../../../../node_modules/.prisma/metadata-client/index.js';
@@ -6,6 +6,13 @@ import type { MetadataPrisma } from '../prisma.js';
 
 /** Prisma unique-constraint violation code. */
 const P2002 = 'P2002';
+
+function validateOptions(options: unknown[]) {
+  const values = options.map((item) => String(typeof item === 'string' ? item : (item as { value?: unknown })?.value ?? '').trim().toLowerCase());
+  if (!values.length || values.includes('') || new Set(values).size !== values.length) {
+    throw new ValidationError('Enter at least one option and remove blank or duplicate values', {});
+  }
+}
 
 export function createGlobalSetsService(prisma: MetadataPrisma) {
   async function loadOrThrow(tenantId: string, id: string): Promise<GlobalPicklistSet> {
@@ -24,6 +31,7 @@ export function createGlobalSetsService(prisma: MetadataPrisma) {
     },
 
     async createSet(tenantId: string, data: CreateGlobalPicklistSetInput): Promise<GlobalPicklistSet> {
+      validateOptions(data.options ?? []);
       try {
         return await prisma.globalPicklistSet.create({
           data: {
@@ -45,6 +53,7 @@ export function createGlobalSetsService(prisma: MetadataPrisma) {
       await loadOrThrow(tenantId, id);
       const update: Prisma.GlobalPicklistSetUpdateInput = {};
       if (data.name !== undefined) update.name = data.name;
+      if (data.options !== undefined) validateOptions(data.options);
       if (data.options !== undefined) update.options = (data.options ?? []) as Prisma.InputJsonValue;
       if (data.isActive !== undefined) update.isActive = data.isActive;
       try {

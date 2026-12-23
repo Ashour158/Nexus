@@ -15,6 +15,17 @@ type HistoryEntry = {
   changedAt: string;
 };
 
+function fieldValue(field:string, raw:string) {
+  if (field !== 'customFields') return raw;
+  if (raw === '[object Object]') return 'Earlier value unavailable';
+  try {
+    const values = JSON.parse(raw) as Record<string,unknown>;
+    return Object.entries(values).map(([key,v]) =>
+      key.replaceAll('_',' ') + ': ' + (Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v))
+    ).join(' · ') || 'Empty';
+  } catch { return raw; }
+}
+
 export function FieldHistory({
   objectType,
   objectId,
@@ -66,13 +77,13 @@ export function FieldHistory({
             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
               {entry.oldValue ? (
                 <span className="rounded bg-error-container px-1.5 py-0.5 text-error line-through dark:text-error">
-                  {entry.oldValue}
+                  {fieldValue(entry.fieldName, entry.oldValue)}
                 </span>
               ) : null}
               {entry.oldValue && entry.newValue ? <span className="text-on-surface-variant">→</span> : null}
               {entry.newValue ? (
                 <span className="rounded bg-success-container px-1.5 py-0.5 text-success dark:text-success">
-                  {entry.newValue}
+                  {fieldValue(entry.fieldName, entry.newValue)}
                 </span>
               ) : null}
               {!entry.newValue && !entry.oldValue ? (

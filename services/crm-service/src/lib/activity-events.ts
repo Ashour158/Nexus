@@ -7,6 +7,18 @@ import type { Activity } from '../../../../node_modules/.prisma/crm-client/index
 // this service explicitly writes the canonical event in the same transaction.
 export const activityEventScope = new AsyncLocalStorage<boolean>();
 
+export async function notifyTaskOwner(tx: Pick<CrmPrisma, 'outboxMessage'>, task: Activity) {
+  if (task.type !== 'TASK' || task.entityType === 'COACHING') return;
+  const { tenantId, id, ownerId } = task;
+  await tx.outboxMessage.create({ data: {
+    tenantId, topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested', aggregateId: id, key: id,
+    headers: { tenantId, source: 'crm-service', eventType: 'notification.requested' },
+    payload: { channel: 'in_app', recipientId: ownerId, notificationType: 'task.assigned',
+      title: 'Task assigned to you', body: 'Open the task to review the due date and related record.',
+      entityType: 'activity', entityId: id, actionUrl: '/tasks?taskId=' + id },
+  } });
+}
+
 export async function recordActivityEvent(
   tx: Pick<CrmPrisma, 'outboxMessage'>,
   row: Activity,

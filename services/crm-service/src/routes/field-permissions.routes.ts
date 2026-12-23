@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
+import { isRecordField } from '../lib/field-catalog.js';
 import type { CrmPrisma } from '../prisma.js';
 
 const IdParam = z.object({ id: z.string().cuid() });
@@ -62,30 +63,23 @@ export async function registerFieldPermissionsRoutes(app: FastifyInstance, prism
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const body = parsed.data;
+          if (!isRecordField(body.module, body.field)) {
+            throw new ValidationError('Enter an existing record field key, for example amount on a deal', {});
+          }
 
           // Upsert on the natural key so re-configuring a grant is idempotent and
           // never trips the unique constraint. A soft-deleted row is revived.
-          const existing = await prisma.fieldPermission.findFirst({
-            where: { tenantId: jwt.tenantId, module: body.module, field: body.field, roleName: body.roleName },
-          });
+          const key = { tenantId: jwt.tenantId, module: body.module, field: body.field, roleName: body.roleName };
+          const existing = await prisma.fieldPermission.findFirst({ where: { ...key, deletedAt: null } });
           const data = {
-            canRead: body.canRead ?? true,
-            canEdit: body.canEdit ?? true,
+            canRead: body.canRead ?? existing?.canRead ?? true,
+            canEdit: body.canEdit ?? existing?.canEdit ?? true,
           };
-          const row = existing
-            ? await prisma.fieldPermission.update({
-                where: { id: existing.id },
-                data: { ...data, deletedAt: null },
-              })
-            : await prisma.fieldPermission.create({
-                data: {
-                  tenantId: jwt.tenantId,
-                  module: body.module,
-                  field: body.field,
-                  roleName: body.roleName,
-                  ...data,
-                },
-              });
+          const row = await prisma.fieldPermission.upsert({
+            where: { tenantId_module_field_roleName: key },
+            create: { ...key, ...data },
+            update: { ...data, deletedAt: null },
+          });
           return reply.code(existing ? 200 : 201).send({ success: true, data: row });
         }
       );

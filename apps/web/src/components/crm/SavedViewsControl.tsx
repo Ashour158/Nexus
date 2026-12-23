@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Check, ChevronDown, Plus, Trash2, Users } from 'lucide-react';
@@ -36,6 +37,8 @@ export function SavedViewsControl({
   const [isShared, setIsShared] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
+  const canSave = useAuthStore(s => !s.roles.includes('READ_ONLY'));
+  const userId = useAuthStore(s => s.userId);
   const viewsQuery = useSavedViews(entityType);
   const createView = useCreateSavedView();
   const deleteView = useDeleteSavedView();
@@ -120,14 +123,14 @@ export function SavedViewsControl({
                     onApply(view.filters ?? {});
                     setOpen(false);
                   }}
-                  onDelete={() => deleteView.mutate({ id: view.id, entityType })}
+                  onDelete={canSave && view.ownerId === userId ? () => deleteView.mutate({ id: view.id, entityType }) : undefined}
                   deleting={deleteView.isPending}
                 />
               ))
             )}
           </div>
 
-          <div className="border-t border-outline-variant p-2">
+          {canSave && <div className="border-t border-outline-variant p-2">
             {saving ? (
               <div className="space-y-2">
                 <input
@@ -180,7 +183,7 @@ export function SavedViewsControl({
                 Save current view
               </button>
             )}
-          </div>
+          </div>}
         </div>
       ) : null}
     </div>
@@ -195,7 +198,7 @@ function ViewRow({
 }: {
   view: SavedView;
   onApply: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
   deleting: boolean;
 }) {
   return (
@@ -211,7 +214,7 @@ function ViewRow({
           <Users className="h-3 w-3 shrink-0 text-on-surface-variant" aria-label="Shared" />
         ) : null}
       </button>
-      <button
+      {onDelete && <button
         type="button"
         onClick={onDelete}
         disabled={deleting}
@@ -222,7 +225,7 @@ function ViewRow({
         )}
       >
         <Trash2 className="h-3.5 w-3.5" />
-      </button>
+      </button>}
     </div>
   );
 }

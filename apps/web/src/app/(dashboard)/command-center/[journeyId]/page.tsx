@@ -1,5 +1,7 @@
 'use client';
 
+import { useUsers } from '@/hooks/use-users';
+import { memberLabel } from '@/lib/member-label';
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -95,9 +97,13 @@ export default function JourneyEditorPage() {
         name: draft.name,
         description: draft.description ?? undefined,
         entryTrigger: draft.entryTrigger,
-        steps: draft.steps,
+        steps: draft.steps.map((step, i) => ({...step,
+          nextStepId: step.branches?.length ? step.nextStepId : draft.steps[i + 1]?.id ?? null,
+          config: step.type === 'ACTION' ? { ...step.config, entity: draft.entityType } : step.config,
+        })),
       });
       notify.success('Journey saved');
+      return true;
     } catch (err) {
       notify.error('Could not save journey', err instanceof Error ? err.message : undefined);
     }
@@ -105,6 +111,7 @@ export default function JourneyEditorPage() {
 
   const handleActivate = async () => {
     try {
+      if (!await save()) return;
       await activate.mutateAsync(journeyId);
       notify.success('Journey activated');
     } catch (err) {
@@ -155,7 +162,13 @@ export default function JourneyEditorPage() {
       <section className="mb-6 rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-on-surface-variant">Entry trigger</h2>
         <label className="mb-1 block text-sm font-medium text-on-surface">Event</label>
-        <Input value={draft.entryTrigger.event ?? ''} onChange={(e) => setEntryEvent(e.target.value)} placeholder="deal.won" className="max-w-sm" />
+        <Select aria-label="Entry trigger" value={draft.entryTrigger.event ?? ''} onChange={(e) => setEntryEvent(e.target.value)} className="max-w-sm">
+          <option value="">Choose a trigger</option>
+          <option value="manual">Manual enrollment</option>
+          {draft.entityType === 'contact' && <option value="campaign.enrolled">Marketing campaign enrollment</option>}
+          <option value={draft.entityType + '.created'}>Record created</option>
+          {draft.entityType === 'deal' && ['deal.won','deal.lost','deal.stage_changed'].map(event => <option key={event}>{event}</option>)}
+        </Select>
         <p className="mt-1 text-xs text-on-surface-variant">Records matching this event enter the journey.</p>
       </section>
 
@@ -187,7 +200,7 @@ export default function JourneyEditorPage() {
                       <span className="text-xs text-on-surface-variant">{STEP_HINTS[step.type]}</span>
                       <button type="button" onClick={() => removeStep(step.id)} className="ml-auto rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error" aria-label="Remove step"><Trash2 className="h-4 w-4" /></button>
                     </div>
-                    <StepConfig step={step} onChange={(config) => updateStep(step.id, { config })} />
+                    <StepConfig canEmail={['contact','lead'].includes(draft.entityType)} step={step} onChange={(config) => updateStep(step.id, { config })} />
                   </div>
                 </div>
               </li>
@@ -227,7 +240,15 @@ export default function JourneyEditorPage() {
 }
 
 /** Per-type step config editor — a small JSON-backed form per step type. */
-function StepConfig({ step, onChange }: { step: JourneyStep; onChange: (config: Record<string, unknown>) => void }) {
+function OwnerSelect({value, change}: {value: string; change: (id: string) => void}) {
+  const users = useUsers({limit: 100});
+  return <Select aria-label="Assignee" value={value} onChange={e => change(e.target.value)}>
+    <option value="">Choose assignee</option>
+    {users.data?.data.filter(u => u.isActive).map(u => <option key={u.id} value={u.id}>{memberLabel(u)}</option>)}
+  </Select>;
+}
+
+function StepConfig({ step, onChange, canEmail }: { canEmail: boolean; step: JourneyStep; onChange: (config: Record<string, unknown>) => void }) {
   const set = (key: string, value: unknown) => onChange({ ...step.config, [key]: value });
 
   switch (step.type) {
@@ -235,15 +256,19 @@ function StepConfig({ step, onChange }: { step: JourneyStep; onChange: (config: 
       return (
         <div className="mt-3">
           <label className="mb-1 block text-xs font-medium text-on-surface-variant">Wait (hours)</label>
-          <Input type="number" value={String(step.config.durationHours ?? '')} onChange={(e) => set('durationHours', Number(e.target.value))} className="w-32" />
+          <Input type="number" value={String(step.config.delayHours ?? '')} onChange={(e) => set('delayHours', Number(e.target.value))} className="w-32" />
         </div>
       );
     case 'EMAIL':
       return (
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <Select aria-label="Send email to" value={String(step.config.toField ?? '')} onChange={e => set('toField', e.target.value)}>
+            <option value="">Record owner</option>
+            {canEmail && <option value="email">Customer with verified email consent</option>}
+          </Select>
           <div>
-            <label className="mb-1 block text-xs font-medium text-on-surface-variant">Template</label>
-            <Input value={String(step.config.template ?? '')} onChange={(e) => set('template', e.target.value)} />
+            <label className="mb-1 block text-xs font-medium text-on-surface-variant">Email body</label>
+            <Input value={String(step.config.body ?? step.config.template ?? '')} onChange={(e) => set('body', e.target.value)} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-on-surface-variant">Subject</label>
@@ -275,7 +300,22 @@ function StepConfig({ step, onChange }: { step: JourneyStep; onChange: (config: 
       return (
         <div className="mt-3">
           <label className="mb-1 block text-xs font-medium text-on-surface-variant">Action key</label>
-          <Input value={String(step.config.action ?? '')} onChange={(e) => set('action', e.target.value)} placeholder="notify_owner" className="max-w-xs" />
+          <Select value={String(step.config.action ?? '')} onChange={(e) => set('action', e.target.value)} className="max-w-xs">
+            <option value="">Select an action</option>
+            <option value="notify">Notify record owner</option>
+            <option value="create_task">Create task</option>
+            <option value="http">Webhook</option>
+            <option value="assign">Assign</option>
+            <option value="set_field">Set field</option>
+          </Select>
+          {step.config.action === 'notify' && <Input placeholder="Notification title" value={String(step.config.title ?? '')} onChange={e => set('title', e.target.value)} />}
+          {step.config.action === 'create_task' && <Input placeholder="Task subject" value={String(step.config.subject ?? '')} onChange={e => set('subject', e.target.value)} />}
+          {step.config.action === 'set_field' && <>
+            <Input placeholder="Field name" value={String(step.config.field ?? '')} onChange={e => set('field', e.target.value)} />
+            <Input placeholder="New value" value={String(step.config.value ?? '')} onChange={e => set('value', e.target.value)} />
+          </>}
+          {step.config.action === 'assign' && <OwnerSelect value={String(step.config.userId ?? '')} change={id => set('userId', id)} />}
+          {step.config.action === 'http' && <Input placeholder="https://" value={String(step.config.url ?? '')} onChange={e => set('url', e.target.value)} />}
         </div>
       );
     case 'BRANCH':

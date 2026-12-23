@@ -1,3 +1,4 @@
+import { registerSetupAudit } from '@nexus/service-utils';
 import { registerObjectReads } from './routes/public-objects.routes.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
@@ -62,6 +63,7 @@ app.addHook('preHandler', async (request) => {
 //
 // healthPrisma, not prisma: the probe runs SELECT 1 and has no tenant to bind,
 // so it goes through the base client. See createMetadataClients.
+registerSetupAudit(app, prisma);
 registerMetadataHealthRoutes(app, healthPrisma);
 
 try {

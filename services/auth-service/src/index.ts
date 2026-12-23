@@ -11,6 +11,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import rateLimit from '@fastify/rate-limit';
+import { rateLimitResponse } from './rate-limit-response.js';
 import type { RouteOptions } from 'fastify';
 import { NexusProducer } from '@nexus/kafka';
 import { UnifiedAuditLogger } from './lib/unified-audit.js';
@@ -125,11 +126,7 @@ await app.register(rateLimit, {
   global: true,
   max: 300,
   timeWindow: '1 minute',
-  errorResponseBuilder: (_req, context) => ({
-    success: false,
-    error: 'RATE_LIMIT_EXCEEDED',
-    message: `Too many requests. Retry after ${context.after}.`,
-  }),
+  errorResponseBuilder: (_req, context) => rateLimitResponse(context.after),
 });
 
 app.addHook('onRoute', (routeOptions: RouteOptions) => {

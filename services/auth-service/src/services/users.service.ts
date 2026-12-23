@@ -86,7 +86,12 @@ function buildUserListWhere(
     isActive,
   };
   if (filters.search?.trim()) {
-    where.email = { contains: filters.search.trim(), mode: 'insensitive' };
+    const tokens = filters.search.trim().split(/\s+/);
+    where.AND = tokens.map(contains => ({
+      OR: ['firstName', 'lastName', 'email'].map(field => ({
+        [field]: { contains, mode: 'insensitive' as const },
+      })),
+    }));
   }
   if (filters.roleId) {
     where.userRoles = { some: { roleId: filters.roleId } };

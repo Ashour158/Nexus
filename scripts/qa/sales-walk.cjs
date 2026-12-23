@@ -79,7 +79,7 @@ const assert = require('node:assert/strict');
     assert(pipeline, 'No starter pipeline');
     const stages = pipeline.stages ?? (await api('/bff/crm/pipelines/' + pipeline.id + '/stages'));
     const lead = await api('/bff/crm/leads', {
-      firstName: 'Test',
+      firstName: 'Test', gdprConsent: true,
       lastName: 'Buyer',
       company: 'Pilot Buyer',
       ownerId: actor,

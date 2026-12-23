@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2, GripVertical, Settings2 } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { useBffList } from '@/lib/use-bff';
 import { notify } from '@/lib/toast';
 
 type EntityType = 'contact' | 'deal' | 'lead' | 'account';
@@ -40,7 +41,11 @@ const FIELD_TYPES: { value: FieldType; label: string }[] = [
 export default function CustomFieldsSettingsPage() {
   const [entityType, setEntityType] = useState<EntityType>('contact');
   const [showAddForm, setShowAddForm] = useState(false);
-  const [newField, setNewField] = useState({ name: '', fieldType: 'text' as FieldType, required: false, options: '' });
+  const [newField, setNewField] = useState({ name: '', fieldType: 'text' as FieldType, required: false, options: '', globalSetId: '' });
+  const { rows: sets } = useBffList<{id:string;name:string;isActive:boolean}>('/bff/metadata/global-sets');
+  const dropdown = ['select','multiselect'].includes(newField.fieldType);
+  const options = newField.options.split(',').map(o => o.trim()).filter(Boolean);
+  const invalidOptions = dropdown && !newField.globalSetId && (!options.length || new Set(options.map(o => o.toLowerCase())).size !== options.length);
   const qc = useQueryClient();
 
   const { data: fields = [], isLoading } = useQuery<FieldDef[]>({
@@ -53,7 +58,7 @@ export default function CustomFieldsSettingsPage() {
     onSuccess: () => {
       notify.success('Field created');
       setShowAddForm(false);
-      setNewField({ name: '', fieldType: 'text', required: false, options: '' });
+      setNewField({ name: '', fieldType: 'text', required: false, options: '', globalSetId: '' });
       void qc.invalidateQueries({ queryKey: ['custom-field-defs', entityType] });
     },
     onError: (err: any) => notify.error('Failed to create field', err?.message),
@@ -101,7 +106,12 @@ export default function CustomFieldsSettingsPage() {
             {newField.fieldType === 'select' || newField.fieldType === 'multiselect' ? (
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-sm font-medium text-on-surface">Options</label>
-                <input value={newField.options} onChange={(e) => setNewField((f) => ({ ...f, options: e.target.value }))} placeholder="Egypt, KSA, UAE" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+                <select aria-label="Options source" value={newField.globalSetId} onChange={(e) => setNewField(f => ({ ...f, globalSetId: e.target.value }))} className="mb-2 w-full rounded-lg border px-3 py-2 text-sm">
+                  <option value="">Enter options here</option>
+                  {sets.filter(s => s.isActive).map(s => <option key={s.id} value={s.id}>Shared · {s.name}</option>)}
+                </select>
+                <input hidden={!!newField.globalSetId} value={newField.options} onChange={(e) => setNewField((f) => ({ ...f, options: e.target.value }))} placeholder="Egypt, KSA, UAE" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+                {invalidOptions && <p className="mt-1 text-sm">Enter at least one option without duplicates.</p>}
               </div>
             ) : null}
             <div className="flex items-center gap-2">
@@ -111,7 +121,7 @@ export default function CustomFieldsSettingsPage() {
           </div>
           <div className="flex justify-end gap-2">
             <button onClick={() => setShowAddForm(false)} className="px-4 py-2 text-sm text-on-surface-variant hover:text-on-surface">Cancel</button>
-            <button disabled={!newField.name.trim() || createMutation.isPending} onClick={() => createMutation.mutate({ entityType, name: newField.name.trim(), fieldType: newField.fieldType, required: newField.required, options: newField.options ? newField.options.split(',').map((o) => o.trim()).filter(Boolean) : [] })} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary disabled:opacity-50">{createMutation.isPending ? 'Creating...' : 'Create Field'}</button>
+            <button disabled={!newField.name.trim() || invalidOptions || createMutation.isPending} onClick={() => createMutation.mutate({ entityType, name: newField.name.trim(), fieldType: newField.fieldType, required: newField.required, options: dropdown && !newField.globalSetId ? options : [], globalSetId: dropdown && newField.globalSetId || undefined })} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary disabled:opacity-50">{createMutation.isPending ? 'Creating...' : 'Create Field'}</button>
           </div>
         </div>
       ) : null}
@@ -128,7 +138,7 @@ export default function CustomFieldsSettingsPage() {
                 <td className="bg-surface-container-low/80 px-5 py-3 font-mono text-xs text-on-surface-variant">{field.apiKey}</td>
                 <td className="px-5 py-3 capitalize text-on-surface-variant">{field.fieldType}</td>
                 <td className="px-5 py-3">{field.required ? <span className="rounded-full bg-error-container px-2 py-0.5 text-xs text-error">Required</span> : <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-xs text-on-surface-variant">Optional</span>}</td>
-                <td className="px-5 py-3"><button onClick={() => deleteMutation.mutate(field.id)} disabled={deleteMutation.isPending} className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error disabled:opacity-50" title="Remove field" aria-label="Remove field"><Trash2 className="h-4 w-4" /></button></td>
+                <td className="px-5 py-3"><button onClick={() => { if (window.confirm(`Remove “${field.name}”? Existing values will be hidden. A new field with this label will start empty.`)) deleteMutation.mutate(field.id); }} disabled={deleteMutation.isPending} className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error disabled:opacity-50" title="Remove field" aria-label="Remove field"><Trash2 className="h-4 w-4" /></button></td>
               </tr>
             ))}
           </tbody></table>

@@ -42,7 +42,9 @@ function buildPrismaMock() {
   return {
     lead: { findMany: vi.fn().mockResolvedValue([]) },
     account: { findFirst: vi.fn() },
+    fieldPermission: { findMany: vi.fn() },
     contact: {
+      findMany: vi.fn(),
       findFirst: vi.fn(),
       findUnique: vi.fn(),
       create: vi.fn(),
@@ -69,6 +71,19 @@ function makeService() {
 
 describe('contacts service hardening', () => {
   let ctx: ReturnType<typeof makeService>;
+
+  it('counts only shared contacts and excludes hidden phone values from search', async () => {
+    ctx.prisma.contact.findMany.mockResolvedValue([
+      makeContact({id:'hidden',phone:'456789'}), makeContact({id:'mine',phone:'456789',phoneRaw:'456789',phoneE164:'+20456789',phoneHash:'lookup'}),
+    ]);
+    ctx.prisma.fieldPermission.findMany.mockResolvedValue([{ field: 'phone', canRead: false }]);
+    const query = (search?: string) => ctx.service.listContacts(TENANT, {isActive:true,search},
+      {page:1,limit:1,sortDir:'asc'}, {roles:['READ_ONLY']} as never, async rows => rows.filter(row=>row.id==='mine'));
+    expect(await query('456789')).toMatchObject({total:0,data:[]});
+    const result = await query();
+    expect(result).toMatchObject({total:1,data:[{id:'mine'}]});
+    for (const key of ['phone','phoneRaw','phoneE164','phoneHash']) expect(result.data[0]).not.toHaveProperty(key);
+  });
 
   beforeEach(() => {
     ctx = makeService();

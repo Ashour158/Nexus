@@ -1,3 +1,4 @@
+import { registerSetupAudit } from '@nexus/service-utils';
 import { externalProvidersEnabled } from '@nexus/service-utils';
 import { registerQuoteDelivery } from './services/quote-delivery.js';
 import { startCampaignConsumer } from './consumers/campaign.consumer.js';
@@ -102,6 +103,7 @@ app.addHook('preParsing', async (request, _reply, payload) => {
   });
 });
 
+registerSetupAudit(app, scopedPrisma);
 registerHealthRoutes(app, 'comm-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
 

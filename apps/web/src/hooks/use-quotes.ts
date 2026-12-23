@@ -117,7 +117,8 @@ export interface Quote {
     | 'REJECTED'
     | 'EXPIRED'
     | 'VOID'
-    | 'CONVERTED';
+    | 'CONVERTED'
+    | 'SUPERSEDED';
   version: number;
   currency: string;
   subtotal: string;

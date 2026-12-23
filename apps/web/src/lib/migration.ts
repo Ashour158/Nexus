@@ -52,6 +52,18 @@ export function importState(job: ImportJob) {
   return job.failed || job.imported !== job.totalRows ? 'partial' : 'complete';
 }
 
+// The job sees a compacted CSV after duplicate decisions. Map its one-based
+// data lines (header on line 1) back to the original worksheet for display.
+export function selectedImportRows(file: ReturnType<typeof readCsv>, blocked: Set<number>) {
+  const lines: number[] = [];
+  const rows = file.rows.filter((_, index) => {
+    if (blocked.has(index + 2)) return false;
+    lines.push(index + 2);
+    return true;
+  });
+  return { headers: file.headers, rows, sourceLine: (line: number) => lines[line - 2] ?? line };
+}
+
 export function rejectedCsv(file: ReturnType<typeof readCsv>, job: ImportJob) {
   const indices = new Set(job.errors.map(e => e.row - 2));
   const rejected = file.rows.filter((_, i) => indices.has(i));

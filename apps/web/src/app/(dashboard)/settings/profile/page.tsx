@@ -1,5 +1,6 @@
-﻿'use client';
+'use client';
 
+import { memberCode } from '@/lib/member-label';
 import Image from 'next/image';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -262,6 +263,7 @@ function SecurityTab({ user }: { user: Record<string, unknown> }) {
 export default function ProfileSettingsPage() {
   const [activeTab, setActiveTab] = useState<Tab>('personal');
   const token = useAuthStore((s) => s.accessToken);
+  const memberId = useAuthStore(s => s.userId);
   const qc = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -304,7 +306,8 @@ export default function ProfileSettingsPage() {
           <AvatarDisplay avatarUrl={user.avatarUrl as string | undefined} />
           <div className="text-white">
             <h2 className="text-xl font-bold">{user.firstName as string} {user.lastName as string}</h2>
-            <p className="mt-1 text-xs text-primary">{user.email as string}</p>
+            <p className="mt-1 text-xs">{user.email as string}</p>
+            {memberId && <p className="mt-1 text-xs">Team member code · {memberCode(memberId)}</p>}
           </div>
         </div>
         <div className="flex border-b border-outline-variant bg-surface-container-low">

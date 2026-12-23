@@ -93,6 +93,7 @@ export function createContractsService(prisma: FinancePrisma) {
       tenantId: string,
       data: CreateContractInput, actorId?: string
     ): Promise<Contract> {
+      validateDates(data.startDate, data.endDate);
       checkBillingCurrency(data.currency);
       const contractNumber = await generateContractNumber(prisma, tenantId);
       const created = await prisma.contract.create({
@@ -132,6 +133,8 @@ export function createContractsService(prisma: FinancePrisma) {
       data: UpdateContractInput & { expectedVersion?: number }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      validateDates(data.startDate === undefined ? existing.startDate : data.startDate,
+        data.endDate === undefined ? existing.endDate : data.endDate);
       assertStatusUpdate('contract', existing.status, data.status);
       checkBillingCurrency(data.currency ?? existing.currency);
       if (existing.status === 'ACTIVE' && data.currency !== undefined && data.currency !== existing.currency) {
@@ -281,3 +284,9 @@ export function createContractsService(prisma: FinancePrisma) {
 }
 
 export type ContractsService = ReturnType<typeof createContractsService>;
+
+function validateDates(start?: string | Date | null, end?: string | Date | null) {
+  if (start && end && new Date(end).getTime() < new Date(start).getTime()) {
+    throw new BusinessRuleError('Contract end date cannot be before its start date.');
+  }
+}

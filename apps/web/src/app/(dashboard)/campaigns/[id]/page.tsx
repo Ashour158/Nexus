@@ -3,6 +3,7 @@
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
 import { useAuthStore } from '@/stores/auth.store';
+import { CreateTicketModal } from '@/components/tickets/create-ticket-modal';
 import { useUsers } from '@/hooks/use-users';
 import { AudienceBuilder } from '@/components/campaigns/AudienceBuilder';
 import { useMemo, useState } from 'react';
@@ -319,9 +320,12 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
   const { data: members, isLoading, isError, refetch } = useCampaignMembers(campaignId);
   const removeMember = useRemoveCampaignMember();
   const rows = members ?? [];
+  const canCreateTicket = useAuthStore(s => s.hasPermission('tickets:create') || s.hasPermission('campaigns:update'));
+  const [handoff, setHandoff] = useState<{ memberId: string; campaignId: string; contactId: string; email: string }>();
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+      {handoff && canCreateTicket && <CreateTicketModal open handoff={handoff} onClose={() => setHandoff(undefined)} />}
       <CRMCard title={tr('Members')} description={`${rows.length} ${tr('loaded')}`} padded={false}>
         {isError ? (
           <div className="p-5">
@@ -364,6 +368,8 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
                       </CRMStatusBadge>
                     </td>
                     <td className="px-5 py-3 text-end">
+                      {canCreateTicket && m.entityType === 'CONTACT' && <button type="button" className="me-3 text-sm text-primary underline"
+                        onClick={() => setHandoff({memberId:m.id, campaignId, contactId: m.entityId, email: m.email})}>Create ticket</button>}
                       <button
                         type="button"
                         disabled={frozen || removeMember.isPending || m.status !== 'PENDING'}

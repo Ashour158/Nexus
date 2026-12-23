@@ -29,7 +29,7 @@ const ConditionSchema = z.object({
 
 const ActionSchema = z.object({
   type: z.enum(SUPPORTED_ACTION_TYPES as [string, ...string[]]),
-  config: z.record(z.string(), z.unknown()).default({}),
+  config: z.record(z.string(), z.unknown()).refine(config => !('_raw' in config), 'Enter a valid action configuration').default({}),
 });
 
 const ScheduledActionSchema = z.object({

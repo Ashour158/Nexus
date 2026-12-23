@@ -337,7 +337,12 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
     where: { tenantId: TENANT_ID, token, entityId: quoteId, action: 'accepted' },
     select: { attestation: true },
   });
-  expect(signatures).toEqual([{ attestation: { signerName: 'Pilot Buyer', signerTitle: 'Purchasing' } }]);
+  // A duplicate acceptance must preserve both the original buyer and the exact
+  // commercial receipt. This synthetic workspace has no configured issuer.
+  expect(signatures).toEqual([{ attestation: {
+    signerName: 'Pilot Buyer', signerTitle: 'Purchasing',
+    receipt: { currency: 'USD', quoteNumber: createdQuote.quoteNumber, sellerName: null, total: 7500 },
+  } }]);
   const acceptedQuote = await services.clients.finance.quote.findFirstOrThrow({ where: { tenantId: TENANT_ID, id: quoteId } });
   expect(acceptedQuote.status).toBe('ACCEPTED');
 

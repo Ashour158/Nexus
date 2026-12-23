@@ -24,6 +24,7 @@ import { createDealsService } from '../services/deals.service.js';
 import { resolveForecastWindow } from './forecast.routes.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
 import { createQuoteProjectionsService } from '../services/quote-projections.service.js';
+import { regulated, reviewKey } from '../lib/regulated-review.js';
 import { getFieldHistory } from '../lib/field-history.js';
 import { getReadBlockedFields } from '../lib/write-guards.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
@@ -114,7 +115,7 @@ export async function registerDealsRoutes(
         }
         const fields = ['id','accountId','accountName','name','code','pipelineId','stageId','ownerId',
           'currency','amount','status','version','expectedCloseDate','actualCloseDate','contractEndDate',
-          'isRenewal','createdAt','updatedAt','nextStep','probability','forecastCategory'];
+          'isRenewal','createdAt','updatedAt','stageEnteredAt','nextStep','probability','forecastCategory'];
         const projection = Object.fromEntries(fields.map(key => [key, row[key]]));
         // Use the already masked, ownership-filtered list. Never return the
         // underlying feature explanations in a portfolio projection.
@@ -187,6 +188,17 @@ export async function registerDealsRoutes(
 
   await app.register(
     async (r) => {
+      // Writes return deal DTOs too. Never bypass the caller's current read policy on these responses.
+      r.addHook('preSerialization', async (request, reply, payload) => {
+        if (request.method === 'GET' || reply.statusCode >= 400 || !payload) return payload;
+        const jwt = request.user as JwtPayload;
+        const data = (payload as {data?: Record<string, unknown>}).data;
+        if (data && typeof data === 'object' && 'pipelineId' in data) {
+          const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'deal', jwt.roles ?? []);
+          for (const key of hidden) delete data[key];
+        }
+        return payload;
+      });
       // ─── EXECUTIVE SUMMARY (authorized deals, one currency at a time) ────
       r.get(
         '/deals/executive-summary',
@@ -311,6 +323,10 @@ export async function registerDealsRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          if (q.minAmount != null || q.maxAmount != null || q.sortBy === 'amount') {
+            const hidden = await getReadBlockedFields(prisma,jwt.tenantId,'deal',jwt.roles ?? []);
+            if (hidden.has('amount')) return reply.code(403).send({success:false,error:'Deal amounts unavailable'});
+          }
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
@@ -501,7 +517,7 @@ export async function registerDealsRoutes(
             }));
             return reply.send({ success:true, data });
           }
-          const data = await getFieldHistory(prisma, jwt.tenantId, 'deal', id);
+          const data = await getFieldHistory(prisma, jwt.tenantId, 'deal', id, undefined, jwt.roles ?? []);
           return reply.send({ success: true, data });
         }
       );
@@ -514,7 +530,7 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           await deals.getDealById(jwt.tenantId, id);
           const [fieldChanges, attachmentsRows] = await Promise.all([
-            getFieldHistory(prisma, jwt.tenantId, 'deal', id),
+            getFieldHistory(prisma, jwt.tenantId, 'deal', id, undefined, jwt.roles ?? []),
             prisma.attachment.findMany({
               where: { tenantId: jwt.tenantId, module: 'deal', recordId: id },
               orderBy: { createdAt: 'desc' },
@@ -552,8 +568,11 @@ export async function registerDealsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           await deals.getDealById(jwt.tenantId, id);
+          // Never expose internal event payloads, including historical deal values.
           const data = await prisma.outboxMessage.findMany({
+            select: { id:true, eventType:true, status:true, createdAt:true },
             where: {
+              tenantId: jwt.tenantId,
               OR: [
                 { aggregateId: id },
                 { payload: { path: ['payload', 'dealId'], equals: id } },
@@ -562,7 +581,7 @@ export async function registerDealsRoutes(
             orderBy: { createdAt: 'desc' },
             take: 100,
           });
-          return reply.send({ success: true, data });
+          return reply.send({ success: true, data:data.map(row => ({...row,type:row.eventType})) });
         }
       );
 
@@ -774,6 +793,33 @@ export async function registerDealsRoutes(
       );
 
       // ─── WON ────────────────────────────────────────────────────────────
+      r.post('/deals/:id/compliance-approval', {preHandler:requirePermission(PERMISSIONS.DEALS.WIN)},
+        async (request, reply) => {
+          const {id} = IdParamSchema.parse(request.params);
+          const jwt = request.user as JwtPayload;
+          if (!jwt.roles.some(role => ['SALES_MANAGER','ADMIN','SUPER_ADMIN'].includes(role))) {
+            return reply.code(403).send({success:false,error:{message:'Manager access required.'}});
+          }
+          const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization);
+          if (!guard.ok) return reply.code(guard.status).send({success:false,error:{message:guard.message}});
+          const hidden = await getReadBlockedFields(prisma,jwt.tenantId,'deal',jwt.roles);
+          if (hidden.has('amount')) return reply.code(403).send({success:false,error:{message:'Deal value access required.'}});
+          const body = z.object({
+            evidence:z.string().trim().max(1500).url().refine(v=>v.startsWith('https://')),
+            reason:z.string().trim().min(10).max(1000), updatedAt:z.string().datetime(),
+          }).parse(request.body);
+          const deal = await prisma.deal.findFirst({where:{id,tenantId:jwt.tenantId,deletedAt:null},include:{pipeline:true}});
+          if (!deal || !regulated(deal.pipeline) || deal.status !== 'OPEN' || deal.ownerId === jwt.sub ||
+              deal.updatedAt.toISOString() !== body.updatedAt) {
+            return reply.code(409).send({success:false,error:{message:'Refresh and review an open regulated deal owned by someone else.'}});
+          }
+          const approval = await prisma.fieldChangeLog.create({
+            data:{...reviewKey(deal),changedBy:jwt.sub,
+              newValue:JSON.stringify({reason:body.reason,evidence:body.evidence})},
+            select:{id:true,changedAt:true},
+          });
+          return reply.code(201).send({success:true,data:approval});
+        });
       r.post(
         '/deals/:id/won',
         { preHandler: requirePermission(PERMISSIONS.DEALS.WIN) },
@@ -824,6 +870,13 @@ export async function registerDealsRoutes(
             if (!allowed) {
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
             }
+          }
+          if (deal?.status === 'OPEN' && regulated(deal.pipeline)) {
+            const review = await prisma.fieldChangeLog.findFirst({
+              where:reviewKey(deal), orderBy:{changedAt:'desc'},select:{changedAt:true,changedBy:true},
+            });
+            const approvedAt = review && review.changedBy !== deal.ownerId ? review.changedAt : null;
+            return reply.send({success:true,data:{...deal,regulatoryReview:{approvedAt}}});
           }
           return reply.send({ success: true, data: deal });
         }

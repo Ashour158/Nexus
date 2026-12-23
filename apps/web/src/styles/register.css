@@ -211,7 +211,12 @@
 .sales-register .reg-compare a:hover { text-decoration: underline; }
 .sales-register .reg-footer { font-size: 12px; color: var(--text-secondary); min-height: 50px; }
 .sales-register .reg-footer .reg-tool { font-size: 12px; padding: 5px; }
-.sales-register .reg-board { padding: 15px; background: rgb(var(--md-background)); }
+.sales-register .reg-board {
+  width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+  contain: inline-size; overflow-x: auto; overflow-wrap: anywhere;
+  padding: 15px; background: rgb(var(--md-background));
+}
+.sales-register .reg-board > * { min-width: 0; max-width: 100%; }
 @container register (max-width: 930px) {
   .sales-register .reg-cap { gap: 4px; padding-inline: 14px; }
   .sales-register .reg-search { flex-basis: 155px; }

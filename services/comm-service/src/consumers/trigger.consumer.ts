@@ -55,13 +55,13 @@ export async function startTriggerConsumer(deps: TriggerConsumerDeps): Promise<N
     });
     const vars: Record<string, string> = {
       dealId: payload.dealId,
-      amount: String(payload.amount),
-      currency: payload.currency,
+      amount: 'See the deal for details',
+      currency: '',
     };
-    const subject = tpl ? renderSafe(deps.templates, tpl, vars).subject : `Deal won: ${payload.dealId}`;
+    const subject = tpl ? renderSafe(deps.templates, tpl, vars).subject : 'Deal won';
     const html = tpl
       ? renderSafe(deps.templates, tpl, vars).htmlBody
-      : `<p>Congratulations — deal <strong>${payload.dealId}</strong> is won.</p><p>${payload.currency} ${payload.amount}</p>`;
+      : `<p>Congratulations! Open the won deal in Nexus to review details.</p>`;
     await deps.outbox.queueEmail(tenantId, {
       to: ownerEmail,
       subject,

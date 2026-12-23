@@ -172,7 +172,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   app.addHook('preHandler', recordSharingGuard(prisma as never));
 
   await registerAllRoutes(app, scopedPrisma, producer, prisma);
-  await registerGraphQL(app, scopedPrisma);
+  await registerGraphQL(app, scopedPrisma, producer);
 
   return { app, prismaHealth };
 }

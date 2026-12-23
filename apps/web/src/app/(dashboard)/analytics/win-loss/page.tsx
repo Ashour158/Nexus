@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useEffect, useState } from 'react';
 
 interface WinLossData {
@@ -25,6 +27,12 @@ const PERIODS = [
 ];
 
 export default function WinLossPage() {
+  const permitted = useAuthStore(s => s.hasPermission('deals:read') && s.hasPermission('analytics:read'));
+  return permitted ? <SalesView /> : <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
+}
+
+function SalesView() {
+  const token = useAuthStore(s => s.accessToken);
   const [period, setPeriod] = useState('90');
   const [data, setData] = useState<WinLossData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -32,8 +40,9 @@ export default function WinLossPage() {
 
   useEffect(() => {
     setLoading(true);
-    fetch(`/api/crm/analytics/win-loss?period=${period}`)
+    fetch(`/api/crm/analytics/win-loss?period=${period}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((r) => {
+        if (r.status === 403) throw new Error('Ask your workspace administrator for sales reporting access.');
         if (!r.ok) throw new Error(`Win/loss request failed (${r.status})`);
         return r.json();
       })
@@ -47,7 +56,7 @@ export default function WinLossPage() {
         setError(err instanceof Error ? err.message : 'Unable to load win/loss analytics');
         setLoading(false);
       });
-  }, [period]);
+  }, [period, token]);
 
   const maxLostCount = data?.lostReasons?.length
     ? Math.max(...data.lostReasons.map((r) => r.count), 1)

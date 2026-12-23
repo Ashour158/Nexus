@@ -3,6 +3,7 @@ import Image from 'next/image';
 import { quoteUrl, readableQuote, canRespond } from '@/lib/portal-quote';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { directionFor } from '@/i18n/config';
+import { createHash } from 'node:crypto';
 import { QuoteDecision } from './quote-decision';
 
 /**
@@ -25,7 +26,8 @@ const COPY_DIR = directionFor(COPY_LOCALE);
 
 interface PortalContext {
   entityType: string;
-  decision?: 'accepted' | 'rejected' | null;
+  decision?: 'accepted' | 'rejected' | 'superseded' | null;
+  recordedAt?: string;
   entityData: Record<string, unknown> | null;
   branding: { logoUrl?: string | null; primaryColor?: string; companyName?: string | null };
 }
@@ -56,6 +58,20 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
         <div className="public-brand"><NexusMark /> nexus</div>
         <h1 className="text-2xl font-semibold">Portal link unavailable</h1>
         <p className="mt-2 text-on-surface-variant">This link may have expired or been revoked.</p>
+      </main>
+    );
+  }
+  const reference = 'Q-' + createHash('sha256').update(params.token).digest('hex').slice(0, 16).toUpperCase();
+  if (ctx?.entityType === 'RECEIPT') {
+    const closed = ctx.decision === 'superseded';
+    return (
+      <main dir={COPY_DIR} className="mx-auto max-w-2xl space-y-3 p-8">
+        <div className="public-brand"><NexusMark /> nexus</div>
+        <h1 className="text-2xl font-semibold">{closed ? 'Quote no longer available' :
+          ctx.decision === 'accepted' ? 'Quote accepted' : 'Quote rejected'}</h1>
+        <p>{closed ? 'This offer was superseded. No response was applied. Contact your sales representative for the current offer.' :
+          'Your response is confirmed. Save this reference for your records.'}</p>
+        <p>Reference {reference}{ctx.recordedAt && ' · ' + formatDate(ctx.recordedAt, COPY_LOCALE)}</p>
       </main>
     );
   }
@@ -146,7 +162,7 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
 
       <section className="flex flex-wrap gap-2">
         {canRespond(quote) ? (
-          <QuoteDecision token={params.token} version={quote.version} previous={ctx.decision} />
+          <QuoteDecision token={params.token} version={quote.version} reference={reference} previous={ctx.decision === 'superseded' ? null : ctx.decision} />
         ) : (
           <p className="w-full text-sm text-on-surface-variant">This quote is closed or expired and cannot receive another response.</p>
         )}

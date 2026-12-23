@@ -1,4 +1,5 @@
 import { BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
+import { regulated } from '../lib/regulated-review.js';
 import type {
   CreatePipelineInput,
   CreateStageInput,
@@ -84,7 +85,7 @@ export function createPipelinesService(prisma: CrmPrisma) {
           data: {
             tenantId,
             name: data.name,
-            type: data.type ?? 'sales',
+            type: regulated(data) ? 'regulated' : data.type ?? 'sales',
             description: data.description,
             ownedBy: data.ownedBy,
             currency: data.currency,
@@ -122,7 +123,7 @@ export function createPipelinesService(prisma: CrmPrisma) {
       id: string,
       data: UpdatePipelineInput
     ): Promise<Pipeline> {
-      await loadPipelineOrThrow(tenantId, id);
+      const current = await loadPipelineOrThrow(tenantId, id);
       return prisma.$transaction(async (tx) => {
         if (data.isDefault) {
           await tx.pipeline.updateMany({
@@ -132,7 +133,8 @@ export function createPipelinesService(prisma: CrmPrisma) {
         }
         const update: Prisma.PipelineUpdateInput = {};
         if (data.name !== undefined) update.name = data.name;
-        if (data.type !== undefined) update.type = data.type;
+        if (regulated(current) || regulated(data)) update.type = 'regulated';
+        else if (data.type !== undefined) update.type = data.type;
         if (data.description !== undefined) update.description = data.description;
         if (data.ownedBy !== undefined) update.ownedBy = data.ownedBy;
         if (data.currency !== undefined) update.currency = data.currency;

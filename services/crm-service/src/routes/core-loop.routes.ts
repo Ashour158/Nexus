@@ -10,6 +10,9 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import type { NexusProducer } from '@nexus/kafka';
 import type { CrmPrisma } from '../prisma.js';
 import { createContactsService } from '../services/contacts.service.js';
+import { filterReadableRecords } from '../lib/sharing.js';
+import { resolveSubordinateIds } from '../lib/access-context.js';
+import { getReadBlockedFields } from '../lib/write-guards.js';
 import { createDealsService } from '../services/deals.service.js';
 import { createAccountsService } from '../services/accounts.service.js';
 
@@ -336,11 +339,14 @@ export async function registerCoreLoopRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.READ) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
-          const rows = await prisma.deal.findMany({
-            where: { tenantId: jwt.tenantId },
+          const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'deal', jwt.roles ?? []);
+          const candidates = await prisma.deal.findMany({
+            where: { tenantId: jwt.tenantId, deletedAt: null },
             orderBy: { createdAt: 'desc' },
             take: 10000,
           });
+          const rows = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal', candidates,
+            await resolveSubordinateIds(jwt, request.headers.authorization));
           const fields = [
             'id',
             'name',
@@ -356,7 +362,7 @@ export async function registerCoreLoopRoutes(
             'expectedCloseDate',
             'createdAt',
             'updatedAt',
-          ] as const;
+          ].filter(key => !hidden.has(key));
           const header = fields.join(',');
           const body = rows
             .map((deal) =>

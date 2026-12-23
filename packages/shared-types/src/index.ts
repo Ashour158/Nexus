@@ -1108,3 +1108,20 @@ export interface FieldMapping {
 }
 
 export * from './ambient-transaction.js';
+
+/** Only a paired, approved publication can enable public registration. */
+export function publishedDocuments(env: Record<string, string | undefined>) {
+  const approved = env.NEXUS_LEGAL_APPROVAL?.trim();
+  if (!approved) return null;
+  const links = [env.NEXUS_PRIVACY_URL, env.NEXUS_TERMS_URL].map(raw => {
+    try {
+      const url = new URL(raw ?? '');
+      if (url.protocol !== 'https:' || url.username || url.password ||
+          /^\/legal\/(terms|privacy)\/?$/.test(url.pathname) && url.hostname === env.DOMAIN ||
+          /(^|\.)example\.(com|net|org)$/.test(url.hostname)) return null;
+      return url.href;
+    } catch { return null; }
+  });
+  const [privacy, terms] = links;
+  return privacy && terms && privacy !== terms ? { privacy, terms } : null;
+}

@@ -1,5 +1,7 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
+
 import { useEffect, useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
@@ -41,7 +43,7 @@ export function AppProviders({ children, locale = 'en', messages, timeZone }: Ap
           queries: {
             staleTime: 30_000,
             refetchOnWindowFocus: false,
-            retry: 1,
+            retry: (attempt, error) => attempt < 1 && !accessDenied(error),
           },
           mutations: { retry: 0 },
         },

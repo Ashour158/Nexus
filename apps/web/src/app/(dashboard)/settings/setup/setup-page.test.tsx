@@ -64,6 +64,9 @@ describe('guided setup screen', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/finance/currencies') {
+          return Response.json({data:[{code:'USD',isBase:true,isActive:true}]});
+        }
         if (url.pathname === '/api/setup/apply-template' && (init?.method ?? 'GET') === 'GET') {
           return new Response(JSON.stringify(TEMPLATES), {
             status: 200,

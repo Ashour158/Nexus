@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { NotFoundError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -14,6 +15,26 @@ export async function registerAuditLogsRoutes(
 ): Promise<void> {
   await app.register(
     async (r) => {
+      r.post('/audit-logs/setup-template', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        async (request, reply) => {
+          const jwt = request.user as JwtPayload;
+          if (!jwt.roles.includes('SUPER_ADMIN')) return reply.code(403).send({ success: false });
+          const entry = z.object({
+            template: z.enum(['regulated','product','services']),
+            status: z.enum(['started','completed','interrupted']),
+            objects: z.array(z.object({
+              label: z.string().min(1).max(180),
+              id: z.string().max(120).optional(),
+              status: z.enum(['created','failed','reused']),
+            })).max(100),
+          }).parse(request.body);
+          await prisma.auditLog.create({data:{
+            tenantId: jwt.tenantId, userId: jwt.sub,
+            action: 'Template installation ' + entry.status, resource: 'Guided setup',
+            resourceId: entry.template, newValue: entry,
+          }});
+          return reply.code(201).send({success:true});
+        });
       r.get(
         '/audit-logs',
         { preHandler: requirePermission(PERMISSIONS.AUDIT.READ) },

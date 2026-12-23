@@ -257,6 +257,19 @@ describe('trigger consumer idempotency (defect 1)', () => {
     kafka.FakeNexusConsumer.instances.length = 0;
   });
 
+  it('records a quota denial once and propagates infrastructure errors', async () => {
+    const { consumer } = await start(state);
+    const denied = Object.assign(new Error('quota'), { code: 'PLAN_LIMIT_REACHED' });
+    vi.mocked(usageGuard.check).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(new Error('billing unavailable'));
+    await consumer.deliver(dealCreated('quota'));
+    await consumer.deliver(dealCreated('quota'));
+    expect(state.executions).toHaveLength(1);
+    expect(state.executions[0]).toMatchObject({ status: 'FAILED', triggerEventId: 'quota' });
+    expect(state.steps).toHaveLength(0);
+    await expect(consumer.deliver(dealCreated('outage'))).rejects.toThrow('billing unavailable');
+  });
+
   it('runs each invoice correction and reversal exactly once', async () => {
     const { consumer } = await start(state);
     for (const type of ['invoice.credited', 'invoice.credit.reversed']) {

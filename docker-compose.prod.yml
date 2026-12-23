@@ -242,7 +242,13 @@ services:
         condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-auth-service:${IMAGE_TAG:-release-tag-required}
     restart: always
-    environment: *release-metadata
+    environment:
+      <<: *release-metadata
+      NEXUS_REGISTRATION_MODE: ${NEXUS_REGISTRATION_MODE:-public}
+      NEXUS_LEGAL_APPROVAL: ${NEXUS_LEGAL_APPROVAL:-}
+      NEXUS_TERMS_URL: ${NEXUS_TERMS_URL:-}
+      NEXUS_PRIVACY_URL: ${NEXUS_PRIVACY_URL:-}
+      DOMAIN: ${DOMAIN:-}
     healthcheck:
       # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
       # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a
@@ -726,7 +732,13 @@ services:
         condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-web:${IMAGE_TAG:-release-tag-required}
     restart: always
-    environment: *release-metadata
+    environment:
+      <<: *release-metadata
+      NEXUS_REGISTRATION_MODE: ${NEXUS_REGISTRATION_MODE:-public}
+      NEXUS_LEGAL_APPROVAL: ${NEXUS_LEGAL_APPROVAL:-}
+      NEXUS_TERMS_URL: ${NEXUS_TERMS_URL:-}
+      NEXUS_PRIVACY_URL: ${NEXUS_PRIVACY_URL:-}
+      DOMAIN: ${DOMAIN:-}
     healthcheck:
       # 127.0.0.1, not localhost: in these images localhost resolves to ::1 first and
       # the service binds 0.0.0.0, which is IPv4 only, so the probe is refused by a

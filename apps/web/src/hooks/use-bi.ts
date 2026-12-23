@@ -25,8 +25,12 @@ const bi = apiClients.bi;
 // ---------------------------------------------------------------------------
 
 export function useFieldCatalog(dataset: Dataset) {
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const permissions = useAuthStore(s => s.permissions);
   return useQuery<FieldCatalog>({
-    queryKey: ['analytics', 'fields', dataset],
+    retry: false,
+    queryKey: ['analytics', 'fields', dataset, tenant, user, permissions],
     queryFn: () => analytics.get<FieldCatalog>('/query/fields', { params: { dataset } }),
     staleTime: 5 * 60_000,
   });

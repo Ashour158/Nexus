@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useEffect, useState } from 'react';
 
 interface RepData {
@@ -18,6 +20,12 @@ const PERIODS = [
 ];
 
 export default function LeaderboardPage() {
+  const permitted = useAuthStore(s => s.hasPermission('deals:read'));
+  return permitted ? <SalesView /> : <p role="alert">Ask your workspace administrator for sales reporting access.</p>;
+}
+
+function SalesView() {
+  const token = useAuthStore(s => s.accessToken);
   const [period, setPeriod] = useState('30');
   const [reps, setReps] = useState<RepData[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,8 +33,9 @@ export default function LeaderboardPage() {
 
   useEffect(() => {
     setLoading(true);
-    fetch(`/api/crm/analytics/leaderboard?period=${period}`)
+    fetch(`/api/crm/analytics/leaderboard?period=${period}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((r) => {
+        if (r.status === 403) throw new Error('Ask your workspace administrator for sales reporting access.');
         if (!r.ok) throw new Error(`Leaderboard request failed (${r.status})`);
         return r.json();
       })
@@ -40,7 +49,7 @@ export default function LeaderboardPage() {
         setError(err instanceof Error ? err.message : 'Unable to load leaderboard');
         setLoading(false);
       });
-  }, [period]);
+  }, [period, token]);
 
   return (
     <div className="mx-auto max-w-4xl p-6">

@@ -1,5 +1,7 @@
 'use client';
 
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -20,6 +22,7 @@ const inputClass =
 const labelClass = 'block text-xs font-bold uppercase tracking-wider text-on-surface-variant';
 
 export default function NewCampaignPage() {
+  const tr = useWorkspaceLabel();
   const router = useRouter();
   const userId = useAuthStore((s) => s.userId);
   const create = useCreateCampaign();
@@ -34,11 +37,11 @@ export default function NewCampaignPage() {
 
   function handleSubmit() {
     if (!name.trim()) {
-      notify.error('Campaign name is required');
+      notify.error(tr('Campaign name is required'));
       return;
     }
     if (!userId) {
-      notify.error('No active user session — cannot set campaign owner');
+      notify.error(tr('No active user session — cannot set campaign owner'));
       return;
     }
     create.mutate(
@@ -62,34 +65,34 @@ export default function NewCampaignPage() {
   return (
     <CRMModuleShell>
       <CRMPageHeader
-        eyebrow="Marketing"
+        eyebrow={tr('Marketing')}
         icon={Megaphone}
-        title="New campaign"
-        description="Set up a campaign in DRAFT. You can add members and launch it from the campaign detail page."
+        title={tr('New campaign')}
+        description={tr('Set up a campaign in DRAFT. You can add members and launch it from the campaign detail page.')}
         actions={
           <Link
             href="/campaigns"
             className="inline-flex h-10 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface-variant hover:bg-surface-container-low"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back
+            {tr('Back')}
           </Link>
         }
       />
 
       <CRMFormSection
-        title="Campaign details"
-        description="Only a name and type are required. Everything else can be edited later."
+        title={tr('Campaign details')}
+        description={tr('Only a name and type are required. Everything else can be edited later.')}
       >
         <div>
           <label className={labelClass} htmlFor="name">
-            Name
+            {tr('Name')}
           </label>
           <input
             id="name"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Q3 product launch"
+            placeholder={tr('Q3 product launch')}
             className={`mt-1 ${inputClass}`}
           />
         </div>
@@ -97,7 +100,7 @@ export default function NewCampaignPage() {
         <CRMFieldGrid>
           <div>
             <label className={labelClass} htmlFor="type">
-              Type
+              {tr('Type')}
             </label>
             <select
               id="type"
@@ -107,14 +110,14 @@ export default function NewCampaignPage() {
             >
               {CAMPAIGN_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {tr(t)}
                 </option>
               ))}
             </select>
           </div>
           <div>
             <label className={labelClass} htmlFor="scheduledAt">
-              Scheduled at (optional)
+              {tr('Scheduled at (optional)')}
             </label>
             <input
               id="scheduledAt"
@@ -128,13 +131,13 @@ export default function NewCampaignPage() {
 
         <div>
           <label className={labelClass} htmlFor="subject">
-            Subject
+            {tr('Subject')}
           </label>
           <input
             id="subject"
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
-            placeholder="Email subject line"
+            placeholder={tr('Email subject line')}
             className={`mt-1 ${inputClass}`}
           />
         </div>
@@ -142,19 +145,19 @@ export default function NewCampaignPage() {
         <CRMFieldGrid>
           <div>
             <label className={labelClass} htmlFor="fromName">
-              From name
+              {tr('From name')}
             </label>
             <input
               id="fromName"
               value={fromName}
               onChange={(e) => setFromName(e.target.value)}
-              placeholder="Nexus Marketing"
+              placeholder={tr('Nexus Marketing')}
               className={`mt-1 ${inputClass}`}
             />
           </div>
           <div>
             <label className={labelClass} htmlFor="fromEmail">
-              From email
+              {tr('From email')}
             </label>
             <input
               id="fromEmail"
@@ -169,14 +172,14 @@ export default function NewCampaignPage() {
 
         <div>
           <label className={labelClass} htmlFor="content">
-            Content (HTML)
+            {tr('Content (HTML)')}
           </label>
           <textarea
             id="content"
             value={contentHtml}
             onChange={(e) => setContentHtml(e.target.value)}
             rows={8}
-            placeholder="<h1>Hello {{first_name}}</h1>…"
+            placeholder={'<h1>' + tr('Hello') + ' {{first_name}}</h1>…'}
             className="mt-1 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2 font-mono text-sm text-on-surface outline-none focus:border-primary focus:bg-surface focus:ring-2 focus:ring-primary/30"
           />
         </div>
@@ -186,7 +189,7 @@ export default function NewCampaignPage() {
             href="/campaigns"
             className="inline-flex h-11 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface-variant hover:bg-surface-container-low"
           >
-            Cancel
+            {tr('Cancel')}
           </Link>
           <button
             type="button"
@@ -195,7 +198,7 @@ export default function NewCampaignPage() {
             className="inline-flex h-11 items-center gap-2 rounded-lg bg-[#4f46e5] px-5 text-sm font-bold text-white hover:bg-[#4f46e5] disabled:opacity-50"
           >
             <Save className="h-4 w-4" />
-            {create.isPending ? 'Creating…' : 'Create campaign'}
+            {tr(create.isPending ? 'Creating…' : 'Create campaign')}
           </button>
         </div>
       </CRMFormSection>

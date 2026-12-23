@@ -32,6 +32,8 @@ type Cadence = {
 
 export default function CadencesPage() {
   const qc = useQueryClient();
+  const readSteps = useAuthStore(s => s.hasPermission('activities:read'));
+  const enroll = useAuthStore(s => s.hasPermission('activities:create') && (s.hasPermission('leads:read') || s.hasPermission('contacts:read')));
   const manage = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('settings:read'));
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -43,7 +45,7 @@ export default function CadencesPage() {
     queryKey: ['cadences'],
     queryFn: () => apiClients.cadence.get<Cadence[]>('/cadences'),
     enabled: manage,
-    retry: 1,
+    retry: false,
   });
 
   const create = useMutation({
@@ -82,6 +84,7 @@ export default function CadencesPage() {
   );
   const active = useMemo(() => rows.filter((row) => row.isActive).length, [rows]);
   const enrollments = useMemo(() => rows.reduce((sum, row) => sum + (row.enrollmentCount ?? 0), 0), [rows]);
+  if (!readSteps && !manage) return <p role="alert">Ask your workspace administrator for activity access to view cadence steps.</p>;
   const leadCadences = rows.filter((row) => row.objectType === 'LEAD').length;
   const contactCadences = rows.filter((row) => row.objectType === 'CONTACT').length;
 
@@ -115,15 +118,15 @@ export default function CadencesPage() {
               <RefreshCw className="h-4 w-4" />
               Refresh
             </button>
-            <Link href="/cadences/enroll" className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5]">
+            {readSteps && enroll && <Link href="/cadences/enroll" className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4f46e5] px-4 text-sm font-bold text-white hover:bg-[#4f46e5]">
               <Send className="h-4 w-4" />
               Quick enroll
-            </Link>
+            </Link>}
           </>
         }
       />
 
-      <DueStepsQueue />
+      {readSteps && <DueStepsQueue />}
       {manage && <>
       <CRMToolbar>
         <div className="grid w-full gap-3 lg:grid-cols-[1.2fr_1.4fr_180px_180px]">

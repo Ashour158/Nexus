@@ -111,6 +111,36 @@ describe('accounts service hardening', () => {
     ctx = makeService();
   });
 
+  it('checks the combined lifecycle on create, status-only patches and explicit reactivation', async () => {
+    const {service, prisma} = ctx;
+    await expect(service.createAccount(TENANT, makeAccount({status:'CHURNED',lifecycleStage:'Active'}) as never))
+      .rejects.toThrow(BusinessRuleError);
+    prisma.account.findFirst.mockResolvedValue(makeAccount({lifecycleStage:'Active'}));
+    await expect(service.updateAccount(TENANT,'account_1',{status:'CHURNED'})).rejects.toThrow(BusinessRuleError);
+    prisma.account.findFirst.mockResolvedValue(makeAccount({status:'CHURNED',lifecycleStage:'Churned'}));
+    await expect(service.updateAccount(TENANT,'account_1',{status:'ACTIVE'})).rejects.toThrow(BusinessRuleError);
+    prisma.account.update.mockResolvedValue(makeAccount({lifecycleStage:'Active'}));
+    await service.updateAccount(TENANT,'account_1',{status:'ACTIVE',lifecycleStage:'Active'});
+    expect(prisma.account.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the new owner, task and inbox request together and avoids same-owner repeats', async () => {
+    const {service,prisma} = ctx;
+    const next = makeAccount({ownerId:'newowner'});
+    prisma.account.findFirst.mockResolvedValueOnce(makeAccount()).mockResolvedValue(next);
+    prisma.account.update.mockResolvedValue(next);
+    const outbox = vi.fn().mockResolvedValue({});
+    const create = vi.fn().mockResolvedValue({id:'task',tenantId:TENANT,ownerId:'newowner',type:'TASK'});
+    const transaction = vi.fn(async (fn) => fn({...prisma,activity:{create,count:vi.fn().mockResolvedValue(2)},outboxMessage:{create:outbox}}));
+    Object.assign(prisma,{$transaction:transaction});
+    await service.updateAccount(TENANT,'account_1',{ownerId:'newowner'});
+    await service.updateAccount(TENANT,'account_1',{ownerId:'newowner'});
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0].data).toMatchObject({ownerId:'newowner',accountId:'account_1',customFields:{previousOwnerId:'user_1'}});
+    expect(outbox.mock.calls.map(call=>call[0].data.eventType)).toEqual(['activity.created','notification.requested']);
+    expect(outbox.mock.calls[1][0].data.payload).toMatchObject({recipientId:'newowner', actionUrl:'/accounts/account_1'});
+  });
+
   it('counts accessible accounts before applying page boundaries', async () => {
     ctx.prisma.account.findMany.mockResolvedValue(['hidden','first','second'].map(id => makeAccount({id})));
     const page = await ctx.service.listAccounts(TENANT, {}, { page: 2, limit: 1, sortDir: 'asc' },

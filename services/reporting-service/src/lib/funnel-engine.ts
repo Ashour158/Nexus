@@ -1,7 +1,6 @@
 import type { ReportingPrisma } from '../prisma.js';
 import {
   dealAmount,
-  fetchCanonicalDeals,
   isLostDeal,
   isWonDeal,
   type CanonicalDeal,
@@ -9,6 +8,8 @@ import {
 
 export type FunnelStage = {
   stage: string;
+  stageId?: string;
+  pipelineId?: string;
   count: number;
   totalValue: number;
   nativeValues?: Record<string, number>;
@@ -28,159 +29,76 @@ export type FunnelReport = {
   avgSalesCycledays: number;
 };
 
-/**
- * Ordered sales progression (terminal `Closed Lost` is NOT part of the linear
- * funnel — a lost deal exits the funnel, it does not "convert" to a next stage).
- */
-const PROGRESSION = ['Lead', 'Qualified', 'Proposal', 'Negotiation', 'Closed Won'];
-// NOTE: there is deliberately no WON_STAGE constant. Won/lost are decided by
-// `status` alone (see isWonDeal/isLostDeal in canonical-deals.ts); stage names
-// are only used for per-stage occupancy/progression below.
-const LOST_STAGE = 'Closed Lost';
 const DAY_MS = 86_400_000;
 
-/**
- * Furthest progression index a deal has demonstrably reached. Because CRM only
- * exposes each deal's CURRENT stage (no per-stage transition log), we model the
- * standard cumulative-funnel assumption: a deal sitting in stage `i` has passed
- * through every earlier stage, and a won deal reached the terminal Won stage.
- * A lost deal (or one whose current stage is off-progression) is only counted as
- * having entered the funnel (index 0), since we cannot know how far it advanced.
- */
-function furthestIndex(deal: CanonicalDeal): number {
-  if (isWonDeal(deal)) return PROGRESSION.length - 1;
-  const idx = deal.stage ? PROGRESSION.indexOf(deal.stage) : -1;
-  return idx >= 0 ? idx : 0;
+// Scoped CRM snapshots supply the caller's pipeline definitions. Never mix
+// unrelated progressions, even when teams use identical stage labels.
+function configuredFunnel(deals: CanonicalDeal[]): FunnelStage[] {
+  const pipelines = new Map<string, CanonicalDeal[]>();
+  for (const d of deals) {
+    const key = d.pipelineId ?? '';
+    if (!pipelines.has(key)) pipelines.set(key, []);
+    pipelines.get(key)!.push(d);
+  }
+  const open: FunnelStage[] = [];
+  const closed: FunnelStage[] = [];
+  for (const [pipelineId, rows] of pipelines) {
+    const definitions = [...(rows[0]?.pipelineStages ?? [])].sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
+    const byStage = new Map(definitions.map(s => [s.id, s]));
+    const progression = definitions.filter(s => !s.isWon && !s.isLost);
+    const reached = Array<number>(progression.length + 1).fill(0);
+    const members = new Map<string, CanonicalDeal[]>(definitions.map(s => [s.id, []]));
+    for (const d of rows) {
+      const id = d.stageId ?? '';
+      if (!members.has(id)) members.set(id, []);
+      members.get(id)!.push(d);
+      const index = isWonDeal(d) ? progression.length : Math.max(0, progression.findIndex(s => s.id === id));
+      for (let i = 0; i <= index; i++) reached[i]++;
+    }
+    for (const [stageId, occupants] of members) {
+      const def = byStage.get(stageId);
+      const i = progression.findIndex(s => s.id === stageId);
+      const conversion = i >= 0 && reached[i] ? Math.round(1000 * reached[i + 1] / reached[i]) / 10 : 0;
+      const nativeValues: Record<string, number> = {};
+      let days = 0;
+      for (const d of occupants) {
+        if (d.amount != null && d.currency && /^[A-Z]{3}$/.test(d.currency)) {
+          nativeValues[d.currency] = (nativeValues[d.currency] ?? 0) + dealAmount(d);
+        }
+        const start = Date.parse(d.stageEnteredAt ?? d.updatedAt ?? d.createdAt ?? '');
+        const end = Date.parse(d.wonAt ?? d.lostAt ?? d.actualCloseDate ?? '') || Date.now();
+        if (Number.isFinite(start)) days += Math.max(0, end-start) / DAY_MS;
+      }
+      const name = def?.name ?? occupants[0]?.stage ?? 'Unspecified';
+      const terminal = def ? def.isWon || def.isLost : occupants.every(d => isWonDeal(d) || isLostDeal(d));
+      (terminal ? closed : open).push({
+        pipelineId, stageId, stage: pipelines.size > 1 && rows[0]?.pipelineName ? rows[0].pipelineName + ' · ' + name : name,
+        count: occupants.length, nativeValues,
+        totalValue: Object.keys(nativeValues).length === 1 ? Object.values(nativeValues)[0]! : 0,
+        avgDaysInStage: occupants.length ? Math.round(days / occupants.length) : 0,
+        conversionRate:conversion, dropOffRate: i >= 0 && reached[i] ? 100 - conversion : 0,
+      });
+    }
+  }
+  return [...open, ...closed];
 }
 
 export async function buildFunnelReport(
   _prisma: ReportingPrisma,
-  tenantId: string,
+  _tenantId: string,
   from: Date,
   to: Date,
-  pipelineId?: string,
-  scoped?: CanonicalDeal[]
+  pipelineId: string | undefined,
+  deals: CanonicalDeal[]
 ): Promise<FunnelReport> {
-  const deals = scoped ?? await fetchCanonicalDeals(tenantId, { from, to, pipelineId });
-
-  // Per-stage occupancy (current stage), value, and accumulated dwell time.
-  const amounts = new Map<string, Record<string, number>>();
-  const stageMap = new Map<string, { count: number; totalValue: number; totalDays: number }>();
-  for (const s of PROGRESSION) stageMap.set(s, { count: 0, totalValue: 0, totalDays: 0 });
-  stageMap.set(LOST_STAGE, { count: 0, totalValue: 0, totalDays: 0 });
-
-  // Cohort reach counts: reached[i] = # deals that reached progression stage i.
-  const reached = new Array<number>(PROGRESSION.length).fill(0);
-
-  const now = Date.now();
-  let totalWon = 0;
-  let totalLost = 0;
-  let totalSalesDays = 0;
-  let closedCount = 0;
-
-  for (const deal of deals) {
-    const stageName = deal.stage ?? 'Unknown';
-    if (!stageMap.has(stageName)) stageMap.set(stageName, { count: 0, totalValue: 0, totalDays: 0 });
-    const entry = stageMap.get(stageName)!;
-    entry.count++;
-    if (scoped) {
-      const bucket = amounts.get(stageName) ?? {};
-      if (deal.amount != null && deal.currency && /^[A-Z]{3}$/.test(deal.currency)) {
-        bucket[deal.currency] = (bucket[deal.currency] ?? 0) + dealAmount(deal);
-      }
-      amounts.set(stageName, bucket);
-      entry.totalValue = Object.keys(bucket).length === 1 ? Object.values(bucket)[0]! : 0;
-    } else entry.totalValue += dealAmount(deal);
-
-    // avgDaysInStage: dwell in the CURRENT stage, measured from the last time the
-    // deal moved (updatedAt is the best available proxy for stage-entry, since
-    // there is no transition log) to now (or its close date, whichever applies).
-    const enteredStage = deal.updatedAt
-      ? new Date(deal.updatedAt).getTime()
-      : deal.createdAt
-        ? new Date(deal.createdAt).getTime()
-        : now;
-    const stageEnd = deal.wonAt
-      ? new Date(deal.wonAt).getTime()
-      : deal.lostAt
-        ? new Date(deal.lostAt).getTime()
-        : now;
-    const dwellDays = (stageEnd - enteredStage) / DAY_MS;
-    if (Number.isFinite(dwellDays) && dwellDays > 0) entry.totalDays += dwellDays;
-
-    // Cohort reach: mark every progression stage up to the furthest reached.
-    const fi = furthestIndex(deal);
-    for (let i = 0; i <= fi && i < reached.length; i++) reached[i]++;
-
-    if (isWonDeal(deal)) totalWon++;
-    if (isLostDeal(deal)) totalLost++;
-
-    const createdAt = deal.createdAt ? new Date(deal.createdAt) : null;
-    if (deal.wonAt && createdAt) {
-      const days = (new Date(deal.wonAt).getTime() - createdAt.getTime()) / DAY_MS;
-      if (Number.isFinite(days) && days >= 0) {
-        totalSalesDays += days;
-        closedCount++;
-      }
-    }
-  }
-
-  const stagesArray: FunnelStage[] = PROGRESSION.map((stageName, i) => {
-    const current = stageMap.get(stageName)!;
-    // Real cohort conversion: of everyone who reached stage i, what fraction
-    // went on to reach stage i+1.
-    const reachedHere = reached[i];
-    const reachedNext = i < reached.length - 1 ? reached[i + 1] : 0;
-    const conversionRate = i < reached.length - 1 && reachedHere > 0 ? (reachedNext / reachedHere) * 100 : 0;
-    const dropOff = i < reached.length - 1 ? 100 - conversionRate : 0;
-    return {
-      stage: stageName,
-      count: current.count,
-      totalValue: current.totalValue,
-      avgDaysInStage: current.count > 0 ? Math.round(current.totalDays / current.count) : 0,
-      conversionRate: Math.round(conversionRate * 10) / 10,
-      dropOffRate: Math.round(Math.max(0, dropOff) * 10) / 10,
-    };
-  });
-
-  // Terminal Closed Lost bucket (off-progression, no forward conversion).
-  const lost = stageMap.get(LOST_STAGE)!;
-  if (lost.count > 0) {
-    stagesArray.push({
-      stage: LOST_STAGE,
-      count: lost.count,
-      totalValue: lost.totalValue,
-      avgDaysInStage: lost.count > 0 ? Math.round(lost.totalDays / lost.count) : 0,
-      conversionRate: 0,
-      dropOffRate: 0,
-    });
-  }
-
-  // Any dynamically discovered stages not in the known set.
-  const known = new Set<string>([...PROGRESSION, LOST_STAGE]);
-  for (const [k, current] of stageMap.entries()) {
-    if (known.has(k)) continue;
-    stagesArray.push({
-      stage: k,
-      count: current.count,
-      totalValue: current.totalValue,
-      avgDaysInStage: current.count > 0 ? Math.round(current.totalDays / current.count) : 0,
-      conversionRate: 0,
-      dropOffRate: 0,
-    });
-  }
-
+  const won = deals.filter(isWonDeal);
+  const lost = deals.filter(isLostDeal);
+  const cycles = won.map(d => (Date.parse(d.wonAt ?? d.actualCloseDate ?? '') - Date.parse(d.createdAt ?? '')) / DAY_MS)
+    .filter(n => Number.isFinite(n) && n >= 0);
   return {
-    pipelineId: pipelineId ?? null,
-    period: { from: from.toISOString(), to: to.toISOString() },
-    stages: scoped ? stagesArray.map(stage => ({ ...stage, nativeValues: amounts.get(stage.stage) ?? {} })) : stagesArray,
-    totalDeals: deals.length,
-    totalWon,
-    totalLost,
-    overallConversionRate:
-      totalWon + totalLost > 0
-        ? Math.round((totalWon / (totalWon + totalLost)) * 1000) / 10
-        : 0,
-    avgSalesCycledays: closedCount > 0 ? Math.round(totalSalesDays / closedCount) : 0,
+    pipelineId: pipelineId ?? null, period:{ from:from.toISOString(), to:to.toISOString() },
+    stages:configuredFunnel(deals), totalDeals:deals.length, totalWon:won.length,totalLost:lost.length,
+    overallConversionRate: Math.round(1000 * won.length / (won.length + lost.length || 1)) / 10,
+    avgSalesCycledays: Math.round(cycles.reduce((a,b)=>a+b,0) / (cycles.length || 1)),
   };
 }

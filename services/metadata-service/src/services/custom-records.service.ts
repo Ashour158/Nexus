@@ -40,6 +40,15 @@ function withFormulas(data: Record<string, unknown>, fields: CustomModuleField[]
   return out;
 }
 
+export function validateComplianceReview(moduleName:string, data:Record<string,unknown>) {
+  if (moduleName !== 'compliance_review' || data.outcome !== 'Cleared') return;
+  if (typeof data.reviewer !== 'string' || !data.reviewer.trim() ||
+      typeof data.evidence_link !== 'string' || !URL.canParse(data.evidence_link) ||
+      new URL(data.evidence_link).protocol !== 'https:') {
+    throw new ValidationError('A cleared review requires the reviewer and a secure HTTPS evidence link.');
+  }
+}
+
 export function createCustomRecordsService(prisma: MetadataPrisma) {
   async function loadModuleOrThrow(tenantId: string, moduleId: string) {
     const mod = await prisma.customModule.findFirst({ where: { id: moduleId, tenantId } });
@@ -139,7 +148,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
     },
 
     async createRecord(tenantId: string, moduleId: string, data: Record<string, unknown>, ownerId?: string) {
-      await loadModuleOrThrow(tenantId, moduleId);
+      const mod = await loadModuleOrThrow(tenantId, moduleId);
       const fields = await getFields(tenantId, moduleId);
       const fieldDefs = fields.map(toFieldDef);
 
@@ -148,6 +157,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
       await assertUnique(tenantId, moduleId, result.uniqueChecks);
 
       const stored = withFormulas(result.coerced, fields);
+      validateComplianceReview(mod.apiName, stored);
       const rec = await prisma.customRecord.create({
         data: { tenantId, moduleId, data: stored as Prisma.InputJsonValue, ownerId: ownerId ?? null },
       });
@@ -155,7 +165,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
     },
 
     async updateRecord(tenantId: string, moduleId: string, id: string, data: Record<string, unknown>, ownerId?: string) {
-      await loadModuleOrThrow(tenantId, moduleId);
+      const mod = await loadModuleOrThrow(tenantId, moduleId);
       const fields = await getFields(tenantId, moduleId);
       const fieldDefs = fields.map(toFieldDef);
       const existing = await loadRecordOrThrow(tenantId, moduleId, id, ownerId);
@@ -166,6 +176,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
 
       const merged = { ...((existing.data as Record<string, unknown>) ?? {}), ...result.coerced };
       const stored = withFormulas(merged, fields);
+      validateComplianceReview(mod.apiName, stored);
       const rec = await prisma.customRecord.update({ where: { id, tenantId, moduleId, ownerId, archivedAt: null, updatedAt: existing.updatedAt }, data: { data: stored as Prisma.InputJsonValue } });
       return { ...rec, data: stored };
     },
@@ -174,6 +185,7 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
     // field policy, viewer scope and revision check. No arbitrary JSON writes.
     async correctRecords(tenantId: string, moduleId: string, ownerId: string | undefined,
         change: { field: string; value: string | number | boolean; preview: boolean; rows: {id:string; updatedAt:string}[] }) {
+      const mod = await loadModuleOrThrow(tenantId, moduleId);
       const fields = await getFields(tenantId, moduleId);
       const field = fields.find(f => f.apiName === change.field);
       if (!field || field.unique || !['TEXT','NUMBER','BOOLEAN','DATE','DATETIME','PICKLIST'].includes(field.type) ||
@@ -197,8 +209,11 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
           const detail = { id:item.id, updatedAt, before, after };
           if (updatedAt !== item.updatedAt) { outcomes.push({ ...detail, status:'conflict' }); continue; }
           if (before === after) { outcomes.push({ ...detail, status:'unchanged' }); continue; }
+          const candidate = withFormulas({ ...current, ...result.coerced }, fields);
+          try { validateComplianceReview(mod.apiName, candidate); }
+          catch { outcomes.push({ ...detail, status:'invalid' }); continue; }
           if (change.preview) { outcomes.push({ ...detail, status:'ready' }); continue; }
-          const stored = withFormulas({ ...current, ...result.coerced }, fields);
+          const stored = candidate;
           const write = await prisma.customRecord.updateMany({
             where: { tenantId, moduleId, ownerId, id: item.id, archivedAt: null, updatedAt: existing.updatedAt },
             data:{ data:stored as Prisma.InputJsonValue },

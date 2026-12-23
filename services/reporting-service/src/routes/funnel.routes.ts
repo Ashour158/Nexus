@@ -13,6 +13,9 @@ import {
 // AUTHZ: match sibling bi.routes.ts — ANALYTICS.READ for reads, ANALYTICS.EXPORT
 // for the snapshot-take write. Layers on top of the global jwtVerify preHandler.
 const READ = { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) };
+// Sales reports fetch the caller's deals. Refuse locally before an upstream
+// denial is turned into a gateway outage.
+const SALES = { preHandler: [READ.preHandler, requirePermission(PERMISSIONS.DEALS.READ)] };
 // The historic viewer grant was unscoped. Do not use it for aggregate disclosure.
 async function callerDeals(jwt: JwtPayload, auth: string | undefined, from: Date, to: Date, pipelineId?: string) {
   const rows = await visibleDeals(auth, from, to, pipelineId);
@@ -22,11 +25,15 @@ async function callerDeals(jwt: JwtPayload, auth: string | undefined, from: Date
 const WRITE = { preHandler: requirePermission(PERMISSIONS.ANALYTICS.EXPORT) };
 
 export async function registerFunnelRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
-  app.get('/api/v1/analytics/funnel', READ, async (req, reply) => {
+  app.get('/api/v1/analytics/funnel', SALES, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { from, to, pipelineId } = req.query as { from?: string; to?: string; pipelineId?: string };
     const fromDate = from ? new Date(from) : new Date(Date.now() - 90 * 86400000);
     const toDate = to ? new Date(to) : new Date();
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) toDate.setUTCHours(23,59,59,999);
+    if (!Number.isFinite(fromDate.getTime()) || !Number.isFinite(toDate.getTime()) || fromDate > toDate) {
+      return reply.code(400).send({success:false,error:{code:'VALIDATION_ERROR',message:'Choose a valid date range.'}});
+    }
 
     try {
       const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId,
@@ -38,7 +45,7 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
     }
   });
 
-  app.get('/api/v1/analytics/win-loss', READ, async (req, reply) => {
+  app.get('/api/v1/analytics/win-loss', SALES, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { period, from, to } = req.query as {
       period?: string;
@@ -72,17 +79,21 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
   // Pipeline analytics page (/pipeline/analytics) reads funnel + stageDays from
   // this endpoint. Reuses the funnel engine; there was no route here before, so
   // the web /api/reports/pipeline proxy 404'd.
-  app.get('/api/v1/reports/pipeline', READ, async (req, reply) => {
+  app.get('/api/v1/reports/pipeline', SALES, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { from, to, pipelineId } = req.query as { from?: string; to?: string; pipelineId?: string };
     const fromDate = from ? new Date(from) : new Date(Date.now() - 90 * 86400000);
     const toDate = to ? new Date(to) : new Date();
+    if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) toDate.setUTCHours(23,59,59,999);
+    if (!Number.isFinite(fromDate.getTime()) || !Number.isFinite(toDate.getTime()) || fromDate > toDate) {
+      return reply.code(400).send({success:false,error:{code:'VALIDATION_ERROR',message:'Choose a valid date range.'}});
+    }
     try {
       const report = await buildFunnelReport(prisma, jwt.tenantId, fromDate, toDate, pipelineId,
         await callerDeals(jwt, req.headers.authorization, fromDate, toDate, pipelineId));
       return reply.send({
         funnel: report.stages.map((s) => ({
-          stage: s.stage,
+          stage: s.stage, stageId:s.stageId, pipelineId:s.pipelineId,
           deals: s.count,
           value: s.totalValue,
           nativeValues: s.nativeValues,
@@ -129,7 +140,9 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
     return reply.send({ success: true, message: 'Snapshot taken' });
   });
 
-  app.get('/api/v1/analytics/cohort', READ, async (req, reply) => {
+  // Like snapshots, cohort aggregates use a tenant-wide service identity.
+  app.get('/api/v1/analytics/cohort', { preHandler: [READ.preHandler, requirePermission('deals:read:all')] }, async (req, reply) => {
+    if ((req.user as JwtPayload).roles?.includes('READ_ONLY')) return reply.code(403).send({ success: false });
     const jwt = (req as any).user as JwtPayload;
     const { groupBy = 'ownerId', from, to } = req.query as { groupBy?: string; from?: string; to?: string };
 

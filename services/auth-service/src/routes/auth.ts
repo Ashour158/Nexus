@@ -1,3 +1,4 @@
+import { publishedDocuments } from '@nexus/shared-types';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { ValidationError } from '@nexus/service-utils';
@@ -132,6 +133,11 @@ export async function registerAuthRoutes(
        * built-in roles + the first SUPER_ADMIN user, then signs the caller in.
        */
       r.post('/auth/register', async (request, reply) => {
+        if (process.env.NEXUS_REGISTRATION_MODE === 'public' && !publishedDocuments(process.env)) {
+          return reply.code(503).send({ success: false, error: {
+            code: 'REGISTRATION_CLOSED', message: 'Registration is closed pending publication of the terms and privacy notice.',
+          } });
+        }
         const parsed = RegisterSchema.safeParse(request.body);
         if (!parsed.success) {
           throw new ValidationError('Invalid body', parsed.error.flatten());

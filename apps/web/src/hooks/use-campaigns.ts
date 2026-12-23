@@ -152,7 +152,7 @@ export function useCampaigns(filters: CampaignListFilters = {}) {
     queryKey: campaignKeys.list(filters),
     queryFn: () => apiClients.campaigns.get<Campaign[]>('/campaigns', { params }),
     staleTime: 30_000,
-    retry: 1,
+    retry: false,
   });
 }
 

@@ -181,6 +181,7 @@ export function createForecastRollupService(
     let openCount = 0;
     let wonCount = 0;
     for (const s of states) {
+      if (s.pendingCurrency != null) continue;
       const amt = new Decimal(s.amount.toString());
       const isOpen = s.category === 'commit' || s.category === 'best_case' || s.category === 'pipeline';
       switch (s.category) {
@@ -293,6 +294,7 @@ export function createForecastRollupService(
     let aiWeighted = new Decimal(0);
     const owners = new Set<string>();
     for (const s of states) {
+      if (s.pendingCurrency != null) continue;
       owners.add(s.ownerId);
       const amt = new Decimal(s.amount.toString());
       const key = INTERNAL_TO_PUBLIC[s.category as ForecastCategory] ?? 'PIPELINE';
@@ -372,7 +374,42 @@ export function createForecastRollupService(
     return { target, currency };
   }
 
+  async function repairPending(tenantId: string, period: string) {
+    const rows = await prisma.dealForecastState.findMany({
+      where: { tenantId, period, pendingCurrency: { not: null } },
+    });
+    if (!rows.length) return;
+    await ratesService.snapshot(tenantId);
+    const affected = new Map<string, typeof rows>();
+    for (const row of rows) {
+      if (!row.pendingCurrency || row.pendingAmount == null) continue;
+      const group = affected.get(row.ownerId) ?? [];
+      group.push(row);
+      affected.set(row.ownerId, group);
+    }
+    for (const [ownerId, group] of affected) {
+      const conversions = await Promise.all(group.map(row =>
+        ratesService.convertToBase(tenantId, Number(row.pendingAmount), row.pendingCurrency!)));
+      if (!conversions.some(c => c.resolved)) continue;
+      await prisma.$transaction(async tx => {
+        let changes = 0;
+        for (const [i, row] of group.entries()) {
+          const conversion = conversions[i]!;
+          if (!conversion.resolved) continue;
+          const result = await tx.dealForecastState.updateMany({
+            where: { tenantId, id: row.id, period, ownerId, updatedAt: row.updatedAt,
+              sourceVersion: row.sourceVersion, pendingCurrency: row.pendingCurrency, pendingAmount: row.pendingAmount },
+            data: { amount: conversion.baseAmount, pendingCurrency: null, pendingAmount: null },
+          });
+          changes += result.count;
+        }
+        if (changes) await recomputeAggregate(tenantId, ownerId, period, tx);
+      }, { isolationLevel: 'Serializable' });
+    }
+  }
+
   return {
+    repairPending,
     recomputeAggregate,
 
     /**
@@ -405,7 +442,10 @@ export function createForecastRollupService(
         evt.amount.toNumber(),
         evt.currency
       );
-      if (resolved === false) throw new Error('Missing FX. Replay after rates are available.');
+      // Keep the native input under the same version fence as a resolved deal.
+      // A pending edit removes the old contribution, including after a transfer.
+      const pendingCurrency = resolved === false ? evt.currency : null;
+      const pendingAmount = resolved === false ? evt.amount.toString() : null;
       const baseAmountStr = new Decimal(baseAmount).toFixed(2);
 
       const { tenantId, dealId, ownerId, period, sourceVersion, sourceTime } = evt;
@@ -423,7 +463,7 @@ export function createForecastRollupService(
               (+sourceTime === +prev.sourceTime && !sameVersionTerminal)) return;
           }
         }
-        const data = { ownerId, period, sourceVersion, sourceTime, amount: baseAmountStr, category,
+        const data = { ownerId, period, sourceVersion, sourceTime, amount: baseAmountStr, category, pendingCurrency, pendingAmount,
           stage: evt.stage, probability: evt.probability, aiWinProbability: evt.aiWinProbability };
         await tx.dealForecastState.upsert({
           where: { tenantId_dealId: { tenantId, dealId } }, update: data, create: { tenantId, dealId, ...data },
@@ -437,6 +477,7 @@ export function createForecastRollupService(
 
     /** Per-owner + team roll-up for a period, from live deal-event state. */
     async getRollup(tenantId: string, period: string) {
+      await repairPending(tenantId, period);
       const rows = await prisma.forecastAggregate.findMany({
         where: { tenantId, period },
         orderBy: { ownerId: 'asc' },
@@ -489,6 +530,7 @@ export function createForecastRollupService(
      * event-driven aggregate vs. the owner's QuotaTarget for that period.
      */
     async getAttainment(tenantId: string, ownerId: string, period: string) {
+      await repairPending(tenantId, period);
       const agg = await prisma.forecastAggregate.findFirst({
         where: { tenantId, ownerId, period },
       });
@@ -540,6 +582,7 @@ export function createForecastRollupService(
       ownerId?: string,
       subtreeOwnerIds?: string[]
     ) {
+      await repairPending(tenantId, period);
       const scopeIds = ownerId ? [ownerId] : undefined;
       const own = await computeScopeForecast(tenantId, period, scopeIds);
 
@@ -629,6 +672,13 @@ export function createForecastRollupService(
       asOf: Date = new Date(),
       tenantId?: string
     ): Promise<{ owners: number; teams: number }> {
+      if (tenantId) {
+        const periods = await prisma.dealForecastState.findMany({
+          where: { tenantId, pendingCurrency: { not: null } },
+          select: { period: true }, distinct: ['period'],
+        });
+        for (const { period } of periods) await repairPending(tenantId, period);
+      }
       // Normalize to UTC midnight so at most one snapshot per day per key.
       const day = new Date(
         Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth(), asOf.getUTCDate())

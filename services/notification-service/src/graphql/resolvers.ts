@@ -1,3 +1,4 @@
+import { safeNotification } from '../services/notifications.service.js';
 import type { GraphQLContext } from './context.js';
 
 export const resolvers = {
@@ -47,7 +48,7 @@ export const resolvers = {
 
 function mapNotification(item: any) {
   return {
-    ...item,
+    ...safeNotification(item),
     readAt: item.readAt?.toISOString?.() ?? item.readAt,
     createdAt: item.createdAt?.toISOString?.() ?? item.createdAt,
   };

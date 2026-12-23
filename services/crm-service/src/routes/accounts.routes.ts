@@ -1,3 +1,5 @@
+import { accountIdentityKeys } from '../services/dedup.service.js';
+import { getReadBlockedFields, maskFieldPermissions } from '../lib/write-guards.js';
 import { RecordAccountPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
 import type { FastifyInstance } from 'fastify';
@@ -144,6 +146,37 @@ export async function registerAccountsRoutes(
         }
       );
 
+      // Compare decrypted values inside this tenant and scope. Do not put contact details in URL logs.
+      r.post('/accounts/possible-matches', {preHandler:requirePermission(PERMISSIONS.ACCOUNTS.READ)}, async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const input = z.object({name:z.string().min(1).max(200),email:z.string().email().optional(),
+          phone:z.string().max(30).optional(),country:z.string().max(100).optional()}).parse(request.body);
+        const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
+        const team = await resolveSubordinateIds(jwt, request.headers.authorization);
+        const hidden = await getReadBlockedFields(prisma, jwt.tenantId,'account',jwt.roles ?? []);
+        const keys = new Set(accountIdentityKeys({...input,tenantId:jwt.tenantId}));
+        const matches: Array<{name:string;reason:string}> = [];
+        let cursor = '';
+        do {
+          const batch = await prisma.account.findMany({
+            where:{tenantId:jwt.tenantId,deletedAt:null,AND:[access.ownershipWhere ?? {},{id:{gt:cursor}}]},
+            orderBy:{id:'asc'},take:250,
+          });
+          const found = batch.flatMap(row => {
+            const key = accountIdentityKeys(row).find(k => keys.has(k) && !hidden.has(k.split(':')[0]));
+            const reason = key?.split(':')[0] ?? (!hidden.has('name') && row.name.trim().toLowerCase() === input.name.trim().toLowerCase() ? 'name' : '');
+            return reason ? [{id:row.id, name:hidden.has('name')?'Existing account':row.name,reason}] : [];
+          });
+          if (found.length) {
+            const visible = await filterReadableRecords(prisma,jwt.tenantId,jwt,'account',batch.filter(row => found.some(m=>m.id === row.id)),team);
+            for (const match of found) if (visible.some(row=>row.id===match.id)) matches.push({name:match.name,reason:match.reason});
+          }
+          if (batch.length < 250 || matches.length >= 5) break;
+          cursor = batch[batch.length-1].id;
+        } while (cursor);
+        return reply.send({success:true,data:matches.slice(0,5)});
+      });
+
       r.post(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
@@ -228,13 +261,17 @@ export async function registerAccountsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const q = DealsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
+          await requirePermission(PERMISSIONS.DEALS.READ)(request,reply);
+          if (reply.sent) return;
           const result = await accounts.listAccountDeals(jwt.tenantId, id, {
             page: q.page,
             limit: q.limit,
             status: q.status,
             pipelineId: q.pipelineId,
           });
-          return reply.send({ success: true, data: result });
+          const visible = await filterReadableRecords(prisma,jwt.tenantId,jwt,'deal',result.data,await resolveSubordinateIds(jwt,request.headers.authorization));
+          const data = await maskFieldPermissions(prisma,jwt.tenantId,'deal',visible,jwt.roles ?? []);
+          return reply.send({ success: true, data: {...result,data} });
         }
       );
 
@@ -257,7 +294,7 @@ export async function registerAccountsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           await accounts.getAccountById(jwt.tenantId, id);
-          const data = await getFieldHistory(prisma, jwt.tenantId, 'account', id);
+          const data = await getFieldHistory(prisma, jwt.tenantId, 'account', id, undefined, jwt.roles ?? []);
           return reply.send({ success: true, data });
         }
       );
@@ -270,7 +307,7 @@ export async function registerAccountsRoutes(
           const jwt = request.user as JwtPayload;
           await accounts.getAccountById(jwt.tenantId, id);
           const [fieldChanges, attachmentsRows] = await Promise.all([
-            getFieldHistory(prisma, jwt.tenantId, 'account', id),
+            getFieldHistory(prisma, jwt.tenantId, 'account', id, undefined, jwt.roles ?? []),
             prisma.attachment.findMany({
               where: { tenantId: jwt.tenantId, module: 'account', recordId: id },
               orderBy: { createdAt: 'desc' },

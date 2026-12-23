@@ -112,7 +112,7 @@ export async function applyFieldPermissions<T extends Record<string, unknown>>(
     }
 
     const perms = await prisma.fieldPermission.findMany({
-      where: { tenantId, module: objectType, roleName: { in: roles } },
+      where: { tenantId, module: objectType, roleName: { in: roles }, deletedAt: null },
       select: { field: true, canEdit: true },
     });
 
@@ -172,7 +172,7 @@ export async function applyFieldPermissions<T extends Record<string, unknown>>(
  *  - `roles` undefined  → no role context → no masking (return input untouched).
  *  - No FieldPermission rows matching the caller's roles → no masking.
  *  - ADMIN / SUPER_ADMIN callers are never masked.
- *  - Any error during lookup/evaluation → no masking (log a warning + return input).
+ *  - Deal policy failures and strict governance deny access on lookup errors.
  *  - A field with NO matching FieldPermission row is always readable.
  *
  * @param prisma      tenant-scoped CRM prisma client
@@ -204,7 +204,7 @@ export async function maskFieldPermissions<T extends Record<string, unknown>>(
     }
 
     const perms = await prisma.fieldPermission.findMany({
-      where: { tenantId, module: objectType, roleName: { in: roles } },
+      where: { tenantId, module: objectType, roleName: { in: roles }, deletedAt: null },
       select: { field: true, canRead: true },
     });
 
@@ -234,7 +234,7 @@ export async function maskFieldPermissions<T extends Record<string, unknown>>(
 
     return (isArray ? masked : masked[0]) as T | T[];
   } catch (err) {
-    if (governanceFailClosed()) throw new GovernanceUnavailableError('field-read-masking');
+    if (objectType === 'deal' || governanceFailClosed()) throw new GovernanceUnavailableError('field-read-masking');
     // Any failure => fail-open (behave as if no permissions configured). We log
     // so masking outages are visible, but we DO NOT blank the UI.
     // eslint-disable-next-line no-console
@@ -298,7 +298,7 @@ export async function getSystemWriteBlockedFields(
  *  - `roles` undefined            → empty set (no restriction).
  *  - ADMIN / SUPER_ADMIN callers  → empty set.
  *  - No matching FieldPermission rows → empty set.
- *  - Any lookup/eval error        → empty set (never hide history on our own bug).
+ *  - Deal policy failures and strict governance deny access on lookup errors.
  */
 export async function getReadBlockedFields(
   prisma: CrmPrisma,
@@ -313,7 +313,7 @@ export async function getReadBlockedFields(
     if (roleSet.has('ADMIN') || roleSet.has('SUPER_ADMIN')) return blocked;
 
     const perms = await prisma.fieldPermission.findMany({
-      where: { tenantId, module: objectType, roleName: { in: roles } },
+      where: { tenantId, module: objectType, roleName: { in: roles }, deletedAt: null },
       select: { field: true, canRead: true },
     });
     if (perms.length === 0) return blocked;
@@ -327,7 +327,7 @@ export async function getReadBlockedFields(
     }
     return blocked;
   } catch (err) {
-    if (governanceFailClosed()) throw new GovernanceUnavailableError('field-read-masking');
+    if (objectType === 'deal' || governanceFailClosed()) throw new GovernanceUnavailableError('field-read-masking');
     // eslint-disable-next-line no-console
     console.warn(
       `[write-guards] read-blocked-fields eval failed for ${objectType}; returning none (fail-open)`,

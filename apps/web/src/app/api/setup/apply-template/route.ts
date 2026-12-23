@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { serviceApiBase } from '@/lib/server/service-url';
 import { describeTemplate, getSetupTemplate, type SetupTemplate, type TemplateField } from '@/config/setup-templates';
 
 /**
@@ -21,6 +22,7 @@ const REPORTING_SERVICE = process.env.REPORTING_SERVICE_URL || 'http://localhost
 
 interface StepResult {
   step: string;
+  label?: string;
   status: 'created' | 'reused' | 'failed';
   id?: string;
   error?: string;
@@ -113,11 +115,31 @@ export async function POST(req: NextRequest) {
     created: { pipeline: 0, stages: 0, modules: 0, fields: 0, reports: 0 },
   };
 
-  const fail = (step: string, detail: string) => {
+  let deniedStatus: number | undefined;
+  const appliedStages = new Map<string,string>();
+  const audit = async (status: 'started' | 'completed' | 'interrupted') => {
+    const auth = serviceApiBase(process.env.AUTH_SERVICE_URL, 'http://auth-service:3000');
+    const res = await call(auth + '/audit-logs/setup-template', {
+      method: 'POST', headers: h, body: {
+        template: template.id, status,
+        objects: manifest.steps.flatMap(({step, label, status, id}) => [
+          {label:label ?? step, status, id},
+          ...(step === 'pipeline' && status !== 'failed'
+            ? template.pipeline.stages.map(stage => ({label:'Stage · ' + stage.name, status, id:appliedStages.get(stage.name)})) : []),
+        ]),
+      },
+    });
+    if (res.status === 403 || res.status === 401) deniedStatus = res.status;
+    if (!res.ok) throw new Error('Unable to record setup history. Confirm super administrator access and retry.');
+  };
+  const fail = async (step: string, detail: string) => {
     manifest.steps.push({ step, status: 'failed', error: detail });
+    if (step !== 'Setup history') {
+      try { await audit('interrupted'); } catch { detail += ' The interruption could not be logged.'; }
+    }
     return NextResponse.json(
       { success: false, error: { code: 'TEMPLATE_STEP_FAILED', message: `${step}: ${detail}` }, data: manifest },
-      { status: 502 }
+      { status: deniedStatus ?? 502 }
     );
   };
 
@@ -147,23 +169,34 @@ export async function POST(req: NextRequest) {
     return matches[0].id;
   }
   async function ensure(url: string, body: Record<string, unknown>, existing?: string) {
+    const label = String(body.label ?? body.name ?? step);
     if (existing) {
-      manifest.steps.push({ step, status: 'reused', id: existing });
+      manifest.steps.push({ step, label, status: 'reused', id: existing });
       return existing;
     }
     const res = await call(url, { method: 'POST', headers: h, body });
     const id = idOf(res.body);
     if (!res.ok || !id) throw new Error(messageOf(res.body) ?? 'Could not verify this step.');
-    manifest.steps.push({ step, status: 'created', id });
+    if (step === 'pipeline') {
+      const rows = (res.body as {data?:{stages?:{name:string;id:string}[]}}).data?.stages ?? [];
+      for (const stage of rows) appliedStages.set(stage.name, stage.id);
+    }
+    manifest.steps.push({ step, label, status: 'created', id });
     return id;
   }
   try {
+    step = 'Setup history';
+    await audit('started');
     step = 'pipeline preflight';
     const pipe = await list(pipelines + '?setup=true');
     const stages = (rows: Array<{name: string; order: number; probability: number; isWon?: boolean; isLost?: boolean}>) =>
       rows.map(s => ({ name: s.name, order: s.order, probability: s.probability, isWon: !!s.isWon, isLost: !!s.isLost }));
     const pipelineId = match(pipe.map(row => ({ ...row, stages: stages((row.stages ?? []) as typeof template.pipeline.stages) })),
       { ...template.pipeline, stages: stages(template.pipeline.stages) }, 'name');
+    if (pipelineId) {
+      const rows = pipe.find(p => p.id === pipelineId)?.stages as {name:string; id:string}[];
+      for (const stage of rows) appliedStages.set(stage.name, stage.id);
+    }
     step = 'module preflight';
     const types = await list(modules);
     step = 'report preflight';
@@ -218,6 +251,8 @@ export async function POST(req: NextRequest) {
       manifest.created.pipeline++;
       manifest.created.stages += template.pipeline.stages.length;
     }
+    step = 'Setup history';
+    await audit('completed');
   } catch (error) {
     return fail(step, error instanceof Error ? error.message : 'Setup could not finish. Retry to resume.');
   }

@@ -1,3 +1,4 @@
+import { publishedDocuments } from '@nexus/shared-types';
 import { NextRequest } from 'next/server';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -18,4 +19,16 @@ describe('Anonymous navigation', () => {
       vi.unstubAllEnvs();
     }
   });
+});
+
+it('requires a paired HTTPS publication and owner approval', () => {
+  const publication = {
+    NEXUS_PRIVACY_URL: 'https://policies.test/privacy', NEXUS_TERMS_URL: 'https://policies.test/terms',
+  };
+  expect(publishedDocuments(publication)).toBeNull();
+  const approved = { ...publication, NEXUS_LEGAL_APPROVAL: 'revision-2' };
+  expect(publishedDocuments(approved)).toEqual({ privacy: publication.NEXUS_PRIVACY_URL, terms: publication.NEXUS_TERMS_URL });
+  for (const url of ['', 'http://policies.test/privacy', 'https://example.com/privacy', publication.NEXUS_TERMS_URL]) {
+    expect(publishedDocuments({ ...approved, NEXUS_PRIVACY_URL: url })).toBeNull();
+  }
 });

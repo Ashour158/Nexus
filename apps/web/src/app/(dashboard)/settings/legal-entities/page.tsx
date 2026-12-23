@@ -161,7 +161,7 @@ export default function LegalEntitiesSettingsPage() {
   }
 
   return (
-    <main className="space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <header>
         <div className="flex items-center gap-2">
           <Building2 className="h-6 w-6 text-primary" />
@@ -417,6 +417,6 @@ export default function LegalEntitiesSettingsPage() {
           </div>
         )}
       </section>
-    </main>
+    </div>
   );
 }

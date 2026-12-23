@@ -26,14 +26,14 @@ export default function LiveRules() {
   const read = useAuthStore(s => s.hasPermission('settings:read'));
   const write = useAuthStore(s => s.hasPermission('settings:update'));
   if (!read) return <PermissionDenied permission="settings:read" />;
-  return <main className="max-w-4xl space-y-5 p-6 text-sm">
+  return <div className="max-w-4xl space-y-5 p-6 text-sm">
     <h1 className="text-xl font-semibold">Validation rules</h1>
     <p>Require evidence before saving a record or closing a deal. Use exact status values such as WON or LOST.</p>
     <label className="block max-w-xs">Module<select className={input} value={module} onChange={e=>select(e.target.value as Module)}>
       {Object.keys(fields).map(m=><option key={m} value={m}>{label(m)}s</option>)}
     </select></label>
     <Rules key={tenant + ':' + module} module={module} write={write}/>
-  </main>;
+  </div>;
 }
 
 function Rules({ module, write }: {module:Module; write:boolean}) {

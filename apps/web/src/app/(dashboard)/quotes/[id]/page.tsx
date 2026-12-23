@@ -84,19 +84,19 @@ export default function QuoteDetailPage(): JSX.Element {
 
   if (!isHydrated) {
     return (
-      <main className="px-6 py-6">
+      <div className="px-6 py-6">
         <p className="text-sm text-on-surface-variant">Loading quote...</p>
-      </main>
+      </div>
     );
   }
 
   if (!canRead) {
     return (
-      <main className="px-6 py-6">
+      <div className="px-6 py-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to view quotes.
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -150,22 +150,22 @@ export default function QuoteDetailPage(): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <main className="px-6 py-6">
+      <div className="px-6 py-6">
         <p className="text-sm text-on-surface-variant">Loading quote…</p>
-      </main>
+      </div>
     );
   }
 
   if (q.isError || q.data === undefined) {
     return (
-      <main className="px-6 py-6">
+      <div className="px-6 py-6">
         <p className="text-sm text-error">
           {q.error instanceof Error ? q.error.message : 'Quote not found'}
         </p>
         <Link href="/quotes" className="mt-2 inline-block text-sm underline">
           Back to quotes
         </Link>
-      </main>
+      </div>
     );
   }
 
@@ -241,7 +241,7 @@ export default function QuoteDetailPage(): JSX.Element {
   const canMessage = customerVisible && hasPermission('contacts:update');
 
   return (
-    <main className="space-y-6 px-6 py-6">
+    <div className="space-y-6 px-6 py-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="text-sm text-on-surface-variant">
@@ -805,7 +805,7 @@ export default function QuoteDetailPage(): JSX.Element {
           </dl>
         </div>
       </section>
-    </main>
+    </div>
   );
 }
 

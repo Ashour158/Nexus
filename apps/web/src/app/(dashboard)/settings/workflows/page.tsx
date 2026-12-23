@@ -118,7 +118,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
   }
 
   return (
-    <main className="space-y-4 px-6 py-6">
+    <div className="space-y-4 px-6 py-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-on-surface">Workflow Automation</h1>
@@ -243,7 +243,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
         </Modal>
       ) : null}
 
-    </main>
+    </div>
   );
 }
 

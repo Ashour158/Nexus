@@ -75,7 +75,7 @@ export default function SettlementPage() {
   const currency = bill?.currency;
   const collectible = bill && ['SENT','OVERDUE','PARTIAL'].includes(bill.status);
   const error = change.error as { response?: { data?: { error?: { message?: string } } } } | null;
-  return <main className="mx-auto max-w-6xl space-y-5 p-4 text-on-surface md:p-7">
+  return <div className="mx-auto max-w-6xl space-y-5 p-4 text-on-surface md:p-7">
     <Link className="text-sm text-primary underline" href={id ? path : '/invoices'}>{bill?.invoiceNumber ?? 'Invoices'}</Link>
     <h1 className="text-2xl font-semibold">Credit &amp; settlement</h1>
     <nav className="flex flex-wrap gap-2 border-b border-outline-variant" aria-label="Settlement views">
@@ -157,5 +157,5 @@ export default function SettlementPage() {
           </article>)}
         </section>
       </>)}
-  </main>;
+  </div>;
 }

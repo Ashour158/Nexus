@@ -361,7 +361,7 @@ export default function DashboardPage() {
   const hasError = statsError || dealsError || activitiesError;
 
   return (
-    <main className="mx-auto max-w-[1280px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-[1280px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
       <OnboardingChecklist />
 
       {hasError ? (
@@ -682,6 +682,6 @@ export default function DashboardPage() {
           )}
         </Panel>
       </div>
-    </main>
+    </div>
   );
 }

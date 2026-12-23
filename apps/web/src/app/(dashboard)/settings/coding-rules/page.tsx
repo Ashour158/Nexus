@@ -39,7 +39,7 @@ export default function CodingRulesPage() {
 
   if (!read) return <PermissionDenied permission="settings:read" />;
   return (
-    <main className="max-w-5xl space-y-5 p-6">
+    <div className="max-w-5xl space-y-5 p-6">
       <header>
         <h1 className="text-xl font-semibold">Record numbering and archive</h1>
         <p className="mt-2 text-sm text-on-surface-variant">
@@ -57,7 +57,7 @@ export default function CodingRulesPage() {
             saved={rule} write={write} entity={entity} anotherActive={query.data.some(r => r.id !== rule.id && r.isActive)} />
         )) : write ? <RuleEditor key={entity + tenant} entity={entity} write /> : <p>No numbering rule configured.</p>}
       {write && <Register key={entity + tenant} entity={entity} />}
-    </main>
+    </div>
   );
 }
 

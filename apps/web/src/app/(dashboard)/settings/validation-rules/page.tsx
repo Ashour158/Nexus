@@ -268,7 +268,7 @@ function PreviewRules() {
           </div>
         </aside>
 
-        <main className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-xl">
+        <div className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-xl">
           <div className="border-b border-outline-variant px-6 py-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -331,7 +331,7 @@ function PreviewRules() {
               ))}
             </div>
           )}
-        </main>
+        </div>
 
         <aside className="space-y-4">
           <div className="rounded-2xl border border-outline-variant bg-surface p-5">

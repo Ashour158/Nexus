@@ -44,19 +44,19 @@ export default function SlaPoliciesPage() {
 
   if (!canManage) {
     return (
-      <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+      <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
         <EmptyState
           icon="Lock"
           title="Admins only"
           description="You do not have permission to manage SLA policies."
           cta={{ label: 'Back to tickets', href: '/tickets' }}
         />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
+    <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8" style={{ backgroundColor: 'var(--bg-secondary)' }}>
       <Link
         href="/tickets"
         className="mb-4 inline-flex items-center gap-1.5 text-sm hover:underline"
@@ -207,7 +207,7 @@ export default function SlaPoliciesPage() {
       ) : null}
 
       {ConfirmDialog}
-    </main>
+    </div>
   );
 }
 

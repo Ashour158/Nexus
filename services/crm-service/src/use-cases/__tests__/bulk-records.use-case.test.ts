@@ -101,6 +101,35 @@ describe('bulk records use-case', () => {
     ).rejects.toMatchObject({ code: 'TARGET_USER_NOT_IN_TENANT' });
   });
 
+  it('leaves an approved deal and its revision intact on a same-owner retry', async () => {
+    const deps = makeDeps();
+    deps.prisma.user.findFirst.mockResolvedValue({ id: 'usr_test' });
+    deps.prisma.deal.findMany.mockResolvedValue([{ id: 'deal_1', ownerId: 'usr_test', version: 5 }]);
+    const input = { entityType: 'deal' as const, ids: ['deal_1'], toUserId: 'usr_test' };
+    const result = await createBulkRecordsUseCase(deps as never).bulkReassign(createTestEngineContext(), input);
+    expect(result).toEqual({ results: { deals: 0 }, unchanged: { deals: 1 }, skipped: [] });
+    expect(deps.prisma.recordLock.findFirst).toHaveBeenCalled();
+    expect(deps.services.deal.update).not.toHaveBeenCalled();
+    expect(deps.producer.publish).not.toHaveBeenCalled();
+  });
+
+  it('fences a changed owner against the revision read at selection time and excludes unchanged rows', async () => {
+    const deps = makeDeps();
+    deps.prisma.user.findFirst.mockResolvedValue({ id: 'usr_target' });
+    deps.prisma.deal.findMany.mockResolvedValue([
+      { id: 'deal_1', ownerId: 'usr_test', version: 5 },
+      { id: 'deal_2', ownerId: 'usr_target', version: 7 },
+    ]);
+    const result = await createBulkRecordsUseCase(deps as never).bulkReassign(createTestEngineContext(), {
+      entityType: 'deal', ids: ['deal_1', 'deal_2'], toUserId: 'usr_target',
+    });
+    expect(result).toEqual({ results: { deals: 1 }, unchanged: { deals: 1 }, skipped: [] });
+    expect(deps.services.deal.update).toHaveBeenCalledTimes(1);
+    expect(deps.services.deal.update).toHaveBeenCalledWith('tenant_test', 'deal_1',
+      { ownerId: 'usr_target', version: 5 }, 'usr_test');
+    expect(deps.producer.publish).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes bulk reassignment on a topic the catalogue declares', async () => {
     const deps = makeDeps();
     deps.prisma.user.findFirst.mockResolvedValue({ id: 'usr_target' });

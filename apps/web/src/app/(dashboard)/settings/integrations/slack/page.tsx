@@ -36,7 +36,7 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
   });
 
   return (
-    <main className="max-w-4xl space-y-4 p-4">
+    <div className="max-w-4xl space-y-4 p-4">
       <h1 className="text-2xl font-semibold text-on-surface ">{providerName} Integration</h1>
       <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4 dark:border-outline-variant dark:bg-surface">
         <div className="flex items-center justify-between"><div><p className="text-sm dark:text-outline">OAuth connector: {oauthProvider}</p><p className="font-semibold ">{connected ? 'Connected' : 'Disconnected'}</p></div><div className="flex gap-2">{connected ? <Button onClick={() => disconnect.mutate()} variant="secondary" className="border-error/40 text-error hover:bg-error-container dark:border-error/60 " disabled={disconnect.isPending}>Disconnect</Button> : <Button onClick={() => connect.mutate()}>Connect with OAuth</Button>}</div></div>
@@ -72,7 +72,7 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
           <Button onClick={() => alert('Rules saved')}>Save rules</Button>
         </div>
       </section>
-    </main>
+    </div>
   );
 }
 

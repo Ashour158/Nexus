@@ -38,47 +38,47 @@ export default function RFQDetailPage() {
 
   if (!isHydrated) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <TableSkeleton rows={4} cols={4} />
-      </main>
+      </div>
     );
   }
 
   if (!canRead) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
           You do not have permission to view RFQs.
         </div>
-      </main>
+      </div>
     );
   }
 
   if (detail.isLoading) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <TableSkeleton rows={4} cols={4} />
-      </main>
+      </div>
     );
   }
 
   if (detail.isError || !rfq) {
     return (
-      <main className="p-6">
+      <div className="p-6">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
           {detail.error instanceof Error ? detail.error.message : 'RFQ not found.'}
         </div>
         <Link href="/rfqs" className="mt-2 inline-block text-sm underline">
           Back to RFQs
         </Link>
-      </main>
+      </div>
     );
   }
 
   const lineItems = Array.isArray(rfq.lineItems) ? rfq.lineItems : [];
 
   return (
-    <main className="space-y-6 p-6">
+    <div className="space-y-6 p-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="text-sm text-on-surface-variant">
@@ -200,7 +200,7 @@ export default function RFQDetailPage() {
           <p className="mt-2 whitespace-pre-wrap text-on-surface">{rfq.internalNotes}</p>
         </section>
       )}
-    </main>
+    </div>
   );
 }
 

@@ -35,7 +35,7 @@ export default function Operations() {
   const change = useMutation({ mutationFn: (body: object) => read(body), onSettled: () => void work.refetch() });
   const rows = work.data?.rows.filter(row => (all || !done.has(row.status)) &&
     [row.source,row.record,row.label,row.owner,row.status].join(' ').toLowerCase().includes(search.trim().toLowerCase())) ?? [];
-  return <main className="space-y-5 p-5 text-sm text-on-surface">
+  return <div className="space-y-5 p-5 text-sm text-on-surface">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-2xl font-semibold">Operations</h1>
         <p className="text-on-surface-variant">Review the latest 100 records per service. Oldest first.</p></div>
@@ -74,5 +74,5 @@ export default function Operations() {
     {!!activation?.cohorts?.length && <section><h2 className="font-semibold">First completed follow-up by role</h2>
       {activation.cohorts.map(group => <p key={group.month + group.role}>{group.month} · {group.role} · {group.activated} of {group.started} users</p>)}
     </section>}
-  </main>;
+  </div>;
 }

@@ -84,16 +84,16 @@ export default function CustomModuleRecordDetailPage() {
 
   if (modulesLoading || recordsLoading) {
     return (
-      <main className="mx-auto max-w-5xl space-y-4 px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-5xl space-y-4 px-4 py-8 sm:px-6">
         <Skeleton className="h-8 w-56" />
         <Skeleton className="h-48 w-full" />
-      </main>
+      </div>
     );
   }
 
   if (!mod || !record || isError) {
     return (
-      <main className="mx-auto max-w-4xl space-y-4 px-4 py-12 sm:px-6">
+      <div className="mx-auto max-w-4xl space-y-4 px-4 py-12 sm:px-6">
         <h1 className="text-xl font-semibold text-on-surface">Record not found</h1>
         <p className="text-sm text-on-surface-variant">
           The requested record does not exist in module <code>{apiName}</code> or you do not have access to it.
@@ -102,7 +102,7 @@ export default function CustomModuleRecordDetailPage() {
           <ArrowLeft className="h-4 w-4" />
           Back to {mod?.pluralLabel ?? apiName}
         </Link>
-      </main>
+      </div>
     );
   }
 
@@ -124,7 +124,7 @@ export default function CustomModuleRecordDetailPage() {
         ];
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link
@@ -218,6 +218,6 @@ export default function CustomModuleRecordDetailPage() {
         />
       </Modal>
       {ConfirmDialog}
-    </main>
+    </div>
   );
 }

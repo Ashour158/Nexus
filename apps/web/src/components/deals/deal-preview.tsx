@@ -1,3 +1,4 @@
+import { DealAccountLink } from '@/components/deals/deal-handoff';
 import Link from 'next/link';
 import type { Deal, Stage } from '@nexus/shared-types';
 import type { UserRef } from '@/hooks/use-users';
@@ -35,7 +36,7 @@ export function DealPreview({ deal, stages, owners, onClose }: {
         </dl>
         <div className="flex flex-wrap items-center gap-4">
           <Link href={`/deals/${deal.id}`} className="rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary">Open deal</Link>
-          {deal.accountId && <Link href={`/accounts/${deal.accountId}`} className="text-primary hover:underline">View account</Link>}
+          {deal.accountId && <DealAccountLink accountId={deal.accountId} preview />}
         </div>
       </DialogContent>
     </Dialog>

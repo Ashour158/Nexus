@@ -25,7 +25,7 @@ export default function DashboardsListPage(): ReactElement {
   }
 
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-on-surface">Dashboards</h1>
@@ -154,7 +154,7 @@ export default function DashboardsListPage(): ReactElement {
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }
 

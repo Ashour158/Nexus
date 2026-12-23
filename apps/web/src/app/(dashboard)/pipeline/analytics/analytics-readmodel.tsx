@@ -23,6 +23,8 @@ export function AnalyticsReadModelSection() {
 
   const isLoading = summary.isLoading || revenue.isLoading;
   const isError = summary.isError || revenue.isError;
+  const restricted = [summary.error, revenue.error].some(error =>
+    (error as { response?: { status?: number } } | null)?.response?.status === 403);
 
   return (
     <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4">
@@ -48,7 +50,8 @@ export function AnalyticsReadModelSection() {
         </div>
       ) : isError ? (
         <div className="rounded-lg border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
-          {uiLabel("Analytics read-model is not available. The analytics service may be offline.")}
+          {restricted ? "Your role can view the pipeline above, but the company-wide summary requires additional access."
+            : "The company-wide summary is unavailable. Try again later."}
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

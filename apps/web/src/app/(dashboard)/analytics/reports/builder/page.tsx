@@ -165,7 +165,10 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
       setResult(null);
       const report = await runAdHocReport(spec);
       if (report.analyticsAvailable === false) {
-        throw new Error('Report unavailable. Check dataset access, exchange rates and query limits.');
+        if (!nativeCurrency && (dataset === 'invoices' || dataset === 'deals')) {
+          throw new Error('No combined total is available. Enter one native currency (for example, AED) and run again. For combined totals, check exchange rates, access and query limits.');
+        }
+        throw new Error('Report unavailable. Check dataset access and query limits.');
       }
       setResult(report);
     } catch (err) {

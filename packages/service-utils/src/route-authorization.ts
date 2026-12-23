@@ -232,6 +232,16 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   const kind = methodKind(method);
   const resources: string[] = [];
   const segments = literalSegments(rawPath);
+  // Personal calendar endpoints remain scoped to the authenticated subject.
+  // Never extend these grants to the connector catalog or management routes.
+  const calendarPath = rawPath.split(/[?#]/)[0]?.replace(/^\/api\/v1/, '');
+  if (kind === 'read' && ['/integrations/calendar/events', '/integrations/calendar/status'].includes(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['integrations'], read: [PERMISSIONS.INTEGRATIONS.READ, PERMISSIONS.ACTIVITIES.READ], write: [] };
+  }
+  if (method.toUpperCase() === 'POST' && (calendarPath === '/integrations/calendar/events' || calendarPath === '/integrations/calendar/sync')) {
+    const grant = calendarPath.endsWith('/sync') ? PERMISSIONS.ACTIVITIES.UPDATE : PERMISSIONS.ACTIVITIES.CREATE;
+    return { enforced: true, kind, resources: ['integrations'], read: [], write: [PERMISSIONS.INTEGRATIONS.MANAGE, grant] };
+  }
   if (kind === 'read' && segments.join('/') === 'reports/manager') {
     return { enforced: true, kind, resources: ['reports'], read: [PERMISSIONS.REPORTS.READ], write: [] };
   }

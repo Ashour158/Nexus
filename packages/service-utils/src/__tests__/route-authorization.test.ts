@@ -168,3 +168,14 @@ describe('isRouteAuthorizationEnabled', () => {
     }
   });
 });
+
+it('keeps personal calendar access separate from integration administration', () => {
+  const events = '/api/v1/integrations/calendar/events';
+  const rep = ['activities:*'];
+  expect(evaluateRouteAccess(rep, 'GET', events).allowed).toBe(true);
+  expect(evaluateRouteAccess(rep, 'GET', '/api/v1/integrations/calendar/status').allowed).toBe(true);
+  expect(evaluateRouteAccess(rep, 'GET', '/api/v1/integrations/catalog').allowed).toBe(false);
+  expect(evaluateRouteAccess(['activities:read'], 'POST', events).allowed).toBe(false);
+  expect(evaluateRouteAccess([], 'GET', events).allowed).toBe(false);
+  expect(evaluateRouteAccess(rep, 'POST', events).allowed).toBe(true);
+});

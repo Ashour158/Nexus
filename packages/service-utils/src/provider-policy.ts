@@ -11,7 +11,7 @@ export function providerOperation(service: string, method: string, route: string
   switch (service) {
     case 'integration-service':
       // This tenant/user-scoped read only accesses the local calendar cache.
-      if (method === 'GET' && path === '/integrations/calendar/events') return false;
+      if (method === 'GET' && ['/integrations/calendar/events', '/integrations/calendar/status'].includes(path)) return false;
       return /^\/integrations\/(calendar|email|oauth|sync)(\/|$)/.test(path)
         || (write && /^\/(integrations\/(connections|webhooks)|ext\/(v1\/)?webhooks)(\/|$)/.test(path));
     case 'comm-service':

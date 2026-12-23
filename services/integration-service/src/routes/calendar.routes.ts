@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { createHttpClient, PERMISSIONS, requireAnyPermission } from '@nexus/service-utils';
+import { externalProvidersEnabled, createHttpClient, PERMISSIONS, requireAnyPermission } from '@nexus/service-utils';
 import type { IntegrationPrisma } from '../prisma.js';
 import type { createGoogleCalendarService } from '../services/google-calendar.service.js';
 import type { createMicrosoftCalendarService } from '../services/microsoft-calendar.service.js';
@@ -48,6 +48,18 @@ export async function registerCalendarRoutes(
   crypto: FieldCrypto,
   microsoft: ReturnType<typeof createMicrosoftCalendarService>
 ) {
+  app.get('/api/v1/integrations/calendar/status', {
+    preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.READ, PERMISSIONS.ACTIVITIES.READ]),
+  }, async (request) => {
+    const { tenantId, sub: userId } = request.user as { tenantId: string; sub: string };
+    const enabled = externalProvidersEnabled();
+    const rows = enabled ? await prisma.oAuthConnection.findMany({
+      where: { tenantId, userId, provider: { in: ['google', 'microsoft'] } },
+      select: { provider: true },
+    }) : [];
+    return { success: true, data: { enabled, providers: rows.map(row => row.provider) } };
+  });
+
   app.get(
     '/api/v1/integrations/calendar/events',
     { preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.READ, PERMISSIONS.ACTIVITIES.READ]) },

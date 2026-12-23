@@ -150,7 +150,9 @@ describe('acceptQuote', () => {
     db.quote.findFirst.mockResolvedValueOnce(makeQuote({ id:'sent',status:'SENT' }))
       .mockResolvedValueOnce(makeQuote({ id:'other',status:'ACCEPTED' }));
     const service = createQuotesService(db as never, makeProducer() as never);
-    await expect(service.acceptQuote(TENANT,'sent',1)).rejects.toThrow('already been accepted');
+    await expect(service.acceptQuote(TENANT,'sent',1)).rejects.toMatchObject({
+      statusCode: 409, code: 'DEAL_QUOTE_ACCEPTED', message: expect.stringContaining('already been accepted'),
+    });
     expect(db.$queryRaw).toHaveBeenCalledOnce();
     expect(db.quote.update).not.toHaveBeenCalled();
   });

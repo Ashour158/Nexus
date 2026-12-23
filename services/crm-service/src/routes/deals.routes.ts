@@ -89,47 +89,64 @@ export async function registerDealsRoutes(
   producer: NexusProducer
 ): Promise<void> {
   const deals = createDealsService(prisma, producer);
-  async function salesSnapshot(jwt: JwtPayload, access: Awaited<ReturnType<typeof buildReadAccessContext>>, authorization?: string) {
-    const subordinates = await resolveSubordinateIds(jwt, authorization);
+  async function salesSnapshot(
+    jwt: JwtPayload,
+    access: Awaited<ReturnType<typeof buildReadAccessContext>>,
+    authorization?: string,
+    reportOnly = false
+  ) {
+    // One consistent snapshot of the deal rows. The register's offset scan used
+    // to recount and hydrate every page, including unrelated notes and JSON.
+    // Keep the same tenant, ownership and sharing rules as the register.
+    const candidates = await prisma.deal.findMany({
+      where: {
+        tenantId: jwt.tenantId, deletedAt: null, status: { not: 'DORMANT' },
+        isWorkspaceSample: false, AND: [access.ownershipWhere],
+      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, name: true, pipelineId: true, stageId: true, ownerId: true, territoryId: true,
+        currency: true, amount: true, status: true, probability: true,
+        actualCloseDate: true, expectedCloseDate: true, createdAt: true, accountId: true,
+        updatedAt: true, stageEnteredAt: true, forecastCategory: true,
+        // Reports need neither the AI explanation JSON nor the dashboard controls.
+        ...(!reportOnly && {
+          version: true, contractEndDate: true, isRenewal: true,
+          aiInsights: true, aiScoredAt: true, aiWinProbability: true,
+        }),
+      },
+    });
+    const [subordinates, blocked] = await Promise.all([
+      resolveSubordinateIds(jwt, authorization),
+      getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles),
+    ]);
     const rows: Record<string, unknown>[] = [];
-    const ids = new Set<string>();
     const totals = new Map<string, Prisma.Decimal>();
-    let page = 1;
-    let expected: number | undefined;
-    while (true) {
-      const batch = await deals.listDeals(jwt.tenantId, {}, {
-        page, limit: 100, sortBy: 'updatedAt', sortDir: 'desc',
-      }, access);
-      expected ??= batch.total;
-      if (batch.total !== expected || batch.data.some((row) => ids.has(row.id))) {
-        return null;
-      }
-      batch.data.forEach((row) => ids.add(row.id));
+    // Bound the sharing query's IN clause independently of portfolio size.
+    for (let start = 0; start < candidates.length; start += 5000) {
       const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
-        batch.data as unknown as Record<string, unknown>[], subordinates);
-      for (const row of visible) {
-        if (row.isWorkspaceSample === true) continue;
+        candidates.slice(start, start + 5000), subordinates);
+      for (const candidate of visible) {
+        // Sharing requires the original owner and territory. Only the masked
+        // projection may contribute money or scores to the result.
+        const row: Record<string, unknown> = candidate;
+        for (const key of blocked) delete row[key];
         const currency = String(row.currency ?? '');
         if (row.status === 'OPEN' && currency && row.amount != null) {
           totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(String(row.amount)));
         }
-        const fields = ['id','accountId','accountName','name','code','pipelineId','stageId','ownerId',
-          'currency','amount','status','version','expectedCloseDate','actualCloseDate','contractEndDate',
-          'isRenewal','createdAt','updatedAt','stageEnteredAt','nextStep','probability','forecastCategory'];
-        const projection = Object.fromEntries(fields.map(key => [key, row[key]]));
-        // Use the already masked, ownership-filtered list. Never return the
-        // underlying feature explanations in a portfolio projection.
         const insights = row.aiInsights;
+        delete row.territoryId;
+        delete row.aiInsights;
         if (typeof row.aiWinProbability === 'number' && row.aiScoredAt &&
             insights && typeof insights === 'object' && 'lowData' in insights && insights.lowData === false) {
-          projection.aiWinProbability = row.aiWinProbability;
-          projection.aiScoredAt = row.aiScoredAt;
-          projection.aiLowData = false;
+          row.aiLowData = false;
+        } else {
+          delete row.aiWinProbability;
+          delete row.aiScoredAt;
         }
-        rows.push(projection);
+        rows.push(row);
       }
-      if (page * 100 >= batch.total) break;
-      page++;
     }
     return { rows, totals };
   }
@@ -209,7 +226,6 @@ export async function registerDealsRoutes(
           const now = new Date();
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
-          if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
           const requested = (request.query as { currency?: string }).currency;
           const currencies = [...new Set(snapshot.rows.map(row => String(row.currency ?? '')).filter(c => /^[A-Z]{3}$/.test(c)))].sort();
           if (requested && !currencies.includes(requested)) {
@@ -334,9 +350,10 @@ export async function registerDealsRoutes(
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           // Complete dashboard source. Reuse ownership, field masking and sharing
           // from the normal register before including any record in an aggregate.
-          if ((request.query as { view?: string }).view === 'salesSnapshot') {
-            const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
-            if (!snapshot) return reply.code(409).send({ success: false, error: { message: 'Deals changed. Refresh the dashboard.' } });
+          const snapshotQuery = request.query as { view?: string; projection?: string };
+          if (snapshotQuery.view === 'salesSnapshot') {
+            const snapshot = await salesSnapshot(jwt, access, request.headers.authorization,
+              snapshotQuery.projection === 'report');
             const { rows, totals } = snapshot;
             return reply.send({ success: true, data: {
               data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,

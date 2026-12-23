@@ -51,7 +51,7 @@ export async function registerCalendarRoutes(
   app.get('/api/v1/integrations/calendar/status', {
     preHandler: requireAnyPermission([PERMISSIONS.INTEGRATIONS.READ, PERMISSIONS.ACTIVITIES.READ]),
   }, async (request) => {
-    const { tenantId, sub: userId } = request.user as { tenantId: string; sub: string };
+    const { tenantId, sub: userId } = (request as unknown as { user: { tenantId: string; sub: string } }).user;
     const enabled = externalProvidersEnabled();
     const rows = enabled ? await prisma.oAuthConnection.findMany({
       where: { tenantId, userId, provider: { in: ['google', 'microsoft'] } },

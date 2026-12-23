@@ -228,3 +228,14 @@ describe('GET /api/v1/reports/sales/:key/export', () => {
     expect(response.statusCode).toBe(403);
   });
 });
+
+it('does not treat missing source permission as an unavailable replica', async () => {
+  for (const path of ['pipeline-value', 'activity-volume', 'pipeline-value/export?format=csv']) {
+    const result = await app.inject({
+      method: 'GET', url: '/api/v1/reports/sales/' + path,
+      headers: { authorization: 'Bearer ' + token(['analytics:read', 'analytics:export']) },
+    });
+    expect(result.statusCode).toBe(403);
+    expect(result.json().error.code).toBe('FORBIDDEN');
+  }
+});

@@ -1,5 +1,6 @@
 import { NexusProducer, TOPICS } from '@nexus/kafka';
-import { NotFoundError } from '@nexus/service-utils';
+import { regulated } from '../lib/regulated-review.js';
+import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { DealProduct } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -77,13 +78,23 @@ export function createDealProductsService(prisma: CrmPrisma, producer: NexusProd
     tenantId: string,
     dealId: string
   ): Promise<void> {
+    // The line item and its total are one transaction. A concurrent win
+    // changes the version and rolls the edit back with it.
+    const deal = await tx.deal.findFirst({
+      where: { id: dealId, tenantId },
+      select: { version: true, status: true, pipeline: {select: {type:true, name:true}} },
+    });
+    if (!deal) throw new NotFoundError('Deal', dealId);
+    if (deal.status === 'WON' && regulated(deal.pipeline)) {
+      throw new BusinessRuleError('Reopen this regulated deal before changing its approved line items.');
+    }
     const agg = await tx.dealProduct.aggregate({
       where: { tenantId, dealId },
       _sum: { lineTotal: true },
     });
     const total = agg._sum.lineTotal ?? new Prisma.Decimal(0);
     await tx.deal.update({
-      where: { id: dealId },
+      where: { id: dealId, tenantId, version: deal.version },
       data: { amount: total, version: { increment: 1 } },
     });
   }

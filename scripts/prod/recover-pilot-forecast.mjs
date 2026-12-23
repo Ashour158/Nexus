@@ -89,7 +89,13 @@ try {
       await transaction.abort();
       throw error;
     }
-    if (await cursor() !== end) throw Error('Verify the broker commit manually');
+    // Group offset visibility can lag the transaction acknowledgement.
+    // Never replay a committed transaction to resolve a stale read.
+    const until = Date.now() + 15000;
+    while (await cursor() !== end) {
+      if (Date.now() >= until) throw Error('Verify the broker commit manually');
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
     console.log('Verified cursor and forecast projections');
   }
 } finally {

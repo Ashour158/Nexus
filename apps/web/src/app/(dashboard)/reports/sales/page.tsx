@@ -59,10 +59,19 @@ export default function SalesReportsPage(): ReactElement {
   const locale = useContext(NavigationLocale);
   const token = useAuthStore(s => s.accessToken);
   const viewer = useAuthStore(s => [s.tenantId, s.userId].join(':'));
-  const [reportKey, setReportKey] = useState<ReportKey>('pipeline-value');
+  const deals = useAuthStore(s => s.hasPermission('deals:read'));
+  const activities = useAuthStore(s => s.hasPermission('activities:read'));
+  const canRead = useAuthStore(s => s.hasPermission('analytics:read'));
+  const canExport = useAuthStore(s => s.hasPermission('analytics:export'));
+  const visible = REPORTS.filter(r => r.key === 'activity-volume' ? activities : deals);
+  const [selection, setReportKey] = useState<ReportKey>('pipeline-value');
+  const reportKey = visible.find(r => r.key === selection)?.key ?? visible[0]?.key ?? selection;
+  const permitted = canRead && visible.length > 0;
+  const [exportError, setExportError] = useState(false);
   const [days, setDays] = useState('90');
 
   const { data, isLoading, error } = useQuery<SalesReportResponse>({
+    enabled: permitted,
     queryKey: ['reports', 'sales', viewer, reportKey, days],
     queryFn: async () => {
       const res = await fetch(`/api/reports/sales/${reportKey}?days=${days}`, {
@@ -78,8 +87,8 @@ export default function SalesReportsPage(): ReactElement {
 
   });
 
-  if (error?.message === 'Your role cannot read this report.') {
-    return <p role="alert">{tr(error.message)}</p>;
+  if (!permitted || error?.message === 'Your role cannot read this report.') {
+    return <p role="alert">{tr('Your role cannot read this report.')}</p>;
   }
   const summary = data?.sections.find((s) => s.key === 'summary');
   const chartSection = data?.sections.find((s) => s.key !== 'summary' && s.rows.length > 0);
@@ -88,6 +97,24 @@ export default function SalesReportsPage(): ReactElement {
   const exportHref = (format: 'csv' | 'xlsx') =>
     `/api/reports/sales/${reportKey}/export?format=${format}&days=${days}`;
 
+  async function download(format: 'csv' | 'xlsx') {
+    setExportError(false);
+    try {
+      const res = await fetch(exportHref(format), {
+        credentials: 'same-origin', headers: token ? { Authorization: 'Bearer ' + token } : {},
+      });
+      if (!res.ok) throw new Error('Export failed');
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = reportKey + '.' + format;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setExportError(true);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <CRMPageHeader
@@ -95,27 +122,28 @@ export default function SalesReportsPage(): ReactElement {
         title={tr('Sales reports')}
         description={tr('CRM performance in the selected period. Currency amounts are shown separately.')}
         icon={BarChart3}
-        actions={
+        actions={canExport && data && (
           <div className="flex items-center gap-2">
-            <a
-              href={exportHref('csv')}
+            <button type="button"
+              onClick={() => void download('csv')}
               className="inline-flex items-center gap-2 rounded-lg border border-outline-variant px-3 py-2 text-sm font-semibold text-on-surface"
             >
               <Download className="h-4 w-4" /> CSV
-            </a>
-            <a
-              href={exportHref('xlsx')}
+            </button>
+            <button type="button"
+              onClick={() => void download('xlsx')}
               className="inline-flex items-center gap-2 rounded-lg border border-outline-variant px-3 py-2 text-sm font-semibold text-on-surface"
             >
               <FileSpreadsheet className="h-4 w-4" /> Excel
-            </a>
+            </button>
           </div>
-        }
+        )}
       />
+      {exportError && <p role="alert">{tr('Sales reports are temporarily unavailable. Try again.')}</p>}
 
       <div className="flex flex-wrap items-center gap-3">
         <CRMSegmentedControl
-          options={REPORTS.map((report) => ({ value: report.key, label: tr(report.label) }))}
+          options={visible.map((report) => ({ value: report.key, label: tr(report.label) }))}
           value={reportKey}
           onChange={setReportKey}
         />

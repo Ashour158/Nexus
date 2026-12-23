@@ -120,6 +120,13 @@ export async function registerSalesReportsRoutes(
       });
     }
 
+    const source = key === 'activity-volume' ? 'activities:read' : 'deals:read';
+    if (!checkPermission(jwt.permissions ?? [], source)) {
+      return reply.code(403).send({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Report source access required.', requestId: request.id },
+      });
+    }
     const viewer = jwt.roles?.includes('READ_ONLY');
     if (viewer) params.ownerId = jwt.sub;
     const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
@@ -185,6 +192,13 @@ export async function registerSalesReportsRoutes(
       });
     }
 
+    const source = key === 'activity-volume' ? 'activities:read' : 'deals:read';
+    if (!checkPermission(jwt.permissions ?? [], source)) {
+      return reply.code(403).send({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Report source access required.', requestId: request.id },
+      });
+    }
     const viewer = jwt.roles?.includes('READ_ONLY');
     if (viewer) params.ownerId = jwt.sub;
     const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;

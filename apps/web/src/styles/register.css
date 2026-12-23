@@ -211,7 +211,11 @@
 .sales-register .reg-compare a:hover { text-decoration: underline; }
 .sales-register .reg-footer { font-size: 12px; color: var(--text-secondary); min-height: 50px; }
 .sales-register .reg-footer .reg-tool { font-size: 12px; padding: 5px; }
+/* Keep absolutely positioned screen-reader labels in the board scrollport,
+   even when a deal card is in a stage beyond the right edge. */
+.sales-register .reg-board > [role="region"] { position: relative; }
 .sales-register .reg-board {
+  position: relative;
   width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
   contain: inline-size; overflow-x: auto; overflow-wrap: anywhere;
   padding: 15px; background: rgb(var(--md-background));

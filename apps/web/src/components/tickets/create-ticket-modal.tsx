@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { useAccounts } from '@/hooks/use-accounts';
-import { useUsers } from '@/hooks/use-users';
+import { AssigneePicker } from './assignee-picker';
+import { useAuthStore } from '@/stores/auth.store';
 import {
   useCreateTicket,
   TICKET_PRIORITIES,
@@ -43,8 +44,7 @@ function AccountChoice({search,setSearch,accountId,setAccountId}:{
 export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: CreateTicketModalProps) {
   const router = useRouter();
   const createTicket = useCreateTicket();
-  const usersQuery = useUsers({ limit: 200 });
-  const users = usersQuery.data?.data ?? [];
+  const canAssign = useAuthStore(s => s.hasPermission('tickets:assign'));
 
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -77,7 +77,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
         channel,
         requesterEmail: requesterEmail.trim() || undefined,
         accountId: accountId.trim() || undefined,
-        assigneeId: assigneeId || undefined,
+        assigneeId: canAssign && assigneeId ? assigneeId : undefined,
       },
       {
         onSuccess: (ticket) => {
@@ -179,25 +179,10 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
             </label>
             {open && <AccountChoice {...{search,setSearch,accountId,setAccountId}} />}
           </div>
-          <div className="sm:col-span-2">
-            <label className={labelClass} style={labelStyle} htmlFor="ticket-assignee">
-              Assignee
-            </label>
-            <select
-              id="ticket-assignee"
-              className={fieldClass}
-              style={fieldStyle}
-              value={assigneeId}
-              onChange={(e) => setAssigneeId(e.target.value)}
-            >
-              <option value="">Unassigned</option>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.firstName} {u.lastName}{u.email ? ' · '+u.email : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          {open && canAssign && <div className="sm:col-span-2">
+            <label className={labelClass} style={labelStyle} htmlFor="ticket-assignee">Assignee</label>
+            <AssigneePicker id="ticket-assignee" value={assigneeId} onChange={setAssigneeId} />
+          </div>}
         </div>
 
         <div className="flex justify-end gap-2 pt-2">

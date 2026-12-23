@@ -11,6 +11,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Avatar } from '@/components/ui/avatar';
 import { TicketStatusPill, TicketPriorityPill, SlaBreachBadge } from '@/components/tickets/ticket-pills';
 import { useAuthStore } from '@/stores/auth.store';
+import { AssigneePicker, memberLabel } from '@/components/tickets/assignee-picker';
 import { useUsers } from '@/hooks/use-users';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -54,7 +55,7 @@ function TicketDetailPageContent() {
   const userName = (id?: string | null) => {
     if (!id) return '—';
     const u = users.find((x) => x.id === id);
-    return u ? `${u.firstName} ${u.lastName}` : 'Team member';
+    return u ? memberLabel(u) : 'Team member';
   };
 
   const transition = useTransitionTicket();
@@ -192,25 +193,11 @@ function TicketDetailPageContent() {
               <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }} htmlFor="assignee-select">
                 Assignee
               </label>
-              <select
-                id="assignee-select"
-                className="h-9 min-w-[180px] rounded-lg border bg-transparent px-2.5 text-sm outline-none focus:border-primary disabled:opacity-50"
-                style={fieldStyle}
-                value={ticket.assigneeId ?? ''}
-                disabled={assign.isPending}
-                onChange={(e) => {
-                  const assigneeId = e.target.value;
-                  if (assigneeId === (ticket.assigneeId ?? '')) return;
-                  assign.mutate({ id: ticket.id, assigneeId });
-                }}
-              >
-                <option value="">Unassigned</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.firstName} {u.lastName}{u.email ? ' · '+u.email : ''}
-                  </option>
-                ))}
-              </select>
+              <AssigneePicker id="assignee-select" value={ticket.assigneeId ?? ''}
+                current={users.find(user => user.id === ticket.assigneeId)} disabled={assign.isPending}
+                onChange={assigneeId => {
+                  if (assigneeId !== (ticket.assigneeId ?? '')) assign.mutate({ id: ticket.id, assigneeId });
+                }} />
             </div>}
           </div>
         </div>

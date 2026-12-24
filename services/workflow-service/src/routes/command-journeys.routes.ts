@@ -18,7 +18,7 @@ function assertCampaign(journey: { entityType: string; entryTrigger: unknown }) 
   }
 }
 
-async function visibleRecord(authorization: string | undefined, tenantId: string, type: string, id: string) {
+export async function visibleRecord(authorization: string | undefined, tenantId: string, type: string, id: string) {
   if (!authorization || !z.string().max(160).cuid().safeParse(id).success || !ENTITY_TYPES.some(t => t === type)) {
     throw new ValidationError('Select an accessible CRM record.');
   }
@@ -204,7 +204,9 @@ export async function registerCommandJourneysRoutes(
             throw new ValidationError('Verify contact permission and email before enrollment.');
           }
           const row = await journeys.enroll(tenantId, id, 'contact', entityId, context);
-          return reply.code(201).send({ success: true, data: { id: row.id } });
+          return reply.code(row.created ? 201 : 200).send({ success: true,
+            data: { id: row.id, created: row.created, status: row.status },
+          });
         });
 
       r.post(

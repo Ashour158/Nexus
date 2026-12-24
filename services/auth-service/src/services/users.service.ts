@@ -14,6 +14,7 @@ import {
   setKeycloakUserPassword,
 } from '../lib/keycloak-admin.js';
 import { toPaginatedResult } from '@nexus/shared-types';
+import { requireRoleCeiling, refreshAccess } from '../lib/role-grants.js';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import { hashPassword } from '@nexus/security';
 import { randomBytes } from 'node:crypto';
@@ -166,7 +167,7 @@ export function createUsersService(prisma: AuthPrisma) {
      */
     async inviteUser(
       tenantId: string,
-      data: InviteUserInput
+      data: InviteUserInput, held: string[]
     ): Promise<UserWithRoles & { temporaryPassword?: string }> {
       const existing = await prisma.user.findFirst({
         where: { tenantId, email: data.email },
@@ -183,6 +184,7 @@ export function createUsersService(prisma: AuthPrisma) {
         throw new NotFoundError('Role', 'invalid');
       }
 
+      requireRoleCeiling(held, roleRows);
       // LOCAL invite path: no Keycloak. Create the account with a temporary
       // password and mustChangePassword=true so first login forces a reset.
       if (localInviteMode()) {
@@ -327,7 +329,9 @@ export function createUsersService(prisma: AuthPrisma) {
           select: {accessVersion:true},
         });
         await tx.session.deleteMany({ where: { userId: id } });
-        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'SUSPEND',resource:'User',resourceId:id,newValue:{identitySyncPending:external}}});
+        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'SUSPEND',resource:'User',resourceId:id,
+          oldValue:{person:[row.firstName,row.lastName].join(' ').trim(),isActive:row.isActive},
+          newValue:{isActive:false,identitySyncPending:external}}});
         return member.accessVersion;
       });
       await publishAccessState({tenantId,sub:id,accessVersion:version},false,true).catch(() => undefined);
@@ -358,7 +362,8 @@ export function createUsersService(prisma: AuthPrisma) {
           data:{isActive:true,accessVersion:{increment:1}},
           ...SAFE_USER_ARGS,
         });
-        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'ACTIVATE',resource:'User',resourceId:id}});
+        await tx.auditLog.create({data:{tenantId,userId:actorUserId,action:'ACTIVATE',resource:'User',resourceId:id,
+          oldValue:{person:[row.firstName,row.lastName].join(' ').trim(),isActive:false},newValue:{isActive:true}}});
         return member;
       });
       await publishAccessState({tenantId,sub:id,accessVersion:updated.accessVersion},true,true).catch(()=>undefined);
@@ -368,8 +373,9 @@ export function createUsersService(prisma: AuthPrisma) {
     /**
      * Replaces role assignments for a user (all role ids must belong to the tenant).
      */
-    async assignRoles(tenantId: string, userId: string, roleIds: string[]): Promise<void> {
-      await getUserById(tenantId, userId);
+    async assignRoles(tenantId: string, userId: string, roleIds: string[], held:string[]) {
+      const target = await getUserById(tenantId, userId);
+      requireRoleCeiling(held, target.userRoles.map(r => r.role));
       const uniqueRoleIds = [...new Set(roleIds)];
       const roleRows = await prisma.role.findMany({
         where: { id: { in: uniqueRoleIds }, tenantId },
@@ -377,6 +383,7 @@ export function createUsersService(prisma: AuthPrisma) {
       if (roleRows.length !== uniqueRoleIds.length) {
         throw new NotFoundError('Role', 'invalid');
       }
+      requireRoleCeiling(held, roleRows);
       const existingRoles = await prisma.userRole.findMany({
         where: { userId, user: { tenantId } },
         select: { id: true },
@@ -384,12 +391,24 @@ export function createUsersService(prisma: AuthPrisma) {
       // Callback form: on the tenant-scoped client an array of delegate calls
       // commits each element before the batch is rejected, which here would strip
       // every role and then throw on the re-grant (A10).
-      await prisma.$transaction(async (tx) => {
+      const member = await prisma.$transaction(async (tx) => {
+        const updated = await tx.user.update({
+          where:{id:userId,tenantId,accessVersion:target.accessVersion},
+          data:{accessVersion:{increment:1}},
+          select:{id:true,accessVersion:true,isActive:true},
+        });
         await tx.userRole.deleteMany({ where: { id: { in: existingRoles.map((r) => r.id) } } });
         await tx.userRole.createMany({
           data: uniqueRoleIds.map((roleId) => ({ userId, roleId })),
         });
+        return updated;
       });
+      await refreshAccess(tenantId,[member]);
+      const person = [target.firstName,target.lastName].join(' ').trim();
+      return {
+        oldValue:{person,roles:target.userRoles.map(link=>link.role.name)},
+        newValue:{person,roles:roleRows.map(role=>role.name)},
+      };
     },
 
     /**

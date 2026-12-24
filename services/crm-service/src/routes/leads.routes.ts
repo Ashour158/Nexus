@@ -1,3 +1,4 @@
+import { requireEditableInput } from '../lib/write-guards.js';
 import { RecordLeadPatch } from '../lib/record-patch.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import type { FastifyInstance } from 'fastify';
@@ -116,7 +117,7 @@ export async function registerLeadsRoutes(
   }
   const salesRecords = createSalesRecordsUseCase({
     leads: {
-      create: (tenantId, data, force) => leads.createLead(tenantId, data as never, force),
+      create: (tenantId, data, force, creatorId, creatorName) => leads.createLead(tenantId, data as never, force, creatorId, creatorName),
       get: (tenantId, id) => leads.getLeadById(tenantId, id) as Promise<Record<string, unknown>>,
       update: (tenantId, id, data, userId, userName, roles, ifMatch) => leads.updateLead(tenantId, id, data as never, userId, userName, roles, ifMatch),
       archive: (tenantId, id, deletedBy, deletedByName) => leads.deleteLead(tenantId, id, deletedBy, deletedByName),
@@ -153,6 +154,7 @@ export async function registerLeadsRoutes(
           userId: jwt.sub,
           tenantId: jwt.tenantId,
           email: jwt.email,
+          displayName: (jwt as JwtPayload & {name?:string}).name || jwt.email,
           roles: jwt.roles ?? [],
           permissions: jwt.permissions ?? [],
         },
@@ -205,6 +207,7 @@ export async function registerLeadsRoutes(
         { preHandler: requirePermission(PERMISSIONS.LEADS.CREATE) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'lead', jwt.roles ?? [], request.body);
           const input = request.body as Record<string,unknown> | undefined;
           const parsed = CreateLeadSchema.extend({
             assignmentMode: z.enum(['auto','manual']).optional(),
@@ -396,11 +399,10 @@ export async function registerLeadsRoutes(
           await leads.getLeadById(jwt.tenantId, id);
           const data = await prisma.outboxMessage.findMany({
             where: {
-              OR: [
-                { aggregateId: id },
-                { payload: { path: ['payload', 'leadId'], equals: id } },
-              ],
+              tenantId: jwt.tenantId,
+              OR: [{ aggregateId: id }, { payload: { path: ['payload', 'leadId'], equals: id } }],
             },
+            select: { id: true, eventType: true, status: true, createdAt: true },
             orderBy: { createdAt: 'desc' },
             take: 100,
           });
@@ -475,6 +477,9 @@ export async function registerLeadsRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.createDeal && parsed.data.dealAmount !== undefined) {
+            await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], { amount: parsed.data.dealAmount });
           }
           const result = await salesRecords.convertLead(engineContextFromJwt(request.id, jwt), {
             leadId: id,
@@ -611,6 +616,7 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'lead', jwt.roles ?? [], request.body);
           const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });

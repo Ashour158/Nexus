@@ -15,11 +15,13 @@ export default function TeamsIntegrationPage() {
     { id: 'r3', label: 'New lead assigned', channel: 'Direct message', threshold: '', enabled: true },
   ]);
 
-  const connections = useQuery({ queryKey: ['oauth-connections'], queryFn: () => apiClients.integration.get<OAuthConnection[]>('/integrations/oauth/connections') });
+  const connections = useQuery({ queryKey: ['oauth-connections'], retry: false, queryFn: () => apiClients.integration.get<OAuthConnection[]>('/integrations/oauth/connections') });
   const connected = useMemo(() => (connections.data ?? []).some((c) => c.provider === 'microsoft'), [connections.data]);
   const connect = useMutation({ mutationFn: async () => { const base = process.env.NEXT_PUBLIC_INTEGRATION_URL ?? 'http://localhost:3012/api/v1'; window.location.href = `${base}/integrations/oauth/microsoft/connect`; return Promise.resolve(); } });
   const disconnect = useMutation({ mutationFn: () => apiClients.integration.delete('/integrations/oauth/microsoft'), onSuccess: () => connections.refetch() });
 
+  if (connections.isLoading) return <p role="status">Checking connection…</p>;
+  if (connections.isError) return <p role="status">{connections.error.message}</p>;
   return (
     <div className="max-w-4xl space-y-4 p-4">
       <h1 className="text-2xl font-semibold text-on-surface ">Teams Integration</h1>

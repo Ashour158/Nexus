@@ -170,6 +170,10 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
           where: { tenantId, segmentId: segment.id },
           select: { id: true, entityId: true },
         });
+        const visible = new Set(candidates.map(record => String(record.id)));
+        if (existing.some(member => !visible.has(member.entityId))) {
+          throw new BusinessRuleError('Membership was preserved. Ask an administrator with access to the entire audience to evaluate this segment.');
+        }
         const existingIds = new Set(existing.map((m) => m.entityId));
 
         let added = 0;

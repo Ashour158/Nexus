@@ -225,6 +225,20 @@ describe('journeys: launch enrolls the audience into the workflow engine', () =>
     expect(JSON.parse(enrollments.body).pagination.total).toBe(3);
   });
 
+  it('does not re-count past starts or let an earlier completion replace a later refusal', async () => {
+    const id = JSON.parse((await createJourney()).body).data.id;
+    const url = '/api/v1/marketing/journeys/' + id;
+    await app.inject({method:'POST',url:url+'/launch'});
+    engineState.set('c2','COMPLETED');
+    await app.inject({method:'POST',url:url+'/refresh'});
+    engineFails.add('c2');
+    const replay = await app.inject({method:'POST',url:url+'/launch'});
+    expect(replay.json().data).toMatchObject({enrolled:0,unchanged:2,failed:1});
+    await app.inject({method:'POST',url:url+'/refresh'});
+    const rows = await app.inject({method:'GET',url:url+'/enrollments'});
+    expect(rows.json().data.find((row:any)=>row.entityId==='c2')).toMatchObject({status:'FAILED',enrollmentId:null});
+  });
+
   it('records a refused enrollment against the person and enrolls the rest', async () => {
     engineFails.add('c2');
     const id = JSON.parse((await createJourney()).body).data.id;

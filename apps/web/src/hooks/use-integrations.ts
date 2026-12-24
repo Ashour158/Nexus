@@ -143,6 +143,7 @@ export const integrationKeys = {
 export function useConnectorCatalog() {
   return useQuery<CatalogConnector[]>({
     queryKey: integrationKeys.catalog(),
+    retry: (failure, error) => (error as {code?:string}).code !== 'PROVIDER_DISABLED' && failure < 1,
     queryFn: async () => {
       const res = await apiClients.integration.get<
         CatalogConnector[] | Paginated<CatalogConnector>

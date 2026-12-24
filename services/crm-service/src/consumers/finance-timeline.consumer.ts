@@ -741,9 +741,10 @@ export async function startFinanceTimelineConsumer(prisma: CrmPrisma, producer?:
         if (!Number.isFinite(when) || (deal.stageEnteredAt && deal.stageEnteredAt.getTime() > when)) {
           throw new Error('Deal stage changed since acceptance. Review the current deal.');
         }
-        const accepted = event.payload as { total?: number; currency?: string };
+        const accepted = event.payload as { netAmount?: number; total?:number; currency?: string };
+        const value=accepted.netAmount ?? accepted.total;
         await createDealsService(prisma, producer).markDealWon(event.tenantId, deal.id,
-          typeof accepted.total === 'number' && accepted.currency ? {total: accepted.total, currency: accepted.currency} : undefined);
+          typeof value === 'number' && accepted.currency ? {total: value, currency: accepted.currency} : undefined);
       }
     }));
   }

@@ -127,7 +127,7 @@ export default function DataSharingPage() {
       <SetupHeader
         icon={Share2}
         title="Data Sharing"
-        description="Set org-wide default record visibility per module, then open access selectively with sharing rules. A module with no default is unrestricted."
+        description="Set org-wide default record visibility per module, then open access selectively with sharing rules. Modules without a default are private."
         onRefresh={() => {
           void owd.reload();
           void rules.reload();

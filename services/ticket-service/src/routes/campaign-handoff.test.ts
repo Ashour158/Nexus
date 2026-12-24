@@ -31,3 +31,36 @@ it('verifies tenant and membership before a marketer can hand off a ticket, with
     await app.close();
   }
 });
+
+it('rejects blank subjects and unavailable CRM or directory references before creating a ticket',async()=>{
+  const app = Fastify();
+  const createTicket = vi.fn().mockResolvedValue({id:'t'});
+  app.addHook('onRequest',async req=>{
+    Object.assign(req,{ user:{tenantId:'workspace',sub:'support',permissions:['tickets:create','tickets:assign']} });
+  });
+  app.setErrorHandler((err,_,reply)=>reply.code((err as {statusCode?:number}).statusCode ?? 500).send({}));
+  await registerTicketRoutes(app,{createTicket} as never);
+  const lookup=vi.fn(async (input:string,init:RequestInit)=>{
+    const url = new URL(input);
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer agent');
+    expect(new Headers(init.headers).get('x-tenant-id')).toBe('workspace');
+    if(url.pathname === '/api/v1/me/directory'){
+      expect(url.searchParams.get('forTicket')).toBe('true');
+      return Response.json({data:{data:url.searchParams.get('userId') === 'qualified' ? [{id:'qualified'}] : []}});
+    }
+    return new Response('',{status:404});
+  });
+  vi.stubGlobal('fetch',lookup);
+  const send=(payload:Record<string,string>)=>app.inject({
+    method:'POST',url:'/api/v1/tickets',headers:{authorization:'Bearer agent'},payload:{subject:'Help',...payload},
+  });
+  try {
+    expect((await send({subject:'  '})).statusCode).toBe(422);
+    expect((await send({accountId:'missing'})).statusCode).toBe(422);
+    expect((await send({requesterContactId:'missing'})).statusCode).toBe(422);
+    expect((await send({assigneeId:'readonly'})).statusCode).toBe(422);
+    expect(createTicket).not.toHaveBeenCalled();
+    expect((await send({assigneeId:'qualified'})).statusCode).toBe(201);
+    expect(createTicket).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); await app.close(); }
+});

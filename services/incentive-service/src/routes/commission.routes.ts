@@ -230,7 +230,7 @@ export async function registerCommissionRoutes(app: FastifyInstance, commission:
         const receipt = z.object({
           reference: z.string().trim().min(1).max(120),
           currency: z.string().regex(/^[A-Z]{3}$/),
-          amount: z.string().regex(/^\d{1,16}(?:\.\d{1,2})?$/),
+          amount: z.string().regex(/^\d{1,16}(?:\.\d{1,3})?$/),
         }).safeParse(request.body);
         if (!receipt.success) return reply.code(400).send({ success: false, error: 'Include payroll reference, amount and currency' });
         const updated = await commission.payStatement(user.tenantId, id, user.sub, receipt.data);

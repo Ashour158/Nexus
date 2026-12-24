@@ -78,6 +78,8 @@ export function order(a: Priority, b: Priority) {
 
 export function support(rows: Ticket[], now: number): Priority[] {
   return rows.filter(t => !['CLOSED','RESOLVED'].includes(t.status)).map(t => {
+    if (t.slaPausedAt) return { title: t.subject, href: '/tickets/' + t.id, rank: 1,
+      reason: 'SLA paused', action: t.status === 'PENDING' ? 'Waiting for the customer' : 'Review hold' };
     const reply = t.firstRespondedAt ? undefined : date(t.firstResponseDueAt);
     const resolve = date(t.resolutionDueAt);
     const first = reply !== undefined && (resolve === undefined || reply <= resolve);

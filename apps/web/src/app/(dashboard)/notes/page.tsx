@@ -156,7 +156,7 @@ export default function NotesPage() {
         <RecordPicker field="contactId" value={contactId} onChange={value => { setContactId(value); setPage(1); }} />
         <RecordPicker field="leadId" value={leadId} onChange={value => { setLeadId(value); setPage(1); }} />
         <RecordPicker field="accountId" value={accountId} onChange={value => { setAccountId(value); setPage(1); }} />
-        <select
+        <select aria-label="Filter by author"
           value={authorId}
           onChange={(e) => { setAuthorId(e.target.value); setPage(1); }}
           className="h-9 rounded-md border border-outline-variant px-2 text-sm"

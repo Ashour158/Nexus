@@ -55,6 +55,7 @@ const segments = createSegmentsService(prisma, {
 });
 const journeys = createJourneysService(prisma, {
   engine: createHttpJourneyEngine(),
+  contacts: tenantId => createHttpRecordSource().list(tenantId, 'contact', true),
   eligible: async (tenantId, id) => {
     const email = await approvedAddress(tenantId, 'CONTACT', id);
     return !!email && !(await members.excluded(tenantId, [email])).length;

@@ -2,6 +2,8 @@
 
 import { accessDenied } from '@/lib/access-denied';
 
+import { apiClients } from '@/lib/api-client';
+import { usePipelines } from '@/hooks/use-pipelines';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -40,12 +42,27 @@ export function AnalyticsExplorer() {
   const dataset = selected ?? startingDataset(roles);
   const template = STARTER_TEMPLATES.find(t => t.dataset === dataset);
   const spec = countChart(dataset);
+  const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
+  const pipelines = usePipelines();
+  const stages = new Map((pipelines.data ?? []).flatMap(p => (p.stages ?? []).map(stage => [stage.id, stage.name] as const)));
   const query = useQuery({
-    queryKey: ['analytics', 'quick-chart', tenant, user, roles, permissions, dataset],
+    queryKey: ['analytics', 'quick-chart', tenant, user, roles, permissions, dataset, dataset === 'deals' ? pipelines.dataUpdatedAt : null],
     enabled: Boolean(canRun && spec && tenant && user),
     retry: false,
     queryFn: async () => {
       if (!spec) throw new Error('Choose a chart');
+      // Resolve stage counts against the same record-level grants as the register.
+      if (dataset === 'deals' && canReadDeals) {
+        const snapshot = await apiClients.deals.get<{ data: {stageId?: string}[] }>('/deals', {
+          params: { view: 'salesSnapshot', limit: 100 },
+        });
+        const counts = new Map<string,number>();
+        for (const deal of snapshot.data) {
+          const label = stages.get(deal.stageId ?? '') ?? 'Unspecified';
+          counts.set(label, (counts.get(label) ?? 0) + 1);
+        }
+        return Array.from(counts, ([label,count]) => ({label,count})).sort((a,b) => b.count - a.count);
+      }
       const report = await runAdHocReport(spec);
       if (report.analyticsAvailable === false || !Array.isArray(report.rows)) throw new Error('Report unavailable');
       return report.rows.map(row => {

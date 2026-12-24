@@ -10,7 +10,7 @@ it('rejects ghost IDs, checks consent, and enrolls the verified contact on the p
   });
   const id = 'c123456789012345678901234';
   const journey = {id,entityType:'contact',entryTrigger:{event:'campaign.enrolled'},steps:[{id:'done',type:'GOAL'}],status:'ACTIVE'};
-  const upsert = vi.fn().mockResolvedValue({id:'enrollment',context:{email:'private'}});
+  const upsert = vi.fn().mockImplementation(async ({create})=>create);
   await registerCommandJourneysRoutes(app,{commandJourney:{findFirst:async()=>journey},commandJourneyEnrollment:{upsert}} as never,
     {publish:vi.fn().mockResolvedValue(undefined)} as never);
   app.setErrorHandler((err, _request, reply) => reply.code(400).send({message:(err as Error).message}));
@@ -25,7 +25,7 @@ it('rejects ghost IDs, checks consent, and enrolls the verified contact on the p
     expect(upsert).not.toHaveBeenCalled();
     const success = await send();
     expect(success.statusCode).toBe(201);
-    expect(success.json().data).toEqual({id:'enrollment'});
+    expect(success.json().data).toEqual({id:upsert.mock.calls[0][0].create.id,created:true,status:'ACTIVE'});
     expect(upsert.mock.calls[0][0].create.context.contactId).toBe('c123456789012345678901235');
   } finally {
     vi.unstubAllGlobals();

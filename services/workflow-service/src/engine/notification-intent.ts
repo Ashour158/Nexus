@@ -11,12 +11,16 @@ import { handleNotifyNode } from './nodes/notify.node.js';
 export const OUTBOX_MUTATION_PUBLISHES = [{ topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested' }] as const;
 
 export function intentWriter(db: Pick<WorkflowPrisma, 'outboxMessage'>, tenantId: string, stepId: string): NotificationProducer {
-  const id = createHash('sha256').update(JSON.stringify([tenantId, stepId, 'notification.requested'])).digest('hex');
+
   return {
     async publish(topic, event) {
       if (event.tenantId !== tenantId || event.type !== 'notification.requested' || topic !== TOPICS.NOTIFICATIONS) {
         throw new BusinessRuleError('Unsupported workflow intent');
       }
+      const payload = event.payload as { channel?: string; recipientId?: string };
+      const key = [tenantId, stepId, 'notification.requested'];
+      if (payload.channel === 'in_app' && payload.recipientId) key.push(payload.recipientId);
+      const id = createHash('sha256').update(JSON.stringify(key)).digest('hex');
       await db.outboxMessage.createMany({ skipDuplicates: true, data: [{
         id, tenantId, key: tenantId, aggregateId: stepId, ...OUTBOX_MUTATION_PUBLISHES[0],
         headers: { tenantId, source: 'workflow-service', eventType: event.type,

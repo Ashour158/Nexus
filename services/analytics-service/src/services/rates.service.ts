@@ -71,7 +71,7 @@ function applyRates(
     warnOnce('unresolved:' + tenantId + ':' + from, 'Excluded amount pending conversion', { tenantId, from, baseCurrency });
     return { baseAmount: 0, baseCurrency, fxAsOf, resolved: false };
   }
-  return { baseAmount: new Decimal(String(amount)).mul(rate).toDecimalPlaces(2).toNumber(), baseCurrency, fxAsOf, resolved: true };
+  return { baseAmount: new Decimal(String(amount)).mul(rate).toDecimalPlaces(['KWD','BHD','OMR','JOD','TND'].includes(baseCurrency) ? 3 : ['JPY','KRW'].includes(baseCurrency) ? 0 : 2).toNumber(), baseCurrency, fxAsOf, resolved: true };
 
 }
 

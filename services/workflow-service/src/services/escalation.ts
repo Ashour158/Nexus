@@ -18,6 +18,7 @@
  * own `tenantId`, and instances are atomically CLAIMED (ACTIVE→FIRING) so no tier
  * fires twice across overlapping ticks or replicas.
  */
+import { recipients } from '../engine/nodes/automation-target.js';
 import { NotFoundError, ValidationError, activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { NotificationProducer } from '../engine/types.js';
@@ -119,6 +120,7 @@ function buildTierAction(
   // NOTIFY node can read the escalation recipient from.
   const payload: Record<string, unknown> = { ...recordData, id: recordId };
   const params = tier.params ?? {};
+  if (tier.target) payload.__escalationRecipient = tier.target;
 
   switch (tier.action) {
     case 'NOTIFY': {
@@ -173,7 +175,7 @@ function buildTierAction(
           config: {
             subject: (params.subject as string) ?? 'Escalation follow-up',
             ownerIdField: tier.target ? '__escalationRecipient' : 'ownerId',
-            dealIdField: 'id',
+
             dueInHours: Number(params.dueInHours ?? 24),
           },
         },
@@ -186,6 +188,11 @@ function buildTierAction(
 
 // ─── CRUD service ────────────────────────────────────────────────────────────
 
+function validateTiers(tiers: EscalationTier[]) {
+  if (tiers.some(tier => tier.action === 'REASSIGN' && !tier.target?.trim())) {
+    throw new ValidationError('Reassignment requires a new owner.');
+  }
+}
 export function createEscalationService(prisma: WorkflowPrisma) {
   return {
     async list(tenantId: string, filters: { module?: string; isActive?: boolean }) {
@@ -208,6 +215,7 @@ export function createEscalationService(prisma: WorkflowPrisma) {
     async create(tenantId: string, createdBy: string, data: EscalationRuleInput) {
       const tiers = normaliseTiers(data.tiers);
       if (tiers.length === 0) throw new ValidationError('An escalation rule needs at least one valid tier');
+      validateTiers(tiers);
       return prisma.escalationRule.create({
         data: {
           tenantId,
@@ -228,6 +236,7 @@ export function createEscalationService(prisma: WorkflowPrisma) {
       if (tiers !== undefined && tiers.length === 0) {
         throw new ValidationError('An escalation rule needs at least one valid tier');
       }
+      if (tiers) validateTiers(tiers);
       return prisma.escalationRule.update({
         where: { id },
         data: {
@@ -365,22 +374,22 @@ export async function fireEscalationTier(
 
     // Fire the tier action through the shared engine handlers.
     const recordData = (instance.recordData ?? {}) as Record<string, unknown>;
-    const built = buildTierAction(tier, instance.recordId, recordData);
-    if (built) {
+    validateTiers([tier]);
+    const targets = tier.target && tier.action !== 'SET_FIELD'
+      ? await recipients(instance.tenantId, tier.target) : [tier.target];
+    if (tier.action === 'REASSIGN' && targets.length !== 1) throw new Error('Choose a single new owner.');
+    for (const target of targets) {
+      const module = instance.module.toLowerCase();
+      const built = buildTierAction({ ...tier, target, params: { ...tier.params, entity: module } },
+        instance.recordId, { ...recordData, [module + 'Id']: instance.recordId });
+      if (!built) throw new Error('Escalation action is missing configuration.');
       const ctx = buildRuleExecutionContext(
-        instance.tenantId,
-        instance.ruleId,
+        instance.tenantId, instance.ruleId,
         `escalation:${instance.id}:tier${instance.currentTier}`,
-        built.payload,
-        producer
+        built.payload, producer
       );
-      try {
-        await executeAutomationAction(built.action, ctx, instance.currentTier);
-      } catch (err) {
-        // A single tier action failing must not wedge the ladder — log and still
-        // advance so later tiers get their chance.
-        logger.warn({ err, instanceId: instance.id, tier: instance.currentTier }, 'Escalation tier action failed');
-      }
+      const result = await executeAutomationAction(built.action, ctx, instance.currentTier);
+      if (result.output?.skipped) throw new Error(String(result.output.reason ?? 'Escalation skipped'));
     }
 
     // Advance: next tier's due time, or COMPLETED after the last tier.

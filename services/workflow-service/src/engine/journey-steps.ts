@@ -157,6 +157,19 @@ export async function executeJourneyStep(
 
     case 'CONDITION':
     case 'BRANCH': {
+      if (step.type === 'CONDITION' && !step.branches?.length) {
+        const { field, equals } = step.config ?? {};
+        if (typeof field !== 'string' || !field.trim() || equals == null) {
+          throw new Error('A condition needs a field and comparison value.');
+        }
+        const actual = readField(context, field.trim());
+        // The visual editor serializes the comparison input as text,
+        // including CRM booleans and numeric fields.
+        const matched = actual != null && typeof actual !== 'object' && String(actual) === String(equals);
+        return matched
+          ? { nextStepId: step.nextStepId ?? null, output: { matched } }
+          : { nextStepId: null, terminal: 'EXITED', output: { matched } };
+      }
       const nextStepId = pickBranch(step, context);
       return { nextStepId, output: { branchedTo: nextStepId } };
     }

@@ -2,7 +2,9 @@
 
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { apiClients } from '@/lib/api-client';
+import { useQuery } from '@tanstack/react-query';
 import { useConfirm } from '@/hooks/use-confirm';
 import { Copy, Pencil, Trash2, Archive, CheckCircle } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -37,6 +39,36 @@ export default function KnowledgeArticlePage() {
   const [editForm, setEditForm] = useState({ title: '', body: '' });
 
   const article = articleQuery.data;
+  const authorId = article?.authorId;
+  const author = useQuery({
+    queryKey: ['knowledge-author', article?.tenantId, authorId],
+    enabled: Boolean(canRead && authorId),
+    queryFn: async () => {
+      const result = await apiClients.auth.get<{data:Array<{id:string;firstName:string;lastName:string}>}>('/me/directory',{params:{userId:authorId}});
+      const user = result.data?.find(person=>person.id === authorId);
+      return user ? (user.firstName+' '+user.lastName).trim() : null;
+    },
+  });
+  const seen = useRef('');
+  const [feedback,setFeedback] = useState<'saving'|'saved'|null>(null);
+  useEffect(()=>{
+    if (!canRead || !article?.id || seen.current === article.id) return;
+    seen.current = article.id;
+    setFeedback(null);
+    void apiClients.knowledge.post('/knowledge/articles/'+article.id+'/view',{}).catch(()=> {
+      notify.error('Could not record this article view');
+    });
+  },[canRead,article?.id]);
+  async function rate(helpful:boolean) {
+    setFeedback('saving');
+    try {
+      await apiClients.knowledge.post('/knowledge/articles/'+id+'/helpful',{helpful});
+      setFeedback('saved');
+    } catch {
+      setFeedback(null);
+      notify.error('Feedback was not saved. Please try again.');
+    }
+  }
 
   if (!canRead) {
     return (
@@ -113,9 +145,16 @@ export default function KnowledgeArticlePage() {
               <h1 className="mt-1 text-2xl font-semibold text-on-surface">{art.title}</h1>
             )}
             <p className="text-sm text-on-surface-variant">
-              Author: {article.authorId ?? 'N/A'} · Last updated:{' '}
+              Author: {author.data || 'Former or unavailable team member'} · Last updated:{' '}
               {article.updatedAt ? new Date(article.updatedAt).toLocaleDateString() : '—'}
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {feedback === 'saved' ? <span role="status">Thank you for your feedback.</span> : <>
+              Was this helpful?
+              <Button variant="outline" disabled={!!feedback} onClick={()=>void rate(true)}>Yes</Button>
+              <Button variant="outline" disabled={!!feedback} onClick={()=>void rate(false)}>No</Button>
+            </>}
           </div>
           {canManage && <div className="flex flex-wrap gap-2">
             {editing ? (

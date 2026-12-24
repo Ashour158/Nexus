@@ -1,7 +1,33 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { ValidationError, NexusError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { TicketsService } from '../services/tickets.service.js';
+
+/** Check references as the caller so cross-tenant or private IDs cannot be linked. */
+async function validateLinks(request: FastifyRequest, tenantId: string, input: {
+  accountId?: string | null; requesterContactId?: string | null; assigneeId?: string | null;
+}) {
+  const crm = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
+  const auth = (process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+  for (const [field, id, base, path, label] of [
+    ['accountId', input.accountId, crm, '/accounts/', 'Choose an accessible account.'],
+    ['requesterContactId', input.requesterContactId, crm, '/contacts/', 'Choose an accessible contact.'],
+    ['assigneeId', input.assigneeId, auth, '/me/directory?forTicket=true&userId=', 'Choose an active team member with ticket access.'],
+  ] as const) {
+    if (id == null) continue;
+    const invalid = () => new ValidationError(label, { fieldErrors: { [field]: [label] } });
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw invalid();
+    const res = await fetch(base + '/api/v1' + path + encodeURIComponent(id), {
+      signal: AbortSignal.timeout(5000),
+      headers: { authorization: request.headers.authorization ?? '', 'x-tenant-id': tenantId },
+    }).catch(() => null);
+    if (!res || res.status >= 500) throw new NexusError('SERVICE_UNAVAILABLE', 'Cannot verify ticket details. Try again shortly.', 503);
+    if (!res.ok) throw invalid();
+    const result = await res.json() as { data?: {id?: string; data?: Array<{id: string}>} };
+    const data = field === 'assigneeId' ? result.data?.data : result.data;
+    if (Array.isArray(data) ? !data.some(item => item.id === id) : data?.id !== id) throw invalid();
+  }
+}
 
 const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const;
 const STATUSES = ['NEW', 'OPEN', 'PENDING', 'ON_HOLD', 'RESOLVED', 'CLOSED'] as const;
@@ -24,7 +50,7 @@ const ListQuery = z.object({
 });
 
 const CreateBody = z.object({
-  subject: z.string().min(1),
+  subject: z.string().trim().min(1),
   description: z.string().optional(),
   priority: z.enum(PRIORITIES).optional(),
   type: z.string().optional(),
@@ -39,7 +65,7 @@ const CreateBody = z.object({
 });
 
 const PatchBody = z.object({
-  subject: z.string().min(1).optional(),
+  subject: z.string().trim().min(1).optional(),
   description: z.string().nullable().optional(),
   priority: z.enum(PRIORITIES).optional(),
   type: z.string().nullable().optional(),
@@ -52,6 +78,7 @@ const PatchBody = z.object({
 
 const AssignBody = z
   .object({
+    expectedUpdatedAt: z.string().datetime().optional(),
     assigneeId: z.string().nullable().optional(),
     teamId: z.string().nullable().optional(),
   })
@@ -113,7 +140,10 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
 
   app.post('/api/v1/tickets', { preHandler: requirePermission(R.CREATE) }, async (request, reply) => {
     const { tenantId, actorId } = ctx(request);
-    const body = CreateBody.parse(request.body);
+    const parsed = CreateBody.safeParse(request.body);
+    if (!parsed.success) throw new ValidationError('Check the ticket fields.', parsed.error.flatten());
+    const body = parsed.data;
+    await validateLinks(request, tenantId, body);
     const data = await tickets.createTicket(tenantId, actorId, body);
     return reply.code(201).send({ success: true, data });
   });
@@ -167,7 +197,10 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
   app.patch('/api/v1/tickets/:id', { preHandler: requirePermission(R.UPDATE) }, async (request, reply) => {
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
-    const body = PatchBody.parse(request.body);
+    const parsed = PatchBody.safeParse(request.body);
+    if (!parsed.success) throw new ValidationError('Check the ticket fields.', parsed.error.flatten());
+    const body = parsed.data;
+    await validateLinks(request, tenantId, body);
     const data = await tickets.updateTicket(tenantId, id, actorId, body);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
@@ -193,6 +226,7 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
     const body = AssignBody.parse(request.body);
+    await validateLinks(request, tenantId, body);
     const data = await tickets.assign(tenantId, id, actorId, body);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
@@ -203,6 +237,7 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
     const body = RouteBody.parse(request.body ?? {});
+    await validateLinks(request, tenantId, body);
     const data = await tickets.routeTicket(tenantId, id, actorId, body);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });

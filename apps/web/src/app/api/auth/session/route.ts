@@ -85,8 +85,25 @@ export async function POST(req: NextRequest) {
   return res;
 }
 
-export async function DELETE() {
-  const res = NextResponse.json({ success: true });
+export async function DELETE(req: NextRequest) {
+  const refreshToken=req.cookies.get(REFRESH_COOKIE)?.value;
+  const accessToken=req.cookies.get(TOKEN_COOKIE)?.value;
+  let revoked=true;
+  if(refreshToken || accessToken){
+    const base=process.env.AUTH_SERVICE_URL
+      ? process.env.AUTH_SERVICE_URL + '/api/v1'
+      : process.env.NEXT_PUBLIC_AUTH_URL ?? 'http://localhost:3000/api/v1';
+    try{
+      const result=await fetch(base+(refreshToken?'/auth/revoke':'/auth/logout'),{
+        method:'POST',cache:'no-store',signal:AbortSignal.timeout(8000),
+        headers:{'content-type':'application/json',...(!refreshToken && accessToken?{authorization:'Bearer '+accessToken}:{})},
+        body:JSON.stringify({refreshToken}),
+      });
+      revoked=result.ok;
+    }catch{revoked=false;}
+  }
+  const res = NextResponse.json({ success: revoked },{status:revoked?200:503});
+  res.cookies.set({name:'nexus_session',value:'',path:'/',maxAge:0});
   // Expire BOTH HttpOnly cookies server-side (client JS cannot clear them).
   for (const name of [TOKEN_COOKIE, REFRESH_COOKIE]) {
     res.cookies.set({ name, value: '', ...COOKIE_BASE, maxAge: 0 });

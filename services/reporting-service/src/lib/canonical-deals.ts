@@ -14,6 +14,8 @@ export interface CanonicalDeal {
   stage?: string;
   status?: string;
   value?: number;
+  reportingCurrency?: string | null;
+  reportingAmount?: number | null;
   amount?: number;
   currency?: string;
   probability?: number;
@@ -130,7 +132,11 @@ export async function fetchCanonicalDeals(
 }
 
 export function buildWinLossReport(deals: CanonicalDeal[], from: Date, to: Date) {
-  const summary = summarizeDeals(deals);
+  const currencies=new Set(deals.map(row=>row.reportingCurrency??row.currency).filter(Boolean));
+  const currency=currencies.size===1?[...currencies][0]:null;
+  const money=(row:CanonicalDeal)=>'reportingAmount' in row ? row.reportingAmount : row.amount??row.value;
+  const summary = summarizeDeals(deals.map(row=>({...row,amount:Number(money(row)??0)})));
+  const available=(predicate:(row:CanonicalDeal)=>boolean)=>currencies.size<=1 && deals.filter(predicate).every(row=>money(row)!=null);
   const lostReasons = new Map<string, number>();
   const months = new Map<string, { won: number; lost: number }>();
 
@@ -159,16 +165,16 @@ export function buildWinLossReport(deals: CanonicalDeal[], from: Date, to: Date)
     refreshedAt: new Date().toISOString(),
     source: 'crm-read-model',
     summary: {
-      totalDeals: summary.wonDeals + summary.lostDeals,
+      currency, totalDeals: summary.wonDeals + summary.lostDeals,
       openDeals: summary.openDeals,
       wonDeals: summary.wonDeals,
       lostDeals: summary.lostDeals,
       winRatePct: roundPct(summary.winRatePct),
-      wonAmount: summary.wonAmount,
-      lostAmount: summary.lostAmount,
+      wonAmount: available(isWonDeal)?summary.wonAmount:null,
+      lostAmount: available(isLostDeal)?summary.lostAmount:null,
       // Compatibility aliases for existing clients.
-      wonRevenue: summary.wonAmount,
-      lostRevenue: summary.lostAmount,
+      wonRevenue: available(isWonDeal)?summary.wonAmount:null,
+      lostRevenue: available(isLostDeal)?summary.lostAmount:null,
     },
     lostReasons: [...lostReasons.entries()]
       .map(([reason, count]) => ({ reason, count }))

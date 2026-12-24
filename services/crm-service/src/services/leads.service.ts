@@ -364,7 +364,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return duplicates;
     },
 
-    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; assignedBy?: string; directory?: ReadonlySet<string> }, force = false): Promise<Lead> {
+    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; assignedBy?: string; directory?: ReadonlySet<string> }, force = false, creatorId?: string, creatorName?: string): Promise<Lead> {
       await validateCustomFields(prisma,tenantId,'lead',data.customFields);
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
@@ -472,6 +472,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             status: created.status,
             ownerId: created.ownerId,
             source: created.source,
+            rating: created.rating,
+            country: created.country ?? undefined,
           },
         })
         .catch(() => undefined);
@@ -598,8 +600,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         'lead',
         created.id,
         created as unknown as Record<string, unknown>,
-        created.ownerId,
-        'system'
+        creatorId ?? created.ownerId,
+        creatorName ?? 'system'
       );
 
       return created;

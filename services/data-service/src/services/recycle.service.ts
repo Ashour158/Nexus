@@ -72,11 +72,13 @@ export function createRecycleService(prisma: DataPrisma) {
       tenantId: string,
       module: string | undefined,
       page: number,
-      limit: number
+      limit: number,
+      ownerId?: string
     ) {
       const where = {
         tenantId,
         module,
+        ...(ownerId !== undefined && { recordSnapshot: { path: ['ownerId'], equals: ownerId } }),
         expiresAt: { gt: new Date() },
       };
       const [data, total] = await Promise.all([
@@ -88,7 +90,10 @@ export function createRecycleService(prisma: DataPrisma) {
         }),
         prisma.recycleBinItem.count({ where }),
       ]);
-      return { data, total, page, limit };
+      return { data: ownerId === undefined ? data : data.map(row => {
+        const { name, firstName, lastName } = row.recordSnapshot as Record<string, unknown>;
+        return { ...row, recordSnapshot: { name, firstName, lastName } };
+      }), total, page, limit };
     },
 
     /**
@@ -98,9 +103,9 @@ export function createRecycleService(prisma: DataPrisma) {
      * first and only delete the bin row once that succeeds (2xx). On any
      * failure the bin row is preserved so the record stays recoverable.
      */
-    async restore(tenantId: string, id: string, authToken?: string): Promise<RestoreResult> {
+    async restore(tenantId: string, id: string, authToken?: string, ownerId?: string): Promise<RestoreResult> {
       const item = await prisma.recycleBinItem.findFirst({
-        where: { id, tenantId },
+        where: { id, tenantId, ...(ownerId !== undefined && { recordSnapshot: { path: ['ownerId'], equals: ownerId } }) },
       });
       if (!item) {
         return { ok: false, code: 'NOT_FOUND', message: 'Recycle bin item not found' };
@@ -145,7 +150,7 @@ export function createRecycleService(prisma: DataPrisma) {
 
       // Owning service cleared `deletedAt` — now it's safe to remove the bin row.
       await prisma.recycleBinItem.delete({ where: { id: item.id } });
-      return { ok: true, data: item.recordSnapshot as Record<string, unknown> };
+      return { ok: true, data: ownerId !== undefined ? { id: item.recordId } : item.recordSnapshot as Record<string, unknown> };
     },
 
     async purge(tenantId: string, id: string) {
@@ -156,9 +161,9 @@ export function createRecycleService(prisma: DataPrisma) {
       return prisma.recycleBinItem.delete({ where: { id: item.id } });
     },
 
-    async purgeExpired() {
+    async purgeExpired(tenantId?: string) {
       return prisma.recycleBinItem.deleteMany({
-        where: { expiresAt: { lt: new Date() } },
+        where: { tenantId, expiresAt: { lt: new Date() } },
       });
     },
   };

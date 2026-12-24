@@ -42,7 +42,7 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
   {
     id: 'monthly-revenue',
     name: 'Monthly Invoices Issued',
-    description: 'Net amount at issue by month, excluding collections and later credits',
+    description: 'Gross invoiced amount including tax by month, excluding collections and later credits',
     dataset: 'invoices',
     perRecord: true,
     preview: 'bar',

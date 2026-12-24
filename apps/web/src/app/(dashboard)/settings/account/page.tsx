@@ -47,11 +47,11 @@ function SectionCard({ title, description, children }: {
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-1">
-      <label className="text-sm font-medium text-on-surface">{label}</label>
+    <label className="flex flex-col gap-1">
+      <span className="text-sm font-medium text-on-surface">{label}</span>
       {children}
       {hint && <p className="text-xs text-on-surface-variant">{hint}</p>}
-    </div>
+    </label>
   );
 }
 

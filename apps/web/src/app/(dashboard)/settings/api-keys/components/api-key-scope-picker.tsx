@@ -43,7 +43,9 @@ export function ApiKeyScopePicker({
           />
           <span>
             <span className="block font-mono text-xs text-on-surface">{scope}</span>
-            <span className="block text-xs text-on-surface-variant">{DESCRIPTIONS[scope] ?? ''}</span>
+            <span className="block text-xs text-on-surface-variant">{scope.startsWith('webhooks:') ? DESCRIPTIONS[scope]
+                : DESCRIPTIONS[scope] ? `Legacy API · ${DESCRIPTIONS[scope]}`
+                : `Public v1 · ${scope.endsWith(':write') ? 'Write' : 'Read'} ${scope.split(':').at(-2)?.replaceAll('-', ' ')}`}</span>
           </span>
         </label>
       ))}

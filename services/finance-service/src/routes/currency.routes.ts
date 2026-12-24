@@ -116,7 +116,7 @@ export async function registerCurrencyRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = ExchangeRateSchema.partial().parse(request.body);
         const row = await prisma.exchangeRate.update({
-          where: { id },
+          where: { id, tenantId: (request.user as JwtPayload).tenantId },
           data: parsed,
         });
         return reply.send({ success: true, data: row });

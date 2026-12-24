@@ -555,7 +555,7 @@ export const UpdateInvoiceSchema = z.object({
 });
 
 export const RecordPaymentSchema = z.object({
-  amount: z.number().min(0.01),
+  amount: z.number().min(0.001),
   currency: z.string().length(3).default('USD'),
   method: PaymentMethodEnum,
   reference: z.string().max(200).optional(),
@@ -591,7 +591,7 @@ export const CreateContractSchema = z.object({
   startDate: z.string().datetime().optional(),
   endDate: z.string().datetime().optional(),
   autoRenew: z.boolean().default(false),
-  renewalTermDays: z.number().int().min(1).default(30),
+  renewalTermDays: z.number().int().min(1).max(36500).optional(),
   currency: z.string().length(3).default('USD'),
   totalValue: z.number().min(0),
   terms: z.string().max(10000).optional(),

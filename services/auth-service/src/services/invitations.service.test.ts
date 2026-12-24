@@ -153,7 +153,7 @@ describe('createInvitation', () => {
   it('falls back to the default role when the inviter does not choose one', async () => {
     await service.createInvitation(TENANT, ACTOR, { email: 'new.person@example.com' });
     expect(prisma.role.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { tenantId: TENANT, name: 'SALES_REP' } })
+      expect.objectContaining({ where: { tenantId: TENANT, name: 'SALES_REP', isSystem:true } })
     );
     expect(prisma.invitation.create.mock.calls[0][0].data.roleIds).toEqual(['role_rep']);
   });

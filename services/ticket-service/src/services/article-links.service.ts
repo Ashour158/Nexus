@@ -13,6 +13,7 @@
  * the knowledge base is having a bad day.
  */
 
+import { ValidationError } from '@nexus/service-utils';
 import type { TicketPrisma } from '../prisma.js';
 
 const HYDRATE_TIMEOUT_MS = Math.max(200, Number.parseInt(process.env.KB_HYDRATE_TIMEOUT_MS ?? '1500', 10) || 1500);
@@ -116,6 +117,8 @@ export function createArticleLinksService(prisma: TicketPrisma) {
       });
       if (!ticket) return null;
 
+      const summaries = await fetchArticleSummaries(tenantId,[articleId]);
+      if (!summaries.has(articleId)) throw new ValidationError('Choose an accessible published article. If the knowledge base is unavailable, retry later.');
       return prisma.ticketArticle.upsert({
         where: { tenantId_ticketId_articleId: { tenantId, ticketId, articleId } },
         create: { tenantId, ticketId, articleId, linkedById, note: note ?? null },

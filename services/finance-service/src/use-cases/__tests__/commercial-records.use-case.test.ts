@@ -156,6 +156,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'order_1', ...data })),
       findMany: vi.fn(async () => []),
     },
+    legalEntity: { findFirst: vi.fn(async () => ({ legalName: 'Test & Co', taxRegistrationNo: '1234', countryCode: 'SA' })) },
     quoteTemplate: {
       findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => ({ id: 'tpl_old', name: 'Old', contentType: 'text/html', body: '{{quoteNumber}}', tenantId: 'tenant_1' })),
@@ -756,6 +757,7 @@ describe('commercial records use case', () => {
         tenantId: 'tenant_1',
         quoteId: 'quote_1',
         fileName: 'QUO-2026-00001-v1.html',
+        renderedHtml: expect.stringContaining('Test &amp; Co'),
         contentBase64: expect.any(String),
       }),
     }));

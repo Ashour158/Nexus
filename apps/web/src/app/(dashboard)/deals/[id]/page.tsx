@@ -1,4 +1,6 @@
 'use client';
+
+import { DeleteDocument } from '@/components/documents/DeleteDocument';
 import { memberLabel } from '@/lib/member-label';
 import { CustomFieldsSection } from '@/components/crm/CustomFieldsSection';
 
@@ -807,6 +809,10 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
                 <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
+              {doc.storageFile === true && <DeleteDocument file={{
+                id:String(doc.id), uploadedBy:String(doc.uploadedBy), filename:String(doc.fileName),
+                entityId:String(doc.entityId), entityType:String(doc.entityType),
+              }}/>}
               <span className="text-xs text-on-surface-variant">{doc.createdAt ? formatDate(String(doc.createdAt)) : '-'}</span>
             </div>
           ))}

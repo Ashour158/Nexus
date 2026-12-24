@@ -1,3 +1,4 @@
+import { refreshAccess, requireRoleCeiling, validateCustomRole } from '../lib/role-grants.js';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -76,6 +77,7 @@ export async function registerRolesRoutes(
           throw new ValidationError('Invalid body', parsed.error.flatten());
         }
         const jwt = request.user as JwtPayload;
+        validateCustomRole(jwt.permissions ?? [], parsed.data);
         const role = await prisma.role.create({
           data: {
             tenantId: jwt.tenantId,
@@ -129,10 +131,21 @@ export async function registerRolesRoutes(
         if (existing.isSystem) {
           throw new BusinessRuleError('Cannot modify system role');
         }
-        const role = await prisma.role.update({
-          where: { id, tenantId: jwt.tenantId },
-          data: parsed.data,
+        requireRoleCeiling(jwt.permissions ?? [], [existing]);
+        validateCustomRole(jwt.permissions ?? [], parsed.data);
+        const {role, affected} = await prisma.$transaction(async tx => {
+          const role = await tx.role.update({
+            where: { id, tenantId: jwt.tenantId, updatedAt: existing.updatedAt },
+            data: parsed.data,
+          });
+          const where = {tenantId: jwt.tenantId, userRoles: {some:{roleId:id}}};
+          const changed = parsed.data.permissions !== undefined || parsed.data.name !== undefined;
+          if (!changed) return {role,affected:[]};
+          await tx.user.updateMany({where, data:{accessVersion:{increment:1}}});
+          const affected = await tx.user.findMany({where,select:{id:true,accessVersion:true,isActive:true}});
+          return {role,affected};
         });
+        await refreshAccess(jwt.tenantId, affected);
         await prisma.auditLog.create({
           data: {
             tenantId: jwt.tenantId,
@@ -167,7 +180,15 @@ export async function registerRolesRoutes(
         if (existing.isSystem) {
           throw new BusinessRuleError('Cannot delete system role');
         }
-        await prisma.role.delete({ where: { id, tenantId: jwt.tenantId } });
+        requireRoleCeiling(jwt.permissions ?? [], [existing]);
+        const pending = await prisma.invitation.count({
+          where:{tenantId:jwt.tenantId,roleIds:{has:id},acceptedAt:null,revokedAt:null,expiresAt:{gt:new Date()}},
+        });
+        if (pending) throw new BusinessRuleError('Reassign or revoke outstanding invitations before deleting this role.');
+        const deleted = await prisma.role.deleteMany({
+          where: { id, tenantId: jwt.tenantId, isSystem:false, userRoles:{none:{}} },
+        });
+        if (deleted.count !== 1) throw new BusinessRuleError('Reassign all members before deleting this role.');
         await prisma.auditLog.create({
           data: {
             tenantId: jwt.tenantId,

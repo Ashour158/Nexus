@@ -134,6 +134,7 @@ function isPublicRoute(url: string, method: string): boolean {
     (path === '/api/v1/auth/login' ||
       path === '/api/v1/auth/register' ||
       path === '/api/v1/auth/refresh' ||
+      path === '/api/v1/auth/revoke' ||
       path === '/api/v1/auth/forgot-password' ||
       path === '/api/v1/auth/reset-password' ||
       /^\/api\/v1\/auth\/saml\/callback\/.+/.test(path))

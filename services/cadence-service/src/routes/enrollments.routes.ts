@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import type { createEnrollmentsService } from '../services/enrollments.service.js';
 
 const ListQuery = z.object({
@@ -26,6 +26,19 @@ const EnrollByCadence = z.object({
   restartFrom: z.string().datetime().optional(),
 });
 
+async function verifyRecipient(authorization: string | undefined, tenantId: string, input: z.infer<typeof EnrollByCadence>) {
+  if (!authorization || !z.string().cuid().safeParse(input.objectId).success) {
+    throw new ValidationError('Select an accessible lead or contact.');
+  }
+  const base = (process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001').replace(/\/$/, '');
+  const path = input.objectType === 'CONTACT' ? 'contacts' : 'leads';
+  const response = await fetch(base + '/api/v1/' + path + '/' + encodeURIComponent(input.objectId), {
+    headers: { authorization, 'x-tenant-id': tenantId }, redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  const record = response.ok ? (await response.json() as {data?: {id?:string}}).data : null;
+  if (!record || record.id !== input.objectId) throw new ValidationError('Lead or contact not found or unavailable.');
+}
+
 export async function registerEnrollmentsRoutes(
   app: FastifyInstance,
   enrollments: ReturnType<typeof createEnrollmentsService>
@@ -47,6 +60,7 @@ export async function registerEnrollmentsRoutes(
   app.post('/api/v1/enrollments', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const body = Create.parse(request.body);
+    await verifyRecipient(request.headers.authorization, tenantId, body);
     const data = await enrollments.enroll(
       tenantId,
       body.cadenceId,
@@ -92,6 +106,7 @@ export async function registerEnrollmentsRoutes(
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
     const body = EnrollByCadence.parse(request.body);
+    await verifyRecipient(request.headers.authorization, tenantId, body);
     const data = await enrollments.enroll(tenantId, id, body.objectType, body.objectId, body.ownerId, body.restartFrom);
     return reply.code(201).send({ success: true, data });
   });

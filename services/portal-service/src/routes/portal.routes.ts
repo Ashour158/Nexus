@@ -87,7 +87,7 @@ export async function registerPortalRoutes(
     const rc = reqCtx(request);
     let ctx;
     try {
-      ctx = await portal.getPortalContext(token, rc);
+      ctx = await portal.downloadContext(token);
     } catch (err) {
       request.log.error({ err }, 'portal download: entity read failed');
       return reply.code(502).send({
@@ -96,23 +96,21 @@ export async function registerPortalRoutes(
       });
     }
     if (!ctx) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Portal link expired or invalid', requestId: request.id } });
-    if (ctx.entityType !== 'QUOTE') return reply.code(404).send({ success: false });
-    const documentUrl = process.env.DOCUMENT_SERVICE_URL ?? 'http://localhost:3016';
-    // The internal route: a portal caller has no user JWT, so the document service
-    // reads the quote with its own mesh token and this tenant, and renders it with the
-    // same template the user route uses. The user route forwards a person's JWT to
-    // finance, which a portal does not have - posting the mesh token there got a 401
-    // that surfaced to the customer as a broken download.
-    const res = await fetch(`${documentUrl}/api/v1/internal/documents/quotes/${encodeURIComponent(ctx.entityId)}/pdf`, {
+    const { row, pdfVersion } = ctx;
+    const financeUrl = process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002';
+    const res = await fetch(`${financeUrl}/api/v1/internal/quotes/${encodeURIComponent(row.entityId)}?pdfVersion=${pdfVersion}`, {
       headers: {
         'x-service-token': process.env.INTERNAL_SERVICE_TOKEN ?? '',
-        'x-tenant-id': ctx.tenantId,
+        'x-tenant-id': row.tenantId,
       },
-    });
+      signal: AbortSignal.timeout(30000),
+    }).catch(() => null);
+    if (!res) return reply.code(503).send({ success: false, error: { code: 'PDF_UNAVAILABLE' } });
+    if (res.status === 404) return reply.code(404).send({ success: false });
     if (!res.ok || !res.headers.get('content-type')?.startsWith('application/pdf')) {
       request.log.error(
-        { entityId: ctx.entityId, status: res.status },
-        'portal download: document service could not produce the quote PDF'
+        { entityId: row.entityId, status: res.status },
+        'portal download: finance could not provide the quote PDF'
       );
       return reply.code(502).send({
         success: false,

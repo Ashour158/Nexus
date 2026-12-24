@@ -2,6 +2,7 @@ export type ActorContext = {
   userId: string;
   tenantId: string;
   email?: string;
+  displayName?: string;
   roles: string[];
   permissions: string[];
 };

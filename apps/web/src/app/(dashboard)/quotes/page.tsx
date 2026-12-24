@@ -96,11 +96,10 @@ export default function QuotesPage(): JSX.Element {
     const m = new Map<string, string>();
     for (const u of usersQuery.data?.data ?? []) {
       const r = u as { id: string; name?: string; firstName?: string; lastName?: string; email?: string };
-      m.set(r.id, r.name || `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim() || r.email || r.id);
+      m.set(r.id, r.name || `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim() || r.email || 'Unavailable');
     }
     return m;
   }, [usersQuery.data]);
-  const short = (id: string) => `${id.slice(0, 8)}…`;
 
   // Page-local status counts for the header metrics. Cheap enough (<=25 rows)
   // that memoizing would only add a dependency on a freshly-built array.
@@ -167,7 +166,7 @@ export default function QuotesPage(): JSX.Element {
           </>
         }
         metrics={
-          <CRMMetricGrid>
+          query.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard icon={FileText} label={uiLabel("Total quotes")} value={total} note="matching filters" />
             <CRMMetricCard icon={Hourglass} label={uiLabel("Pending approval")} value={rowStats.pendingApproval} note="on this page" tone="amber" />
             <CRMMetricCard icon={CheckCircle2} label={uiLabel("Accepted")} value={rowStats.accepted} note="on this page" tone="emerald" />
@@ -270,14 +269,14 @@ export default function QuotesPage(): JSX.Element {
                   <td className="px-3 py-2">
                     {q.accountId ? (
                       <Link href={`/accounts/${q.accountId}`} className="font-semibold text-primary hover:underline">
-                        {accountName.get(q.accountId) ?? short(q.accountId)}
+                        {accountName.get(q.accountId) || 'Unavailable'}
                       </Link>
                     ) : '—'}
                   </td>
                   <td className="px-3 py-2">
                     {(q as { contactId?: string }).contactId ? (
                       <Link href={`/contacts/${(q as { contactId?: string }).contactId}`} className="font-semibold text-primary hover:underline">
-                        {contactName.get((q as { contactId: string }).contactId) ?? short((q as { contactId: string }).contactId)}
+                        {contactName.get((q as { contactId: string }).contactId) || 'Unavailable'}
                       </Link>
                     ) : <span className="text-on-surface-variant">—</span>}
                   </td>
@@ -288,7 +287,7 @@ export default function QuotesPage(): JSX.Element {
                   <td className="px-3 py-2 text-end">{formatCurrency(q.total, q.currency)}</td>
                   <td className="px-3 py-2"><ApprovalCell quote={q} /></td>
                   <td className="px-3 py-2">{formatDate(q.expiresAt ?? q.validUntil)}</td>
-                  <td className="px-3 py-2">{ownerName.get(q.ownerId) ?? short(q.ownerId)}</td>
+                  <td className="px-3 py-2">{ownerName.get(q.ownerId) || 'Unavailable'}</td>
                   <td className="px-3 py-2">{formatDate(q.createdAt)}</td>
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1">

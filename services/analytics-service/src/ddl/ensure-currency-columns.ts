@@ -25,15 +25,15 @@ const EVENT_TABLES: Array<{ table: string }> = [
 
 const SUMMARY_ALTERS: string[] = [
   // deals_summary: base companions for total_amount + weighted_amount
-  `ALTER TABLE deals_summary ADD COLUMN IF NOT EXISTS base_total_amount Decimal64(2) DEFAULT 0`,
-  `ALTER TABLE deals_summary ADD COLUMN IF NOT EXISTS base_weighted_amount Decimal64(2) DEFAULT 0`,
+  `ALTER TABLE deals_summary ADD COLUMN IF NOT EXISTS base_total_amount Decimal128(3) DEFAULT 0`,
+  `ALTER TABLE deals_summary ADD COLUMN IF NOT EXISTS base_weighted_amount Decimal128(3) DEFAULT 0`,
   `ALTER TABLE deals_summary ADD COLUMN IF NOT EXISTS base_currency String DEFAULT ''`,
   // quotes_summary: base companion for total
-  `ALTER TABLE quotes_summary ADD COLUMN IF NOT EXISTS base_total Decimal64(2) DEFAULT 0`,
+  `ALTER TABLE quotes_summary ADD COLUMN IF NOT EXISTS base_total Decimal128(3) DEFAULT 0`,
   `ALTER TABLE quotes_summary ADD COLUMN IF NOT EXISTS base_currency String DEFAULT ''`,
   // invoices_summary: base companions for total_amount + paid_amount
-  `ALTER TABLE invoices_summary ADD COLUMN IF NOT EXISTS base_total_amount Decimal64(2) DEFAULT 0`,
-  `ALTER TABLE invoices_summary ADD COLUMN IF NOT EXISTS base_paid_amount Decimal64(2) DEFAULT 0`,
+  `ALTER TABLE invoices_summary ADD COLUMN IF NOT EXISTS base_total_amount Decimal128(3) DEFAULT 0`,
+  `ALTER TABLE invoices_summary ADD COLUMN IF NOT EXISTS base_paid_amount Decimal128(3) DEFAULT 0`,
   `ALTER TABLE invoices_summary ADD COLUMN IF NOT EXISTS base_currency String DEFAULT ''`,
 ];
 
@@ -48,7 +48,7 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   const statements: string[] = [];
   for (const { table } of EVENT_TABLES) {
     statements.push(
-      `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS base_amount Decimal64(2) DEFAULT 0`,
+      `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS base_amount Decimal128(3) DEFAULT 0`,
       `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS base_currency String DEFAULT ''`
     );
   }
@@ -83,6 +83,11 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   );
 
   statements.push(...SUMMARY_ALTERS);
+  // Widen existing event storage too. Increasing precision preserves the
+  // integer range of Decimal64(2) while admitting three fractional digits.
+  for (const { table } of EVENT_TABLES) {
+    statements.push(`ALTER TABLE ${table} MODIFY COLUMN IF EXISTS amount Decimal128(3), MODIFY COLUMN IF EXISTS base_amount Decimal128(3) DEFAULT 0`);
+  }
 
   for (const query of statements) {
     try {

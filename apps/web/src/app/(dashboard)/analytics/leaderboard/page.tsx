@@ -1,5 +1,6 @@
 'use client';
 
+import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 
 import { useEffect, useState } from 'react';
@@ -9,7 +10,8 @@ interface RepData {
   repId: string;
   repName: string;
   wonDeals: number;
-  totalRevenue: number;
+  currency?:string;
+  totalRevenue: number|null;
 }
 
 const PERIODS = [
@@ -25,6 +27,11 @@ export default function LeaderboardPage() {
 }
 
 function SalesView() {
+  const directory=useUsers({limit:100}).data?.data??[];
+  const label=(id:string)=>{
+    const user=directory.find(person=>person.id===id);
+    return user?.directoryLabel || [user?.firstName,user?.lastName].filter(Boolean).join(' ') || 'Team member';
+  };
   const token = useAuthStore(s => s.accessToken);
   const [period, setPeriod] = useState('30');
   const [reps, setReps] = useState<RepData[]>([]);
@@ -100,10 +107,10 @@ function SalesView() {
               {reps.map((rep) => (
                 <tr key={rep.repId} className="hover:bg-surface-container-low">
                   <td className="px-4 py-3 font-medium text-on-surface-variant">#{rep.rank}</td>
-                  <td className="px-4 py-3 font-medium text-on-surface">{rep.repName}</td>
+                  <td className="px-4 py-3 font-medium text-on-surface">{rep.repName || label(rep.repId)}</td>
                   <td className="px-4 py-3 text-end text-on-surface">{rep.wonDeals}</td>
                   <td className="px-4 py-3 text-end font-semibold text-on-surface">
-                    ${rep.totalRevenue.toLocaleString()}
+                    {rep.totalRevenue==null?'—':new Intl.NumberFormat(undefined,{style:'currency',currency:rep.currency??'USD'}).format(rep.totalRevenue)}
                   </td>
                 </tr>
               ))}

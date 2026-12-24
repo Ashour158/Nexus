@@ -12,6 +12,12 @@ export function scanCsv(input: string): string[][] {
     throw new Error('Row ' + (rows.length + 1) + ', column ' + (row.length + 1) + ': ' + reason);
   }
   function finishRow() {
+    // Preserve original row numbers. A blank line becomes one empty record,
+    // so required-field validation reports it without losing surrounding rows.
+    if (rows.length && !row.length && !cell.trim() && state !== 'closed') {
+      row = Array.from({ length: rows[0]!.length - 1 }, () => '');
+      cell = '';
+    }
     row.push(cell);
     if (rows.length && row.length !== rows[0]?.length) fail('Column count differs from the header.');
     rows.push(row);

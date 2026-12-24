@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
 import { useMemo, useState } from 'react';
 import { Calendar, CalendarDays, CheckCircle2, FileText, List, Mail, MessageSquare, Phone, Clock, AlertCircle, Plus } from 'lucide-react';
@@ -103,6 +104,7 @@ function isOverdue(activity: ActivityItem): boolean {
 }
 
 export default function ActivitiesPage() {
+  const { display } = useWorkspaceDate();
   const [tab, setTab] = useState<ActivityTab>('all');
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [createOpen, setCreateOpen] = useState(false);
@@ -315,12 +317,12 @@ export default function ActivitiesPage() {
                   </p>
                   {act.dueDate && (
                     <p className={`mt-0.5 text-xs ${overdue ? 'text-error font-medium' : 'text-on-surface-variant'}`}>
-                      Due: {new Date(act.dueDate).toLocaleString()}
+                      Due: {display(act.dueDate)}
                     </p>
                   )}
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
-                  <span className="text-xs text-on-surface-variant">{new Date(act.createdAt).toLocaleDateString()}</span>
+                  <span className="text-xs text-on-surface-variant">{display(act.createdAt, false)}</span>
                   {canComplete && act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && (
                     <Button
                       variant="secondary"

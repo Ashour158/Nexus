@@ -74,6 +74,7 @@ export interface MarketingJourney {
 }
 
 export interface JourneyEnrollment {
+  contactName?: string | null;
   id: string;
   entityId: string;
   enrollmentId?: string | null;
@@ -210,11 +211,17 @@ export function useCreateJourney() {
 export function useLaunchJourney() {
   const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
-  return useMutation<{ enrolled: number; failed: number; audience: number }, Error, string>({
+  return useMutation<{ enrolled: number; failed: number; audience: number; unchanged?: number }, Error, string>({
     mutationFn: (id) => apiClients.campaigns.post(`/marketing/journeys/${id}/launch`, {}),
     onSuccess: (result, id) => {
       qc.invalidateQueries({ queryKey: marketingKeys.journeys });
       qc.invalidateQueries({ queryKey: marketingKeys.enrollments(id) });
+      if (result.unchanged || result.failed) {
+        notify.success(locale === 'ar'
+          ? `جديد: ${result.enrolled} · موجود مسبقًا: ${result.unchanged ?? 0} · تعذّر: ${result.failed}`
+          : `New: ${result.enrolled} · Already enrolled: ${result.unchanged ?? 0} · Refused: ${result.failed}`);
+        return;
+      }
       notify.success(locale === 'ar' ? `تم تسجيل ${result.enrolled} من ${result.audience} شخصًا` : `Enrolled ${result.enrolled} of ${result.audience} people`);
     },
     onError: (err) => notify.error(tr('Could not launch the journey'), explain(err)),

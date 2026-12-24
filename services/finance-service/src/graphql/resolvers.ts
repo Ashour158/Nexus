@@ -1,3 +1,4 @@
+import { renewalDays } from '../lib/renewal-period.js';
 import { commercialScope } from '../lib/order-access.js';
 import { checkPermission, ForbiddenError, PERMISSIONS } from '@nexus/service-utils';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
@@ -279,7 +280,7 @@ export const resolvers = {
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       checkBillingCurrency(data.currency ?? 'USD');
-      const record = await ctx.prisma.contract.create({ data });
+      const record = await ctx.prisma.contract.create({ data: { ...data, renewalTermDays: renewalDays(input) } });
       return mapRecord(record);
     },
     async updateContract(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
@@ -337,12 +338,17 @@ export const resolvers = {
     },
     async createTaxZone(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
+      if (typeof input.country !== 'string' || !/^[a-z]{2}$/i.test(input.country)) throw new Error('VAT country is required');
+      data.country = input.country.toUpperCase();
       const record = await ctx.prisma.taxZone.create({ data });
       return mapRecord(record);
     },
     async updateTaxZone(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
       const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.taxZone.updateMany({ where, data: input });
+      if (input.country !== undefined && (typeof input.country !== 'string' || !/^[a-z]{2}$/i.test(input.country))) {
+        throw new Error('VAT country is required');
+      }
+      const { count } = await ctx.prisma.taxZone.updateMany({ where, data: { ...input, country: input.country?.toUpperCase() } });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.taxZone.findUnique({ where: { id } }));
     },

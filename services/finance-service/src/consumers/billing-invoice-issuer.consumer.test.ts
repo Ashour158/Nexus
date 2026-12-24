@@ -19,6 +19,7 @@ function fake(opts: { subs?: any[]; account?: any; defaultRate?: number | null }
     { id: 'fsub1', tenantId: 't1', accountId: 'acct1', status: 'ACTIVE', planName: 'Pro', quantity: 3, unitPrice: { toString: () => '100.00' }, currency: 'SAR' },
   ];
   const tx = {
+    legalEntity: { findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async () => [{ nextSequence: invoices.length + 2 }]),
     invoice: {
       create: vi.fn(async ({ data }: any) => {

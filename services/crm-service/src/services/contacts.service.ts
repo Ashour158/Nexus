@@ -175,7 +175,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
       )) as unknown as Contact & { emails: unknown[]; addresses: unknown[] };
     },
 
-    async createContact(tenantId: string, data: CreateContactInput & { emails?: Array<{ email: string; label?: string; isPrimary?: boolean }>; addresses?: Array<{ label?: string; street?: string; city?: string; state?: string; postalCode?: string; country?: string }> }): Promise<Contact> {
+    async createContact(tenantId: string, data: CreateContactInput & { emails?: Array<{ email: string; label?: string; isPrimary?: boolean }>; addresses?: Array<{ label?: string; street?: string; city?: string; state?: string; postalCode?: string; country?: string }> }, creatorId?: string, creatorName?: string): Promise<Contact> {
       if (!data.accountId) throw new NotFoundError('Account', 'required');
       const account = await prisma.account.findFirst({
         where: { id: data.accountId, tenantId },
@@ -260,8 +260,8 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         'contact',
         created.id,
         created as unknown as Record<string, unknown>,
-        created.ownerId,
-        'system'
+        creatorId ?? created.ownerId,
+        creatorName ?? 'system'
       );
 
       updateContactDataQuality(prisma, created.id).catch(() => undefined);

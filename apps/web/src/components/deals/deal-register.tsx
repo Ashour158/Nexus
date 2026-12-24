@@ -1,5 +1,6 @@
 'use client';
 
+import { memberLabel } from '@/lib/member-label';
 import { useQueryClient } from '@tanstack/react-query';
 import { currencyDigits } from '@/lib/currency';
 import { useDealHandoff } from '@/components/deals/deal-handoff';
@@ -21,7 +22,7 @@ import { formatCurrency, parseDecimal } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { CompanyMark, OwnerMark } from './record-marks';
 import { dealTotals } from './deal-totals';
-import { closeLabel, closeDateFor, registerRecord, statusOptions, userName, type RegisterRecord, type RegisterSort } from './register-data';
+import { closeLabel, closeDateFor, registerRecord, statusOptions, type RegisterRecord, type RegisterSort } from './register-data';
 
 const dialColors = ['#b3773b', '#4384d5', '#9862c3', '#17967d'];
 
@@ -163,7 +164,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   const samePipeline = selected.every(r => r.pipelineId === selected[0]?.pipelineId);
   const { data: targets = [] } = useStages(samePipeline ? selected[0]?.pipelineId : null);
   const comparing = compare && count === 2;
-  const ownerOptions = owners.map(u => ({ label: userName(u), value: u.id }));
+  const ownerOptions = owners.map(u => ({ label: memberLabel(u), value: u.id }));
   async function assignSelected(toUserId: string) {
     if (!toUserId || busy || !editable) return;
     const person = ownerOptions.find(o => o.value === toUserId);
@@ -274,7 +275,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
               <th className="reg-account" scope="col">{show('account') ? uiLabel(account) + ' / ' + uiLabel(singular) : uiLabel(singular[0]?.toUpperCase() + singular.slice(1))}</th>
               {show('stage') && <th className="reg-stage" scope="col">{uiLabel("Stage")}</th>}
               {show('amount') && <th className="reg-value" scope="col" aria-sort={sorted('amount')}>
-                <button onClick={() => sort('amount')}>{uiLabel("Value")}{money ? ' (' + money + ')' : ''}{arrow('amount')}</button>
+                {records.some(r => r.amount != null) ? <button onClick={() => sort('amount')}>{uiLabel("Value")}{money ? ' (' + money + ')' : ''}{arrow('amount')}</button> : uiLabel('Value')}
               </th>}
               {show('expectedCloseDate') && <th className="reg-date" scope="col" aria-sort={sorted('expectedCloseDate')}>
                 <button onClick={() => sort('expectedCloseDate')}>{uiLabel("Close date")}{arrow('expectedCloseDate')}</button>
@@ -310,7 +311,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                   </td>
                   {show('stage') && <td className="reg-stage"><StageCell row={r} move={disabled || move.isPending ? undefined : stage => lossPrompt.request(stage, 1, loss => move.mutate({ id: r.id, stageId: stage.id, loss }), r.status, r.id)} /></td>}
                   {show('amount') && <td className="reg-value">
-                    <EditField type="number" label={'Value for ' + r.name} disabled={disabled} value={String(r.amount ?? '')}
+                    <EditField type="number" label={'Value for ' + r.name} disabled={disabled || r.amount == null} value={String(r.amount ?? '')}
                       save={v => patch({ amount: Number(v) })}>
                       {r.amount == null ? '—' : money ? parseDecimal(r.amount).toLocaleString('en-US', { maximumFractionDigits: currencyDigits(r.currency) }) : formatCurrency(r.amount, r.currency)}
                     </EditField>

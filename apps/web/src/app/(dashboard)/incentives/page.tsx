@@ -1,4 +1,5 @@
 'use client';
+import { useAuthStore } from '@/stores/auth.store';
 
 import { useEffect, useState } from 'react';
 import { Award, Trophy } from 'lucide-react';
@@ -41,14 +42,23 @@ interface Contest {
 }
 
 export default function IncentivesPage() {
+  const canRead = useAuthStore(s=>s.hasPermission('settings:read'));
+  const [failure,setFailure] = useState('');
   const [badges, setBadges] = useState<Badge[]>([]);
   const [contests, setContests] = useState<Contest[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!canRead) return;
+    async function load(path:string) {
+      const response = await fetch(path);
+      if (response.status === 403) throw new Error('You do not have access to incentives.');
+      if (!response.ok) throw new Error('Incentives could not be loaded.');
+      return response.json();
+    }
     Promise.all([
-      fetch('/api/incentive/badges').then((r) => r.json()),
-      fetch('/api/incentive/contests').then((r) => r.json()),
+      load('/api/incentive/badges'),
+      load('/api/incentive/contests'),
     ])
       .then(([b, c]) => {
         setBadges(
@@ -62,8 +72,10 @@ export default function IncentivesPage() {
         setContests(c.data || []);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
-  }, []);
+       .catch(error => setFailure(error?.message === 'You do not have access to incentives.' ? error.message : 'Incentives could not be loaded.'));
+  }, [canRead]);
+
+  if (!canRead || failure) return <p role="alert">{failure || 'You do not have access to incentives.'}</p>;
 
   return (
     <CRMModuleShell>

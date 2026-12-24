@@ -1,3 +1,4 @@
+import { requireRoleCeiling } from '../lib/role-grants.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import {
@@ -165,12 +166,12 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
    * renamed it) the lowest-privilege system role is used rather than inviting
    * someone with no permissions at all.
    */
-  async function resolveRoleIds(tenantId: string, roleIds?: string[]): Promise<string[]> {
+  async function resolveRoleIds(tenantId: string, roleIds?: string[], held?: string[]): Promise<string[]> {
     const requested = [...new Set((roleIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
     if (requested.length > 0) {
       const found = await deps.prisma.role.findMany({
         where: { id: { in: requested }, tenantId },
-        select: { id: true },
+        select: { id: true, name:true, permissions:true },
       });
       if (found.length !== requested.length) {
         const known = new Set(found.map((role) => role.id));
@@ -179,20 +180,15 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           fieldErrors: { roleIds: unknown },
         });
       }
+      if (held) requireRoleCeiling(held,found);
       return requested;
     }
 
-    const fallback =
-      (await deps.prisma.role.findFirst({
-        where: { tenantId, name: DEFAULT_INVITE_ROLE },
-        select: { id: true },
-      })) ??
-      (await deps.prisma.role.findFirst({
-        where: { tenantId, isSystem: true },
-        orderBy: { name: 'asc' },
-        select: { id: true },
-      }));
-
+    const fallback = await deps.prisma.role.findFirst({
+      where: { tenantId, name: DEFAULT_INVITE_ROLE, isSystem:true },
+      select: { id:true, name:true, permissions:true },
+    });
+    if (fallback && held) requireRoleCeiling(held,[fallback]);
     if (!fallback) {
       throw new ValidationError('This organisation has no roles to grant; create a role first');
     }
@@ -219,7 +215,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
     async createInvitation(
       tenantId: string,
       actorUserId: string,
-      input: CreateInvitationInput
+      input: CreateInvitationInput, held?: string[]
     ): Promise<{ invitation: InvitationSummary; resent: boolean }> {
       const email = normaliseEmail(input.email);
       const ttlDays = input.expiresInDays ?? DEFAULT_INVITE_TTL_DAYS;
@@ -232,7 +228,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
         throw new ConflictError('User', 'email');
       }
 
-      const roleIds = await resolveRoleIds(tenantId, input.roleIds);
+      const roleIds = await resolveRoleIds(tenantId, input.roleIds, held);
       const token = newToken();
       const tokenHash = hashToken(token);
       const issuedAt = now();

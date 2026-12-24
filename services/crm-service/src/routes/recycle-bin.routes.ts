@@ -90,6 +90,7 @@ export async function registerRecycleBinRoutes(
             });
           }
           const data = await recycle.list(jwt.tenantId, {
+            ownerId: jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN') ? undefined : jwt.sub,
             module: q.module as RecycleModule | undefined,
             q: q.q,
             page: q.page,

@@ -11,8 +11,7 @@ import TaxSettingsPage from './page';
  * 1500%. The form works in percent; what it POSTs and what the list prints both go
  * through lib/tax-rate.
  *
- * There is no edit form on this page, only an add form, so "the input shows 15" is
- * asserted for the add form's starting value, not for a stored row.
+ * Assert the add form's starting rate independently of the saved rates.
  */
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -68,6 +67,7 @@ describe('tax settings page rate unit', () => {
     const user = userEvent.setup();
     await screen.findByRole('option', { name: 'KSA' });
     await user.selectOptions(screen.getByRole('combobox', { name: 'Tax zone' }), 'z1');
+    await user.type(screen.getByPlaceholderText('Standard VAT'), 'VAT');
     await user.click(screen.getByRole('button', { name: 'Add Rate' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ zoneId: 'z1', rate: 0.15 });
@@ -90,6 +90,7 @@ describe('tax settings page rate unit', () => {
     await user.type(input, '8.25');
     await screen.findByRole('option', { name: 'KSA' });
     await user.selectOptions(screen.getByRole('combobox', { name: 'Tax zone' }), 'z1');
+    await user.type(screen.getByPlaceholderText('Standard VAT'), 'VAT');
     await user.click(screen.getByRole('button', { name: 'Add Rate' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.rate).toBe(0.0825);

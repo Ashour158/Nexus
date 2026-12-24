@@ -1,3 +1,4 @@
+import { isRecordField } from '../lib/field-catalog.js';
 import { evalPredicate, requirementSatisfied } from '../lib/validation-rules.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -31,7 +32,7 @@ function validCondition(raw: unknown, depth = 0): boolean {
   }
 }
 const CreateRuleBody = z.object({
-  objectType: z.string().min(1).max(40),
+  objectType: z.enum(['lead', 'deal', 'contact', 'account']),
   name: z.string().min(1).max(200),
   condition: z.record(z.string(), z.unknown()).refine(value => validCondition(value)),
   requirement: z.union([
@@ -40,6 +41,38 @@ const CreateRuleBody = z.object({
   ]),
   errorMessage: z.string().min(1).max(1000),
 });
+
+// Use the same field names as write-time evaluation. Custom fields are
+// nested under customFields and must be active in this tenant and module.
+export async function validateRuleFields(prisma: CrmPrisma, tenantId: string, objectType: string,
+  condition: unknown, requirement: unknown) {
+  const fields = new Set<string>();
+  function collect(raw: unknown) {
+    if (!raw || typeof raw !== 'object') return;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.field === 'string') fields.add(item.field);
+    if (Array.isArray(item.requiredFields)) {
+      for (const key of item.requiredFields) if (typeof key === 'string') fields.add(key);
+    }
+    for (const group of [item.and, item.or]) if (Array.isArray(group)) group.forEach(collect);
+    if (item.not) collect(item.not);
+  }
+  collect(condition);
+  collect(requirement);
+  const custom: string[] = [];
+  for (const field of fields) {
+    if (/^customFields[.][a-zA-Z0-9_]+$/.test(field)) custom.push(field.slice('customFields.'.length));
+    else if (!isRecordField(objectType, field)) throw new ValidationError(`Unknown ${objectType} field: ${field}`);
+  }
+  if (custom.length) {
+    const rows = await prisma.customFieldDefinition.findMany({
+      where: { tenantId, entityType: objectType, apiKey: { in: custom }, isActive: true, deletedAt: null },
+      select: { apiKey: true },
+    });
+    const unknown = custom.find(key => !rows.some(row => row.apiKey === key));
+    if (unknown) throw new ValidationError(`Unknown ${objectType} custom field: ${unknown}`);
+  }
+}
 
 export async function registerValidationRulesRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
@@ -75,6 +108,7 @@ export async function registerValidationRulesRoutes(app: FastifyInstance, prisma
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const body = parsed.data;
+          await validateRuleFields(prisma, jwt.tenantId, body.objectType, body.condition, body.requirement);
           const rule = await prisma.validationRule.create({
             data: {
               tenantId: jwt.tenantId,
@@ -136,6 +170,10 @@ export async function registerValidationRulesRoutes(app: FastifyInstance, prisma
           const patch = CreateRuleBody.omit({ objectType: true }).partial()
             .extend({ isActive: z.boolean().optional() }).strict().safeParse(request.body);
           if (!patch.success) throw new ValidationError('Invalid rule changes', patch.error.flatten());
+          if (patch.data.isActive !== false || patch.data.condition || patch.data.requirement) {
+            await validateRuleFields(prisma, jwt.tenantId, rule.objectType,
+              patch.data.condition ?? rule.condition, patch.data.requirement ?? rule.requirement);
+          }
           const updated = await prisma.validationRule.update({
             where: { id, tenantId: jwt.tenantId, deletedAt: null },
             data: patch.data as Prisma.ValidationRuleUpdateInput,

@@ -12,6 +12,7 @@ export interface JourneyInput {
 
 export interface JourneysDeps {
   engine: JourneyEnginePort;
+  contacts?: (tenantId: string) => Promise<Array<Record<string, unknown>>>;
   eligible?: (tenantId: string, contactId: string) => Promise<boolean>;
   now?: () => Date;
 }
@@ -102,16 +103,22 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
 
       let enrolled = 0;
       let failed = 0;
+      let unchanged = 0;
+      const prior = await prisma.marketingJourneyEnrollment.findMany({ where: { tenantId, journeyId: id } });
+      const previous = new Map(prior.map(row => [row.entityId, row]));
       for (const member of members) {
         try {
           if (deps.eligible && !(await deps.eligible(tenantId, member.entityId))) {
             throw new BusinessRuleError('No verified email permission for this audience member.');
           }
-          const { enrollmentId } = await deps.engine.enroll(tenantId, journey.workflowJourneyId, member.entityId, {
+          const { enrollmentId, created, status } = await deps.engine.enroll(tenantId, journey.workflowJourneyId, member.entityId, {
             campaignId: journey.campaignId,
             journeyId: journey.id,
             segmentId: journey.segmentId,
           });
+          const last = previous.get(member.entityId);
+          const existing = created === false || last?.enrollmentId === enrollmentId;
+          const current = status || (existing && last ? last.status : 'ACTIVE');
           await prisma.marketingJourneyEnrollment.upsert({
             where: { tenantId_journeyId_entityId: { tenantId, journeyId: journey.id, entityId: member.entityId } },
             create: {
@@ -119,11 +126,12 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
               journeyId: journey.id,
               entityId: member.entityId,
               enrollmentId,
-              status: 'ACTIVE',
+              status: current,
             },
-            update: { enrollmentId, status: 'ACTIVE', error: null },
+            update: { enrollmentId, status: current, error: null },
           });
-          enrolled += 1;
+          if (existing) unchanged += 1;
+          else enrolled += 1;
         } catch (error) {
           failed += 1;
           await prisma.marketingJourneyEnrollment.upsert({
@@ -135,7 +143,7 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
               status: 'FAILED',
               error: error instanceof Error ? error.message : String(error),
             },
-            update: { status: 'FAILED', error: error instanceof Error ? error.message : String(error) },
+            update: { enrollmentId: null, status: 'FAILED', error: error instanceof Error ? error.message : String(error) },
           });
         }
       }
@@ -149,7 +157,7 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
         },
       });
 
-      return { enrolled, failed, audience: members.length };
+      return { enrolled, failed, audience: members.length, ...(unchanged ? { unchanged } : {}) };
     },
 
     async enrollments(tenantId: string, id: string, page: number, limit: number) {
@@ -164,7 +172,10 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
           take: limit,
         }),
       ]);
-      return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+      const contacts = items.length && deps.contacts ? await deps.contacts(tenantId) : [];
+      const names = new Map(contacts.map(row => [String(row.id), [row.firstName,row.lastName].filter(Boolean).join(' ')]));
+      return { items: items.map(row => ({ ...row, contactName: names.get(row.entityId) || null })),
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
     },
 
     /**
@@ -186,14 +197,16 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
       }
       let updated = 0;
       for (const row of local) {
+        // Refusals refer to a new attempt, never the earlier engine execution.
+        if (row.status === 'FAILED' || !row.enrollmentId) continue;
         const match = byEntity.get(journey.workflowJourneyId.startsWith('cmd:') ? row.enrollmentId ?? '' : row.entityId);
-        if (!match) continue;
+        if (!match || match.id !== row.enrollmentId) continue;
         if (match.status === row.status && !match.error) continue;
-        await prisma.marketingJourneyEnrollment.update({
-          where: { id: row.id },
+        const changed = await prisma.marketingJourneyEnrollment.updateMany({
+          where: { tenantId, id: row.id, status: row.status, enrollmentId: row.enrollmentId },
           data: { status: match.status, error: match.error ?? null, enrollmentId: match.id || row.enrollmentId },
         });
-        updated += 1;
+        updated += changed.count;
       }
       return { updated, total: local.length, engineTotal: remote.total };
     },

@@ -1,3 +1,4 @@
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { fileRecycleItem } from '../lib/internal-services.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
@@ -208,6 +209,9 @@ export async function registerBulkRoutes(
       }
 
       try {
+        if (entities.includes('deal') && !await eligibleLeadOwner(toUserId,jwt.sub,req.headers.authorization,'forDeal')) {
+          return reply.code(400).send({success:false,error:'Choose an active owner with deal access.'});
+        }
         const results = await bulkUseCase.bulkReassign(engineContextFromJwt(req, jwt), { authorization: req.headers.authorization, entityType, ids, toUserId, fromUserId });
         return reply.send({ success: true, data: results });
       } catch (error) {

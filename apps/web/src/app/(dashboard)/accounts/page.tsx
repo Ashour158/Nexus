@@ -206,7 +206,7 @@ export default function AccountsPage(): ReactElement {
           </>
         }
         metrics={
-          <CRMMetricGrid>
+          isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
             <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic} note="High-priority accounts" tone="orange" />
             <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />

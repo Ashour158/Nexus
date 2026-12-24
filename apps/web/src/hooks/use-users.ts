@@ -56,6 +56,8 @@ export const userKeys = {
 
 export interface UserListFilters {
   forApproval?: boolean;
+  forDeal?: boolean;
+  forTask?: boolean;
   forLead?: boolean;
   forTicket?: boolean;
   search?: string;
@@ -76,9 +78,11 @@ export function useUsers(filters: UserListFilters = {}) {
   const viewer = useAuthStore(s => s.userId);
   const restricted = useAuthStore(s => Boolean(s.userId) && !s.hasPermission('users:read'));
   const mayAssignLead = useAuthStore(s => s.hasPermission('leads:create') || s.hasPermission('leads:update'));
-  const directory = restricted || Boolean(filters.forApproval || filters.forTicket || filters.forLead);
+  const directory = restricted || Boolean(filters.forApproval || filters.forTicket || filters.forTask || filters.forDeal || filters.forLead);
   const aggregate = filters.page === undefined && (filters.limit ?? PAGE_SIZE) >= PAGE_SIZE;
   const normalized = {
+    ...(filters.forDeal && { forDeal: 'true' }),
+    ...(filters.forTask && { forTask: 'true' }),
     ...(filters.forLead && mayAssignLead && { forLead: 'true' }),
     ...(filters.forApproval && { forApproval: 'true' }),
     ...(filters.forTicket && { forTicket: 'true' }),

@@ -33,6 +33,9 @@ export default function RecycleBinPage() {
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [page, setPage] = useState(1);
+  const canPurge = useAuthStore(s => s.hasPermission('data:admin'));
+  const canReadBin = useAuthStore(s => s.hasPermission('data:read'));
+  const hasPermission = useAuthStore(s => s.hasPermission);
   const canRecover = useAuthStore(s => s.hasPermission('leads:read') && s.hasPermission('leads:update'));
   const showLeads = !moduleFilter || moduleFilter === 'leads';
   const archived = useQuery({
@@ -42,7 +45,7 @@ export default function RecycleBinPage() {
       '/leads', { params: { archived: 'true', page, limit: 100 } }),
   });
   const { data, isLoading, isError } = useQuery({
-    enabled: moduleFilter !== 'leads',
+    enabled: canReadBin && moduleFilter !== 'leads',
     queryKey: ['recycle-bin', moduleFilter],
     queryFn: () =>
       apiClients.data.get<{ data: RecycleItem[]; total: number }>(
@@ -142,15 +145,15 @@ export default function RecycleBinPage() {
                   <td className="px-4 py-3 text-on-surface-variant">{item.expiresAt ? formatDateTime(item.expiresAt) : '—'}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex justify-end gap-2">
-                      <button
+                      {hasPermission(item.module.toLowerCase().replace(/s$/, '') + 's:update') && <button
                         onClick={() => restoreMutation.mutate(item)}
                         disabled={restoreMutation.isPending}
                         className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs hover:bg-surface-container-low"
                         title="Restore"
                       >
                         <RefreshCw className="h-3 w-3" /> Restore
-                      </button>
-                      {item.module !== 'leads' && <button
+                      </button>}
+                      {canPurge && item.module !== 'leads' && <button
                         onClick={async () => {
                           if (await confirm('Permanently delete this item?', 'Delete Permanently')) {
                             purgeMutation.mutate(item.id);

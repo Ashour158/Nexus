@@ -1397,6 +1397,9 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       CAMPAIGN_SERVICE_URL: http://campaign-service:3025
+      KNOWLEDGE_SERVICE_URL: http://knowledge-service:3023
+      CRM_SERVICE_URL: http://crm-service:3001
+      AUTH_SERVICE_URL: http://auth-service:3000
       PORT: '3029'
       TICKET_DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_ticket
       # The SLA breach sweep runs on its own role, which crosses tenants by policy

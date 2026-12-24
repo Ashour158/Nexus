@@ -1,5 +1,5 @@
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
-import { BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
+import { NexusError, BusinessRuleError, runInTenantScope } from '@nexus/service-utils';
 import type { Ticket } from '../../../../node_modules/.prisma/ticket-client/index.js';
 import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
@@ -530,7 +530,7 @@ export function createTicketsService(
       tenantId: string,
       id: string,
       actorId: string | undefined,
-      target: { assigneeId?: string | null; teamId?: string | null }
+      target: { assigneeId?: string | null; teamId?: string | null; expectedUpdatedAt?: string }
     ) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
@@ -540,11 +540,14 @@ export function createTicketsService(
       const nextTeam = target.teamId !== undefined ? target.teamId || null : existing.teamId;
       const updated = await prisma.$transaction(async (tx) => {
         const t = await tx.ticket.update({
-          where: { id },
+          where: { id, tenantId, deletedAt: null, updatedAt: target.expectedUpdatedAt ? new Date(target.expectedUpdatedAt) : existing.updatedAt },
           data: {
             assigneeId: nextAssignee,
             teamId: nextTeam,
           },
+        }).catch((err: { code?: string }) => {
+          if (err.code === 'P2025') throw new NexusError('CONFLICT', 'Ticket changed. Refresh and check the current owner before assigning.', 409);
+          throw err;
         });
         await record(tx as any, tenantId, id, 'assigned', actorId, {
           previousAssigneeId: existing.assigneeId,
@@ -723,6 +726,22 @@ export function createTicketsService(
       // Only a serviced request is eligible for a satisfaction survey.
       let surveyToken: string | null = null;
       const updated = await prisma.$transaction(async (tx) => {
+        if (reopen && existing.queueId) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'routing:'+tenantId}, 0))`;
+          const queue = await tx.supportQueue.findFirst({
+            where: { tenantId, id: existing.queueId, active: true },
+          });
+          if (!queue || (queue.capacity != null && await tx.ticket.count({
+            where: { tenantId, queueId: existing.queueId, deletedAt: null, id: { not: id },
+              status: { in: ['NEW','OPEN','PENDING','ON_HOLD'] } },
+          }) >= queue.capacity)) {
+            data.queueId = null;
+            data.assigneeId = null;
+            await record(tx as any, tenantId, id, 'routing_overflow', actorId, {
+              previousQueueId: existing.queueId, reason: queue ? 'capacity-exhausted' : 'queue-unavailable',
+            });
+          }
+        }
         const t = await tx.ticket.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data });
         if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen,
@@ -810,6 +829,10 @@ export function createTicketsService(
           if (recipient !== authorId) await requestNotification(tenantId, recipient, 'ticket.mentioned',
             'You were mentioned in a ticket', String(ticket.number), id);
         }
+      }
+      if (ticket.assigneeId && ticket.assigneeId !== authorId && !(isInternal && mentions.includes(ticket.assigneeId))) {
+        await requestNotification(tenantId, ticket.assigneeId, 'ticket.comment_added',
+          isInternal ? 'New internal note on your ticket' : 'New reply on your ticket', String(ticket.number), id);
       }
       // Only public replies may trigger customer-facing automation. Publishing
       // metadata is not evidence that a delivery was queued or acknowledged.

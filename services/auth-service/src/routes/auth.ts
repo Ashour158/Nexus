@@ -15,7 +15,7 @@ import { hashToken } from '../lib/crypto-utils.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { postEmailBroadcast } from '../lib/comm-broadcast.js';
 import { runInTenantScope } from '@nexus/service-utils';
-import { issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
+import { endBrowserSession, issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
 import { z } from 'zod';
 import type { JwksKeyStore } from '../lib/jwt.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
@@ -172,6 +172,13 @@ export async function registerAuthRoutes(
         }
         const tokens = await refreshTokens(keyStore, prisma, parsed.data.refreshToken);
         return reply.send({ success: true, data: tokens });
+      });
+
+      r.post('/auth/revoke', async (request,reply)=>{
+        const parsed=RefreshTokenBodySchema.safeParse(request.body);
+        if(!parsed.success) throw new ValidationError('Invalid body');
+        await endBrowserSession(prisma,parsed.data.refreshToken);
+        return reply.send({success:true,data:{loggedOut:true}});
       });
 
       r.post('/auth/logout', async (request, reply) => {

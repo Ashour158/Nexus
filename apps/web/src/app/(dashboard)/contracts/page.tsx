@@ -118,6 +118,7 @@ function ContractsRegister(): JSX.Element {
     currency: 'USD',
     startDate: '',
     endDate: '',
+    renewalDays: '',
   });
   const [mine, setMine] = useState(false);
   const canAssign = useAuthStore(s => s.hasPermission('contracts:update'));
@@ -150,6 +151,9 @@ function ContractsRegister(): JSX.Element {
       return result.data;
     },
   });
+  const termDays = form.renewalDays ? Number(form.renewalDays) : form.startDate && form.endDate
+    ? Math.max(1, (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86_400_000)
+    : 365;
   const reversedDates = Boolean(form.startDate && form.endDate && form.startDate > form.endDate);
   const create = useMutation({
     mutationFn: () =>
@@ -162,7 +166,7 @@ function ContractsRegister(): JSX.Element {
         startDate: form.startDate ? new Date(form.startDate).toISOString() : undefined,
         endDate: form.endDate ? new Date(form.endDate).toISOString() : undefined,
         autoRenew: false,
-        renewalTermDays: 30,
+        renewalTermDays: termDays,
         lineItems: [],
       }),
     onSuccess: async () => {
@@ -175,6 +179,7 @@ function ContractsRegister(): JSX.Element {
         currency: 'USD',
         startDate: '',
         endDate: '',
+    renewalDays: '',
       });
       toast({ variant: 'success', title: 'Contract created' });
     },
@@ -238,7 +243,11 @@ function ContractsRegister(): JSX.Element {
           <Input type="date" min={form.startDate} value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} />
         </div>
         <div className="mt-3">
-          <Button onClick={() => create.mutate()} disabled={reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
+          <label>Renewal term (days, default {termDays})
+            <Input type="number" min={1} max={36500} value={form.renewalDays} placeholder={String(termDays)}
+              onChange={e => setForm(p => ({ ...p, renewalDays: e.target.value }))} />
+          </label>
+          <Button onClick={() => create.mutate()} disabled={!Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
       </CRMCard>
 

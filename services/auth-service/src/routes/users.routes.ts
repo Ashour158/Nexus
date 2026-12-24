@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
+import { validTimeZone } from '../lib/time-zone.js';
 import { resolveUserPermissions } from '../lib/permissions.js';
-import { checkPermission, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { ForbiddenError, checkPermission, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import {
   AssignRolesSchema,
   IdParamSchema,
@@ -33,12 +34,12 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forApproval, forLead, forTicket } = UserListQuerySchema.extend({ forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
+        const { page, limit, search, userId, forApproval, forLead, forTicket, forDeal, forTask } = UserListQuerySchema.extend({ forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
         const scope = { tenantId, isActive: true, ...(userId ? { id: userId } : {}) };
         const where = search?.trim()
           ? { ...scope, id: { in: await matchingUserIds(prisma, tenantId, scope, search) } }
           : scope;
-        if ([forApproval, forLead, forTicket].filter(Boolean).length > 1) {
+        if ([forApproval, forLead, forTicket, forDeal, forTask].filter(Boolean).length > 1) {
           return reply.code(400).send({ success: false });
         }
         if (forTicket) {
@@ -80,7 +81,10 @@ export async function registerUsersRoutes(
           id: user.id, firstName: user.firstName, lastName: user.lastName, isActive: user.isActive,
           ...(user.profile?.tenantId === tenantId && { directoryLabel: [user.profile.department, user.profile.jobTitle].filter(Boolean).join(' / ') }),
         });
-        if (forApproval || forLead) {
+        if (forApproval || forLead || forDeal || forTask) {
+          const resource = forDeal ? PERMISSIONS.DEALS : forTask ? PERMISSIONS.ACTIVITIES : PERMISSIONS.LEADS;
+          if ((forTask || forDeal) && ![resource.CREATE,resource.UPDATE,PERMISSIONS.SETTINGS.UPDATE].some(
+            p => checkPermission(permissions ?? [],p))) return reply.code(403).send({success:false});
           if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.LEADS.UPDATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
             .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });
           if (forApproval && !checkPermission(permissions ?? [], PERMISSIONS.APPROVALS.DELEGATE)) return reply.code(403).send({ success: false });
@@ -92,8 +96,8 @@ export async function registerUsersRoutes(
           });
           const eligible = candidates.filter(user => {
             const grants = resolveUserPermissions(user.userRoles.map(link => link.role).filter(role => role.tenantId === tenantId)).permissions;
-            return forLead
-              ? checkPermission(grants, PERMISSIONS.LEADS.READ) && checkPermission(grants, PERMISSIONS.LEADS.UPDATE)
+            return !forApproval
+              ? checkPermission(grants, resource.READ) && checkPermission(grants, resource.UPDATE)
               : checkPermission(grants, PERMISSIONS.APPROVALS.DECIDE);
           }).map(directoryEntry);
           const total = eligible.length;
@@ -136,7 +140,7 @@ export async function registerUsersRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const created = await users.inviteUser(jwt.tenantId, parsed.data);
+          const created = await users.inviteUser(jwt.tenantId, parsed.data, jwt.permissions ?? []);
           await prisma.auditLog.create({
             data: {
               tenantId: jwt.tenantId,
@@ -166,7 +170,8 @@ export async function registerUsersRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          await users.assignRoles(jwt.tenantId, id, parsed.data.roleIds);
+          if (id === jwt.sub) throw new ForbiddenError('a separate administrator to change your own roles');
+          const changes = await users.assignRoles(jwt.tenantId, id, parsed.data.roleIds, jwt.permissions ?? []);
           const row = await users.getUserById(jwt.tenantId, id);
           await prisma.auditLog.create({
             data: {
@@ -175,7 +180,7 @@ export async function registerUsersRoutes(
               action: 'UPDATE',
               resource: 'UserRoles',
               resourceId: id,
-              newValue: { roleIds: parsed.data.roleIds },
+              ...changes,
               ipAddress: request.ip,
               userAgent: request.headers['user-agent'],
             },
@@ -186,7 +191,7 @@ export async function registerUsersRoutes(
             action: 'UPDATE',
             resource: 'UserRoles',
             resourceId: id,
-            metadata: { newValue: { roleIds: parsed.data.roleIds } },
+            metadata: changes,
             ipAddress: request.ip,
             userAgent: request.headers['user-agent'],
           });
@@ -255,11 +260,15 @@ export async function registerUsersRoutes(
             const actor = request.user as JwtPayload;
             return reply.send({success:true,data:await users.activateUser(actor.tenantId,id,actor.sub)});
           }
-          const parsed = UpdateUserSchema.strict().safeParse(request.body);
+          const parsed = UpdateUserSchema.extend({
+            timezone:z.string().max(64).refine(validTimeZone, 'Unknown time zone').optional(),
+          }).strict().safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          const previous = await users.getUserById(jwt.tenantId,id);
+          const before = Object.fromEntries(Object.keys(parsed.data).map(key => [key, previous[key as keyof typeof previous] ?? null]));
           const updated = await users.updateUser(jwt.tenantId, id, parsed.data);
           await prisma.auditLog.create({
             data: {
@@ -268,7 +277,8 @@ export async function registerUsersRoutes(
               action: 'UPDATE',
               resource: 'User',
               resourceId: id,
-              newValue: parsed.data as object,
+              oldValue: {person:[previous.firstName, previous.lastName].join(' ').trim(), ...before},
+              newValue: {person:[updated.firstName, updated.lastName].join(' ').trim(), ...parsed.data},
               ipAddress: request.ip,
               userAgent: request.headers['user-agent'],
             },
@@ -284,17 +294,6 @@ export async function registerUsersRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           await users.deactivateUser(jwt.tenantId, id, jwt.sub);
-          await prisma.auditLog.create({
-            data: {
-              tenantId: jwt.tenantId,
-              userId: jwt.sub,
-              action: 'DELETE',
-              resource: 'User',
-              resourceId: id,
-              ipAddress: request.ip,
-              userAgent: request.headers['user-agent'],
-            },
-          });
           const member = await users.getUserById(jwt.tenantId,id);
           return reply.send({success:true,data:{id,deactivated:true,identitySyncPending:member.identitySyncPending}});
         }

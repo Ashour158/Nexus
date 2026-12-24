@@ -7,7 +7,7 @@ function fwd(req: NextRequest): HeadersInit {
   return {
     'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
     authorization: req.headers.get('authorization') ?? '',
-    'Content-Type': 'application/json',
+    ...(req.method === 'PATCH' && { 'Content-Type': 'application/json' }),
   };
 }
 
@@ -29,7 +29,7 @@ export async function PATCH(req: NextRequest, { params: pendingParams }: { param
   }
 
   const body = await req.text();
-  const res = await fetch(`${C}/api/v1/validation-rules/${params.id}`, {
+  const res = await fetch(`${C}/api/v1/validation-rules/${encodeURIComponent(params.id)}`, {
     method: 'PATCH',
     headers: fwd(req),
     body,
@@ -45,7 +45,7 @@ export async function DELETE(req: NextRequest, { params: pendingParams }: { para
     return NextResponse.json(apiSuccess({ id: params.id, deleted: true }));
   }
 
-  const res = await fetch(`${C}/api/v1/validation-rules/${params.id}`, {
+  const res = await fetch(`${C}/api/v1/validation-rules/${encodeURIComponent(params.id)}`, {
     method: 'DELETE',
     headers: fwd(req),
   });

@@ -56,7 +56,7 @@ function jwtExpiresWithinSeconds(token: string, seconds: number): boolean {
   }
 }
 
-type RotatedPair = { accessToken: string; refreshToken?: string } | null;
+type RotatedPair = { accessToken: string; refreshToken?: string } | {failed:401|503};
 const inflightRefresh = new Map<string, Promise<RotatedPair>>();
 
 async function rotateTokens(refreshToken: string): Promise<RotatedPair> {
@@ -75,15 +75,15 @@ async function rotateTokens(refreshToken: string): Promise<RotatedPair> {
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
       });
-      if (!upstream.ok) return null;
+      if (!upstream.ok) return {failed:upstream.status===401||upstream.status===403?401:503};
       const body = (await upstream.json().catch(() => null)) as {
         data?: { accessToken?: string; refreshToken?: string };
       } | null;
       const accessToken = body?.data?.accessToken;
-      if (!accessToken) return null;
+      if (!accessToken) return {failed:503};
       return { accessToken, refreshToken: body?.data?.refreshToken };
     } catch {
-      return null;
+      return {failed:503};
     } finally {
       // Keep the settled promise briefly so bursts arriving right after
       // settlement still share the result instead of re-rotating.
@@ -241,6 +241,13 @@ async function handleRequest(request: NextRequest) {
     return new NextResponse('Not Found', { status: 404 });
   }
 
+  // Keep explicit public integration credentials independent of a browser login.
+  if (pathname.startsWith('/api/v1/ext/v1/') || pathname.startsWith('/bff/integration/ext/v1/')) {
+    const headers = new Headers(request.headers);
+    headers.delete('cookie');
+    return NextResponse.next({ request: { headers } });
+  }
+
   // The Next.js /api/* proxy handlers forward the incoming Authorization header
   // to backend services, but browser calls to /api/* are plain fetch() with no
   // token — the raw JWT lives ONLY in the HttpOnly `nexus_token` cookie
@@ -264,17 +271,24 @@ async function handleRequest(request: NextRequest) {
     const token = request.cookies.get(TOKEN_COOKIE)?.value;
     const refreshCookie = request.cookies.get(REFRESH_COOKIE)?.value;
 
-    // Never intercept the session endpoints themselves — the explicit refresh
-    // route must keep working standalone (and must not recurse through here).
+    // Focus refreshes, axios retries and simultaneous data requests must
+    // join the same rotation. Do not rotate during logout or session creation.
+    if (pathname === '/api/auth/session' && request.method === 'DELETE' && refreshCookie) {
+      inflightRefresh.delete(refreshCookie);
+    }
+    const explicitRefresh = pathname === '/api/auth/session/refresh' && request.method === 'POST';
     const isSessionRoute = pathname.startsWith('/api/auth/session');
-
-    if (
-      !isSessionRoute &&
-      refreshCookie &&
-      (!token || jwtExpiresWithinSeconds(token, 10))
-    ) {
+    if (refreshCookie && (explicitRefresh || (!isSessionRoute && (!token || jwtExpiresWithinSeconds(token, 10))))) {
       const rotated = await rotateTokens(refreshCookie);
-      if (rotated) {
+      if ('failed' in rotated) {
+        const failure=NextResponse.json({success:false,error: rotated.failed===401?'Refresh rejected':'Sign-in service unavailable'},{status:rotated.failed});
+        if(rotated.failed===401){
+          for(const name of [TOKEN_COOKIE,REFRESH_COOKIE]){
+            failure.cookies.set({name,value:'',...COOKIE_BASE,maxAge:0});
+          }
+        }
+        return failure;
+      } else {
         // 307 back to the SAME URL with the rotated cookies. Set-Cookie from a
         // pass-through response does not survive the external /bff rewrite
         // (verified live: rotation worked but the browser kept the consumed
@@ -282,7 +296,9 @@ async function handleRequest(request: NextRequest) {
         // always carries middleware cookies; browsers and fetch() retry the
         // request automatically — with the fresh nexus_token, this branch is
         // then skipped, so no loop.
-        const res = NextResponse.redirect(request.url, 307);
+        const res = explicitRefresh
+          ? NextResponse.json({ success: true })
+          : NextResponse.redirect(request.url, 307);
         res.cookies.set({
           name: TOKEN_COOKIE,
           value: rotated.accessToken,
@@ -299,8 +315,6 @@ async function handleRequest(request: NextRequest) {
         }
         return res;
       }
-      // Rotation failed (revoked/raced) — fall through with whatever we have;
-      // the backend's 401 then drives the client's normal logout path.
     }
 
     if (token) {

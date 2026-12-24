@@ -69,9 +69,9 @@ const CREATE_STATEMENTS: string[] = [
     quote_id      String,
     event_type    String,
     status        String,
-    total         Decimal64(2),
+    total         Decimal128(3),
     currency      String,
-    base_amount   Decimal64(2) DEFAULT 0,
+    base_amount   Decimal128(3) DEFAULT 0,
     base_currency String DEFAULT '',
     occurred_at   DateTime64(3)
   ) ENGINE = MergeTree()
@@ -103,7 +103,7 @@ const CREATE_STATEMENTS: string[] = [
     type        String,
     status      String,
     owner_id    String,
-    budget      Decimal64(2) DEFAULT 0,
+    budget      Decimal128(3) DEFAULT 0,
     event_type  String,
     occurred_at DateTime64(3)
   ) ENGINE = MergeTree()
@@ -119,10 +119,10 @@ const CREATE_STATEMENTS: string[] = [
     product_id    String,
     plan_name     String,
     status        String,
-    mrr           Decimal64(2) DEFAULT 0,
-    arr           Decimal64(2) DEFAULT 0,
+    mrr           Decimal128(3) DEFAULT 0,
+    arr           Decimal128(3) DEFAULT 0,
     currency      String,
-    base_amount   Decimal64(2) DEFAULT 0,
+    base_amount   Decimal128(3) DEFAULT 0,
     base_currency String DEFAULT '',
     event_type    String,
     occurred_at   DateTime64(3)
@@ -138,9 +138,9 @@ const CREATE_STATEMENTS: string[] = [
     user_id       String,
     deal_id       String,
     status        String,
-    amount        Decimal64(2) DEFAULT 0,
+    amount        Decimal128(3) DEFAULT 0,
     currency      String,
-    base_amount   Decimal64(2) DEFAULT 0,
+    base_amount   Decimal128(3) DEFAULT 0,
     base_currency String DEFAULT '',
     event_type    String,
     occurred_at   DateTime64(3)

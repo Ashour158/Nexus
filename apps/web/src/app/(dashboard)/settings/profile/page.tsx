@@ -84,24 +84,24 @@ function PersonalTab({ profile, user, onSave }: { profile: Record<string, unknow
   return (
     <form onSubmit={(e) => { e.preventDefault(); onSave(form); }} className="space-y-6">
       <div className="grid grid-cols-2 gap-4">
-        <input value={form.firstName} onChange={set('firstName')} placeholder="First Name" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input value={form.lastName} onChange={set('lastName')} placeholder="Last Name" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="First name" value={form.firstName} onChange={set('firstName')} placeholder="First Name" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Last name" value={form.lastName} onChange={set('lastName')} placeholder="Last Name" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
       </div>
-      <textarea value={form.bio} onChange={set('bio')} rows={3} placeholder="A short bio about yourself..." className="w-full resize-none rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+      <textarea aria-label="Bio" value={form.bio} onChange={set('bio')} rows={3} placeholder="A short bio about yourself..." className="w-full resize-none rounded-lg border border-outline-variant px-3 py-2 text-sm" />
       <div className="grid grid-cols-2 gap-4">
-        <input value={form.phone} onChange={set('phone')} placeholder="Phone" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input type="email" value={form.personalEmail} onChange={set('personalEmail')} placeholder="Personal Email" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input type="date" value={form.dateOfBirth} onChange={set('dateOfBirth')} className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input value={form.nationality} onChange={set('nationality')} placeholder="Nationality" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Phone" value={form.phone} onChange={set('phone')} placeholder="Phone" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Personal email" type="email" value={form.personalEmail} onChange={set('personalEmail')} placeholder="Personal Email" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Date of birth" type="date" value={form.dateOfBirth} onChange={set('dateOfBirth')} className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Nationality" value={form.nationality} onChange={set('nationality')} placeholder="Nationality" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
       </div>
       <div className="space-y-3 border-t pt-4">
-            <div className="flex items-center gap-2"><Link className="h-4 w-4 text-primary" /><input value={form.linkedInUrl} onChange={set('linkedInUrl')} placeholder="https://linkedin.com/in/..." className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
-        <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-info" /><input value={form.twitterHandle} onChange={set('twitterHandle')} placeholder="@handle" className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
-            <div className="flex items-center gap-2"><Globe className="h-4 w-4 text-on-surface" /><input value={form.githubHandle} onChange={set('githubHandle')} placeholder="github username" className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
+            <div className="flex items-center gap-2"><Link className="h-4 w-4 text-primary" /><input aria-label="Linked in url" value={form.linkedInUrl} onChange={set('linkedInUrl')} placeholder="https://linkedin.com/in/..." className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
+        <div className="flex items-center gap-2"><Mail className="h-4 w-4 text-info" /><input aria-label="Twitter handle" value={form.twitterHandle} onChange={set('twitterHandle')} placeholder="@handle" className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
+            <div className="flex items-center gap-2"><Globe className="h-4 w-4 text-on-surface" /><input aria-label="Github handle" value={form.githubHandle} onChange={set('githubHandle')} placeholder="github username" className="flex-1 rounded-lg border border-outline-variant px-3 py-2 text-sm" /></div>
       </div>
       <div className="grid grid-cols-2 gap-4 border-t pt-4">
-        <input value={form.country} onChange={set('country')} placeholder="Country" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input value={form.city} onChange={set('city')} placeholder="City" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Country" value={form.country} onChange={set('country')} placeholder="Country" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="City" value={form.city} onChange={set('city')} placeholder="City" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
       </div>
       <div className="flex justify-end">
         <button type="submit" className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary"><Save className="h-4 w-4" /> Save Personal Info</button>
@@ -131,10 +131,10 @@ function ProfessionalTab({ profile, onSave }: { profile: Record<string, unknown>
   return (
     <form onSubmit={(e) => { e.preventDefault(); onSave({ ...form, skills, certifications: certs }); }} className="space-y-6">
       <div className="grid grid-cols-2 gap-4">
-        <input value={form.jobTitle} onChange={(e) => setForm((f) => ({ ...f, jobTitle: e.target.value }))} placeholder="Job Title" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input value={form.department} onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))} placeholder="Department" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input value={form.employeeId} onChange={(e) => setForm((f) => ({ ...f, employeeId: e.target.value }))} placeholder="Employee ID" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input type="date" value={form.startDate} onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))} className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Job title" value={form.jobTitle} onChange={(e) => setForm((f) => ({ ...f, jobTitle: e.target.value }))} placeholder="Job Title" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Department" value={form.department} onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))} placeholder="Department" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Employee id" value={form.employeeId} onChange={(e) => setForm((f) => ({ ...f, employeeId: e.target.value }))} placeholder="Employee ID" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
+        <input aria-label="Start date" type="date" value={form.startDate} onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))} className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
       </div>
       <div className="border-t pt-4">
         <div className="mb-2 flex flex-wrap gap-2">{skills.map((skill) => <span key={skill} className="flex items-center gap-1 rounded-full bg-primary-container px-2 py-1 text-xs text-primary">{skill}<button type="button" onClick={() => setSkills((s) => s.filter((x) => x !== skill))}><X className="h-3 w-3" /></button></span>)}</div>

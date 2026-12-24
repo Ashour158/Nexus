@@ -256,7 +256,7 @@ function assertInStatus(quote: Quote, allowed: QuoteStatus[], action: string) {
   }
 }
 
-export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'quote'>, quote: Quote) {
+async function requireOpenDeal(tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'quote'>, quote: Quote) {
   if (!quote.dealId) return;
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${quote.tenantId + ':deal-order:' + quote.dealId},0))`;
   const sibling = await tx.quote.findFirst({
@@ -265,6 +265,11 @@ export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$q
     select: { id: true },
   });
   if (sibling) throw new NexusError('DEAL_QUOTE_ACCEPTED', 'Another quote has already been accepted for this deal.', 409);
+}
+
+export async function guardDealAcceptance(tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'quote'>, quote: Quote) {
+  if (!quote.dealId) return;
+  await requireOpenDeal(tx, quote);
   // The caller holds the deal lock until both acceptance and retirement commit.
   await tx.quote.updateMany({
     where: { tenantId: quote.tenantId, dealId: quote.dealId, id: { not: quote.id },
@@ -668,16 +673,19 @@ export function createQuotesService(
       checkDocumentCurrency(existing.currency);
       const now = new Date();
       await verifyQuoteRelease(prisma, tenantId, existing, now);
-      const updated = await prisma.quote.update({
-        where: { id, tenantId, version: approvedVersion ?? existing.version, status: existing.status },
-        data: {
-          status: 'SENT',
-          sentAt: now,
-          ...(packageId && { customFields: { ...fields(existing.customFields),
-            deliveryPackage: { documentId: packageId, quoteVersion: existing.version },
-          } as Prisma.InputJsonObject }),
-          version: { increment: 1 },
-        },
+      const updated = await prisma.$transaction(async tx => {
+        await requireOpenDeal(tx, existing);
+        return tx.quote.update({
+          where: { id, tenantId, version: approvedVersion ?? existing.version, status: existing.status },
+          data: {
+            status: 'SENT',
+            sentAt: now,
+            ...(packageId && { customFields: { ...fields(existing.customFields),
+              deliveryPackage: { documentId: packageId, quoteVersion: existing.version },
+            } as Prisma.InputJsonObject }),
+            version: { increment: 1 },
+          },
+        });
       });
       await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.sent');
 

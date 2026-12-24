@@ -111,7 +111,7 @@ function SalesView() {
                       new Intl.NumberFormat(undefined,{style:'currency',currency:code,currencyDisplay:'code'}).format(value)).join(' · ') || '—'
                       : stage.totalValue.toLocaleString()}</span>
                     {stage.conversionRate > 0 && (
-                      <span className="text-success dark:text-success">→ {stage.conversionRate}%</span>
+                      <span className="text-success dark:text-success">→ {stage.conversionRate.toLocaleString(undefined, { maximumFractionDigits: 1 })}%</span>
                     )}
                     {stage.dropOffRate > 0 && stage.dropOffRate < 100 && (
                       <span className="text-error">drop {stage.dropOffRate}%</span>

@@ -235,6 +235,10 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   // Personal calendar endpoints remain scoped to the authenticated subject.
   // Never extend these grants to the connector catalog or management routes.
   const calendarPath = rawPath.split(/[?#]/)[0]?.replace(/^\/api\/v1/, '');
+  // Engagement events do not edit the article. All other mutations retain their normal guards.
+  if (method.toUpperCase() === 'POST' && /^\/knowledge\/articles\/[^/]+\/(view|helpful)$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['knowledge'], read: [], write: [PERMISSIONS.KNOWLEDGE.READ] };
+  }
   // This create-only action accepts a verified campaign member, never a
   // general ticket payload. The ticket service verifies visibility and tenant.
   if (method.toUpperCase() === 'POST' && calendarPath === '/tickets/campaign-handoff') {

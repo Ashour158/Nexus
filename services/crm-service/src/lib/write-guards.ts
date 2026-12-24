@@ -352,3 +352,17 @@ export async function getReadBlockedFields(
     return blocked;
   }
 }
+
+/** Validate the caller's own inputs before defaults and derived fields are added. */
+export async function requireEditableInput(prisma: CrmPrisma, tenantId: string, module: string,
+  roles: string[], input: unknown) {
+  if (!input || typeof input !== 'object' || roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')) return;
+  const fields = Object.keys(input);
+  if (!fields.length) return;
+  const rules = await prisma.fieldPermission.findMany({
+    where: { tenantId, module, roleName: { in: roles }, deletedAt: null, field: { in: fields } },
+    select: { field: true, canEdit: true },
+  });
+  const blocked = rules.filter(rule => !rule.canEdit && !rules.some(other => other.field === rule.field && other.canEdit));
+  if (blocked.length) throw new ValidationError('Your role cannot set these fields: ' + [...new Set(blocked.map(rule => rule.field))].join(', '));
+}

@@ -1,13 +1,14 @@
+import { exportLabels } from '@nexus/service-utils';
 import { summarizeDeals, type CanonicalDeal } from './canonical-deals.js';
 
-export type SalesRow = Omit<CanonicalDeal, 'amount'> & { expectedCloseDate?: string; currency?: string; accountName?: string; amount?: number | string | null };
+export type SalesRow = Omit<CanonicalDeal, 'amount'> & { expectedCloseDate?: string; currency?: string; accountName?: string; ownerName?: string; amount?: number | string | null };
 type Filters = { dateFrom?: string; dateTo?: string; user?: string; stage?: string; currency?: string; search?: string };
 
 export function salesPerformance(deals: SalesRow[], filters: Filters = {}) {
   const rows = deals.map(d => ({
     id: d.id, date: (d.status === 'WON' || d.status === 'LOST' ? d.actualCloseDate : d.expectedCloseDate) ?? '',
-    customer: d.name ?? 'Unnamed deal', customerSubtitle: d.accountName ?? '',
-    ownerId: d.ownerId ?? '', ownerName: d.ownerId ?? 'Unassigned',
+    customer: d.accountName || 'Unavailable', customerSubtitle: d.name ?? 'Unnamed deal',
+    ownerId: d.ownerId ?? '', ownerName: d.ownerName || (d.ownerId ? 'Unavailable' : 'Unassigned'),
     currency: d.currency ?? '', dealValue: d.amount == null ? null : Number(d.amount),
     status: d.status === 'WON' ? 'CLOSED WON' : d.status === 'LOST' ? 'CLOSED LOST' : 'IN PROGRESS',
     probability: d.probability ?? undefined,
@@ -77,5 +78,6 @@ export async function readSalesPerformance(tenantId: string, authorization: stri
   const body = await response.json() as { data?: { data?: SalesRow[]; total?: number } };
   if (!Array.isArray(body.data?.data) || body.data.total !== body.data.data.length ||
       new Set(body.data.data.map(row => row.id)).size !== body.data.data.length) throw new Error('Incomplete sales snapshot');
-  return salesPerformance(body.data.data, filters);
+  const sellers = await exportLabels(tenantId, authorization, 'user', body.data.data.map(row => row.ownerId));
+  return salesPerformance(body.data.data.map(row => ({ ...row, ownerName: sellers.get(row.ownerId ?? '') || row.ownerName })), filters);
 }

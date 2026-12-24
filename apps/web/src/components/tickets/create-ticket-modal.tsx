@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
+import { useContacts } from '@/hooks/use-contacts';
 import { useAccounts } from '@/hooks/use-accounts';
 import { AssigneePicker } from './assignee-picker';
 import { useAuthStore } from '@/stores/auth.store';
@@ -29,7 +30,7 @@ const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-prim
 const labelClass = 'mb-1 block text-xs font-medium';
 const labelStyle = { color: 'var(--text-muted)' } as const;
 
-function AccountChoice({search,setSearch,accountId,setAccountId}:{
+export function AccountChoice({search,setSearch,accountId,setAccountId}:{
   search:string; setSearch:(value:string)=>void; accountId:string; setAccountId:(value:string)=>void;
 }){
   const accounts=useAccounts({search:search.trim()||undefined,limit:50});
@@ -37,9 +38,25 @@ function AccountChoice({search,setSearch,accountId,setAccountId}:{
     <input id="ticket-account" className={fieldClass} placeholder="Search accounts" value={search} onChange={e=>{setSearch(e.target.value);setAccountId('')}}/>
     <select aria-label="Matching accounts" className={fieldClass} disabled={accounts.isFetching || accounts.isError} value={accountId} onChange={e=>setAccountId(e.target.value)}>
       <option value="">{accounts.isError?'Accounts unavailable':'No linked account'}</option>
+      {accountId && !accounts.data?.data?.some(a=>a.id===accountId) && <option value={accountId}>Current account</option>}
       {accounts.data?.data?.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
     </select>
   </>;
+}
+
+export function ContactChoice({contactId, setContactId}: {contactId: string; setContactId: (value: string)=>void}) {
+  const [search, setSearch] = useState('');
+  const contacts = useContacts({search: search.trim() || undefined, limit: 50});
+  return <div>
+    <label className={labelClass} htmlFor="ticket-contact">Contact</label>
+    <input id="ticket-contact" className={fieldClass} placeholder="Search contacts" value={search} onChange={e=>setSearch(e.target.value)}/>
+    <select aria-label="Matching contacts" className={fieldClass} value={contactId} onChange={e=>setContactId(e.target.value)}>
+      <option value="">No linked contact</option>
+      {contactId && !contacts.data?.data?.some(c=>c.id===contactId) && <option value={contactId}>Current contact</option>}
+      {contacts.data?.data?.map(c=><option key={c.id} value={c.id}>{c.firstName} {c.lastName} {c.email}</option>)}
+    </select>
+    {contacts.isError && <p role="alert">Contacts unavailable. Ask your administrator for access.</p>}
+  </div>;
 }
 
 export function CreateTicketModal({ open, onClose, navigateOnCreate = true, handoff }: CreateTicketModalProps) {
@@ -51,6 +68,8 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
   const limited = Boolean(handoff && !canCreate);
   const canAssign = useAuthStore(s => s.hasPermission('tickets:assign'));
 
+  const [contactId, setContactId] = useState('');
+  const [offline, setOffline] = useState(false);
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TicketPriority>('MEDIUM');
@@ -61,6 +80,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
   const [assigneeId, setAssigneeId] = useState('');
 
   const reset = () => {
+    setContactId('');
     setSearch('');
     setSubject('');
     setDescription('');
@@ -74,6 +94,8 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!subject.trim() || submitting.current || createTicket.isPending) return;
+    setOffline(!navigator.onLine);
+    if (!navigator.onLine) return;
     submitting.current = true;
     createTicket.mutate(
       {
@@ -81,6 +103,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
         description: description.trim() || undefined,
         priority,
         channel,
+        requesterContactId: contactId || undefined,
         requesterEmail: requesterEmail.trim() || undefined,
         ...(handoff && limited && { campaignHandoff: {campaignId: handoff.campaignId, memberId: handoff.memberId} }),
         ...(handoff && { requesterContactId: handoff.contactId, customFields: { campaignId: handoff.campaignId } }),
@@ -101,6 +124,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
   return (
     <Modal open={open} onClose={onClose} title="New ticket" size="xl">
       <form onSubmit={handleSubmit} className="space-y-4">
+        {offline && <p role="alert">You are offline. Your ticket has not been sent. Reconnect and try again.</p>}
         <div>
           <label className={labelClass} style={labelStyle} htmlFor="ticket-subject">
             Subject <span className="text-error">*</span>
@@ -189,6 +213,8 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
               Account
             </label>
             {open && <AccountChoice {...{search,setSearch,accountId,setAccountId}} />}
+            {open && !handoff && <ContactChoice {...{contactId,setContactId}} />}
+            <p className="text-xs">Only shared records appear here. Ask the account owner or administrator to share missing customers.</p>
           </div>}
           {!limited && open && canAssign && <div className="sm:col-span-2">
             <label className={labelClass} style={labelStyle} htmlFor="ticket-assignee">Assignee</label>

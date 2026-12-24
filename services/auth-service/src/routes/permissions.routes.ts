@@ -4,17 +4,17 @@ import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import { IdParamSchema } from '@nexus/validation';
 import type { AuthPrisma } from '../prisma.js';
 import { createUsersService } from '../services/users.service.js';
-import { NexusCache } from '@nexus/cache';
+
 
 /**
- * Registers `/api/v1/permissions/*` routes with Redis caching.
+ * Registers `/api/v1/permissions/*` routes using current membership.
  */
 export async function registerPermissionsRoutes(
   app: FastifyInstance,
   prisma: AuthPrisma
 ): Promise<void> {
   const users = createUsersService(prisma);
-  const cache = new NexusCache();
+
 
   await app.register(
     async (r) => {
@@ -24,14 +24,7 @@ export async function registerPermissionsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const cacheKey = `permissions:${jwt.tenantId}:${id}`;
-
-          const permissions = await cache.cacheAside(
-            cacheKey,
-            () => users.getUserPermissions(jwt.tenantId, id),
-            300_000
-          );
-
+          const permissions = await users.getUserPermissions(jwt.tenantId, id);
           return reply.send({ success: true, data: permissions });
         }
       );

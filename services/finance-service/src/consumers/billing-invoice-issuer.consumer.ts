@@ -1,3 +1,4 @@
+import { resolveIssuer } from '../lib/issuer.js';
 import { taxCountry } from '../lib/tax-country.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 /**
@@ -244,7 +245,7 @@ export async function handleBillingInvoiceCreated(
           subscriptionId: subscription.id,
           externalInvoiceId: billingInvoiceId,
           invoiceNumber,
-          status: 'SENT', issuedAt, sentAt: issuedAt,
+          status: 'SENT', issuedAt, sentAt: issuedAt, issuerSnapshot: await resolveIssuer(tx, tenantId, null),
           currency,
           subtotal: computation.subtotal.toFixed(2),
           taxAmount: computation.taxTotal.toFixed(2),

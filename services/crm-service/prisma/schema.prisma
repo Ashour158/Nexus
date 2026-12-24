@@ -1086,6 +1086,7 @@ model QuoteProjection {
   quoteNumber          String?
   status               String
   totalAmount          Decimal   @default(0) @db.Decimal(19, 3)
+  acceptedNet          Decimal?  @db.Decimal(19, 3)
   currency             String    @default("USD")
   currentRevisionId    String?
   validUntil           DateTime?

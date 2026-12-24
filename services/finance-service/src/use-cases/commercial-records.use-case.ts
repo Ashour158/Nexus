@@ -1,3 +1,4 @@
+import { resolveIssuer } from '../lib/issuer.js';
 import { deliveredOrder } from '../services/order-remainder.js';
 import { packageEvidence, deliveredPackage, verifyRecipient } from '../services/quote-package.js';
 import { verifyQuoteRelease } from '../services/quote-release.js';
@@ -575,6 +576,7 @@ function quoteLines(quote: { lineItems: unknown }) {
 
 function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
   const currency = String(quote.currency ?? 'USD');
+  const expiry = quote.expiresAt ?? quote.validUntil;
   const rows = quoteLines({ lineItems: quote.lineItems })
     .map((line) => {
       const qty = Number(line.quantity ?? 1);
@@ -582,10 +584,11 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
       const total = Number(line.total ?? qty * unit);
       return `<tr>
         <td>${escapeHtml(line.productName ?? line.name ?? 'Item')}</td>
-        <td>${escapeHtml(line.description ?? line.notes ?? '')}</td>
+        <td>${escapeHtml(line.description ?? '')}</td>
         <td class="num">${qty}</td>
         <td class="num">${formatMoney(unit, currency)}</td>
-        <td class="num">${escapeHtml(line.discountPercent ?? 0)}%</td>
+        <td class="num">${Number(Number(line.discountPercent ?? 0).toFixed(2))}%</td>
+        <td class="num">${Number(Number(line.taxPercent ?? 0).toFixed(4))}%</td>
         <td class="num">${formatMoney(total, currency)}</td>
       </tr>`;
     })
@@ -617,19 +620,19 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
   <div class="page">
     <div class="header">
       <div>
-        <div class="brand">Nexus CRM</div>
-        <div>Enterprise quote package</div>
+        <div class="brand">${escapeHtml(quote.companyName ?? 'Seller not configured')}</div>
+        ${quote.taxRegistrationNo ? '<div>Tax registration: ' + escapeHtml(quote.taxRegistrationNo) + '</div>' : ''}
       </div>
       <div class="meta">
         <div><strong>Quote:</strong> ${escapeHtml(quote.quoteNumber)}</div>
         <div><strong>Version:</strong> ${escapeHtml(quote.version)}</div>
-        <div><strong>Expires:</strong> ${escapeHtml(String(quote.expiresAt ?? quote.validUntil ?? '-').slice(0, 10))}</div>
+        <div><strong>Expires:</strong> ${escapeHtml(expiry instanceof Date ? expiry.toISOString().slice(0, 10) : String(expiry ?? '-').slice(0, 10))}</div>
       </div>
     </div>
     <h1>${escapeHtml(quote.name)}</h1>
     ${quote.accountName ? '<p>Account: ' + escapeHtml(quote.accountName) + '</p>' : ''}
     <table>
-      <thead><tr><th>Item</th><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Discount</th><th class="num">Total</th></tr></thead>
+      <thead><tr><th>Item</th><th>Description</th><th class="num">Qty</th><th class="num">Net unit</th><th class="num">Discount</th><th class="num">Tax</th><th class="num">Net total</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <table class="summary">
@@ -641,8 +644,6 @@ function renderDefaultQuoteHtml(quote: Record<string, unknown>) {
     <div class="terms">
       <h3>Terms</h3>
       <p>${escapeHtml(quote.terms ?? '')}</p>
-      <h3>Notes</h3>
-      <p>${escapeHtml(quote.notes ?? '')}</p>
     </div>
   </div>
 </body>
@@ -1923,7 +1924,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     },
 
     async getQuote(ctx: EngineContext, id: string) {
-      return quotes.getQuoteById(actor(ctx).tenantId, id);
+      const tenantId = actor(ctx).tenantId;
+      const quote = await quotes.getQuoteById(tenantId, id);
+      const issuer = await resolveIssuer(prisma, tenantId, quote.customFields);
+      return { ...quote, companyName: issuer.legalName, taxRegistrationNo: issuer.taxRegistrationNo };
     },
 
     async listArchivedQuotes(ctx: EngineContext, query: QuoteListQuery, owners?: string[]) {
@@ -2289,6 +2293,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             contactId: quote.contactId,
             dealId: quote.dealId,
             status: quote.status,
+            netAmount: Number(new Prisma.Decimal(quote.total).minus(quote.taxAmount ?? 0).toFixed(precision(quote.currency))),
             total: Number(quote.total.toFixed(precision(quote.currency))),
             currency: quote.currency,
             metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId),
@@ -3161,6 +3166,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               accountId: created.accountId,
               contactId: created.contactId,
               dealId: created.dealId,
+              netAmount: Number(new Prisma.Decimal(created.total).minus(created.taxAmount ?? 0).toFixed(precision(created.currency))),
               total: Number(created.total.toFixed(precision(created.currency))),
               currency: created.currency,
               metadata: transitionMetadata({ ...meta, idempotencyKey: key.idempotencyKey }, transition.id),
@@ -3250,10 +3256,16 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         service:'crm-service', tenantId, baseUrl:process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
         path:'/api/v1/internal/accounts/'+encodeURIComponent(quote.accountId),timeoutMs:2500,
       }).catch(()=>null);
+      const issuer = await resolveIssuer(prisma, tenantId, quote.customFields);
       const quotePayload: Record<string,unknown> = { ...quote,
+        companyName: issuer.legalName, taxRegistrationNo: issuer.taxRegistrationNo,
         accountName:account?.data?.id === quote.accountId ? account.data.name : undefined };
       const renderedHtml = template?.body
-        ? replaceTemplateVariables(template.body, quotePayload)
+        ? [
+          issuer.legalName ? '<p><strong>' + escapeHtml(issuer.legalName) + '</strong></p>' : '',
+          issuer.taxRegistrationNo ? '<p>Tax registration: ' + escapeHtml(issuer.taxRegistrationNo) + '</p>' : '',
+          replaceTemplateVariables(template.body, quotePayload),
+        ].join('')
         : renderDefaultQuoteHtml(quotePayload);
       checkDocumentCurrency(quote.currency);
       const content = await buildQuoteDocumentContent(input.format, renderedHtml, quotePayload, Boolean(template?.body));

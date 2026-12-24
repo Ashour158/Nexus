@@ -7,8 +7,10 @@ function harness() {
   type Comment = { id: string; body: string; isInternal: boolean; createdAt: Date };
   const rows: Comment[] = [];
   const db = {
+    $executeRaw: vi.fn(),
+    supportQueue: {findFirst:vi.fn()},
     slaPolicy: {findFirst: vi.fn()},
-    ticket: { update: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 't', firstRespondedAt: null }), updateMany: vi.fn() },
+    ticket: { count:vi.fn(), update: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 't', firstRespondedAt: null }), updateMany: vi.fn() },
     ticketEvent: { create: vi.fn() },
     ticketComment: {
       create: vi.fn(({ data }: { data: Comment }) => {
@@ -26,6 +28,38 @@ function harness() {
 }
 
 describe('ticket visibility and delivery receipts', () => {
+  it('rejects a stale assignment without writing a handoff event or notifying',async()=>{
+    const {service,db,publish} = harness();
+    const revision = '2026-12-20T00:00:00.000Z';
+    db.ticket.findFirst.mockResolvedValue({id:'t',assigneeId:'new',updatedAt:new Date()});
+    db.ticket.update.mockRejectedValue({code:'P2025'});
+    await expect(service.assign('tenant','t','manager',{expectedUpdatedAt:revision,assigneeId:'other'}))
+      .rejects.toMatchObject({code:'CONFLICT'});
+    expect(db.ticket.update.mock.calls[0][0].where).toMatchObject({id:'t',tenantId:'tenant',updatedAt:new Date(revision)});
+    expect(db.ticketEvent.create).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('reopens a full queue ticket visibly unassigned under the routing lock',async()=>{
+    const {service,db} = harness();
+    db.ticket.findFirst.mockResolvedValue({id:'t',status:'RESOLVED',queueId:'q',assigneeId:'rep'});
+    db.supportQueue.findFirst.mockResolvedValue({id:'q',capacity:1});
+    db.ticket.count.mockResolvedValue(1);
+    db.ticket.update.mockResolvedValue({id:'t',status:'OPEN',queueId:null,assigneeId:null});
+    await service.transition('tenant','t','manager','OPEN');
+    expect(db.$executeRaw).toHaveBeenCalledOnce();
+    expect(db.ticket.update.mock.calls[0][0].data).toMatchObject({queueId:null,assigneeId:null,status:'OPEN'});
+    expect(db.ticketEvent.create.mock.calls[0][0].data).toMatchObject({type:'routing_overflow'});
+  });
+
+  it('notifies the assignee once even if also mentioned in a note',async()=>{
+    const {service,db,publish} = harness();
+    db.ticket.findFirst.mockResolvedValue({id:'t',number:'T-7',assigneeId:'rep'});
+    await service.addComment('tenant','t','agent','Note',true,['rep']);
+    await service.addComment('tenant','t','agent','Follow up',true);
+    expect(publish.mock.calls.map(([,event])=>event.payload.recipientId)).toEqual(['rep','rep']);
+  });
+
   it('notifies the new owner exactly once with a deep link and records the handoff', async () => {
     const { service, db, publish } = harness();
     db.ticket.findFirst.mockResolvedValue({ id: 't', number: 'T-7', assigneeId: 'old' });

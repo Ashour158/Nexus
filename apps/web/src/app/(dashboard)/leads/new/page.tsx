@@ -1,5 +1,6 @@
 'use client';
 
+import { useUnsavedForm } from '@/hooks/use-unsaved-form';
 import { useI18n } from '@/i18n/provider';
 import { useExpiryDraft } from '@/hooks/use-expiry-draft';
 import { memberLabel } from '@/lib/member-label';
@@ -110,6 +111,7 @@ const initialDraft: LeadDraft = {
 export default function NewLeadPage() {
   const { t } = useI18n();
   const router = useRouter();
+  const draftGuard = useUnsavedForm();
   const createLead = useCreateLead();
   const users = useUsers({ forLead: true });
   const currentUserId = useAuthStore((s) => s.userId);
@@ -195,8 +197,8 @@ export default function NewLeadPage() {
     event.preventDefault();
     if (!validate()) return;
     createLead.mutate(buildPayload(), {
-      onSuccess: (lead) => router.push(leadHandoff(lead, currentUserId, useAuthStore.getState().isAdmin())
-        ? '/leads' : '/leads/' + encodeURIComponent(lead.id)),
+      onSuccess: (lead) => { draftGuard.saved(); router.push(leadHandoff(lead, currentUserId, useAuthStore.getState().isAdmin())
+        ? '/leads' : '/leads/' + encodeURIComponent(lead.id)); },
       onError: (error) => {
         if (!isAxiosError(error) || error.response?.status !== 409) return;
         const conflicts = error.response.data?.error?.details?.duplicates;
@@ -242,7 +244,7 @@ export default function NewLeadPage() {
           ))}
         </section>
       )}
-      <form onSubmit={onSubmit} className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <form onChangeCapture={draftGuard.changed} onSubmit={onSubmit} className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-3">
           <CRMFormSection
             title={t('dailySales.Identity', undefined, 'Identity')}

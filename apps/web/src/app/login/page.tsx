@@ -88,7 +88,11 @@ export default function LoginPage() {
     await establishSession({ accessToken, refreshToken }, setSession);
     const redirect = returnPath(searchParams.get('redirect'));
     if (redirect && searchParams.get('expired') === '1') resumeExpiredForm(redirect);
-    router.push(redirect ?? '/deals');
+    // A deliberate deep link must survive a first sign-in on this browser.
+    if (redirect && redirect !== '/onboarding') {
+      document.cookie = 'nexus_onboarding_seen=1;path=/;SameSite=Lax' + (location.protocol === 'https:' ? ';Secure' : '');
+    }
+    router.replace(redirect ?? '/deals');
   };
 
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -186,6 +190,9 @@ export default function LoginPage() {
           {t('auth.subtitle')}
         </p>
 
+         {searchParams.get('revocation') === 'unconfirmed' && (
+          <p role="alert">We could not confirm server sign-out. Close this browser and ask your administrator to revoke the session.</p>
+        )}
         {searchParams.get('expired') === '1' && <p role="status" className="mt-3 text-sm">
           Your session expired. Sign in to the same workspace to continue.
         </p>}

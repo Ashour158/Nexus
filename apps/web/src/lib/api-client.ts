@@ -212,6 +212,11 @@ function createApiClient(baseURL: string): AxiosInstance {
       const ref = error.response?.headers?.['x-request-id'] ??
         (body as { error?: { requestId?: unknown } } | undefined)?.error?.requestId;
       const details = body as { code?: string; error?: { code?: string } } | undefined;
+      if ((details?.code ?? details?.error?.code) === 'PROVIDER_DISABLED') {
+        error.code = 'PROVIDER_DISABLED';
+        error.message = 'External providers are disabled for this workspace.';
+        return Promise.reject(error);
+      }
       const message = (details?.code ?? details?.error?.code) === 'PLAN_LIMIT_REACHED' ?
         'Your workspace has reached its plan limit. Free capacity or contact your billing admin.' :
         status === 401 ? 'Your session expired. Sign in again.' :

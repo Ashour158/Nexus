@@ -1,5 +1,7 @@
 'use client';
 
+import { DeleteDocument } from '@/components/documents/DeleteDocument';
+
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
@@ -37,5 +39,6 @@ function Detail({id}:{id:string}) {
       <dt>Linked record</dt><dd>{route?<Link className="underline" href={'/'+route+'/'+encodeURIComponent(file.entityId)}>Open {file.entityType.toLowerCase()}</Link>:'Unavailable'}</dd>
     </dl>
     <a className="inline-block rounded bg-primary px-4 py-2 text-on-primary" download href={'/bff/storage/files/'+encodeURIComponent(file.id)+'/content'}>Download</a>
+    <DeleteDocument file={file} detail/>
   </section>;
 }

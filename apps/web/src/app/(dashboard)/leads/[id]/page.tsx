@@ -1,4 +1,5 @@
 'use client';
+import { currencyDigits } from '@/lib/currency';
 import { memberLabel } from '@/lib/member-label';
 import {RecordFields} from '@/components/crm/record-fields';
 
@@ -23,7 +24,7 @@ import { useActivities } from '@/hooks/use-activities';
 import { useAccounts } from '@/hooks/use-accounts';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { api } from '@/lib/api-client';
-import { formatDate } from '@/lib/format';
+import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 import { cn } from '@/lib/cn';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
@@ -34,7 +35,8 @@ type AnyRecord = Record<string, unknown>;
 interface ScoreBreakdown {
   leadId: string;
   score: number;
-  factors: Array<{ name: string; weight: number; contribution: number }>;
+  signals?: Record<string, number>;
+  factors?: Array<{ name: string; weight: number; contribution: number }>;
 }
 
 function unwrapRows<T>(value: unknown): T[] {
@@ -61,6 +63,7 @@ export default function LeadDetailPage() {
 }
 
 function LeadDetailPageContent() {
+  const { display: formatDate } = useWorkspaceDate();
   const params = useParams();
   const router = useRouter();
   const leadId = params.id as string;
@@ -250,11 +253,11 @@ function LeadDetailPageContent() {
                     <DetailItem label="Territory" value={route.territory} />
                     <DetailItem label="Assignment reason" value={route.reason} />
                     <DetailItem label="Next matching territory" value={route.nextMatch ?? 'None'} />
-                    <DetailItem label="Assigned" value={new Date(route.assignedAt).toLocaleString()} />
-                    <DetailItem label="First touch due" value={route.dueAt ? new Date(route.dueAt).toLocaleString() : 'No deadline configured'} />
+                    <DetailItem label="Assigned" value={formatDate(route.assignedAt)} />
+                    <DetailItem label="First touch due" value={route.dueAt ? formatDate(route.dueAt) : 'No deadline configured'} />
                   </> : <>
                     <DetailItem label="Routing" value={String(leadRecord.assignmentReason ?? 'No automatic territory assignment recorded')} />
-                    <DetailItem label="First touch due" value={leadRecord.firstTouchDueAt ? new Date(String(leadRecord.firstTouchDueAt)).toLocaleString() : 'No deadline configured'} />
+                    <DetailItem label="First touch due" value={leadRecord.firstTouchDueAt ? formatDate(String(leadRecord.firstTouchDueAt)) : 'No deadline configured'} />
                   </>}
                   <DetailItem label="Converted" value={lead.convertedAt ? formatDate(lead.convertedAt) : '-'} />
                   <DetailItem label="Created" value={formatDate(lead.createdAt)} />
@@ -277,6 +280,9 @@ function LeadDetailPageContent() {
                   event.preventDefault();
                   const fields = new FormData(event.currentTarget);
                   editLead.mutate({ id: leadId, data: {
+                    ...Object.fromEntries(['company','jobTitle','rating','source']
+                      .filter(key => fields.has(key) && String(fields.get(key)).trim() !== String(leadRecord[key] ?? ''))
+                      .map(key => [key, String(fields.get(key)).trim() || null])),
                     firstName: String(fields.get('firstName')).trim(),
                     lastName: String(fields.get('lastName')).trim(),
                     ...(fields.get('email') && {email: String(fields.get('email')).trim()}),
@@ -286,7 +292,16 @@ function LeadDetailPageContent() {
                 }}>
                   <label>First name<input className="w-full border p-2" name="firstName" required defaultValue={lead.firstName} /></label>
                   <label>Last name<input className="w-full border p-2" name="lastName" required defaultValue={lead.lastName} /></label>
-                  <label>Email<input type="email" className="w-full border p-2" name="email" defaultValue={lead.email ?? ''} /></label>
+                  <label>Company<input className="w-full border p-2" name="company" defaultValue={lead.company ?? ''} /></label>
+                  <label>Job title<input className="w-full border p-2" name="jobTitle" defaultValue={lead.jobTitle ?? ''} /></label>
+                  <label>Rating<select className="w-full border p-2" name="rating" defaultValue={String(leadRecord.rating ?? '')}>
+                    <option disabled value="">Choose a rating</option>
+                    {['COLD','WARM','HOT'].map(value => <option key={value}>{value}</option>)}
+                  </select></label>
+                  <label>Source<select className="w-full border p-2" name="source" defaultValue={lead.source}>
+                    {['MANUAL','IMPORT','WEB_FORM','EMAIL_CAMPAIGN','SOCIAL_MEDIA','PAID_ADS','REFERRAL','PARTNER','CHAT','EVENT','OTHER'].map(value => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}
+                  </select></label>
+                  <label>Email<input type="email"  className="w-full border p-2" name="email" defaultValue={lead.email ?? ''} /></label>
                   <label>Phone<input className="w-full border p-2" name="phone" defaultValue={lead.phone ?? ''} /></label>
                   <label><input type="checkbox" name="consent" disabled={Boolean(leadRecord.doNotContact)} defaultChecked={readiness.consent} /> I have verified consent for this lead</label>
                   {Boolean(leadRecord.doNotContact) && <p>Do not contact is active. Consent cannot override this preference.</p>}
@@ -407,6 +422,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function ActivitiesTab({ data, isLoading }: { data: PaginatedResult<Activity> | undefined; isLoading: boolean }) {
+  const { display: formatDate } = useWorkspaceDate();
   if (isLoading) return <Skeleton className="h-32" />;
   const items = data?.data ?? [];
   if (items.length === 0) return <EmptyState icon="calendar" title="No activities" description="No activities linked to this lead." />;
@@ -428,6 +444,7 @@ function ActivitiesTab({ data, isLoading }: { data: PaginatedResult<Activity> | 
 }
 
 function NotesTab({ data, isLoading }: { data: PaginatedResult<Note> | undefined; isLoading: boolean }) {
+  const { display: formatDate } = useWorkspaceDate();
   if (isLoading) return <Skeleton className="h-32" />;
   const notes = data?.data ?? [];
   if (notes.length === 0) return <EmptyState icon="note" title="No notes" description="No notes for this lead." />;
@@ -454,7 +471,9 @@ function ScoreTab({ data, isLoading }: { data: ScoreBreakdown | undefined; isLoa
           <span className="text-lg font-bold text-on-surface">{data.score}</span>
         </div>
       </div>
-      {data.factors.map((f) => (
+      {(Array.isArray(data.factors) ? data.factors : Object.entries(data.signals ?? {})
+        .filter(([, points]) => Number.isFinite(points))
+        .map(([signal, contribution]) => ({ name: signal.replaceAll('_', ' '), contribution, weight: Math.abs(contribution) / 100 }))).map((f) => (
         <div key={f.name} className="rounded-lg border border-outline-variant bg-surface p-4">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-on-surface">{f.name}</span>
@@ -470,6 +489,7 @@ function ScoreTab({ data, isLoading }: { data: ScoreBreakdown | undefined; isLoa
 }
 
 function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { rows: AnyRecord[]; isLoading: boolean; canUpload: boolean; isUploading: boolean; onPick: () => void }) {
+  const { display: formatDate } = useWorkspaceDate();
   if (isLoading) return <Skeleton className="h-32" />;
   return (
     <div className="rounded-xl border border-outline-variant bg-surface">
@@ -530,6 +550,7 @@ function GovernanceTab({ fieldHistory, audit, outbox, isLoading }: { fieldHistor
 }
 
 function GovernanceList({ title, rows, primary, secondary, dateKey }: { title: string; rows: AnyRecord[]; primary: string; secondary: string; dateKey: string }) {
+  const { display: formatDate } = useWorkspaceDate();
   return (
     <div className="rounded-xl border border-outline-variant bg-surface p-4">
       <h3 className="text-sm font-semibold text-on-surface">{title}</h3>
@@ -718,7 +739,7 @@ function ConversionTab({
                 className={inputClass}
                 type="number"
                 min="0"
-                step="0.01"
+                step={10 ** -currencyDigits(pipeline?.currency || 'USD')}
                 value={dealAmount}
                 onChange={(e) => setDealAmount(e.target.value)}
                 placeholder="0"

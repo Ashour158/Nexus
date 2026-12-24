@@ -1,3 +1,4 @@
+import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
@@ -497,7 +498,7 @@ export function createInvoicesService(
       });
     },
 
-    async sendInvoice(tenantId: string, id: string, actorId?: string): Promise<Invoice> {
+    async sendInvoice(tenantId: string, id: string, actorId?: string, timeZone?: string): Promise<Invoice> {
       const snapshot = await loadOrThrow(tenantId, id);
       if (snapshot.status !== 'DRAFT') throw new BusinessRuleError('Only draft invoices can be sent');
       checkDocumentCurrency(snapshot.currency);
@@ -518,7 +519,10 @@ export function createInvoicesService(
         }
         const sentAt = new Date();
         const issuedAt = existing.issuedAt ?? sentAt;
-        const updated = await tx.invoice.update({ where: { id, tenantId }, data: { status: 'SENT', issuedAt, sentAt } });
+        const updated = await tx.invoice.update({ where: { id, tenantId }, data: {
+          status: 'SENT', issuedAt, sentAt,
+          ...(!existing.issuedAt && { issuerSnapshot: await resolveIssuer(tx, tenantId, existing.customFields, timeZone) }),
+        } });
         await outbox.schedule(tx as never, {
           topic: TOPICS.INVOICES, tenantId, aggregateId: id, correlationId: 'invoice.sent:' + id,
           headers: { eventType: 'invoice.sent', source: 'finance-service', tenantId },

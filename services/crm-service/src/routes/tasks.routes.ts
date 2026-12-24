@@ -1,3 +1,4 @@
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { activityVisibility } from '../lib/private-coaching.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -131,6 +132,9 @@ export async function registerTasksRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.ownerId && !await eligibleLeadOwner(parsed.data.ownerId,jwt.sub,request.headers.authorization,'forTask')) {
+            return reply.code(400).send({success:false,error:'Choose an active task owner.'});
+          }
           const input: CreateActivityInput = {
             ...parsed.data,
             type: 'TASK',

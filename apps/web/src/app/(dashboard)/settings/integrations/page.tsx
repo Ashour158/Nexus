@@ -239,6 +239,8 @@ export default function IntegrationsHubPage() {
             <CardSkeleton key={i} />
           ))}
         </div>
+      ) : catalog.isError && (catalog.error as {code?:string}).code === 'PROVIDER_DISABLED' ? (
+        <p role="status">External providers are disabled for this workspace.</p>
       ) : catalog.isError ? (
         <EmptyState
           icon="AlertTriangle"

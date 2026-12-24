@@ -172,14 +172,18 @@ export function createRecycleService(deps: RecycleServiceDeps) {
    */
   async function list(
     tenantId: string,
-    opts: { module?: RecycleModule; q?: string; page?: number; pageSize?: number } = {}
+    opts: { ownerId?: string; module?: RecycleModule; q?: string; page?: number; pageSize?: number } = {}
   ): Promise<RecycleBinPage> {
     const page = Math.max(1, Math.floor(opts.page ?? 1));
     const pageSize = Math.min(100, Math.max(1, Math.floor(opts.pageSize ?? 25)));
     const modules = opts.module ? [opts.module] : RECYCLE_MODULES;
 
+    const where = (m: RecycleModule) => ({
+      ...whereForModule(m, tenantId, opts.q),
+      ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
+    });
     const counts = await Promise.all(
-      modules.map((m) => ADAPTERS[m].delegate(prisma).count({ where: whereForModule(m, tenantId, opts.q) }))
+      modules.map((m) => ADAPTERS[m].delegate(prisma).count({ where: where(m) }))
     );
     const countsByModule = RECYCLE_MODULES.reduce((acc, m) => {
       acc[m] = 0;
@@ -193,7 +197,7 @@ export function createRecycleService(deps: RecycleServiceDeps) {
     let items: RecycleBinItem[];
     if (opts.module) {
       const rows = await ADAPTERS[opts.module].delegate(prisma).findMany({
-        where: whereForModule(opts.module, tenantId, opts.q),
+        where: where(opts.module),
         select: { ...SHARED_SELECT, ...ADAPTERS[opts.module].select },
         orderBy: { deletedAt: 'desc' },
         skip: (page - 1) * pageSize,
@@ -206,7 +210,7 @@ export function createRecycleService(deps: RecycleServiceDeps) {
       const grouped = await Promise.all(
         RECYCLE_MODULES.map(async (m) => {
           const rows = await ADAPTERS[m].delegate(prisma).findMany({
-            where: whereForModule(m, tenantId, opts.q),
+            where: where(m),
             select: { ...SHARED_SELECT, ...ADAPTERS[m].select },
             orderBy: { deletedAt: 'desc' },
             take: perTable,

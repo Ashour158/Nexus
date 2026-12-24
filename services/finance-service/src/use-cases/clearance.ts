@@ -1,3 +1,4 @@
+import { issueDetails, recordedIssuer } from '../lib/issuer.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { externalProvidersEnabled, jurisdictionEnabled } from '../lib/external-providers.js';
 import { taxScope } from '../services/withholding.service.js';
@@ -102,6 +103,13 @@ export async function submitInvoice(prisma: FinancePrisma, invoice: Invoice, opt
       await tx.invoice.findFirstOrThrow({ where: { tenantId, id: invoiceId,
         submissionState: 'SUBMITTING', submissionRef: options.documentUuid } });
       const entity = await tx.legalEntity.findFirstOrThrow({ where: { tenantId, id: legalEntityId, isActive: true } });
+      if (invoice.issuedAt && invoice.issuerSnapshot) {
+        const prior = recordedIssuer(invoice.issuerSnapshot);
+        if (prior.id !== entity.id || prior.legalName !== entity.legalName ||
+            prior.taxRegistrationNo !== entity.taxRegistrationNo || prior.countryCode !== entity.countryCode) {
+          throw new NexusError('ISSUER_MISMATCH', 'The original invoice issuer no longer matches the selected entity.', 409);
+        }
+      }
       const driver = options.driver ?? entity.complianceDriver;
       if (checkout && driver === 'NONE') throw new NexusError('CLEARANCE_REQUIRED', 'No tax driver configured.', 422);
       if (driver !== entity.complianceDriver) throw new NexusError('DRIVER_MISMATCH', 'Use the configured issuer tax driver.', 422);
@@ -148,7 +156,7 @@ export async function submitInvoice(prisma: FinancePrisma, invoice: Invoice, opt
       const submittedAt = new Date();
       const fields = invoice.customFields as Record<string, Prisma.InputJsonValue> | null;
       await tx.invoice.update({ where: { tenantId, id: invoiceId, submissionRef: options.documentUuid },
-        data: { issuedAt: issued, submissionState: result.status, clearedAt: cleared ? submittedAt : null,
+        data: { issuedAt: issued, ...(!invoice.issuedAt && { issuerSnapshot: issueDetails(entity) }), submissionState: result.status, clearedAt: cleared ? submittedAt : null,
           ...(!issuer && { customFields: { ...fields, legalEntityId } }) } });
       // Driver configuration contains credentials. Never persist it in the snapshot.
       const data = {

@@ -21,7 +21,7 @@ export interface JourneyEnginePort {
     workflowJourneyId: string,
     entityId: string,
     metadata?: Record<string, unknown>
-  ): Promise<{ enrollmentId: string }>;
+  ): Promise<{ enrollmentId: string; created?: boolean; status?: string }>;
   listEnrollments(
     tenantId: string,
     workflowJourneyId: string,
@@ -73,7 +73,8 @@ export function createHttpJourneyEngine(): JourneyEnginePort {
       }
       const body: any = await response.json().catch(() => ({}));
       const row = body?.data ?? {};
-      return { enrollmentId: String(row.id ?? '') };
+      if (!row.id) throw new Error('Workflow returned no enrollment reference.');
+      return { enrollmentId: String(row.id), created: row.created, status: row.status };
     },
 
     async listEnrollments(tenantId, workflowJourneyId, page, limit) {

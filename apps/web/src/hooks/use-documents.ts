@@ -110,7 +110,7 @@ export function useLinkedFiles(entityType: string, entityId: string, enabled: bo
   });
   const upload = useUploadDocument();
   return {
-    rows: (library.data ?? []).map(file => ({ id:file.id, fileName:file.filename, fileSize:file.sizeBytes,
+    rows: (library.data ?? []).map(file => ({ id:file.id, fileName:file.filename, fileSize:file.sizeBytes, uploadedBy:file.uploadedBy, entityType:file.entityType, entityId:file.entityId,
       mimeType:file.mimeType, createdAt:file.createdAt, storageFile:true })),
     uploadDocument: { isPending:upload.isPending, mutate:(file:File)=>upload.mutate({file,entityType,entityId}) },
     library,

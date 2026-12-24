@@ -1,3 +1,8 @@
+import { ratesService } from '../lib/currency.js';
+import { getReadBlockedFields } from '../lib/write-guards.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
+import { filterReadableRecords } from '../lib/sharing.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { syncCapacity } from '../lib/lead-capacity.js';
@@ -252,33 +257,41 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
     });
 
     // Account health routes (keeping existing)
-    r.get('/account-health', async (req, reply) => {
+    r.get('/account-health', {preHandler:requirePermission(PERMISSIONS.ACCOUNTS.READ)}, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { riskLevel, limit = '50', offset = '0' } = req.query as Record<string, string>;
-      const where: Record<string, unknown> = { tenantId };
-      if (riskLevel) where.riskLevel = riskLevel;
-      const take = Number.parseInt(limit, 10) || 50;
-      const skip = Number.parseInt(offset, 10) || 0;
-      const [data, total] = await Promise.all([
-        prisma.accountHealthScore.findMany({
-          where,
-          include: {
-            account: { select: { id: true, name: true, industry: true, tier: true } },
-          },
-          orderBy: { score: 'asc' },
-          take,
-          skip,
-        }),
-        prisma.accountHealthScore.count({ where }),
-      ]);
-      return reply.send({ success: true, data: { rows: data, total } });
+      const jwt = req.user as JwtPayload;
+      const access = await buildReadAccessContext(jwt,'account',req.headers.authorization,prisma);
+      const team = access.teamIds ?? await resolveSubordinateIds(jwt, req.headers.authorization);
+      const blocked = await getReadBlockedFields(prisma,tenantId,'account',access.roles);
+      const take = Math.max(1,Math.min(200, Number.parseInt(limit,10) || 50));
+      const skip = Math.max(0, Number.parseInt(offset,10) || 0);
+      const candidates = await prisma.accountHealthScore.findMany({
+        where:{tenantId,...(riskLevel && {riskLevel}),account:{tenantId,deletedAt:null,AND:[access.ownershipWhere]}},
+        select:{account:{select:{id:true,ownerId:true,territoryId:true}}},
+        orderBy:[{score:'asc'},{accountId:'asc'}],
+      });
+      const ids:string[]=[];
+      for(let start=0;start<candidates.length;start+=2000) {
+        const visible=await filterReadableRecords(prisma,tenantId,jwt,'account',
+          candidates.slice(start,start+2000).map(row=>row.account),team);
+        ids.push(...visible.map(row=>row.id));
+      }
+      const rows=await prisma.accountHealthScore.findMany({
+        where:{tenantId,accountId:{in:ids.slice(skip,skip+take)}},
+        include:{account:{select:{id:true,name:!blocked.has('name'),industry:!blocked.has('industry'),tier:!blocked.has('tier')}}},
+        orderBy:[{score:'asc'},{accountId:'asc'}],
+      });
+      return reply.send({success:true,data:{rows,total:ids.length}});
     });
 
-    r.get('/account-health/:accountId', async (req, reply) => {
+    r.get('/account-health/:accountId', {preHandler:requirePermission(PERMISSIONS.ACCOUNTS.READ)}, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { accountId } = req.params as { accountId: string };
+      const denied = await parentSharingRefusal(prisma,req.user as JwtPayload,req.id,[['account',accountId]],req.headers.authorization);
+      if(denied) return reply.code(denied.status).send(denied.body);
       const score = await prisma.accountHealthScore.findFirst({
         where: { tenantId, accountId },
       });
@@ -286,10 +299,12 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.send({ success: true, data: score });
     });
 
-    r.post('/account-health/:accountId/recalculate', async (req, reply) => {
+    r.post('/account-health/:accountId/recalculate', {preHandler:requirePermission(PERMISSIONS.ACCOUNTS.UPDATE)}, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { accountId } = req.params as { accountId: string };
+      const denied = await parentSharingRefusal(prisma,req.user as JwtPayload,req.id,[['account',accountId]],req.headers.authorization);
+      if(denied) return reply.code(denied.status).send(denied.body);
       await recalculateAccountHealth(prisma, tenantId, accountId);
       const updated = await prisma.accountHealthScore.findFirst({
         where: { tenantId, accountId },
@@ -308,7 +323,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.send({ success: true, data });
     });
 
-    r.post('/scoring-rules', async (req, reply) => {
+    r.post('/scoring-rules', { preHandler: requirePermission(PERMISSIONS.SETTINGS.WRITE) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const body = req.body as {
@@ -329,7 +344,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.code(201).send({ success: true, data: rule });
     });
 
-    r.patch('/scoring-rules/:id', async (req, reply) => {
+    r.patch('/scoring-rules/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.WRITE) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { id } = req.params as { id: string };
@@ -346,7 +361,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.send({ success: true, data: { updated: updated.count } });
     });
 
-    r.delete('/scoring-rules/:id', async (req, reply) => {
+    r.delete('/scoring-rules/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.WRITE) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { id } = req.params as { id: string };
@@ -354,7 +369,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       return reply.send({ success: true, data: { id, deleted: true } });
     });
 
-    r.post('/scoring-rules/:id/restore', async (req, reply) => {
+    r.post('/scoring-rules/:id/restore', { preHandler: requirePermission(PERMISSIONS.SETTINGS.WRITE) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { id } = req.params as { id: string };
@@ -367,6 +382,27 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
     });
 
     // Analytics routes (keeping existing)
+    async function commercialRows(jwt:JwtPayload, auth:string|undefined, since:Date, ownerId?:string) {
+      const tenantId=jwt.tenantId;
+      const access=await buildReadAccessContext(jwt,'deal',auth,prisma);
+      const hidden=await getReadBlockedFields(prisma,tenantId,'deal',access.roles);
+      const all=await prisma.deal.findMany({
+        where:{tenantId,deletedAt:null,isWorkspaceSample:false,AND:[access.ownershipWhere],ownerId,
+          status:{in:['WON','LOST']},OR:[{actualCloseDate:{gte:since}},{actualCloseDate:null,updatedAt:{gte:since}}]},
+        select:{id:true,ownerId:true,territoryId:true,currency:true,status:true,actualCloseDate:true,updatedAt:true,amount:true,lostReason:true},
+      });
+      const rows=await filterReadableRecords(prisma,tenantId,jwt,'deal',all,access.teamIds??await resolveSubordinateIds(jwt,auth));
+      const native=new Set(rows.map(r=>r.currency));
+      const rates = await ratesService.snapshot(tenantId);
+      const currency=rates.baseCurrency || (native.size===1?rows[0]?.currency:null);
+      const deals=await Promise.all(rows.map(async row=>{
+        const value=hidden.has('amount')||hidden.has('currency')||!currency?null:currency===row.currency?
+          Number(row.amount):await ratesService.convertToBase(tenantId,Number(row.amount),row.currency).then(x=>x.resolved?x.baseAmount:null);
+        return {...row,amount:value,lostReason:hidden.has('lostReason')?null:row.lostReason};
+      }));
+      return {deals,currency};
+    }
+
     r.get('/analytics/leaderboard', { preHandler: requirePermission(PERMISSIONS.DEALS.READ) }, async (req, reply) => {
       const tenantId = resolveTenantId(req);
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
@@ -374,27 +410,17 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       const since = new Date();
       since.setDate(since.getDate() - (Number.parseInt(period, 10) || 30));
 
-      const wonDeals = await prisma.deal.groupBy({
-        by: ['ownerId'],
-        where: {
-          tenantId,
-          status: 'WON',
-          OR: [{ actualCloseDate: { gte: since } }, { updatedAt: { gte: since } }],
-        },
-        _count: { id: true },
-        _sum: { amount: true },
-      });
-
-      const data = wonDeals
-        .map((d) => ({
-          repId: d.ownerId,
-          repName: d.ownerId.slice(0, 8),
-          wonDeals: d._count.id,
-          totalRevenue: Number(d._sum.amount ?? 0),
-        }))
-        .sort((a, b) => b.totalRevenue - a.totalRevenue)
-        .map((rep, index) => ({ ...rep, rank: index + 1 }));
-
+      const {deals,currency}=await commercialRows(req.user as JwtPayload,req.headers.authorization,since);
+      const groups=new Map<string,{repId:string;wonDeals:number;totalRevenue:number|null}>();
+      for (const row of deals) {
+        if(row.status!=='WON')continue;
+        const rep=groups.get(row.ownerId)??{repId:row.ownerId,wonDeals:0,totalRevenue:0};
+        rep.wonDeals++;
+        rep.totalRevenue=rep.totalRevenue===null||row.amount===null?null:rep.totalRevenue+row.amount;
+        groups.set(row.ownerId,rep);
+      }
+      const data=[...groups.values()].sort((a,b)=>(b.totalRevenue??0)-(a.totalRevenue??0)||b.wonDeals-a.wonDeals)
+        .map((rep,index)=>({...rep,rank:index+1,currency}));
       return reply.send({ success: true, data: { rows: data, period: Number.parseInt(period, 10) || 30 } });
     });
 
@@ -404,29 +430,12 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       const { repId, period = '90' } = req.query as Record<string, string>;
       const since = new Date();
       since.setDate(since.getDate() - (Number.parseInt(period, 10) || 90));
-      const where: Record<string, unknown> = {
-        tenantId,
-        status: { in: ['WON', 'LOST'] },
-        OR: [{ actualCloseDate: { gte: since } }, { updatedAt: { gte: since } }],
-      };
-      if (repId) where.ownerId = repId;
-      const deals = await prisma.deal.findMany({
-        where,
-        select: {
-          id: true,
-          status: true,
-          amount: true,
-          ownerId: true,
-          actualCloseDate: true,
-          updatedAt: true,
-          lostReason: true,
-        },
-      });
+      const {deals,currency}=await commercialRows(req.user as JwtPayload,req.headers.authorization,since,repId);
       const won = deals.filter((d) => d.status === 'WON');
       const lost = deals.filter((d) => d.status === 'LOST');
       const winRate = deals.length > 0 ? Math.round((won.length / deals.length) * 100) : 0;
-      const wonRevenue = won.reduce((sum, d) => sum + Number(d.amount || 0), 0);
-      const lostRevenue = lost.reduce((sum, d) => sum + Number(d.amount || 0), 0);
+      const wonRevenue = won.some(d=>d.amount===null)?null:won.reduce((sum, d) => sum + Number(d.amount || 0), 0);
+      const lostRevenue = lost.some(d=>d.amount===null)?null:lost.reduce((sum, d) => sum + Number(d.amount || 0), 0);
       const lostReasons: Record<string, number> = {};
       for (const d of lost) {
         const reason = d.lostReason || 'Unknown';
@@ -461,7 +470,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
             wonDeals: won.length,
             lostDeals: lost.length,
             winRate,
-            wonRevenue,
+            currency, wonRevenue,
             lostRevenue,
           },
           lostReasons: Object.entries(lostReasons)

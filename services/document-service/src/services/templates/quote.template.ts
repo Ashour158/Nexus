@@ -4,6 +4,7 @@ interface LineItem {
   qty: number;
   unitPrice: string;
   discount: string;
+  taxRate?: string;
   total: string;
 }
 
@@ -11,6 +12,7 @@ export interface QuoteData {
   quoteNumber: string;
   name: string;
   validUntil?: string;
+  taxRegistrationNo?: string;
   currency: string;
   subtotal: string;
   discountAmount: string;
@@ -44,6 +46,7 @@ export function renderQuoteHtml(quote: QuoteData): string {
   <td class="num">${l.qty}</td>
   <td class="num">${esc(l.unitPrice)}</td>
   <td class="num">${esc(l.discount)}</td>
+  <td class="num">${esc(l.taxRate ?? '-')}</td>
   <td class="num">${esc(l.total)}</td>
 </tr>`
     )
@@ -74,7 +77,8 @@ export function renderQuoteHtml(quote: QuoteData): string {
   <div class="header">
     <div>
       ${quote.companyLogo ? `<img class="logo" src="${esc(quote.companyLogo)}" alt="logo" />` : ''}
-      <h2>${esc(quote.companyName ?? 'NEXUS')}</h2>
+      <h2>${esc(quote.companyName ?? 'Seller not configured')}</h2>
+      ${quote.taxRegistrationNo ? '<div>Tax registration: ' + esc(quote.taxRegistrationNo) + '</div>' : ''}
     </div>
     <div class="meta">
       <div><strong>Quote #:</strong> ${esc(quote.quoteNumber)}</div>
@@ -92,7 +96,7 @@ export function renderQuoteHtml(quote: QuoteData): string {
     <h3>${esc(quote.name)}</h3>
     <table>
       <thead>
-        <tr><th>Item</th><th>Description</th><th>Qty</th><th>Net unit price</th><th>Discount</th><th>Net line total</th></tr>
+        <tr><th>Item</th><th>Description</th><th>Qty</th><th>Net unit price</th><th>Discount</th><th>Tax</th><th>Net line total</th></tr>
       </thead>
       <tbody>
         ${lines}

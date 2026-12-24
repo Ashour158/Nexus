@@ -127,6 +127,9 @@ export default function AdminFlagsPage() {
         <button onClick={() => setOpen(true)} className="rounded bg-primary px-3 py-2 text-sm">Create flag</button>
       </div>
 
+      <p className="text-sm text-on-surface-variant">
+        Rollout percentages and audiences are planning information only. Flags do not enforce access to data exports, reminders, pricing rules, payments, e-invoicing, AI, portal or mobile services. Manage access through role permissions.
+      </p>
       {loading ? (
         <div className="space-y-3">
           {[0, 1, 2].map((i) => (

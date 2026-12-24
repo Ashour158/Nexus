@@ -64,11 +64,19 @@ export function selectedImportRows(file: ReturnType<typeof readCsv>, blocked: Se
   return { headers: file.headers, rows, sourceLine: (line: number) => lines[line - 2] ?? line };
 }
 
-export function rejectedCsv(file: ReturnType<typeof readCsv>, job: ImportJob) {
-  const indices = new Set(job.errors.map(e => e.row - 2));
-  const rejected = file.rows.filter((_, i) => indices.has(i));
+export function rejectedCsv(file: ReturnType<typeof readCsv> & { sourceLine?: (row: number) => number }, job: ImportJob) {
+  const reasons = new Map(job.errors.map(e => [e.row, e.error]));
+  const rejected = file.rows.flatMap((row, index) => {
+    const line = index + 2;
+    if (!reasons.has(line)) return [];
+    return [[...row, String(file.sourceLine?.(line) ?? line), reasons.get(line) || 'Invalid row']];
+  });
   if (rejected.length !== job.failed || !rejected.length) return null;
-  return spreadsheetCsv([file.headers, ...rejected]);
+  const unique = (name: string) => {
+    while (file.headers.includes(name)) name = 'Import ' + name;
+    return name;
+  };
+  return spreadsheetCsv([[...file.headers, unique('Row number'), unique('Error')], ...rejected]);
 }
 
 function spreadsheetCsv(rows: string[][]) {

@@ -10,8 +10,9 @@ interface WinLossData {
     wonDeals: number;
     lostDeals: number;
     winRatePct: number;
-    wonRevenue: number;
-    lostRevenue: number;
+    currency?: string | null;
+    wonRevenue: number | null;
+    lostRevenue: number | null;
   };
   lostReasons: { reason: string; count: number }[];
   monthlyTrend: { month: string; won: number; lost: number; winRatePct: number }[];
@@ -103,8 +104,8 @@ function SalesView() {
             <Card title="Won" value={String(data.summary.wonDeals)} />
             <Card title="Lost" value={String(data.summary.lostDeals)} />
             <Card title="Win Rate" value={`${finitePct(data.summary.winRatePct).toFixed(1)}%`} />
-            <Card title="Won Revenue" value={currency(data.summary.wonRevenue)} />
-            <Card title="Lost Revenue" value={currency(data.summary.lostRevenue)} />
+            <Card title="Won Revenue" value={currency(data.summary.wonRevenue,data.summary.currency)} />
+            <Card title="Lost Revenue" value={currency(data.summary.lostRevenue,data.summary.currency)} />
           </div>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.1fr_0.9fr]">
             <div className="rounded-xl border border-outline-variant bg-surface p-5">
@@ -169,11 +170,11 @@ function SalesView() {
   );
 }
 
-function currency(value: number) {
+function currency(value: number|null,code?:string|null) {
+  if(value==null || code===null)return '—';
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
+    currency: code??'USD',
   }).format(value);
 }
 

@@ -1,3 +1,4 @@
+import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
 import { guardOrderRecord } from '../lib/order-access.js';
@@ -165,11 +166,9 @@ export async function registerInvoicesRoutes(
           });
 
           const cf = (invoice.customFields ?? {}) as Record<string, unknown>;
-          const seller = await prisma.legalEntity.findFirst({
-            where: { tenantId: jwt.tenantId, isActive: true,
-              ...(typeof cf.legalEntityId === 'string' ? { id: cf.legalEntityId } : { isDefault: true }) },
-            select: { legalName: true, taxRegistrationNo: true },
-          });
+          const seller = invoice.status === 'DRAFT' && !invoice.issuedAt
+            ? await resolveIssuer(prisma, jwt.tenantId, cf)
+            : recordedIssuer(invoice.issuerSnapshot);
           const buyer = cf.buyer as { name?: string; trn?: string } | undefined;
           let customerName = typeof buyer?.name === 'string' ? buyer.name.trim() : '';
           if (!customerName) {
@@ -199,7 +198,7 @@ export async function registerInvoicesRoutes(
 
           const html = buildInvoiceHTML({
             invoiceNumber: invoice.invoiceNumber,
-            issueDate: invoice.issuedAt?.toLocaleDateString('en-GB', { timeZone: 'UTC' }) ?? '',
+            issueDate: invoice.issuedAt?.toLocaleDateString('en-GB', { timeZone: seller.timeZone }) ?? '',
             dueDate: invoice.dueDate
               ? invoice.dueDate.toLocaleDateString('en-GB')
               : 'Upon receipt',
@@ -211,7 +210,7 @@ export async function registerInvoicesRoutes(
             discountAmount: String(invoice.discountAmount),
             vendor: {
               name: seller?.legalName ?? 'Issuer not configured',
-              trn: seller?.taxRegistrationNo,
+              trn: seller.taxRegistrationNo ?? undefined,
               address: '',
             },
             buyer: {
@@ -292,7 +291,8 @@ export async function registerInvoicesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const invoice = await invoices.sendInvoice(jwt.tenantId, id, jwt.sub);
+          const { timeZone } = z.object({ timeZone: z.string().max(80).refine(validZone).optional() }).parse(request.body ?? {});
+          const invoice = await invoices.sendInvoice(jwt.tenantId, id, jwt.sub, timeZone);
           return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );

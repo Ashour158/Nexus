@@ -29,9 +29,9 @@ it('keeps protected module queries behind the matching read grants', () => {
     expect(visible([permission])(path)).toBe(true);
   }
   expect(visible(['settings:read'])('/integrations')).toBe(false);
-  for (const module of ['campaigns','workflows']) {
-    expect(visible([module+':read'])('/'+module+'/new')).toBe(false);
-    expect(visible([module+':read',module+':create'])('/'+module+'/new')).toBe(true);
+  for (const feature of ['campaigns','workflows']) {
+    expect(visible([feature+':read'])('/'+feature+'/new')).toBe(false);
+    expect(visible([feature+':read',feature+':create'])('/'+feature+'/new')).toBe(true);
   }
   expect(visible(['users:read','reports:read:team','deals:read:own'])('/planning')).toBe(false);
   expect(visible(['reports:read:own','deals:read:all'])('/planning')).toBe(false);

@@ -154,6 +154,14 @@ export async function applyFieldPermissions<T extends Record<string, unknown>>(
   }
 }
 
+// Nested DTOs and top-level records must hide the same representations.
+function includeDerivedFields(objectType: string, blocked: Set<string>) {
+  if (objectType !== 'contact' && objectType !== 'lead') return;
+  if (blocked.has('phone')) blocked.add('phoneRaw').add('phoneE164').add('phoneHash');
+  if (blocked.has('mobile')) blocked.add('mobileE164').add('mobileHash');
+  if (blocked.has('email')) blocked.add('emailHash').add('emails');
+}
+
 /**
  * FieldPermission-aware READ masking — the read-path mirror of
  * {@link applyFieldPermissions}.
@@ -224,26 +232,14 @@ export async function maskFieldPermissions<T extends Record<string, unknown>>(
 
     if (blockedFields.size === 0) return records;
 
+    includeDerivedFields(objectType, blockedFields);
     const masked = list.map((row) => {
       const next = { ...row } as Record<string, unknown>;
       for (const field of blockedFields) {
         if (field in next) delete next[field];
       }
-      // A blocked source must also hide its canonical forms and lookup indexes.
-      if (objectType === 'contact' || objectType === 'lead') {
-        if (blockedFields.has('phone')) {
-          delete next.phoneRaw;
-          delete next.phoneE164;
-          delete next.phoneHash;
-        }
-        if (blockedFields.has('mobile')) {
-          delete next.mobileE164;
-          delete next.mobileHash;
-        }
-        if (blockedFields.has('email')) {
-          delete next.emailHash;
-          if ('emails' in next) next.emails = [];
-        }
+      if (blockedFields.has('email') && blockedFields.has('emails') && 'emails' in row) {
+        next.emails = [];
       }
       return next as T;
     });
@@ -341,6 +337,7 @@ export async function getReadBlockedFields(
     for (const [field, readable] of readableByField) {
       if (!readable) blocked.add(field);
     }
+    includeDerivedFields(objectType, blocked);
     return blocked;
   } catch (err) {
     if (objectType === 'deal' || governanceFailClosed()) throw new GovernanceUnavailableError('field-read-masking');

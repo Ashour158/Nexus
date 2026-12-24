@@ -656,7 +656,7 @@ export async function endBrowserSession(prisma: AuthPrisma, token:string) {
   await runInTenantScope({tenantId,userId:id},async()=>{
     const member=await prisma.$transaction(async tx=>{
       const removed=await tx.session.deleteMany({
-        where:{userId:id,OR:[{familyId:family},{id:family}]},
+        where:{userId:id,user:{tenantId},OR:[{familyId:family},{id:family}]},
       });
       if (!removed.count) return null;
       const next=await tx.user.update({

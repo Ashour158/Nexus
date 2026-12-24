@@ -86,7 +86,8 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   // Widen existing event storage too. Increasing precision preserves the
   // integer range of Decimal64(2) while admitting three fractional digits.
   for (const { table } of EVENT_TABLES) {
-    statements.push(`ALTER TABLE ${table} MODIFY COLUMN IF EXISTS amount Decimal128(3), MODIFY COLUMN IF EXISTS base_amount Decimal128(3) DEFAULT 0`);
+    const money = table === 'deal_events' ? 'amount' : 'total';
+    statements.push(`ALTER TABLE ${table} MODIFY COLUMN IF EXISTS ${money} Decimal128(3), MODIFY COLUMN IF EXISTS base_amount Decimal128(3) DEFAULT 0`);
   }
 
   for (const query of statements) {

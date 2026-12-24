@@ -49,7 +49,7 @@ const text = (value: unknown) => typeof value === 'string' ? value : '';
 
 export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const uiLabel = useWorkspaceLabel();
-  const [view, setView] = useState<View>(params.get('view')==='board'?'board':'list');
+  const [view, setView] = useState<View>(params.get('view') === 'board' ? 'board' : params.get('view') === 'pipeline' ? 'pipeline' : 'list');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [tools, setTools] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -162,7 +162,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         {view === 'list' ? (
           <select className="reg-preset" aria-label={uiLabel("Deal view")} value={viewPreset} onChange={e => preset(e.target.value)}>
             {scoped && <option value="scope">{uiLabel('Filtered ' + many)}</option>}
-            <option value="OPEN">{uiLabel('All open ' + many)}</option>
+            <option value="OPEN">{view === 'list' && listPipeline ? uiLabel('Open ' + many) + ' · ' + pipelines.find(p => p.id === listPipeline)?.name : uiLabel('All open ' + many)}</option>
             <option value="">{uiLabel('All ' + many)}</option>
             {userId && <option value="mine">{uiLabel('My ' + many)}</option>}
             <option value="week">{uiLabel("Closing this week")}</option>
@@ -198,7 +198,12 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
           options={[{ value: 'list', label: 'List', icon: List }, { value: 'pipeline', label: 'Pipeline', icon: LayoutGrid }, { value: 'board', label: 'Board', icon: Columns3 }]}
           onChange={next => {
             if (view !== next) {
-              setView(next);
+              const url = new URL(window.location.href);
+                url.searchParams.set('view', next);
+                if (next !== 'list' && pipelineId) url.searchParams.set('pipelineId', pipelineId);
+                else if (!listPipeline) url.searchParams.delete('pipelineId');
+                window.history.replaceState(window.history.state, '', url);
+                setView(next);
               modify({ status: next === 'list' ? 'OPEN' : '', currency: '', closeFrom: '', closeTo: '', closeMissing: false });
               setTools(next !== 'list');
             }

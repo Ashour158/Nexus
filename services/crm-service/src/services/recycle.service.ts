@@ -227,9 +227,9 @@ export function createRecycleService(deps: RecycleServiceDeps) {
   }
 
   /** Assert the record exists in-tenant and is currently soft-deleted. */
-  async function loadDeletedOrThrow(module: RecycleModule, tenantId: string, id: string): Promise<RawRow> {
+  async function loadDeletedOrThrow(module: RecycleModule, tenantId: string, id: string, ownerId?: string): Promise<RawRow> {
     const row = await ADAPTERS[module].delegate(prisma).findMany({
-      where: { id, tenantId, deletedAt: { not: null } },
+      where: { id, tenantId, ...(ownerId !== undefined && {ownerId}), deletedAt: { not: null } },
       select: { ...SHARED_SELECT, ...ADAPTERS[module].select },
       take: 1,
     });
@@ -245,8 +245,8 @@ export function createRecycleService(deps: RecycleServiceDeps) {
    * a parent-with-children delete round-trips cleanly. Returns the restored
    * record.
    */
-  async function restore(module: RecycleModule, tenantId: string, id: string): Promise<unknown> {
-    await loadDeletedOrThrow(module, tenantId, id);
+  async function restore(module: RecycleModule, tenantId: string, id: string, ownerId?: string): Promise<unknown> {
+    await loadDeletedOrThrow(module, tenantId, id, ownerId);
     const restored = await deps.restorers[module](tenantId, id);
     if (module === 'accounts') {
       await restoreReparentedChildren(tenantId, id).catch(() => undefined);

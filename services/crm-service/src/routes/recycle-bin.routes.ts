@@ -134,7 +134,9 @@ export async function registerRecycleBinRoutes(
             error: { code: 'FORBIDDEN', message: `Missing permission to restore ${module}`, requestId: request.id },
           });
         }
-        const data = await recycle.restore(module, jwt.tenantId, id);
+        const unrestricted = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+        const restored = await recycle.restore(module, jwt.tenantId, id, unrestricted ? undefined : jwt.sub);
+        const data = unrestricted ? restored : { id };
         return reply.send({ success: true, data });
       });
 

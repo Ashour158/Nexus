@@ -183,14 +183,16 @@ export function DealForm({
   }, [initialValues, reset]);
 
   const pipelineId = watch('pipelineId');
+  const restoredPipeline = useRef<string | undefined>(undefined);
   const draftGuard = useUnsavedForm();
   useExpiryDraft(() => getValues(), saved => {
+    restoredPipeline.current = saved.pipelineId;
     reset(saved);
     draftGuard.changed();
   });
   const activePipeline = usePipelineStore(s => s.activePipelineId);
   useEffect(() => {
-    if (mode === 'create' && !pipelineId && activePipeline && pipelinesQuery.data?.some(p => p.id === activePipeline)) {
+    if (mode === 'create' && !pipelineId && !restoredPipeline.current && activePipeline && pipelinesQuery.data?.some(p => p.id === activePipeline)) {
       setValue('pipelineId', activePipeline);
     }
   }, [activePipeline, mode, pipelineId, pipelinesQuery.data, setValue]);
@@ -199,6 +201,11 @@ export function DealForm({
   // ── Reset stageId when pipelineId changes ───────────────────────────────
   const previousPipelineIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (restoredPipeline.current && restoredPipeline.current === pipelineId) {
+      previousPipelineIdRef.current = pipelineId;
+      restoredPipeline.current = undefined;
+      return;
+    }
     if (previousPipelineIdRef.current !== pipelineId && previousPipelineIdRef.current !== undefined) {
       setValue('stageId', '', { shouldValidate: false, shouldDirty: true });
     }
@@ -264,7 +271,7 @@ export function DealForm({
   const fields = stagesQuery.data?.find((stage) => stage.id === selectedStageId)?.requiredFields;
   const needsDate = Array.isArray(fields) && fields.includes('expectedCloseDate');
   useEffect(() => {
-    if (mode === 'create' && !pipelineId && sole) {
+    if (mode === 'create' && !pipelineId && !restoredPipeline.current && sole) {
       setValue('pipelineId', sole.id);
       if (sole.currency && !initialValues?.currency && !accountId && !watch('amount'))
         setValue('currency', sole.currency);

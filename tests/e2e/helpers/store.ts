@@ -103,6 +103,18 @@ export function createStore() {
           updatedAt: new Date(),
           ...data,
         };
+        // Workspace signup attaches the first user's system role in the same
+        // Prisma create. Persist its join so login reads the actual grants.
+        if (name === 'user') {
+          const grant = (data.userRoles as {create?: {roleId:string}} | undefined)?.create;
+          if (grant) {
+            (tables.userRole ??= []).push({
+              id:nextId(), tenantId:row.tenantId, userId:row.id, roleId:grant.roleId,
+              createdAt:new Date(), updatedAt:new Date(),
+            } as Row);
+            delete row.userRoles;
+          }
+        }
         tables[name].push(row);
         return hydrate(name, { ...row }, include);
       },

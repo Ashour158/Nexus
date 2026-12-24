@@ -94,7 +94,7 @@ export default function DealEditPage() {
           ...evidence,
           customFields:{...custom,...evidence.customFields},
           name: name.trim(),
-          amount: amount ? Number(amount) : undefined,
+          amount: deal.amount != null && amount && Number(amount) !== Number(deal.amount) ? Number(amount) : undefined,
           currency: currency.trim() || undefined,
           version: deal.version,
           expectedCloseDate: expectedCloseDate === (deal.expectedCloseDate?.slice(0, 10) ?? '')
@@ -169,8 +169,8 @@ export default function DealEditPage() {
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Amount</label>
-            <Input type="number" step="any" id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
+            <label htmlFor="evidence-amount" className="block text-xs font-medium text-on-surface-variant">Amount</label>
+            <Input type="number" step="any" disabled={deal.amount == null} id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
           </div>
           <div>
             <label htmlFor="evidence-currency" className="block text-xs font-medium text-on-surface-variant">Currency</label>
@@ -186,14 +186,14 @@ export default function DealEditPage() {
             <p className="mt-1 text-xs text-on-surface-variant">Set by the selected stage.</p>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
+            <label htmlFor="evidence-expectedCloseDate" className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
             <Input aria-label="Expected close date" type="date" id="evidence-expectedCloseDate" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Status</label>
+            <label htmlFor="evidence-status" className="block text-xs font-medium text-on-surface-variant">Status</label>
             <select
               disabled={deal.status === 'WON' || deal.status === 'LOST' || deal.stageId !== stageId}
               id="evidence-status" value={status}
@@ -207,7 +207,7 @@ export default function DealEditPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
+            <label htmlFor="evidence-forecastCategory" className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
             <select
               aria-label="Forecast category"
               disabled={deal.status === 'WON' || deal.status === 'LOST' || stages.some(s => s.id === stageId && (s.isWon || s.isLost))}
@@ -246,9 +246,9 @@ export default function DealEditPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Stage</label>
+            <label htmlFor="evidence-stageId" className="block text-xs font-medium text-on-surface-variant">Stage</label>
             <select
-              aria-label="Stage" required value={stageId}
+              id="evidence-stageId" aria-label="Stage" required value={stageId}
               onChange={(e) => setStageId(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >

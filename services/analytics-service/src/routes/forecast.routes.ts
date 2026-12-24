@@ -1,3 +1,4 @@
+import { requireFieldAccess } from './query.routes.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -14,6 +15,7 @@ export async function registerForecastAnalyticsRoutes(
       r.get('/analytics/forecast/weighted-pipeline', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ),requirePermission('deals:read:all')] }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         if(jwt.roles?.includes('READ_ONLY'))return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Workspace totals require unrestricted deal access.'}});
+        await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], {dataset:'deals'});
         const { groupBy } = (request.query ?? {}) as { groupBy?: string };
         const forecast = await svc.getWeightedPipeline(jwt.tenantId);
         // `?groupBy=category` returns just the category breakdown; otherwise the

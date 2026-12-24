@@ -188,7 +188,19 @@ function buildTierAction(
 
 // ─── CRUD service ────────────────────────────────────────────────────────────
 
-function validateTiers(tiers: EscalationTier[]) {
+export function validateTiers(tiers: EscalationTier[], entity: string) {
+  for (const tier of tiers) {
+    if (tier.action !== 'SET_FIELD') continue;
+    const field = tier.params?.field ?? tier.target;
+    const value = tier.params?.value;
+    if (typeof field !== 'string' || !field.trim() || value == null ||
+        (typeof value === 'string' && !value.trim())) {
+      throw new ValidationError('Set field requires both a field and a value.');
+    }
+    if (entity.toLowerCase().replace(/s$/, '') === 'deal' && field === 'probability') {
+      throw new ValidationError('Deal probability is set by the pipeline stage. Choose a different field.');
+    }
+  }
   if (tiers.some(tier => tier.action === 'REASSIGN' && !tier.target?.trim())) {
     throw new ValidationError('Reassignment requires a new owner.');
   }
@@ -215,7 +227,7 @@ export function createEscalationService(prisma: WorkflowPrisma) {
     async create(tenantId: string, createdBy: string, data: EscalationRuleInput) {
       const tiers = normaliseTiers(data.tiers);
       if (tiers.length === 0) throw new ValidationError('An escalation rule needs at least one valid tier');
-      validateTiers(tiers);
+      validateTiers(tiers, data.module);
       return prisma.escalationRule.create({
         data: {
           tenantId,
@@ -231,12 +243,14 @@ export function createEscalationService(prisma: WorkflowPrisma) {
     },
 
     async update(tenantId: string, id: string, data: Partial<EscalationRuleInput>) {
-      await this.get(tenantId, id);
+      const current = await this.get(tenantId, id);
       const tiers = data.tiers !== undefined ? normaliseTiers(data.tiers) : undefined;
       if (tiers !== undefined && tiers.length === 0) {
         throw new ValidationError('An escalation rule needs at least one valid tier');
       }
-      if (tiers) validateTiers(tiers);
+      if (tiers || data.module !== undefined || data.isActive === true) {
+        validateTiers(tiers ?? normaliseTiers(current.tiers), data.module ?? current.module);
+      }
       return prisma.escalationRule.update({
         where: { id },
         data: {
@@ -258,6 +272,7 @@ export function createEscalationService(prisma: WorkflowPrisma) {
 
     async toggle(tenantId: string, id: string) {
       const row = await this.get(tenantId, id);
+      if (!row.isActive) validateTiers(normaliseTiers(row.tiers), row.module);
       return prisma.escalationRule.update({ where: { id }, data: { isActive: !row.isActive } });
     },
 
@@ -286,6 +301,7 @@ export function createEscalationService(prisma: WorkflowPrisma) {
       const tiers = normaliseTiers(rule.tiers);
       if (tiers.length === 0) throw new ValidationError('Rule has no valid tiers to escalate through');
 
+      validateTiers(tiers, module ?? rule.module);
       const existing = await prisma.escalationInstance.findFirst({
         where: { tenantId, ruleId, recordId, status: 'ACTIVE' },
       });
@@ -374,7 +390,7 @@ export async function fireEscalationTier(
 
     // Fire the tier action through the shared engine handlers.
     const recordData = (instance.recordData ?? {}) as Record<string, unknown>;
-    validateTiers([tier]);
+    validateTiers([tier], instance.module);
     const targets = tier.target && tier.action !== 'SET_FIELD'
       ? await recipients(instance.tenantId, tier.target) : [tier.target];
     if (tier.action === 'REASSIGN' && targets.length !== 1) throw new Error('Choose a single new owner.');

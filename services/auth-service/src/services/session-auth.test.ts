@@ -100,7 +100,7 @@ it('sign-out consumes the refresh family and invalidates the previous access ver
   db.user.update.mockResolvedValueOnce({...USER, accessVersion: 3});
   await endBrowserSession(db, 'browser-refresh');
   expect(db.session.findFirst.mock.calls[0][0].where).toEqual({refreshTokenHash: hashRefreshToken('browser-refresh')});
-  expect(db.session.deleteMany).toHaveBeenCalledWith({where:{userId: USER.id, OR:[{familyId:'fam_1'},{id:'fam_1'}]}});
+  expect(db.session.deleteMany).toHaveBeenCalledWith({where:{userId: USER.id, user:{tenantId:USER.tenantId}, OR:[{familyId:'fam_1'},{id:'fam_1'}]}});
   expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
     where:{tenantId:USER.tenantId, id:USER.id},data:{accessVersion:{increment:1}},
   }));

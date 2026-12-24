@@ -1,5 +1,8 @@
 'use client';
 
+import { FinanceDenied } from '@/components/finance/finance-access';
+import { accessDenied } from '@/lib/access-denied';
+
 import Link from 'next/link';
 import { useMutation } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
@@ -56,7 +59,10 @@ export default function CommissionPage() {
   const canManage = isAdmin || hasPermission('commission:manage') || hasPermission('admin:*');
   const canApprove = isAdmin || hasPermission('commission:approve');
 
-  const [tab, setTab] = useState<Tab>('statements');
+  const canRead = ['commission:read', 'commission:pay', 'commission:approve', 'commission:dispute']
+    .some(permission => hasPermission(permission));
+  const [tab, setTab] = useState<Tab>(canRead ? 'statements' : 'plans');
+  if (!canRead && !canManage) return <FinanceDenied action="view commission statements" />;
 
   return (
     <CRMModuleShell>
@@ -65,23 +71,19 @@ export default function CommissionPage() {
         title="Commission"
         description="Commission plans, rules, and rep statements"
       />
-      <CRMToolbar>
+      {canRead && canManage && <CRMToolbar>
         <CRMSegmentedControl
           value={tab}
           onChange={setTab}
-          options={
-            canManage
-              ? [
-                  { value: 'statements' as Tab, label: 'Statements' },
-                  { value: 'plans' as Tab, label: 'Plans & Rules' },
-                ]
-              : [{ value: 'statements' as Tab, label: 'Statements' }]
-          }
+          options={[
+            { value: 'statements' as Tab, label: 'Statements' },
+            { value: 'plans' as Tab, label: 'Plans & Rules' },
+          ]}
         />
-      </CRMToolbar>
+      </CRMToolbar>}
 
-      {tab === 'plans' && canManage ? <PlansView /> : null}
-      {tab === 'statements' ? (
+      {(tab === 'plans' || !canRead) && canManage ? <PlansView /> : null}
+      {(tab === 'statements' || !canManage) && canRead ? (
         <StatementsView isAdmin={canManage || canApprove || hasPermission('commission:pay')} canApprove={canApprove} currentUserId={userId ?? ''} />
       ) : null}
     </CRMModuleShell>
@@ -312,7 +314,7 @@ function StatementsView({
     [isAdmin, currentUserId, status, period],
   );
 
-  const { data: statements, isLoading, isError } = useCommissionStatements(filters);
+  const { data: statements, isLoading, isError, error } = useCommissionStatements(filters);
   const approve = useApproveStatement();
   const pay = usePayStatement();
   const downloadReview = useMutation({
@@ -350,7 +352,7 @@ function StatementsView({
         </div>
       </CRMToolbar>
 
-      {isError ? (
+      {accessDenied(error) ? <FinanceDenied action="view commission statements" /> : isError ? (
         <p role="alert" className="rounded-lg bg-error-container p-4 text-sm text-on-error-container">
           Unable to load commission statements. Narrow the month or status to 5,000 statements or fewer and retry.
         </p>

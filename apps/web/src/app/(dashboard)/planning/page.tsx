@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -24,11 +28,16 @@ interface RepAttainment {
 }
 
 export default function PlanningPage() {
+  return <ModuleGate path="/planning"><PlanningPageContent /></ModuleGate>;
+}
+
+function PlanningPageContent() {
   const { accessToken: token, tenantId, userId, hasPermission } = useAuthStore();
   const writable = hasPermission('settings:update');
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [quotaId, setQuotaId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [denied, setDenied] = useState(false);
   const [meta, setMeta] = useState<{ asOf: string | null; frozenAt: string | null; baseCurrency: string | null; period: string; degradedReasons: string[] }>();
   const [revision, setRevision] = useState(0);
   const usersQuery = useUsers({ limit: 100 });
@@ -51,7 +60,7 @@ export default function PlanningPage() {
         signal, cache: 'no-store', headers: token ? { authorization: 'Bearer ' + token } : undefined,
       });
       const body = await response.json();
-      if (!response.ok || !Array.isArray(body.data)) throw new Error('History unavailable');
+      if (!response.ok || !Array.isArray(body.data)) throw Object.assign(new Error('History unavailable'), {status:response.status});
       return body.data as Array<{ id: string; actorId: string; createdAt: string;
         after: { currency: string; targetAmount: string } | null }>;
     },
@@ -62,17 +71,21 @@ export default function PlanningPage() {
     setQuotas([]);
     setMeta(undefined);
     setError('');
+    setDenied(false);
     setLoading(true);
     fetch('/api/planning/forecast-overrides/team-summary?partial=true&periodKey=' + encodeURIComponent(period), {
       headers: token ? { authorization: 'Bearer ' + token } : undefined, signal: controller.signal, cache: 'no-store',
     }).then(async res => {
-      if (!res.ok) throw new Error(res.status === 403 ? 'Team access denied.' : 'Quota service unavailable.');
+      if (!res.ok) throw Object.assign(new Error('Quota service unavailable.'), { status: res.status });
       const { data } = await res.json();
       if (!Array.isArray(data?.reps) || data.period !== period) throw new Error('Quota response incomplete.');
       if (controller.signal.aborted) return;
       setQuotas(data.reps);
       setMeta(data);
-    }).catch(e => { if (!controller.signal.aborted) setError(e.message); })
+    }).catch(e => { if (!controller.signal.aborted) {
+        if (accessDenied(e)) setDenied(true);
+        else setError(e.message);
+      } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [token, period, revision, tenantId, userId]);
@@ -116,6 +129,7 @@ export default function PlanningPage() {
   const fmt = (n: number | null, curr?: string | null) => n == null || !curr ? 'Unavailable' :
     new Intl.NumberFormat('en-US', { style: 'currency', currency: curr, maximumFractionDigits: 2 }).format(n);
 
+  if (denied) return <PermissionDenied />;
   return (
     <CRMModuleShell>
       <CRMPageHeader
@@ -129,15 +143,15 @@ export default function PlanningPage() {
               value={period}
               aria-label="Quota month" disabled={saving} onChange={(e) => { setShowCreate(false); setPeriod(e.target.value); }}
             />
-            <button
+            {writable && !meta?.frozenAt && <button
               type="button"
-              hidden={!writable || Boolean(meta?.frozenAt)} disabled={!meta || !writable || Boolean(meta.frozenAt)}
+              disabled={!meta}
               onClick={() => { setQuotaId(null); setTargetAmount(''); setOwnerId(''); setCurrency(meta?.baseCurrency || 'USD'); setShowCreate(true); }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:opacity-90"
             >
               <Plus className="h-4 w-4" />
               Set Quota
-            </button>
+            </button>}
           </div>
         }
       />
@@ -244,7 +258,7 @@ export default function PlanningPage() {
                 {q.quotaId && hasPermission('settings:read') && <button type="button" className="ms-3 mt-2 text-sm text-primary"
                   aria-expanded={historyId === q.quotaId} onClick={() => setHistoryId(historyId === q.quotaId ? null : q.quotaId)}>Target history</button>}
                 {q.quotaId && historyId === q.quotaId && <ul className="mt-2 text-xs text-on-surface-variant">
-                  {history.isLoading ? <li>Loading changes…</li> : history.error ? <li>History unavailable</li> :
+                  {history.isLoading ? <li>Loading changes…</li> : accessDenied(history.error) ? <li>You do not have access to quota history.</li> : history.error ? <li>History unavailable</li> :
                     history.data?.length ? history.data.map(change => {
                       const actor = users.find(user => user.id === change.actorId);
                       const name = actor ? [actor.firstName, actor.lastName].join(' ').trim() || actor.email : 'Team member';

@@ -52,13 +52,13 @@ export default function KnowledgeArticlePage() {
   const seen = useRef('');
   const [feedback,setFeedback] = useState<'saving'|'saved'|null>(null);
   useEffect(()=>{
-    if (!canRead || !article?.id || seen.current === article.id) return;
+    if (!canRead || !article?.id || article.status !== 'PUBLISHED' || seen.current === article.id) return;
     seen.current = article.id;
     setFeedback(null);
     void apiClients.knowledge.post('/knowledge/articles/'+article.id+'/view',{}).catch(()=> {
       notify.error('Could not record this article view');
     });
-  },[canRead,article?.id]);
+  },[canRead,article?.id,article?.status]);
   async function rate(helpful:boolean) {
     setFeedback('saving');
     try {
@@ -149,13 +149,13 @@ export default function KnowledgeArticlePage() {
               {article.updatedAt ? new Date(article.updatedAt).toLocaleDateString() : '—'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
+          {article.status === 'PUBLISHED' && <div className="flex flex-wrap items-center gap-2 text-sm">
             {feedback === 'saved' ? <span role="status">Thank you for your feedback.</span> : <>
               Was this helpful?
               <Button variant="outline" disabled={!!feedback} onClick={()=>void rate(true)}>Yes</Button>
               <Button variant="outline" disabled={!!feedback} onClick={()=>void rate(false)}>No</Button>
             </>}
-          </div>
+          </div>}
           {canManage && <div className="flex flex-wrap gap-2">
             {editing ? (
               <>

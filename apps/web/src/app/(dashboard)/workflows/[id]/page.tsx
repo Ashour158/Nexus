@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 import { useUsers } from '@/hooks/use-users';
 import { memberLabel } from '@/lib/member-label';
 
@@ -280,6 +285,11 @@ function NotificationRecipient({value,onChange}: {value:string;onChange:(value:s
 }
 
 export default function WorkflowCanvasPage(): JSX.Element {
+  const { id } = useParams();
+  return <ModuleGate path={id === 'new' ? '/workflows/new' : '/workflows'}><WorkflowCanvasPageContent /></ModuleGate>;
+}
+
+function WorkflowCanvasPageContent() {
   const params = useParams();
   const router = useRouter();
   const workflowId = params.id as string;
@@ -287,6 +297,8 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const qc = useQueryClient();
 
   const isNew = workflowId === 'new';
+  const canEdit = useAuthStore(s=>s.hasPermission(isNew ? 'workflows:create' : 'workflows:update'));
+  const canPreview = useAuthStore(s=>s.hasPermission('workflows:execute'));
 
   const workflowQuery = useQuery<Workflow>({
     queryKey: ['workflows', 'detail', workflowId],
@@ -545,10 +557,12 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const categories = ['Triggers', 'Flow & Logic', 'Messaging & Reminders', 'CRM Actions', 'Integrations & Governance'] as const;
   const simulatedIds = useMemo(() => new Set(simTrace.map((s) => s.nodeId)), [simTrace]);
 
+  if (!isNew && accessDenied(workflowQuery.error)) return <PermissionDenied />;
   if (!isNew && workflowQuery.isError) {
     return <main role="alert" className="space-y-4 p-6">
       <h1 className="text-xl font-bold">Workflow unavailable</h1>
-      <p>Check that you have permission to open this workflow or ask your administrator.</p>
+      <p>The workflow could not be loaded.</p>
+      <button type="button" className="underline" onClick={()=>void workflowQuery.refetch()}>Retry</button>
       <button type="button" className="underline" onClick={() => router.push('/workflows')}>Back to workflows</button>
     </main>;
   }
@@ -651,27 +665,27 @@ export default function WorkflowCanvasPage(): JSX.Element {
             <Upload className="h-3.5 w-3.5" />
             <input type="file" accept="application/json" onChange={importJson} className="hidden" />
           </label>
-          <Button size="sm" variant="outline" onClick={() => setPreviewOpen(v => !v)}>
+          {canPreview && <Button size="sm" variant="outline" onClick={() => setPreviewOpen(v => !v)}>
             <Play className="me-1 h-3.5 w-3.5" /> Graph preview
-          </Button>
+          </Button>}
           {!isNew && <Button size="sm" variant="outline" onClick={() => setHistoryOpen(v => !v)}>Versions</Button>}
-          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+          {canEdit && <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
             <Save className="me-1 h-3.5 w-3.5" /> {saveMutation.isPending ? 'Saving…' : 'Save Flow'}
-          </Button>
+          </Button>}
         </div>
       </header>
 
       {historyOpen && <section className="max-h-52 space-y-2 overflow-auto rounded-lg border border-outline-variant bg-surface p-3 text-sm">
-        <p>Restoring replaces unsaved canvas edits. Earlier versions remain in history.</p>
-        {history.isError ? 'Version history unavailable.' : history.isLoading ? 'Loading…' : !history.data?.length && 'No previous versions.'}
+        {canEdit && <p>Restoring replaces unsaved canvas edits. Earlier versions remain in history.</p>}
+        {accessDenied(history.error) ? 'You do not have access to version history.' : history.isError ? 'Version history unavailable.' : history.isLoading ? 'Loading…' : !history.data?.length && 'No previous versions.'}
         {history.data?.map(v => <div key={v.id} className="flex items-center justify-between">
           <span>v{v.version} · {v.trigger ?? 'Legacy version without trigger'} · {v.createdBy}</span>
-          <Button size="sm" disabled={!v.trigger || restore.isPending} onClick={() => {
+          {canEdit && <Button size="sm" disabled={!v.trigger || restore.isPending} onClick={() => {
             if (window.confirm('Restore version ' + v.version + ' and replace the live definition?')) restore.mutate(v.id);
-          }}>Restore</Button>
+          }}>Restore</Button>}
         </div>)}
       </section>}
-      {previewOpen && <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-3 text-sm">
+      {canPreview && previewOpen && <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-3 text-sm">
         <label>Sample event for {trigger}
           <textarea value={sample} rows={2} className="block w-full rounded border border-outline-variant p-2 font-mono text-xs" onChange={e => setSample(e.target.value)} />
         </label>

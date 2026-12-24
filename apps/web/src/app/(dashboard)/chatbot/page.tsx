@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 
 import dynamic from 'next/dynamic';
 import { useMemo, useState, type JSX } from 'react';
@@ -55,6 +60,11 @@ interface ConversationList {
 }
 
 export default function ChatbotPage(): JSX.Element {
+  return <ModuleGate path="/chatbot"><ChatbotPageContent /></ModuleGate>;
+}
+
+function ChatbotPageContent() {
+  const canManage = useAuthStore(s=>s.hasPermission('settings:update'));
   const [tab, setTab] = useState<'conversations' | 'configuration' | 'analytics'>('conversations');
   const [waPhoneId, setWaPhoneId] = useState('');
   const [waAccessToken, setWaAccessToken] = useState('');
@@ -69,7 +79,7 @@ export default function ChatbotPage(): JSX.Element {
       // from the browser — cross-origin and with no auth header, so it only
       // worked on a developer's own machine and failed in every deployment.
       const res = await fetch('/bff/chatbot/conversations');
-      if (!res.ok) throw new Error(`Failed to load conversations: ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error('Conversations could not be loaded.'), {status:res.status});
       return (await res.json()) as ConversationList;
     },
   });
@@ -93,6 +103,10 @@ export default function ChatbotPage(): JSX.Element {
     return { total, quotesCreated, conversionRate, avgMsgsPerQuote: quotesCreated > 0 ? 4 : 0, byDay };
   }, [convRows]);
 
+  if (accessDenied(conversations.error)) return <PermissionDenied />;
+  if (conversations.isError) return <section role="alert" className="p-6"><h1>Conversations</h1>
+    <p>Conversations could not be loaded.</p>
+    <button className="underline" onClick={()=>void conversations.refetch()}>Retry</button></section>;
   return (
     <CRMModuleShell>
       <CRMPageHeader icon={MessageSquare} title="Chatbot" />
@@ -102,7 +116,7 @@ export default function ChatbotPage(): JSX.Element {
           onChange={setTab}
           options={[
             { value: 'conversations', label: 'Conversations', icon: MessageSquare },
-            { value: 'configuration', label: 'Configuration', icon: Settings },
+            ...(canManage ? [{ value: 'configuration' as const, label: 'Configuration', icon: Settings }] : []),
             { value: 'analytics', label: 'Analytics', icon: BarChart3 },
           ]}
         />
@@ -117,7 +131,7 @@ export default function ChatbotPage(): JSX.Element {
         </CRMTableShell>
       ) : null}
 
-      {tab === 'configuration' ? (
+      {canManage && tab === 'configuration' ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <CRMCard title="WhatsApp">
             <div className="space-y-2">

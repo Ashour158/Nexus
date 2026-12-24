@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
@@ -43,6 +47,10 @@ const ENROLLMENT_TONE: Record<string, 'emerald' | 'amber' | 'rose' | 'slate'> = 
 };
 
 export default function JourneysPage() {
+  return <ModuleGate path="/campaigns/journeys"><JourneysPageContent /></ModuleGate>;
+}
+
+function JourneysPageContent() {
   const { tr, locale, explain } = useMarketingCopy();
   const tenantId = useAuthStore(s => s.tenantId);
   const userId = useAuthStore(s => s.userId);
@@ -94,6 +102,7 @@ export default function JourneysPage() {
   const totalEnrolled = (journeys.data ?? []).reduce((sum, j) => sum + (j.enrolledCount ?? 0), 0);
   const active = (journeys.data ?? []).filter((j) => j.status === 'ACTIVE').length;
 
+  if (accessDenied(journeys.error)) return <PermissionDenied />;
   return (
     <div className="space-y-6">
       <CRMPageHeader
@@ -214,7 +223,7 @@ export default function JourneysPage() {
       {selected && (
         <CRMCard title={tr('Enrollments')} description={tr('Where each person actually is in the workflow engine.')}>
           {enrollments.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
-          {enrollments.error && <CRMErrorState description={explain(enrollments.error)} />}
+          {accessDenied(enrollments.error) ? <PermissionDenied /> : enrollments.error && <CRMErrorState description={explain(enrollments.error)} />}
           {enrollments.data && enrollments.data.length === 0 && (
             <CRMEmptyState icon={Users} title={tr('Nobody enrolled yet')} description={tr('Launch the journey to enroll its audience.')} />
           )}

@@ -144,7 +144,7 @@ export default function InvoicesPage(): JSX.Element {
         actions={
           <>
             <Link className="text-sm font-semibold text-primary" href="/invoices/settlement">Credit &amp; settlement</Link>
-             {canExport && <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
+             {!invoicesQuery.isError && canExport && <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
             <SavedViewsControl
               entityType="invoice"
               currentFilters={{ status: statusFilter }}
@@ -153,7 +153,7 @@ export default function InvoicesPage(): JSX.Element {
           </>
         }
         metrics={
-          <CRMMetricGrid>
+          invoicesQuery.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard
               icon={Wallet}
               label="Outstanding"

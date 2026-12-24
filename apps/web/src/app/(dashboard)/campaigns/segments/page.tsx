@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
@@ -45,6 +50,10 @@ const VALUELESS: SegmentOperator[] = ['exists', 'is_empty'];
 const blankCondition = (): SegmentCondition => ({ field: 'email', operator: 'contains', value: '' });
 
 export default function SegmentsPage() {
+  return <ModuleGate path="/campaigns/segments"><SegmentsPageContent /></ModuleGate>;
+}
+
+function SegmentsPageContent() {
   const { tr, explain, locale } = useMarketingCopy();
   const fields: Record<string, string> = locale === 'ar' ? {
     id: 'معرّف السجل', email: 'البريد الإلكتروني', firstName: 'الاسم الأول', lastName: 'اسم العائلة',
@@ -60,6 +69,8 @@ export default function SegmentsPage() {
 
   const members = useSegmentMembers(selected);
   const preview = usePreviewSegment();
+  const canCreate = useAuthStore(s=>s.hasPermission('campaigns:create'));
+  const canEvaluate = useAuthStore(s=>s.hasPermission('campaigns:update'));
   const create = useCreateSegment();
   const evaluate = useEvaluateSegment();
 
@@ -72,6 +83,7 @@ export default function SegmentsPage() {
   const totalMembers = (segments.data ?? []).reduce((sum, s) => sum + (s.lastMemberCount ?? 0), 0);
   const evaluated = (segments.data ?? []).filter((s) => Boolean(s.lastEvaluatedAt)).length;
 
+  if (accessDenied(segments.error)) return <PermissionDenied />;
   return (
     <div className="space-y-6">
       <CRMPageHeader
@@ -206,7 +218,7 @@ export default function SegmentsPage() {
               >
                 <RefreshCw className="h-4 w-4" /> {tr('Preview')}
               </button>
-              <button
+              {canCreate && <button
                 className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 py-2 text-sm text-white"
                 disabled={!name.trim() || create.isPending}
                 onClick={() =>
@@ -214,7 +226,7 @@ export default function SegmentsPage() {
                 }
               >
                 {tr('Save segment')}
-              </button>
+              </button>}
             </div>
 
             {preview.data && (
@@ -255,13 +267,13 @@ export default function SegmentsPage() {
                 </div>
                 <div className="mt-2 flex items-center gap-3 text-xs text-slate-500">
                   <span>{segment.lastMemberCount} {tr('members')}</span>
-                  <button
+                  {canEvaluate && <button
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1"
                     onClick={() => evaluate.mutate(segment.id)}
                     disabled={evaluate.isPending}
                   >
                     <RefreshCw className="h-3 w-3" /> {tr('Evaluate')}
-                  </button>
+                  </button>}
                   <button className="underline" onClick={() => setSelected(segment.id)}>
                     {tr('View members')}
                   </button>
@@ -275,7 +287,7 @@ export default function SegmentsPage() {
       {selected && (
         <CRMCard title={tr('Members')} description={tr('Exactly what the last evaluation selected.')}>
           {members.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
-          {members.error && <CRMErrorState description={explain(members.error)} />}
+          {accessDenied(members.error) ? <PermissionDenied /> : members.error && <CRMErrorState description={explain(members.error)} />}
           {members.data && members.data.length === 0 && (
             <CRMEmptyState icon={Users} title={tr('No members yet')} description={tr('Evaluate the segment to fill it.')} />
           )}

@@ -59,15 +59,17 @@ export async function registerSubscriptionsRoutes(
             prisma.subscription.count({ where }),
             prisma.subscription.findMany({
               where,
-              orderBy: { createdAt: 'desc' },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
               skip: (q.page - 1) * q.limit,
               take: q.limit,
               include: { contract: { select: { id: true, contractNumber: true, name: true } } },
             }),
-            prisma.subscription.aggregate({
+            prisma.subscription.groupBy({
+              by: ['currency'],
+              orderBy: { currency: 'asc' },
               where: { tenantId: jwt.tenantId, status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] } },
               _sum: { mrr: true, arr: true },
-              _count: true,
+              _count: { _all: true },
             }),
           ]);
           return reply.send({
@@ -78,9 +80,14 @@ export async function registerSubscriptionsRoutes(
               page: q.page,
               limit: q.limit,
               summary: {
-                activeCount: totals._count,
-                mrr: totals._sum.mrr ?? 0,
-                arr: totals._sum.arr ?? 0,
+                activeCount: totals.reduce((count, row) => count + row._count._all, 0),
+                byCurrency: totals.map(row => ({
+                  currency: row.currency, activeCount: row._count._all,
+                  mrr: row._sum.mrr ?? 0, arr: row._sum.arr ?? 0,
+                })),
+                // Preserve the original scalar fields only for comparable values.
+                mrr: totals.length > 1 ? null : totals[0]?._sum.mrr ?? 0,
+                arr: totals.length > 1 ? null : totals[0]?._sum.arr ?? 0,
               },
             },
           });

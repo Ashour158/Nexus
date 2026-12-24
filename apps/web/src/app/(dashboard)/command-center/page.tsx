@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 
 import { useState } from 'react';
 import Link from 'next/link';
@@ -30,7 +35,14 @@ const STATUS_STYLES: Record<JourneyStatus, string> = {
 };
 
 export default function CommandCenterPage() {
-  const { data: journeys, isLoading, isError: unavailable, refetch } = useJourneys();
+  return <ModuleGate path="/command-center"><CommandCenterPageContent /></ModuleGate>;
+}
+
+function CommandCenterPageContent() {
+  const canCreate = useAuthStore(s=>s.hasPermission('workflows:create'));
+  const canEdit = useAuthStore(s=>s.hasPermission('workflows:update'));
+  const canDelete = useAuthStore(s=>s.hasPermission('workflows:delete'));
+  const { data: journeys, isLoading, isError: unavailable, error, refetch } = useJourneys();
   const createJourney = useCreateJourney();
   const deleteJourney = useDeleteJourney();
   const activate = useActivateJourney();
@@ -93,8 +105,9 @@ export default function CommandCenterPage() {
     }
   };
 
+  if (accessDenied(error)) return <PermissionDenied />;
   if (unavailable) return <section role="alert" className="p-6"><h1>Command Center</h1>
-    <p>Journeys could not be loaded. Check your access or try again.</p>
+    <p>Journeys could not be loaded. Try again.</p>
     <button className="underline" onClick={()=>void refetch()}>Retry</button></section>;
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
@@ -107,13 +120,13 @@ export default function CommandCenterPage() {
             Design lifecycle journeys with entry triggers, ordered steps, and enrollments.
           </p>
         </div>
-        <Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> New journey</Button>
+        {canCreate && <Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> New journey</Button>}
       </div>
 
       {isLoading ? (
         <TableSkeleton rows={4} cols={4} />
       ) : !journeys || journeys.length === 0 ? (
-        <EmptyState icon="Compass" title="No journeys yet" description="Create a journey to automate a lifecycle." cta={{ label: 'New journey', onClick: () => setOpen(true) }} />
+        <EmptyState icon="Compass" title="No journeys yet" description="Create a journey to automate a lifecycle." cta={canCreate ? { label: 'New journey', onClick: () => setOpen(true) } : undefined} />
       ) : (
         <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">
@@ -140,12 +153,12 @@ export default function CommandCenterPage() {
                   <td className="px-4 py-3 text-on-surface-variant">{j.steps.length}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-1">
-                      {j.status !== 'ACTIVE' && (
+                      {canEdit && j.status !== 'ACTIVE' && (
                         <button type="button" onClick={() => handleActivate(j.id)} className="rounded p-1.5 text-on-surface-variant hover:bg-success-container hover:text-success" aria-label="Activate">
                           <Play className="h-4 w-4" />
                         </button>
                       )}
-                      {j.status !== 'ARCHIVED' && (
+                      {canEdit && j.status !== 'ARCHIVED' && (
                         <button type="button" onClick={() => handleArchive(j.id)} className="rounded p-1.5 text-on-surface-variant hover:bg-warning-container hover:text-warning" aria-label="Archive">
                           <Archive className="h-4 w-4" />
                         </button>
@@ -153,9 +166,9 @@ export default function CommandCenterPage() {
                       <Link href={`/command-center/${j.id}`} className="rounded p-1.5 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface" aria-label="Open editor">
                         <ArrowRight className="h-4 w-4" />
                       </Link>
-                      <button type="button" onClick={() => handleDelete(j.id, j.name)} className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error" aria-label="Delete">
+                      {canDelete && <button type="button" onClick={() => handleDelete(j.id, j.name)} className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error" aria-label="Delete">
                         <Trash2 className="h-4 w-4" />
-                      </button>
+                      </button>}
                     </div>
                   </td>
                 </tr>

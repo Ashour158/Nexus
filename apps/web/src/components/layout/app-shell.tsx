@@ -1,5 +1,6 @@
 'use client';
 
+import { salesPageAllowed } from '@/config/sales-page-access';
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { RecordWorkspace } from './record-tabs';
 import { NavigationLocale } from './navigation-locale';
@@ -22,6 +23,7 @@ export interface AppShellProps {
 
 export function AppShell({ children, className, locale = 'en' }: AppShellProps): ReactElement {
   const pathname = usePathname();
+  const allowed = useAuthStore(s => salesPageAllowed(pathname ?? '/', s.roles ?? [], s.isAdmin(), s.hasPermission));
   const moduleName = pathname?.split('/')[1];
   const identity = useAuthStore((s) => [s.tenantId, s.userId].join('/'));
   const collapsed = useUiStore((s) => s.sidebarCollapsed);
@@ -85,7 +87,12 @@ export function AppShell({ children, className, locale = 'en' }: AppShellProps):
         <div ref={content} className="crm-content flex min-h-screen min-w-0 flex-col">
           <RecordWorkspace key={identity}>
             <main id="main-content" tabIndex={-1} className={cn('crm-page min-w-0 flex-1 p-3 pb-24 md:p-4', className)}>
-              {children}
+              {allowed ? children : (
+                <section role="status" className="mx-auto mt-12 max-w-xl rounded-lg border border-outline-variant bg-surface p-6">
+                  <h1 className="text-lg font-semibold">{locale === 'ar' ? 'ليست لديك صلاحية الوصول إلى هذه الصفحة' : 'You do not have access to this page'}</h1>
+                  <p className="mt-2 text-sm text-on-surface-variant">{locale === 'ar' ? 'اطلب من مسؤول مساحة العمل مراجعة صلاحياتك.' : 'Ask your workspace administrator to review your permissions.'}</p>
+                </section>
+              )}
             </main>
           </RecordWorkspace>
           {mobile && <MobileNav onSearch={openSearch} />}

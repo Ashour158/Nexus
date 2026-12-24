@@ -1,5 +1,7 @@
 'use client';
 
+import { FinanceAccess } from '@/components/finance/finance-access';
+
 import { accessDenied } from '@/lib/access-denied';
 import { useEffect, useRef, useState, type JSX } from 'react';
 import Link from 'next/link';
@@ -46,6 +48,10 @@ const STEPS = [
 ] as const;
 
 export default function NewQuotePage(): JSX.Element {
+  return <FinanceAccess permission="quotes:create" action="create quotes"><AuthorizedNewQuotePage /></FinanceAccess>;
+}
+
+function AuthorizedNewQuotePage(): JSX.Element {
   const router = useRouter();
   const searchParams = useSearchParams();
   const preDealId = searchParams.get('dealId') ?? '';

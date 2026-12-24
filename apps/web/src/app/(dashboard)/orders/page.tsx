@@ -1,5 +1,8 @@
 'use client';
 
+import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
+import { accessDenied } from '@/lib/access-denied';
+
 import { useAccount } from '@/hooks/use-accounts';
 import { useAuthStore } from '@/stores/auth.store';
 import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
@@ -41,6 +44,10 @@ const STATUS_TONES: Record<string, 'slate' | 'amber' | 'blue' | 'emerald' | 'ros
 };
 
 export default function OrdersPage(): JSX.Element {
+  return <FinanceAccess permission="quotes:read" action="view orders"><AuthorizedOrdersPage /></FinanceAccess>;
+}
+
+function AuthorizedOrdersPage(): JSX.Element {
   const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const [statusFilter, setStatusFilter] = useState<'ALL' | SalesOrderStatus>('ALL');
   const [page, setPage] = useState(1);
@@ -51,6 +58,7 @@ export default function OrdersPage(): JSX.Element {
     limit: PAGE_SIZE,
   });
 
+  if (accessDenied(ordersQuery.error)) return <FinanceDenied action="view orders" />;
   const orders = ordersQuery.data?.data ?? [];
   const total = ordersQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -60,8 +68,8 @@ export default function OrdersPage(): JSX.Element {
       <CRMPageHeader
         icon={PackageCheck}
         title="Orders"
-        description={`${total} total sales orders`}
-        actions={canExport && <ExportButton module="orders" visible={orders} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
+        description={ordersQuery.isError ? 'Totals unavailable' : `${total} total sales orders`}
+        actions={!ordersQuery.isError && canExport && <ExportButton module="orders" visible={orders} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
       />
 
       {/* Filters */}

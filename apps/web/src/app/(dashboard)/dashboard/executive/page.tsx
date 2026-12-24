@@ -31,6 +31,7 @@ import {
 import { EventFeed } from '@/components/ui/event-feed';
 import { DataTable } from '@/components/ui/data-table';
 import { Skeleton, StatCardSkeleton, TableSkeleton } from '@/components/ui/skeleton';
+import { PermissionDenied } from '@/components/ui/permission-denied';
 import { useBaseCurrency } from '@/hooks/use-base-currency';
 import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
@@ -188,6 +189,14 @@ function Panel({
 }
 
 export default function DashboardPage() {
+  const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
+  return canReadDeals ? <SalesDashboard /> : <PermissionDenied />;
+}
+
+function SalesDashboard() {
+  const canReadActivities = useAuthStore(s => s.hasPermission('activities:read'));
+  const canCreateDeal = useAuthStore(s => s.hasPermission('deals:create'));
+  const canManageSetup = useAuthStore(s => s.hasPermission('settings:update'));
   const uiLabel = useWorkspaceLabel();
   // Greet with a human-readable identity — never the opaque `userId` cuid.
   const displayName = useAuthStore((s) => s.displayName);
@@ -223,7 +232,7 @@ export default function DashboardPage() {
     data: activitiesResult,
     isLoading: activitiesLoading,
     isError: activitiesError,
-  } = useActivities({ limit: 5 });
+  } = useActivities({ limit: 5 }, { enabled: canReadActivities });
 
   const { data: usersResult, isLoading: usersLoading } = useUsers({ limit: 500 });
 
@@ -358,11 +367,11 @@ export default function DashboardPage() {
     });
   }, [activitiesResult, userMap]);
 
-  const hasError = statsError || dealsError || activitiesError;
+  const hasError = statsError || dealsError || (canReadActivities && activitiesError);
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
-      <OnboardingChecklist />
+      {canManageSetup && <OnboardingChecklist />}
 
       {hasError ? (
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-on-error-container">
@@ -390,13 +399,13 @@ export default function DashboardPage() {
             </select>
           </label>
         ) : null}
-        <Link
+        {canCreateDeal && <Link
           href="/deals/new"
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary shadow-sm shadow-primary/20 transition-opacity hover:opacity-90"
         >
           <Plus className="h-4 w-4" />
           {uiLabel("New Deal")}
-        </Link>
+        </Link>}
       </div>
 
       {/* Bento grid */}
@@ -549,7 +558,7 @@ export default function DashboardPage() {
             )}
           </section>
 
-          <Panel
+          {canReadActivities && <Panel
             title={uiLabel("Recent Activity")}
             className="flex-1"
             action={
@@ -573,7 +582,7 @@ export default function DashboardPage() {
             ) : (
               <EventFeed events={recentEvents} />
             )}
-          </Panel>
+          </Panel>}
         </div>
 
         {/* Strategic wins */}

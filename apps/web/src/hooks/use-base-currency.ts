@@ -5,9 +5,10 @@ import { useAuthStore } from '@/stores/auth.store';
 export function useBaseCurrency() {
   const tenant = useAuthStore(s => s.tenantId);
   const user = useAuthStore(s => s.userId);
+  const canReadSettings = useAuthStore(s => s.hasPermission('settings:read'));
   return useQuery({
-    queryKey: ['dashboard-base-currency', tenant, user],
-    enabled: Boolean(tenant && user),
+    queryKey: ['dashboard-base-currency', tenant, user, canReadSettings],
+    enabled: Boolean(tenant && user && canReadSettings),
     retry: false,
     queryFn: async () => {
       const response = await fetch('/api/finance/currencies', { cache: 'no-store' });

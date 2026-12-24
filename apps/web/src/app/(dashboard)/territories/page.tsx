@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -37,6 +41,10 @@ const TYPE_LABEL: Record<string, string> = Object.fromEntries(
 );
 
 export default function TerritoriesPage() {
+  return <ModuleGate path="/territories"><TerritoriesPageContent /></ModuleGate>;
+}
+
+function TerritoriesPageContent() {
   const roles = useAuthStore((s) => s.roles);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const isAdmin = roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
@@ -47,7 +55,7 @@ export default function TerritoriesPage() {
   const [editing, setEditing] = useState<Territory | null>(null);
   const [showForm, setShowForm] = useState(false);
 
-  const { data: territories, isLoading, isError, refetch } = useTerritories();
+  const { data: territories, isLoading, isError, error, refetch } = useTerritories();
   const { data: detail } = useTerritory(selectedId);
   const { data: users } = useUsers({ limit: 100 });
 
@@ -90,6 +98,7 @@ export default function TerritoriesPage() {
 
   const list = territories ?? [];
 
+  if (accessDenied(error)) return <PermissionDenied />;
   return (
     <CRMModuleShell>
       <CRMPageHeader

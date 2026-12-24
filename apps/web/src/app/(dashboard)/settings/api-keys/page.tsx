@@ -51,7 +51,7 @@ export default function ApiKeysAdminPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
-  const [scopes, setScopes] = useState<string[]>(['quotes:read']);
+  const [scopes, setScopes] = useState<string[]>([]);
   const [expiresInDays, setExpiresInDays] = useState<number | undefined>(90);
   const [created, setCreated] = useState<CreatedApiToken | null>(null);
   const [createdNote, setCreatedNote] = useState<string | undefined>(undefined);
@@ -66,7 +66,7 @@ export default function ApiKeysAdminPage() {
   function resetForm() {
     setShowForm(false);
     setName('');
-    setScopes(['quotes:read']);
+    setScopes([]);
     setExpiresInDays(90);
     setError(null);
   }
@@ -132,7 +132,7 @@ export default function ApiKeysAdminPage() {
           </p>
           <h1 className="mt-1 text-2xl font-semibold text-on-surface">API Keys</h1>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Scoped tokens for the public API. The secret is shown once, at creation or rotation.
+            Web API base path <code>/bff/integration/ext/v1</code>. Use a scoped bearer token. The secret is shown once, at creation or rotation.
           </p>
         </div>
         {state === 'forbidden' ? null : (
@@ -314,7 +314,7 @@ export default function ApiKeysAdminPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-on-surface-variant">
-                  Scopes
+                  Scopes (select at least one)
                 </label>
                 <ApiKeyScopePicker selected={scopes} onToggle={toggleScope} />
               </div>

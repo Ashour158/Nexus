@@ -1,5 +1,7 @@
 'use client';
 
+import { accessDenied } from '@/lib/access-denied';
+
 import { apiClients } from '@/lib/api-client';
 import { Decimal } from 'decimal.js';
 import { RecordTab } from '@/components/layout/record-tabs';
@@ -30,8 +32,8 @@ export default function InvoiceDetailPage() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canRead = hasPermission('invoices:read');
   const { confirm, ConfirmDialog } = useConfirm();
-  const invoiceQuery = useInvoice(id);
-  const paymentsQuery = useInvoicePayments(id);
+  const invoiceQuery = useInvoice(canRead ? id : '');
+  const paymentsQuery = useInvoicePayments(canRead && invoiceQuery.data && !invoiceQuery.isError ? id : '');
   const recordPayment = useRecordPayment();
   const voidInvoice = useVoidInvoice();
   const [sending, setSending] = useState(false);
@@ -50,7 +52,7 @@ export default function InvoiceDetailPage() {
   const invoice = invoiceQuery.data;
   const payments = paymentsQuery.data ?? [];
 
-  if (!canRead) {
+  if (!canRead || accessDenied(invoiceQuery.error)) {
     return (
       <div className="p-6">
         <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">

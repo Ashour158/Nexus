@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 
 import { useUsers } from '@/hooks/use-users';
 import { memberLabel } from '@/lib/member-label';
@@ -41,14 +46,20 @@ function genId() {
 }
 
 export default function JourneyEditorPage() {
+  return <ModuleGate path="/command-center"><JourneyEditorPageContent /></ModuleGate>;
+}
+
+function JourneyEditorPageContent() {
   const params = useParams<{ journeyId: string }>();
   const journeyId = params.journeyId;
 
-  const { data: journey, isLoading, isError } = useJourney(journeyId);
+  const canEdit = useAuthStore(s=>s.hasPermission('workflows:update'));
+  const canEnroll = useAuthStore(s=>s.hasPermission('workflows:execute'));
+  const { data: journey, isLoading, isError, error } = useJourney(journeyId);
   const updateJourney = useUpdateJourney(journeyId);
   const activate = useActivateJourney();
   const archive = useArchiveJourney();
-  const { data: enrollments, isError: enrollmentError } = useJourneyEnrollments(journeyId);
+  const { data: enrollments, isError: enrollmentError, error: enrollmentFailure } = useJourneyEnrollments(journeyId);
   const enroll = useEnrollInJourney(journeyId);
 
   const [draft, setDraft] = useState<Journey | null>(null);
@@ -58,6 +69,7 @@ export default function JourneyEditorPage() {
     if (journey) setDraft(journey);
   }, [journey]);
 
+  if (accessDenied(error)) return <PermissionDenied />;
   if (isError) return <p role="alert">Unable to load this journey safely. Reload to try again.</p>;
   if (isLoading || !draft) {
     return (
@@ -146,16 +158,17 @@ export default function JourneyEditorPage() {
         <ArrowLeft className="h-4 w-4" /> Back to journeys
       </Link>
 
+      <fieldset disabled={!canEdit} className="min-w-0">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex-1">
           <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className="max-w-md text-lg font-semibold" />
           <p className="mt-1 text-xs capitalize text-on-surface-variant">Entity: {draft.entityType} · Status: {draft.status}</p>
         </div>
-        <div className="flex items-center gap-2">
+        {canEdit && <div className="flex items-center gap-2">
           {draft.status !== 'ACTIVE' && <Button variant="secondary" onClick={handleActivate}><Play className="h-4 w-4" /> Activate</Button>}
           {draft.status !== 'ARCHIVED' && <Button variant="secondary" onClick={handleArchive}><Archive className="h-4 w-4" /> Archive</Button>}
           <Button onClick={save} isLoading={updateJourney.isPending}><Save className="h-4 w-4" /> Save</Button>
-        </div>
+        </div>}
       </div>
 
       {/* Entry trigger */}
@@ -209,17 +222,18 @@ export default function JourneyEditorPage() {
         )}
       </section>
 
+      </fieldset>
       {/* Enrollments */}
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-on-surface-variant">Enrollments</h2>
-        <div className="mb-4 flex flex-wrap items-end gap-2">
+        {canEnroll && draft.status === 'ACTIVE' && <div className="mb-4 flex flex-wrap items-end gap-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-on-surface-variant">Enroll entity ID</label>
             <Input value={entityId} onChange={(e) => setEntityId(e.target.value)} placeholder="contact_123" className="w-56" />
           </div>
           <Button variant="secondary" size="sm" onClick={handleEnroll} isLoading={enroll.isPending}>Enroll</Button>
-        </div>
-        {enrollmentError ? <p role="alert">Unable to load enrollments. Reload to try again.</p> : !enrollments || enrollments.length === 0 ? (
+        </div>}
+        {accessDenied(enrollmentFailure) ? <PermissionDenied /> : enrollmentError ? <p role="alert">Unable to load enrollments. Reload to try again.</p> : !enrollments || enrollments.length === 0 ? (
           <p className="text-sm text-on-surface-variant">No enrollments yet.</p>
         ) : (
           <ul className="divide-y divide-outline-variant text-sm">

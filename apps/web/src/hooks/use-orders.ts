@@ -1,3 +1,4 @@
+import { retryFinanceRead } from '@/lib/finance-read';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { apiClients } from '@/lib/api-client';
@@ -125,6 +126,7 @@ export function useOrder(id: string) {
     queryKey: orderKeys.detail(id),
     queryFn: () => apiClients.finance.get<SalesOrder>(`/orders/${id}`),
     enabled: Boolean(id),
+    retry: retryFinanceRead,
   });
 }
 

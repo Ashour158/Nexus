@@ -1,4 +1,9 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { useAuthStore } from '@/stores/auth.store';
+
 
 import { useMemo, useState, type JSX } from 'react';
 import { useRouter } from 'next/navigation';
@@ -52,6 +57,13 @@ interface Paginated<T> {
 }
 
 export default function WorkflowsPage(): JSX.Element {
+  return <ModuleGate path="/workflows"><WorkflowsPageContent /></ModuleGate>;
+}
+
+function WorkflowsPageContent() {
+  const canCreate = useAuthStore(s => s.hasPermission('workflows:create'));
+  const canEdit = useAuthStore(s => s.hasPermission('workflows:update'));
+  const canExecute = useAuthStore(s => s.hasPermission('workflows:execute'));
   const router = useRouter();
   const qc = useQueryClient();
 
@@ -96,13 +108,14 @@ export default function WorkflowsPage(): JSX.Element {
     [workflows]
   );
 
+  if (accessDenied(workflowsQuery.error)) return <PermissionDenied />;
   return (
     <CRMModuleShell>
       <CRMPageHeader
         icon={WorkflowIcon}
         title="Workflows"
         description="Automation workflows and recent execution history."
-        actions={workflowsQuery.isSuccess && <Button onClick={() => router.push('/workflows/new')}>+ New Workflow</Button>}
+        actions={canCreate && workflowsQuery.isSuccess && <Button onClick={() => router.push('/workflows/new')}>+ New Workflow</Button>}
       />
       <CRMToolbar>
         <CRMSegmentedControl
@@ -120,7 +133,7 @@ export default function WorkflowsPage(): JSX.Element {
           {workflowsQuery.isLoading ? (
             <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10" />)}</div>
           ) : workflowsQuery.isError ? (
-            <p role="alert">Workflows unavailable. Check your access with your administrator or <button className="underline" onClick={() => void workflowsQuery.refetch()}>retry</button>.</p>
+            <p role="alert">Workflows unavailable. <button className="underline" onClick={() => void workflowsQuery.refetch()}>retry</button>.</p>
           ) : workflows.length === 0 ? (
             <CRMEmptyState icon={WorkflowIcon} title="No workflows configured." />
           ) : (
@@ -145,9 +158,9 @@ export default function WorkflowsPage(): JSX.Element {
                           variant="secondary"
                           onClick={() => router.push(`/workflows/${workflow.id}`)}
                         >
-                          Builder
+                          {canEdit ? 'Builder' : 'View'}
                         </Button>
-                        <Button
+                        {canEdit && <Button
                           variant="secondary"
                           onClick={() =>
                             toggle.mutate({ workflowId: workflow.id, active: !workflow.isActive })
@@ -155,8 +168,8 @@ export default function WorkflowsPage(): JSX.Element {
                           disabled={toggle.isPending}
                         >
                           {workflow.isActive ? 'Deactivate' : 'Activate'}
-                        </Button>
-                        <WorkflowPreview id={workflow.id} name={workflow.name} />
+                        </Button>}
+                        {canExecute && <WorkflowPreview id={workflow.id} name={workflow.name} />}
                       </div>
                     </td>
                   </tr>
@@ -169,8 +182,8 @@ export default function WorkflowsPage(): JSX.Element {
         <CRMTableShell>
           {executionsQuery.isLoading ? (
             <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10" />)}</div>
-          ) : executionsQuery.isError ? (
-            <p role="alert">Execution history unavailable. Check your access or <button className="underline" onClick={() => void executionsQuery.refetch()}>retry</button>.</p>
+          ) : accessDenied(executionsQuery.error) ? <PermissionDenied /> : executionsQuery.isError ? (
+            <p role="alert">Execution history unavailable. <button className="underline" onClick={() => void executionsQuery.refetch()}>retry</button>.</p>
           ) : executions.length === 0 ? (
             <CRMEmptyState icon={WorkflowIcon} title="No executions yet." />
           ) : (

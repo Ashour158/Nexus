@@ -10,9 +10,9 @@ const modulePermission: Record<string, string> = {
   analytics: 'analytics:read', reporting: 'settings:read', commission: 'commission:read',
   workflows: 'workflows:read', 'command-center': 'workflows:read', territories: 'settings:read',
   campaigns: 'campaigns:read', chatbot: 'settings:read', portal: 'settings:read',
-  integrations: 'settings:read', 'org-chart': 'users:read', knowledge: 'knowledge:read',
+  integrations: 'integrations:read', 'org-chart': 'users:read', knowledge: 'knowledge:read',
   tickets: 'tickets:read', inbox: 'mailboxes:manage', 'recycle-bin': 'data:read',
-  incentives: 'incentives:read', planning: 'users:read',
+  incentives: 'incentives:read',
 };
 
 // Mirror entry permissions. Record scope and mutations remain server-authorized.
@@ -22,6 +22,9 @@ export function moduleAccess(roles: string[], admin: boolean, can: (permission: 
     const root = path.split('/')[1];
     if (root === 'settings') return setup.allowed(path);
     if (admin) return true;
+    if (root === 'planning') return can('reports:read:team') && can('deals:read:team');
+    if (path === '/campaigns/new') return can('campaigns:read') && can('campaigns:create');
+    if (path === '/workflows/new') return can('workflows:read') && can('workflows:create');
     if (root === 'reports') return can('analytics:read') && can('deals:read');
     const permission = modulePermission[root];
     return !permission || can(permission);

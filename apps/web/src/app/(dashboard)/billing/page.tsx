@@ -1,5 +1,10 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
+
+import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
+import { accessDenied } from '@/lib/access-denied';
+
 import { ExportButton } from '@/components/export/ExportButton';
 
 import { useState, type JSX } from 'react';
@@ -41,10 +46,13 @@ interface Subscription {
 }
 
 interface SubscriptionListResponse {
-  data: {
-    items: Subscription[];
-    total: number;
-    summary: { activeCount: number; mrr: string | number; arr: string | number };
+  items: Subscription[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: {
+    activeCount: number;
+    byCurrency: Array<{ currency: string; mrr: string | number; arr: string | number }>;
   };
 }
 
@@ -59,18 +67,25 @@ const STATUS_TONES: Record<string, BadgeTone> = {
   EXPIRED: 'slate',
 };
 
-const STATUS_FILTERS = ['ALL', 'ACTIVE', 'TRIALING', 'PAST_DUE', 'PAUSED', 'CANCELLED'] as const;
+const STATUS_FILTERS = ['ALL', 'ACTIVE', 'TRIALING', 'PAST_DUE', 'PAUSED', 'CANCELLED', 'EXPIRED'] as const;
 
 export default function BillingPage(): JSX.Element {
+  return <FinanceAccess permission="invoices:read" action="view subscriptions"><AuthorizedBillingPage /></FinanceAccess>;
+}
+
+function AuthorizedBillingPage(): JSX.Element {
+  const canCancel = useAuthStore(s => s.hasPermission('invoices:update'));
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const [page, setPage] = useState(1);
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const subsQuery = useQuery({
-    queryKey: ['subscriptions', statusFilter],
-    queryFn: () =>
-      apiClients.finance.get<SubscriptionListResponse>(
-        `/subscriptions${statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''}`
-      ),
+    queryKey: ['subscriptions', tenant, user, statusFilter, page],
+    queryFn: ({ signal }) => apiClients.finance.get<SubscriptionListResponse>('/subscriptions', {
+      params: { status: statusFilter !== 'ALL' ? statusFilter : undefined, page, limit: 25 }, signal,
+    }),
   });
 
   const cancelSub = useMutation({
@@ -79,6 +94,7 @@ export default function BillingPage(): JSX.Element {
         reason: 'Cancelled from billing page',
       }),
     onSuccess: async () => {
+      if (statusFilter !== 'ALL' && page > 1 && subsQuery.data?.items.length === 1) setPage(page - 1);
       await qc.invalidateQueries({ queryKey: ['subscriptions'] });
       notify.success('Subscription cancelled');
     },
@@ -87,9 +103,13 @@ export default function BillingPage(): JSX.Element {
     },
   });
 
-  const payload = subsQuery.data?.data;
+  if (accessDenied(subsQuery.error)) return <FinanceDenied action="view subscriptions" />;
+  const payload = subsQuery.data;
+  const pages = payload ? Math.ceil(payload.total / payload.limit) : 0;
   const rows = payload?.items ?? [];
   const summary = payload?.summary;
+  const recurring = (key: 'mrr' | 'arr') => summary?.byCurrency
+    ?.map(row => formatCurrency(row[key], row.currency)).join(' · ') || '—';
   const upcomingRenewals = rows.filter(
     (s) => s.nextBillingDate && s.status === 'ACTIVE'
   ).length;
@@ -99,11 +119,11 @@ export default function BillingPage(): JSX.Element {
       <CRMPageHeader
         eyebrow="Billing"
         icon={Repeat}
-        actions={<ExportButton module="subscriptions" filters={{ status: statusFilter }} />}
+        actions={!subsQuery.isError && <ExportButton module="subscriptions" filters={{ status: statusFilter }} />}
         title="Subscriptions"
         description="Recurring revenue created when contracts activate — the engine behind scheduled invoices."
         metrics={
-          <CRMMetricGrid>
+          subsQuery.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard
               icon={Repeat}
               label="Active subscriptions"
@@ -113,21 +133,21 @@ export default function BillingPage(): JSX.Element {
             <CRMMetricCard
               icon={CircleDollarSign}
               label="MRR"
-              value={summary ? formatCurrency(Number(summary.mrr)) : '—'}
+              value={recurring('mrr')}
               note="monthly recurring"
               tone="emerald"
             />
             <CRMMetricCard
               icon={TrendingUp}
               label="ARR"
-              value={summary ? formatCurrency(Number(summary.arr)) : '—'}
+              value={recurring('arr')}
               note="annualized"
             />
             <CRMMetricCard
               icon={CalendarClock}
               label="Upcoming renewals"
               value={String(upcomingRenewals)}
-              note="in this view"
+              note="on this page"
               tone="amber"
             />
           </CRMMetricGrid>
@@ -138,7 +158,7 @@ export default function BillingPage(): JSX.Element {
         <CRMFilterPills
           value={statusFilter}
           options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s }))}
-          onChange={(value) => setStatusFilter(value)}
+          onChange={(value) => { setStatusFilter(value); setPage(1); }}
         />
       </CRMToolbar>
 
@@ -201,7 +221,7 @@ export default function BillingPage(): JSX.Element {
                     {s.nextBillingDate ? formatDate(s.nextBillingDate) : '—'}
                   </td>
                   <td className="px-4 py-3 text-end">
-                    {s.status !== 'CANCELLED' && s.status !== 'EXPIRED' && (
+                    {canCancel && s.status !== 'CANCELLED' && s.status !== 'EXPIRED' && (
                       <Button
                         variant="secondary"
                         onClick={() => {
@@ -221,6 +241,13 @@ export default function BillingPage(): JSX.Element {
           </table>
         )}
       </CRMTableShell>
+      {!subsQuery.isError && pages > 1 && (
+        <nav className="flex items-center justify-end gap-3" aria-label="Subscription pages">
+          <Button variant="secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
+          Page {page} of {pages}
+          <Button variant="secondary" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
+        </nav>
+      )}
     </CRMModuleShell>
   );
 }

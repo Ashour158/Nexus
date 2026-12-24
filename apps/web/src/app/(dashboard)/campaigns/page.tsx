@@ -1,4 +1,7 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useContext } from 'react';
 import { NavigationLocale, useWorkspaceLabel } from '@/components/layout/navigation-locale';
@@ -48,6 +51,10 @@ import {
 const PAGE_SIZE = 20;
 
 export default function CampaignsPage() {
+  return <ModuleGate path="/campaigns"><CampaignsPageContent /></ModuleGate>;
+}
+
+function CampaignsPageContent() {
   const tr = useWorkspaceLabel();
   const locale = useContext(NavigationLocale);
   const create = useAuthStore(s => s.hasPermission('campaigns:create'));
@@ -88,7 +95,7 @@ export default function CampaignsPage() {
     };
   }
 
-  if (accessDenied(error)) return <p role="alert">{tr('Ask your workspace administrator for campaign access.')}</p>;
+  if (accessDenied(error)) return <PermissionDenied />;
   return (
     <CRMModuleShell>
       <CRMPageHeader

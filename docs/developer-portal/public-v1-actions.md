@@ -1,5 +1,7 @@
 # Public API v1 approval and replay guide
 
+When connecting through the Nexus web application, including public pilot staging, use the web origin followed by `/bff/integration/ext/v1`. Verify access with `GET /bff/integration/ext/v1/whoami` and an `Authorization: Bearer <token>` header. The direct gateway prefix `/api/v1/ext/v1` in the examples below is restricted on pilot staging. Both paths require API tokens. Select only the scopes your integration needs.
+
 Use a sandbox tenant and test records. The steps below make persisted changes. Quote send runs the standard quote lifecycle and publishes `quote.sent`. It does not attest email delivery. Capture records an externally settled payment in the receivables ledger. It does not authorize a card or instruct a bank to transfer funds.
 
 ## Credentials and reads

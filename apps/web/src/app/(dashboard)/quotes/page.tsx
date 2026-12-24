@@ -1,5 +1,8 @@
 'use client';
 
+import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
+import { accessDenied } from '@/lib/access-denied';
+
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
 
@@ -40,6 +43,10 @@ import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
 
 export default function QuotesPage(): JSX.Element {
+  return <FinanceAccess permission="quotes:read" action="view quotes"><AuthorizedQuotesPage /></FinanceAccess>;
+}
+
+function AuthorizedQuotesPage(): JSX.Element {
   const uiLabel = useWorkspaceLabel();
   const { prompt, PromptDialog } = usePrompt();
   const [status, setStatus] = useState<Quote['status'] | ''>('');
@@ -49,10 +56,8 @@ export default function QuotesPage(): JSX.Element {
   const [page, setPage] = useState(1);
   const [view, setView] = useState<'active' | 'archived'>('active');
   const [isHydrated, setIsHydrated] = useState(false);
-  const roles = useAuthStore((s) => s.roles);
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const isAdmin = roles.some((role) => role.toLowerCase() === 'admin');
-  const canUseStandaloneQuoteBuilder = hasPermission('quotes:create') || isAdmin || hasPermission('quotes:admin') || hasPermission('admin:*');
+  const canUseStandaloneQuoteBuilder = hasPermission('quotes:create');
 
   const activeQuery = useQuotes({
     status: status || undefined,
@@ -118,6 +123,7 @@ export default function QuotesPage(): JSX.Element {
     setIsHydrated(true);
   }, []);
 
+  if (accessDenied(query.error)) return <FinanceDenied action="view quotes" />;
   if (!isHydrated) {
     return (
       <CRMModuleShell className="space-y-6">
@@ -144,7 +150,7 @@ export default function QuotesPage(): JSX.Element {
         }
         actions={
           <>
-            {view === 'active' && hasPermission('data:export') && <ExportButton module="quotes" visible={rows} filters={{ status, ownerId,
+            {!query.isError && view === 'active' && hasPermission('data:export') && <ExportButton module="quotes" visible={rows} filters={{ status, ownerId,
               dateFrom: dateFrom ? new Date(dateFrom).toISOString() : undefined,
               dateTo: dateTo ? new Date(dateTo).toISOString() : undefined }} />}
             <SavedViewsControl
@@ -159,7 +165,7 @@ export default function QuotesPage(): JSX.Element {
               }}
             />
             {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">{uiLabel("Quote templates")}</Link>}
-            <Link className="self-center text-sm text-primary underline" href="/rfqs">{uiLabel("Start from RFQ")}</Link>
+            {canUseStandaloneQuoteBuilder && <Link className="self-center text-sm text-primary underline" href="/rfqs">{uiLabel("Start from RFQ")}</Link>}
             {canUseStandaloneQuoteBuilder ? (
               <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-primary" href="/quotes/new">{uiLabel("New quote")}</Link>
             ) : <span className="text-xs">{uiLabel("Ask an administrator for quote creation access.")}</span>}
@@ -325,7 +331,7 @@ export default function QuotesPage(): JSX.Element {
       </CRMTableShell>
 
       {PromptDialog}
-      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-3 text-sm shadow-card">
+      {!query.isError && <footer className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-3 text-sm shadow-card">
         <p className="text-on-surface-variant">
           {rows.length} {uiLabel("shown /")} {total} {uiLabel("total")}
         </p>
@@ -345,7 +351,7 @@ export default function QuotesPage(): JSX.Element {
             {uiLabel("Next")}
           </Button>
         </div>
-      </footer>
+      </footer>}
     </CRMModuleShell>
   );
 }

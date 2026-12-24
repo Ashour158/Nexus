@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
@@ -57,13 +61,17 @@ import {
 type Tab = 'overview' | 'members' | 'metrics';
 
 export default function CampaignDetailPage() {
+  return <ModuleGate path="/campaigns"><CampaignDetailPageContent /></ModuleGate>;
+}
+
+function CampaignDetailPageContent() {
   const { tr } = useMarketingCopy();
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const id = params?.id ?? '';
   const [tab, setTab] = useState<Tab>('overview');
 
-  const { data: campaign, isLoading, isError, refetch } = useCampaign(id);
+  const { data: campaign, isLoading, isError, error, refetch } = useCampaign(id);
   const hasPermission = useAuthStore(s=>s.hasPermission);
   const [editing, setEditing] = useState(false);
   const changeStatus = useChangeCampaignStatus();
@@ -80,6 +88,7 @@ export default function CampaignDetailPage() {
     );
   }
 
+  if (accessDenied(error)) return <PermissionDenied />;
   if (isError || !campaign) {
     return (
       <CRMModuleShell>
@@ -317,9 +326,10 @@ function OverviewTab({
 
 function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolean }) {
   const { tr } = useMarketingCopy();
-  const { data: members, isLoading, isError, refetch } = useCampaignMembers(campaignId);
+  const { data: members, isLoading, isError, error, refetch } = useCampaignMembers(campaignId);
   const removeMember = useRemoveCampaignMember();
   const rows = members ?? [];
+  const canManageAudience = useAuthStore(s => s.hasPermission('campaigns:update'));
   const canCreateTicket = useAuthStore(s => s.hasPermission('tickets:create') || s.hasPermission('campaigns:update'));
   const [handoff, setHandoff] = useState<{ memberId: string; campaignId: string; contactId: string; email: string }>();
 
@@ -327,7 +337,7 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
       {handoff && canCreateTicket && <CreateTicketModal open handoff={handoff} onClose={() => setHandoff(undefined)} />}
       <CRMCard title={tr('Members')} description={`${rows.length} ${tr('loaded')}`} padded={false}>
-        {isError ? (
+        {accessDenied(error) ? <PermissionDenied /> : isError ? (
           <div className="p-5">
             <CRMErrorState
               title={tr('Unable to load members')}
@@ -370,7 +380,7 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
                     <td className="px-5 py-3 text-end">
                       {canCreateTicket && m.entityType === 'CONTACT' && <button type="button" className="me-3 text-sm text-primary underline"
                         onClick={() => setHandoff({memberId:m.id, campaignId, contactId: m.entityId, email: m.email})}>Create ticket</button>}
-                      <button
+                      {canManageAudience && <button
                         type="button"
                         disabled={frozen || removeMember.isPending || m.status !== 'PENDING'}
                         onClick={() =>
@@ -380,7 +390,7 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         {tr('Remove')}
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}
@@ -402,7 +412,7 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
       </CRMCard>
 
       {frozen ? <CRMCard title={tr('Audience locked')}>{tr('Membership is frozen after launch. Opt-outs still apply.')}</CRMCard> :
-        members && !isError ? <AudienceBuilder campaignId={campaignId} existing={members} /> : null}
+        canManageAudience && members && !isError ? <AudienceBuilder campaignId={campaignId} existing={members} /> : null}
     </div>
   );
 }
@@ -411,7 +421,7 @@ function MembersTab({ campaignId, frozen }: { campaignId: string; frozen: boolea
 
 function MetricsTab({ campaignId }: { campaignId: string }) {
   const { tr } = useMarketingCopy();
-  const { data: metrics, isLoading, isError, refetch } = useCampaignMetrics(campaignId);
+  const { data: metrics, isLoading, isError, error, refetch } = useCampaignMetrics(campaignId);
 
   const funnel = useMemo(() => {
     if (!metrics) return [];
@@ -431,6 +441,7 @@ function MetricsTab({ campaignId }: { campaignId: string }) {
     return <Skeleton className="h-64 w-full rounded-xl" />;
   }
 
+  if (accessDenied(error)) return <PermissionDenied />;
   if (isError || !metrics) {
     return (
       <CRMErrorState

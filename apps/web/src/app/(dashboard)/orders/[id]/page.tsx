@@ -1,5 +1,9 @@
 'use client';
 
+import { recordUnavailable } from '@/lib/finance-read';
+
+import { FinanceAccess } from '@/components/finance/finance-access';
+
 import { useAccount } from '@/hooks/use-accounts';
 import { useContact } from '@/hooks/use-contacts';
 import { useDeal } from '@/hooks/use-deals';
@@ -114,6 +118,10 @@ function OrderActions({ order }: { order: SalesOrder }) {
 }
 
 export default function OrderDetailPage(): JSX.Element {
+  return <FinanceAccess permission="quotes:read" action="view orders"><AuthorizedOrderDetailPage /></FinanceAccess>;
+}
+
+function AuthorizedOrderDetailPage(): JSX.Element {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
   const router = useRouter();
@@ -153,7 +161,9 @@ export default function OrderDetailPage(): JSX.Element {
         <CardSkeleton />
       ) : orderQuery.isError || !order ? (
         <div className="rounded-lg border border-outline-variant bg-surface p-8 text-center text-sm text-error">
-          Could not load this order.
+          {recordUnavailable(orderQuery.error)
+            ? 'This order was removed or you do not have access. Ask the owner to check sharing.'
+            : 'Could not load this order.'}
         </div>
       ) : (
         <>

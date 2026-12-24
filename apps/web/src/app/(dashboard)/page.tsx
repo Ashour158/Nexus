@@ -10,6 +10,7 @@ import { useAccounts } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { usePipelines } from '@/hooks/use-pipelines';
+import { PermissionDenied } from '@/components/ui/permission-denied';
 import { useBaseCurrency } from '@/hooks/use-base-currency';
 import { useAuthStore } from '@/stores/auth.store';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,6 +21,13 @@ import { CAIRO, cairoDay, stageInfo, type SalesDeal } from '@/components/dashboa
 import '@/styles/dashboard.css';
 
 export default function DashboardPage() {
+  const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
+  return canReadDeals ? <SalesDashboard /> : <PermissionDenied />;
+}
+
+function SalesDashboard() {
+  const canReadActivities = useAuthStore(s => s.hasPermission('activities:read'));
+  const canManageSetup = useAuthStore(s => s.hasPermission('settings:update'));
   const uiLabel = useWorkspaceLabel();
   const [myDay, setMyDay] = useState(false);
   const [visited, setVisited] = useState(false);
@@ -39,10 +47,10 @@ export default function DashboardPage() {
     const seller = roles.some(role => /^(sales[ _-]?rep|seller|sdr|account[ _-]?executive)$/i.test(role));
     let saved: string | null = null;
     try { saved = localStorage.getItem(preference); } catch { /* storage disabled */ }
-    const personal = saved ? saved === 'day' : seller;
+    const personal = canReadActivities && (saved ? saved === 'day' : seller);
     setVisited(personal);
     setMyDay(personal);
-  }, [preference, roles]);
+  }, [preference, roles, canReadActivities]);
   function chooseView(personal: boolean) {
     if (personal) setVisited(true);
     setMyDay(personal);
@@ -50,7 +58,7 @@ export default function DashboardPage() {
   }
   const canCreate = useAuthStore((s) => s.hasPermission('deals:create'));
   const deals = useDeals({ salesSnapshot: true, limit: 100 });
-  const recent = useActivities({ limit: 100 });
+  const recent = useActivities({ limit: 100 }, { enabled: canReadActivities });
   const users = useUsers({ limit: 100 });
   const accounts = useAccounts({ limit: 100 });
   const pipelines = usePipelines();
@@ -62,7 +70,7 @@ export default function DashboardPage() {
   const currencies = [...new Set(loaded.map((d) => d.currency))].sort();
   if (base.data && !currencies.includes(base.data)) currencies.push(base.data);
   const currency = currencies.includes(selected) ? selected : base.data || currencies[0] || '';
-  const activities = recent.data?.data ?? [];
+  const activities = canReadActivities ? recent.data?.data ?? [] : [];
   const stages = stageInfo(loaded, pipelines.data ?? []);
   const owners = new Map((users.data?.data ?? []).map((u) => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
   for (const deal of loaded) {
@@ -77,10 +85,10 @@ export default function DashboardPage() {
         <h1>{uiLabel("Dashboard")}</h1>
         <BuilderLinks />
         <Link className="text-xs font-medium text-primary hover:underline" href="/dashboard/executive">{uiLabel("Executive summary")}</Link>
-        <div className="switcher" role="group" aria-label={uiLabel("Dashboard view")}>
+        {canReadActivities && <div className="switcher" role="group" aria-label={uiLabel("Dashboard view")}>
           <button aria-pressed={!myDay} onClick={() => chooseView(false)}>{uiLabel("Team overview")}</button>
           <button aria-pressed={myDay} onClick={() => chooseView(true)}>{uiLabel("My day")}</button>
-        </div>
+        </div>}
         <span className="stamp ln end">
           <CalendarDays size={15} />
           {now.toLocaleDateString('en-GB', { timeZone: myDay ? undefined : CAIRO, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
@@ -105,7 +113,7 @@ export default function DashboardPage() {
           <TeamOverview key={currency} openTotal={deals.data?.openTotals?.[currency]} records={loaded.filter((d) => d.currency === currency)}
             activities={activities} stages={stages} owners={owners} currency={currency} today={today} />
         )}
-        <details className="border-t border-outline-variant p-5">
+        {canReadActivities && <details className="border-t border-outline-variant p-5">
           <summary className="cursor-pointer font-semibold">{uiLabel("Recent activity")}</summary>
           {recent.isError ? <button className="py-2 text-primary" onClick={() => void recent.refetch()}>{uiLabel("Retry loading activities")}</button>
             : recent.isLoading ? <Skeleton className="h-20" />
@@ -117,16 +125,16 @@ export default function DashboardPage() {
               </Link>
             ))}
           <Link className="inline-block pt-3 text-primary" href="/activities">{uiLabel("All activities")}</Link>
-        </details>
+        </details>}
       </div>
-      {visited && (
+      {canReadActivities && visited && (
         <div hidden={!myDay}>
           {userId ? (
             <MyDay key={userId} userId={userId} now={now} today={today} stages={stages} deals={loaded} currency={currency} />
           ) : <p className="p-5">{uiLabel("Sign in to see your follow-ups.")}</p>}
         </div>
       )}
-      <div className="px-5 empty:hidden [&:not(:empty)]:py-4"><OnboardingChecklist /></div>
+      <div className="px-5 empty:hidden [&:not(:empty)]:py-4">{canManageSetup && <OnboardingChecklist />}</div>
     </div>
   );
 }

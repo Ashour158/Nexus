@@ -195,7 +195,7 @@ export default function TasksPage(): ReactElement {
     dueBefore: range ? new Date(midnight(range).getTime() - 1).toISOString() : undefined,
   };
   const tasksQuery = useActivities({ ...filters, limit: 100 }, { enabled: allTeam || Boolean(userId), allPages: true });
-  const usersQuery = useUsers();
+  const usersQuery = useUsers({forTask:true});
   const [newOwner, setNewOwner] = useState('');
   const submission = useRef<{ body: string; key: string } | null>(null);
   const creating = useRef(false);
@@ -443,7 +443,7 @@ export default function TasksPage(): ReactElement {
                           {translatedStatus(task.priority)}
                         </CRMStatusBadge>
                       </td>
-                      <td className="p-4 text-on-surface-variant">{task.ownerId ? ownerMap.get(task.ownerId) ?? task.ownerId : t('dailySales.Unassigned', undefined, 'Unassigned')}</td>
+                      <td className="p-4 text-on-surface-variant">{task.ownerId ? ownerMap.get(task.ownerId) ?? 'Team member' : t('dailySales.Unassigned', undefined, 'Unassigned')}</td>
                       <td className="p-4">
                         <CRMStatusBadge tone={STATUS_TONES[task.status] ?? 'blue'} className="uppercase">
                           {translatedStatus(task.status)}

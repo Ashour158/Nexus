@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
@@ -19,6 +23,10 @@ import {
 } from '@/components/ui/crm';
 
 export default function AttributionPage() {
+  return <ModuleGate path="/campaigns/attribution"><AttributionPageContent /></ModuleGate>;
+}
+
+function AttributionPageContent() {
   const { tr, explain, locale } = useMarketingCopy();
   const money = (value: number, currency: string) =>
     currency === 'MIXED' ? tr('Multiple currencies') : new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value);
@@ -37,6 +45,7 @@ export default function AttributionPage() {
   );
   const currency = new Set(rows.filter(row => row.deals > 0).map(row => row.currency)).size > 1 ? 'MIXED' : rows.find(row => row.deals > 0)?.currency ?? 'USD';
 
+  if (accessDenied(summary.error)) return <PermissionDenied />;
   return (
     <div className="space-y-6">
       <CRMPageHeader
@@ -96,7 +105,7 @@ export default function AttributionPage() {
       <div>
         <CRMCard title={tr('Campaign detail')} description={detail.data ? detail.data.campaignName : tr('Pick a campaign')}>
           {detail.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
-          {detail.error && <CRMErrorState description={explain(detail.error)} />}
+          {accessDenied(detail.error) ? <PermissionDenied /> : detail.error && <CRMErrorState description={explain(detail.error)} />}
           {detail.data && (
             <div className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-3">

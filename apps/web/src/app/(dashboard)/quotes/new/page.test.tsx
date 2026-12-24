@@ -3,6 +3,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import NewQuotePage from './page';
 
+const permissions = vi.hoisted(() => ({ create: true }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (state: { hasPermission: (permission: string) => boolean }) => boolean) =>
+    select({ hasPermission: permission => permission === 'quotes:create' && permissions.create }),
+}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
 const catalog = vi.hoisted(() => vi.fn().mockReturnValue({ isSuccess: true, data: { data: [] } }));
 const save = vi.hoisted(() => vi.fn().mockResolvedValue({ id: 'quote' }));
@@ -74,4 +79,15 @@ it('explains a pricing restriction without offering a futile retry', async () =>
   } finally {
     dealProducts.mockReturnValue({ isSuccess: true, data: [] });
   }
+});
+
+it('does not mount the catalog or form for users without quote creation access', () => {
+  permissions.create = false;
+  catalog.mockClear();
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+    expect(screen.getByRole('alert')).toHaveTextContent('permission to create quotes');
+    expect(catalog).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Select deal')).toBeNull();
+  } finally { permissions.create = true; }
 });

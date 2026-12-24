@@ -1,5 +1,7 @@
 'use client';
 
+import { recordUnavailable } from '@/lib/finance-read';
+
 import { QuoteHandoff, useQuoteActions } from '@/components/finance/QuoteHandoff';
 import { RecordTab } from '@/components/layout/record-tabs';
 import Link from 'next/link';
@@ -49,7 +51,8 @@ export default function QuoteDetailPage(): JSX.Element {
     roles.some((role) => role.toLowerCase() === 'admin') ||
     hasPermission('quotes:templates') ||
     hasPermission('admin:*');
-  const q = useQuote(quoteId);
+  const q = useQuote(canRead ? quoteId : '');
+  const readableId = canRead && q.data?.id === quoteId && !q.isError ? quoteId : '';
   const sendQuote = useSendQuote();
   const voidQuote = useVoidQuote();
   const duplicateQuote = useDuplicateQuote();
@@ -57,12 +60,12 @@ export default function QuoteDetailPage(): JSX.Element {
   const [editing,setEditing] = useState(false);
   const createDiscountRequest = useCreateDiscountRequest();
   const convertQuoteToOrder = useConvertQuoteToOrder();
-  const discountRequests = useDiscountRequests(quoteId);
-  const discountReasons = useDiscountReasons();
-  const revisions = useQuoteRevisions(quoteId);
-  const templates = useQuoteTemplates({ enabled: canManageQuotePackages });
-  const documents = useQuoteDocuments(quoteId);
-  const envelopes = useQuoteESignEnvelopes(quoteId);
+  const discountRequests = useDiscountRequests(readableId);
+  const discountReasons = useDiscountReasons(Boolean(readableId) && hasPermission('quotes:update'));
+  const revisions = useQuoteRevisions(readableId);
+  const templates = useQuoteTemplates({ enabled: Boolean(readableId) && canManageQuotePackages });
+  const documents = useQuoteDocuments(readableId);
+  const envelopes = useQuoteESignEnvelopes(readableId);
   const actions = useQuoteActions(q.data, documents.data?.[0]?.id, envelopes.data?.[0]?.status);
   const renderDocument = useRenderQuoteDocument();
   const sendSignature = useSendQuoteForSignature();
@@ -160,7 +163,9 @@ export default function QuoteDetailPage(): JSX.Element {
     return (
       <div className="px-6 py-6">
         <p className="text-sm text-error">
-          {q.error instanceof Error ? q.error.message : 'Quote not found'}
+          {recordUnavailable(q.error)
+            ? 'This quote was removed or you do not have access. Ask the owner to check sharing.'
+            : 'Could not load this quote. Try again in a moment.'}
         </p>
         <Link href="/quotes" className="mt-2 inline-block text-sm underline">
           Back to quotes
@@ -403,7 +408,7 @@ export default function QuoteDetailPage(): JSX.Element {
           <p className="mt-1 text-xs text-on-surface-variant">
             Package files identify the quote version at rendering. Later status changes add record revisions without rewriting the customer’s file.
           </p>
-          {canManageQuotePackages ? (
+          {canManageQuotePackages && canEdit ? (
             <div className="mt-3 grid gap-3">
               <label className="text-xs font-medium uppercase tracking-wide text-on-surface-variant">
                 Template

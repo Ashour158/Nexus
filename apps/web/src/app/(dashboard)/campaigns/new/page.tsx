@@ -1,4 +1,6 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+
 
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 
@@ -22,6 +24,10 @@ const inputClass =
 const labelClass = 'block text-xs font-bold uppercase tracking-wider text-on-surface-variant';
 
 export default function NewCampaignPage() {
+  return <ModuleGate path="/campaigns/new"><NewCampaignPageContent /></ModuleGate>;
+}
+
+function NewCampaignPageContent() {
   const tr = useWorkspaceLabel();
   const router = useRouter();
   const userId = useAuthStore((s) => s.userId);

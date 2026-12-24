@@ -1,5 +1,8 @@
 'use client';
 
+import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
+import { accessDenied } from '@/lib/access-denied';
+
 import { Decimal } from 'decimal.js';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -100,6 +103,10 @@ function useContractNames(contracts: Contract[]) {
 }
 
 export default function ContractsPage(): JSX.Element {
+  return <FinanceAccess permission="contracts:read" action="view contracts"><AuthorizedContractsPage /></FinanceAccess>;
+}
+
+function AuthorizedContractsPage(): JSX.Element {
   return <Suspense fallback={<Skeleton className="h-48" />}><ContractsRegister /></Suspense>;
 }
 
@@ -121,6 +128,8 @@ function ContractsRegister(): JSX.Element {
     renewalDays: '',
   });
   const [mine, setMine] = useState(false);
+  const canCreate = useAuthStore(s => s.hasPermission('contracts:create'));
+  const canSign = useAuthStore(s => s.hasPermission('contracts:sign'));
   const canAssign = useAuthStore(s => s.hasPermission('contracts:update'));
   const [handoff, setHandoff] = useState<{ id: string; version: number; to: string } | null>(null);
   const transfer = useMutation({
@@ -179,7 +188,7 @@ function ContractsRegister(): JSX.Element {
         currency: 'USD',
         startDate: '',
         endDate: '',
-    renewalDays: '',
+        renewalDays: '',
       });
       toast({ variant: 'success', title: 'Contract created' });
     },
@@ -214,15 +223,16 @@ function ContractsRegister(): JSX.Element {
     formatCurrency(amount.toString(), currency)).join(' · ') || '—';
   const expiringSoon = agenda.expiring.length;
 
+  if (accessDenied(query.error)) return <FinanceDenied action="view contracts" />;
   return (
     <CRMModuleShell>
       <CRMPageHeader
         icon={FileSignature}
         title="Contracts"
         description="Track lifecycle and signatures for customer contracts."
-        actions={<ExportButton module="contracts" />}
+        actions={!query.isError && <ExportButton module="contracts" />}
         metrics={
-          <CRMMetricGrid>
+          query.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard icon={FileSignature} label="Active Contracts" value={activeContracts.length} tone="blue" />
             <CRMMetricCard icon={CircleDollarSign} label="Total Value" value={totalValue} tone="emerald" />
             <CRMMetricCard icon={Clock3} label="Expiring Soon" value={expiringSoon} tone="amber" />
@@ -231,7 +241,7 @@ function ContractsRegister(): JSX.Element {
         }
       />
 
-      <CRMCard title="Create contract">
+      {canCreate && <CRMCard title="Create contract">
         <div className="grid items-end gap-3 md:grid-cols-3">
           <Input placeholder="Title" value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} />
           <RecordPicker field="accountId" value={form.accountId} onChange={(accountId) => setForm((p) => ({ ...p, accountId }))} />
@@ -249,7 +259,7 @@ function ContractsRegister(): JSX.Element {
           </label>
           <Button onClick={() => create.mutate()} disabled={!Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
-      </CRMCard>
+      </CRMCard>}
 
       <CRMToolbar>
         {contractId ? <Link className="text-primary underline" href="/contracts">View all contracts</Link> : <CRMFilterPills
@@ -311,9 +321,9 @@ function ContractsRegister(): JSX.Element {
                     <RenewalReview contract={contract} now={now} />
                   </td>
                   <td className="space-y-2 pe-3 text-end">
-                    {contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
-                    {contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}
-                    <SendForSignature contractId={contract.id} documentName={contract.name} />
+                    {canSign && contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
+                    {canAssign && contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}
+                    {canSign && contract.status === 'DRAFT' && <SendForSignature contractId={contract.id} documentName={contract.name} />}
                   </td>
                 </tr>
               ))}

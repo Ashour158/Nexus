@@ -1,4 +1,8 @@
 'use client';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { accessDenied } from '@/lib/access-denied';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+
 
 import { useMemo, useState, type JSX } from 'react';
 import Link from 'next/link';
@@ -42,9 +46,14 @@ function scopeList(connection: OAuthConnection): string[] {
 }
 
 export default function ConnectionsAndSyncPage(): JSX.Element {
+  return <ModuleGate path="/integrations"><ConnectionsAndSyncPageContent /></ModuleGate>;
+}
+
+function ConnectionsAndSyncPageContent() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canManage = hasPermission('integrations:manage');
 
+  const canBrowse = useAuthStore(s=>s.isAdmin());
   const connectionsQuery = useOAuthConnections();
   const jobsQuery = useSyncJobs();
   const disconnect = useDisconnectOAuth();
@@ -64,6 +73,11 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
   const choices = supportedSyncJobs(available.find(c => c.id === connectionId)?.provider);
   const jobType = selectedJob && choices.includes(selectedJob) ? selectedJob : choices[0];
 
+  if (accessDenied(connectionsQuery.error)) return <PermissionDenied />;
+  if ((connectionsQuery.error as {code?:string} | null)?.code === 'PROVIDER_DISABLED') {
+    return <section className="space-y-2 p-6"><h1>Connections &amp; Sync</h1>
+      <p role="status">External providers are disabled for this workspace.</p></section>;
+  }
   const providerLabel = (id: string) =>
     connections.find((c) => c.id === id)?.provider ?? 'unknown';
 
@@ -78,12 +92,12 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             Manage connected OAuth providers and data sync jobs.
           </p>
         </div>
-        <Link href="/settings/integrations">
+        {canBrowse && <Link href="/settings/integrations">
           <Button variant="secondary" size="sm">
             <Plug className="h-4 w-4" />
             Browse connectors
           </Button>
-        </Link>
+        </Link>}
       </header>
 
       {/* Connections */}
@@ -111,7 +125,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             compact
             title="No providers connected"
             description="Connect a provider from the Integration Hub to start syncing."
-            cta={{ label: 'Browse connectors', href: '/settings/integrations' }}
+            cta={canBrowse ? { label: 'Browse connectors', href: '/settings/integrations' } : undefined}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -184,7 +198,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
                     ) : null}
                   </dl>
 
-                  <div className="mt-3 flex gap-2">
+                  {canManage && <div className="mt-3 flex gap-2">
                     <Button
                       variant="secondary"
                       size="sm"
@@ -205,7 +219,7 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
                     >
                       Disconnect
                     </Button>
-                  </div>
+                  </div>}
                 </article>
               );
             })}
@@ -234,23 +248,23 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
             >
               <RefreshCw className="h-4 w-4" />
             </Button>
-            <Button
+            {canManage && <Button
               variant="secondary"
               size="sm"
-              disabled={!canManage || available.length === 0}
+              disabled={available.length === 0}
               onClick={() => setShowSyncForm((v) => !v)}
             >
               Trigger sync
-            </Button>
+            </Button>}
           </div>
         </div>
 
-        {!connectionsQuery.isLoading && (!available.length || connections.some(c => c.syncStatus === 'FAILED')) && (
+        {canBrowse && canManage && connectionsQuery.isSuccess && (!available.length || connections.some(c => c.syncStatus === 'FAILED')) && (
           <Link className="text-sm underline" href="/settings/integrations">
             Connect or reconnect Google or Microsoft to sync
           </Link>
         )}
-        {showSyncForm && available.length > 0 ? (
+        {canManage && showSyncForm && available.length > 0 ? (
           <div className="mb-3 grid gap-2 rounded-md border border-outline-variant bg-surface-container-low p-3 md:grid-cols-3">
             <select
               aria-label="Connection"
@@ -300,6 +314,9 @@ export default function ConnectionsAndSyncPage(): JSX.Element {
               <Skeleton key={i} className="h-10" />
             ))}
           </div>
+        ) : accessDenied(jobsQuery.error) ? <PermissionDenied /> : jobsQuery.isError ? (
+          <EmptyState icon="AlertTriangle" compact title="Could not load sync jobs"
+            cta={{ label: 'Retry', onClick: () => jobsQuery.refetch() }} />
         ) : jobs.length === 0 ? (
           <EmptyState icon="RefreshCw" compact title="No sync jobs yet" />
         ) : (

@@ -1,3 +1,4 @@
+import { retryFinanceRead } from '@/lib/finance-read';
 import {
   useMutation,
   useQuery,
@@ -230,6 +231,7 @@ export function useQuote(id: string) {
     queryKey: quoteKeys.detail(id),
     queryFn: () => getRelative<Quote>(`/api/quotes/${id}`),
     enabled: Boolean(id),
+    retry: retryFinanceRead,
   });
 }
 
@@ -434,7 +436,9 @@ async function getRelative<T>(url: string): Promise<T> {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   });
   const body = (await res.json()) as { success?: boolean; data?: T; error?: { message?: string } };
-  if (!res.ok || !body.success || body.data === undefined) throw new Error(body.error?.message ?? 'Request failed');
+  if (!res.ok || !body.success || body.data === undefined) {
+    throw Object.assign(new Error(body.error?.message ?? 'Request failed'), { status: res.status });
+  }
   return body.data;
 }
 
@@ -556,9 +560,10 @@ export function useDiscountRequests(quoteId: string) {
   });
 }
 
-export function useDiscountReasons() {
+export function useDiscountReasons(enabled = true) {
   return useQuery<DiscountReason[]>({
     queryKey: quoteKeys.discountReasons(),
+    enabled,
     queryFn: async () => {
       const res = await fetch('/api/finance/discount-requests/reasons', { cache: 'no-store' });
       const body = (await res.json()) as { success?: boolean; data?: DiscountReason[]; error?: { message?: string } };

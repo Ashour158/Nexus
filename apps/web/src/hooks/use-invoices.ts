@@ -1,3 +1,4 @@
+import { retryFinanceRead } from '@/lib/finance-read';
 import {
   useMutation,
   useQuery,
@@ -132,6 +133,7 @@ export function useInvoice(id: string) {
     queryKey: invoiceKeys.detail(id),
     queryFn: () => apiClients.finance.get<Invoice>(`/invoices/${id}`),
     enabled: Boolean(id),
+    retry: retryFinanceRead,
   });
 }
 

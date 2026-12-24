@@ -34,7 +34,9 @@ export async function POST(req: NextRequest, { params: pendingParams }: { params
   }
 
   const buf = await upstream.arrayBuffer();
-  return new NextResponse(buf, {
+  const csv = upstream.headers.get('content-type')?.startsWith('text/csv');
+  const hasBom = buf.byteLength >= 3 && new DataView(buf).getUint16(0) === 0xefbb && new Uint8Array(buf)[2] === 0xbf;
+  return new NextResponse(csv && !hasBom ? new Blob(['\uFEFF', buf]) : buf, {
     status: 200,
     headers: {
       'Cache-Control': 'private, no-store',

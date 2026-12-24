@@ -91,7 +91,8 @@ export async function registerOrgRoutes(
           // Target user must exist in this tenant.
           const target = await (prisma as any).user.findFirst({
             where: { id, tenantId: jwt.tenantId },
-            select: { id: true },
+            select: { id: true, firstName: true, lastName: true,
+              profile: { select: { managerId: true, departmentId: true, levelId: true, jobTitle: true } } },
           });
           if (!target) {
             return reply.code(404).send({
@@ -101,6 +102,14 @@ export async function registerOrgRoutes(
           }
 
           // Validate manager: exists in tenant, not self, no cycle.
+          const displayName = (person: typeof target) =>
+            [person?.firstName, person?.lastName].filter(Boolean).join(' ') || null;
+          const previousManager = target.profile?.managerId && body.managerId !== undefined
+            ? await prisma.user.findFirst({
+                where: { id: target.profile.managerId, tenantId: jwt.tenantId },
+                select: { firstName: true, lastName: true },
+              }) : null;
+          let managerName: string | null = null;
           if (body.managerId !== undefined && body.managerId !== null) {
             if (body.managerId === id) {
               return reply.code(400).send({
@@ -110,7 +119,7 @@ export async function registerOrgRoutes(
             }
             const manager = await (prisma as any).user.findFirst({
               where: { id: body.managerId, tenantId: jwt.tenantId },
-              select: { id: true },
+              select: { id: true, firstName: true, lastName: true },
             });
             if (!manager) {
               return reply.code(400).send({
@@ -118,6 +127,7 @@ export async function registerOrgRoutes(
                 error: { code: 'VALIDATION_ERROR', message: 'managerId not found in tenant', requestId: req.id },
               });
             }
+            managerName = displayName(manager);
             if (await managerWouldCycle(jwt.tenantId, id, body.managerId)) {
               return reply.code(400).send({
                 success: false,
@@ -178,7 +188,12 @@ export async function registerOrgRoutes(
               action: 'UPDATE',
               resource: 'UserOrg',
               resourceId: id,
-              newValue: profileData as object,
+              oldValue: {
+                name: displayName(target),
+                ...Object.fromEntries(Object.keys(profileData).map(k => [k, target.profile?.[k] ?? null])),
+                ...(body.managerId !== undefined && { managerName: displayName(previousManager) }),
+              },
+              newValue: { name: displayName(target), ...profileData, ...(body.managerId !== undefined && { managerName }) },
               ipAddress: req.ip,
               userAgent: req.headers['user-agent'],
             },

@@ -1,3 +1,4 @@
+import { NexusError } from '@nexus/service-utils';
 import { Decimal } from 'decimal.js';
 import { formatMoney } from './money.js';
 import puppeteer from 'puppeteer-core';
@@ -17,26 +18,76 @@ const CHROMIUM_ARGS = [
   '--font-render-hinting=none',
 ];
 
-export async function generatePDF(html: string): Promise<Buffer> {
-  const browser = await puppeteer.launch({
-    args: CHROMIUM_ARGS,
-    defaultViewport: null,
-    executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser',
-    headless: true,
-  });
 
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'load' });
-    await page.waitForNetworkIdle({ concurrency: 0, idleTime: 500 });
-    const pdf = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: { top: '12mm', right: '12mm', bottom: '12mm', left: '12mm' },
+// Reuse Chromium, never page state. Each render has a fresh isolated context.
+// Bound queued work and expire requests before upstream HTTP deadlines.
+let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+let idle: ReturnType<typeof setTimeout> | undefined;
+let tail = Promise.resolve();
+let pending = 0;
+
+async function render(html: string): Promise<Buffer> {
+  clearTimeout(idle);
+  if (!browser?.connected) {
+    browser = await puppeteer.launch({
+      args: CHROMIUM_ARGS,
+      defaultViewport: null,
+      executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser',
+      timeout: 5000,
+      protocolTimeout: 6000,
+      headless: true,
     });
-    return Buffer.from(pdf);
+  }
+  const context = await browser.createBrowserContext();
+  try {
+    const page = await context.newPage();
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      void (req.url().startsWith('data:') ? req.continue() : req.abort()).catch(() => undefined);
+    });
+    await page.setContent(html, { waitUntil: 'load', timeout: 4000 });
+    return Buffer.from(await page.pdf({
+      format: 'A4', printBackground: true, timeout: 5000,
+      margin: { top: '12mm', right: '12mm', bottom: '12mm', left: '12mm' },
+    }));
   } finally {
-    await browser.close();
+    await context.close();
+  }
+}
+
+function releaseBrowser() {
+  const previous = browser;
+  browser = undefined;
+  if (!previous) return;
+  const child = previous.process();
+  const terminate = () => {
+    if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL');
+  };
+  const deadline = setTimeout(terminate, 5000).unref();
+  void previous.close().catch(terminate).finally(() => clearTimeout(deadline));
+}
+
+export async function generatePDF(html: string): Promise<Buffer> {
+  const busy = () => new NexusError('PDF_BUSY', 'PDF preparation is busy. Please retry shortly.', 503);
+  if (Buffer.byteLength(html) > 2_000_000) throw new NexusError('PDF_TOO_LARGE', 'Reduce the document or template size.', 413);
+  if (pending >= 4) throw busy();
+  pending++;
+  const start = Date.now();
+  const result = tail.then(async () => {
+    if (Date.now() - start > 5000) throw busy();
+    try {
+      return await render(html);
+    } catch (cause) {
+      releaseBrowser();
+      console.error('PDF renderer unavailable', cause instanceof Error ? cause.name : 'unexpected error');
+      throw new NexusError('PDF_RENDER_FAILED', 'PDF preparation failed. Retry or contact your administrator.', 503);
+    }
+  });
+  tail = result.then(() => undefined, () => undefined);
+  try { return await result; }
+  finally {
+    if (--pending === 0) idle = setTimeout(releaseBrowser, 30_000).unref();
   }
 }
 

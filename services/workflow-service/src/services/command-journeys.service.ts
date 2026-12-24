@@ -4,6 +4,7 @@
  * Additive alongside the marketing `journeys.service.ts` — this drives the
  * long-running, step-based CommandJourney / CommandJourneyEnrollment models.
  */
+import { randomBytes } from 'node:crypto';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
@@ -24,6 +25,10 @@ export function validateJourney(entity: string, trigger: unknown, raw: unknown, 
     }
     if (step.type === 'EMAIL' && active && !step.config?.body && !step.config?.template) {
       throw new ValidationError('Write an email body before activating.');
+    }
+    if (active && step.type === 'CONDITION' && !step.branches?.length &&
+      (!String(step.config?.field ?? '').trim() || step.config?.equals == null)) {
+      throw new ValidationError('A condition needs a field and comparison value.');
     }
     if (step.type === 'ACTION') {
       const action = String(step.config?.action ?? '').toLowerCase();
@@ -162,11 +167,13 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
       validateJourney(journey.entityType, journey.entryTrigger, journey.steps, true);
       const firstStepId = parseSteps(journey.steps)[0]?.id ?? null;
 
+      const newId = 'c' + randomBytes(12).toString('hex');
       const enrollment = await prisma.commandJourneyEnrollment.upsert({
         where: {
           tenantId_journeyId_entityId: { tenantId, journeyId, entityId },
         },
         create: {
+          id: newId,
           tenantId,
           journeyId,
           entityType: entityType || journey.entityType,
@@ -179,9 +186,8 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
         update: {}, // never clobber an existing enrollment
       });
 
-      // Emit only on genuinely new enrollments (createdAt within the last moment
-      // is unreliable; instead emit unconditionally — consumers are idempotent).
-      await producer
+      const created = enrollment.id === newId;
+      if (created) await producer
         .publish(JOURNEY_TOPIC, {
           type: 'journey.enrolled',
           tenantId,
@@ -189,7 +195,7 @@ export function createCommandJourneysService(prisma: WorkflowPrisma, producer: N
         })
         .catch(() => undefined);
 
-      return enrollment;
+      return { ...enrollment, created };
     },
 
     async listEnrollments(tenantId: string, journeyId: string, page: number, limit: number) {

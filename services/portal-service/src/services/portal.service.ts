@@ -358,16 +358,31 @@ export function createPortalService(
       return log;
     },
 
-    /** Record a download against the token that named it. */
-    async recordDownload(token: string, reqCtx: PortalRequestContext = {}) {
+    /** Validate the token before and after rendering. A receipt authorizes only
+     * the accepted package, never a new revision or a fresh signature. */
+    async downloadContext(token: string) {
       const row = await findPortalTokenByToken(pinPrisma, token);
-      if (!row || row.entityType !== 'QUOTE' || row.expiresAt <= new Date()) return null;
+      if (!row || row.entityType !== 'QUOTE' || row.expiresAt <= new Date() || !row.quoteVersion ||
+          !['SENT', 'VIEWED'].includes(row.quoteStatus ?? '')) return null;
       return runInTenantScope({ tenantId: row.tenantId }, async () => {
         const quote = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
-        if (!quote || quote.superseded || !matchesQuote(row, quote)) return null;
-        await service.recordAction(row, 'downloaded', reqCtx);
-        return true;
+        if (!quote || quote.superseded || quote.id !== row.entityId) return null;
+        const decision = await service.priorDecision(token);
+        if (quote.status === 'ACCEPTED' || quote.status === 'CONVERTED') {
+          if (decision !== 'accepted') return null;
+        } else if (decision || !matchesQuote(row, quote) || !['SENT', 'VIEWED'].includes(quote.status)) {
+          return null;
+        }
+        const pdfVersion = row.quoteVersion! - (row.quoteStatus === 'SENT' ? 1 : 2);
+        return pdfVersion > 0 ? { row, pdfVersion } : null;
       });
+    },
+
+    async recordDownload(token: string, reqCtx: PortalRequestContext = {}) {
+      const ctx = await service.downloadContext(token);
+      if (!ctx) return null;
+      await runInTenantScope({ tenantId: ctx.row.tenantId }, () => service.recordAction(ctx.row, 'downloaded', reqCtx));
+      return true;
     },
 
     async priorDecision(token: string): Promise<PortalDecision | null> {

@@ -17,6 +17,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import { NexusProducer } from '@nexus/kafka';
+import { registerSetupAudit } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/integration-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createIntegrationPrisma } from './prisma.js';
@@ -176,6 +177,7 @@ app.addHook('onClose', async () => {
   await pinClient.$disconnect();
 });
 
+registerSetupAudit(app, scopedPrisma);
 await registerGraphQL(app, scopedPrisma);
 
 await startService(app, port, async (a) => {

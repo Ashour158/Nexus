@@ -1,3 +1,4 @@
+import { computeBlindIndex } from '@nexus/security';
 import { OutboxWriter } from '@nexus/outbox';
 import { createHash } from 'node:crypto';
 import { retainRestrictions } from '../lib/contact-preferences.js';
@@ -497,7 +498,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       if (locked.length !== ids.length) throw new Error('Contact selection is unavailable');
       const involved = await tx.contact.findMany({
         where: { tenantId, id: { in: ids }, isActive: true, deletedAt: null },
-        select: { id: true, country: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId } } },
+        select: { id: true, email: true, country: true, phone: true, mobile: true, doNotEmail: true, doNotCall: true, consents: { where: { tenantId } } },
       });
       const master = involved.find(contact => contact.id === masterId);
       if (!master) throw new Error('Master contact not found');
@@ -509,6 +510,14 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       if (mergedData.accountId && !await tx.account.findFirst({
         where: { tenantId, id: String(mergedData.accountId), deletedAt: null }, select: { id: true },
       })) throw new Error('Account is unavailable');
+      // Keep the only available address when the survivor has none.
+      if (!master.email && !mergedData.email) {
+        const addresses = new Set(involved.map(row => row.email?.trim()).filter(Boolean));
+        if (addresses.size === 1) mergedData.email = [...addresses][0];
+      }
+      if (typeof mergedData.email === 'string' && mergedData.email.trim()) {
+        mergedData.emailHash = computeBlindIndex(mergedData.email.trim());
+      }
       indexPhonePatch(tenantId, master, mergedData, true);
       await retainRestrictions(tx, tenantId, masterId, involved, mergedData, userId);
       if (Object.keys(mergedData).length > 0) await tx.contact.update({ where: { id: masterId }, data: mergedData });

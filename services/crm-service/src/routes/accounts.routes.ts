@@ -1,3 +1,4 @@
+import { requireEditableInput } from '../lib/write-guards.js';
 import { accountIdentityKeys } from '../services/dedup.service.js';
 import { getReadBlockedFields, maskFieldPermissions } from '../lib/write-guards.js';
 import { RecordAccountPatch } from '../lib/record-patch.js';
@@ -188,6 +189,7 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const account = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
               entityType: 'account',
@@ -354,19 +356,14 @@ export async function registerAccountsRoutes(
           await accounts.getAccountById(jwt.tenantId, id);
           const data = await prisma.outboxMessage.findMany({
             where: {
-              OR: [
-                { aggregateId: id },
-                { payload: { path: ['tenantId'], equals: jwt.tenantId } },
-                { payload: { path: ['payload', 'accountId'], equals: id } },
-              ],
+              tenantId: jwt.tenantId,
+              OR: [{ aggregateId: id }, { payload: { path: ['payload', 'accountId'], equals: id } }],
             },
+            select: { id: true, eventType: true, status: true, createdAt: true },
             orderBy: { createdAt: 'desc' },
             take: 100,
           });
-          return reply.send({
-            success: true,
-            data: data.filter((item) => item.aggregateId === id || JSON.stringify(item.payload).includes(id)),
-          });
+          return reply.send({ success: true, data });
         }
       );
 
@@ -459,6 +456,7 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
           // Runs BEFORE the review intercept and the write.
           const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization);

@@ -2,6 +2,19 @@ import { checkArchive } from './office-archive';
 import * as XLSX from 'xlsx';
 
 const invalid = () => new Error('Use a plain, unencrypted XLSX workbook with one visible worksheet.');
+// Keep identifiers, telephone numbers and custom fields as text. Numeric cells
+// are appropriate only for known measures within Excel's 15-digit precision.
+const measures = new Set([
+  'amount', 'subtotal', 'discountAmount', 'taxAmount', 'total', 'paidAmount', 'creditedAmount',
+  'netPayableAmount', 'pendingChequeAmount', 'withholdingAmount', 'outstandingAmount',
+  'totalValue', 'baseAmount', 'ratePercent', 'commissionAmount', 'adjustmentDue',
+  'quantity', 'unitPrice', 'mrr', 'arr', 'listPrice', 'annualRevenue', 'employeeCount', 'probability',
+]);
+function numericMeasure(header: string, value: string) {
+  return measures.has(header) && /^-?\d+(?:\.\d+)?$/.test(value) &&
+    value.replace(/[-.]/g, '').replace(/^0+/, '').length <= 15 && Number.isFinite(Number(value)) &&
+    (Number(value) !== 0 || !/[1-9]/.test(value));
+}
 const maxBytes = 5_000_000;
 export async function readWorkbook(buffer: ArrayBuffer) {
   await checkArchive(buffer, 'xlsx');
@@ -20,7 +33,7 @@ export async function readWorkbook(buffer: ArrayBuffer) {
     for (let c = 0; c <= range.e.c; c++) {
       const address = XLSX.utils.encode_cell({ r, c });
       const cell = sheet[address];
-      if (cell && (cell.f || cell.F || cell.l || !['s', 'z'].includes(cell.t))) {
+      if (cell && (cell.f || cell.F || cell.l || (!['s', 'z'].includes(cell.t) && !(cell.t === 'n' && numericMeasure(rows[0]?.[c] ?? '', String(cell.v)))))) {
         throw new Error('Enter ' + address + ' as plain text to preserve the exact value.');
       }
       const value = String(cell?.v ?? '');
@@ -35,7 +48,8 @@ export async function readWorkbook(buffer: ArrayBuffer) {
 
 export function writeWorkbook(rows: string[][]) {
   const book = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  const sheet = XLSX.utils.aoa_to_sheet(rows.map((row, index) =>
+    row.map((value, col) => index && numericMeasure(rows[0]?.[col] ?? '', value) ? Number(value) : value)));
   sheet['!cols'] = (rows[0] ?? []).map(() => ({ wch: 22 }));
   XLSX.utils.book_append_sheet(book, sheet, 'Records');
   return XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;

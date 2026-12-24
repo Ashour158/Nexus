@@ -1,3 +1,4 @@
+import { refreshAccess } from '../lib/role-grants.js';
 import { signupPlan } from './usage.service.js';
 import type { FastifyRequest } from 'fastify';
 import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
@@ -192,14 +193,26 @@ export async function loginWithPassword(
   }
   const ok = await verifyPassword(password, user.passwordHash);
   if (!ok) {
+    await runInTenantScope({tenantId:user.tenantId,userId:user.id}, async () =>
+      await prisma.auditLog.create({data:{
+        tenantId:user.tenantId,userId:user.id,action:'auth.login.failed',resource:'session',
+        ipAddress:meta.ip,userAgent:meta.userAgent,
+      }}));
     throw new UnauthorizedError('Invalid email or password');
   }
 
   ((request as any).requestContext as { set: (key: string, value: string) => void }).set('tenantId', user.tenantId);
   // From here the tenant is known, so every write runs inside it.
   return runInTenantScope({ tenantId: user.tenantId, userId: user.id }, async () => {
-    await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    return finalizeSession(keyStore, prisma, user, meta);
+    const result = await finalizeSession(keyStore, prisma, user, meta);
+    if (!result.mfaRequired) {
+      await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+      await prisma.auditLog.create({data:{
+        tenantId:user.tenantId,userId:user.id,action:'auth.login',resource:'session',
+        ipAddress:meta.ip,userAgent:meta.userAgent,
+      }});
+    }
+    return result;
   });
 }
 
@@ -371,7 +384,7 @@ export async function registerWorkspace(
 }
 
 /**
- * Shared session issuance: MFA gate → resolve roles (default SALES_REP) → persist
+ * Shared session issuance: MFA gate → resolve assigned roles → persist
  * refresh session → mint access token. Used by both Keycloak and password login.
  */
 /** A session as handed to the caller: the raw token exists only in this value. */
@@ -454,24 +467,8 @@ async function finalizeSession(
   if (withRoles?.isActive === false) throw new UnauthorizedError('Account suspended');
   if (!withRoles) throw new NotFoundError('User', user.id);
 
-  let roles = withRoles.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role);
-  if (roles.length === 0) {
-    const defaultRole = await prisma.role.findFirst({
-      where: { tenantId: user.tenantId, name: 'SALES_REP' },
-    });
-    if (defaultRole) {
-      await prisma.userRole.create({
-        data: { userId: user.id, roleId: defaultRole.id },
-      });
-      const again = await prisma.user.findUnique({
-        where: { id: user.id },
-        include: { userRoles: { include: { role: true } } },
-      });
-      roles =
-        again?.userRoles.map((ur: { role: { name: string; permissions: unknown } }) => ur.role) ?? [];
-    }
-  }
-
+  // Never infer a role on sign-in. Provisioning or an administrator grants it.
+  const roles = withRoles.userRoles.map(ur => ur.role);
   const { roleNames, permissions } = resolveUserPermissions(roles);
 
   const issued = await createSession(prisma, user, meta, { mfaVerified: false });
@@ -485,7 +482,7 @@ async function finalizeSession(
     ...(user.mustChangePassword ? { passwordChangeOnly: true } : {}),
   };
 
-  const accessToken = await keyStore.sign({ ...payload, accessVersion: withRoles.accessVersion ?? 0 } as Record<string, unknown>, {
+  const accessToken = await keyStore.sign({ ...payload, name:[withRoles.firstName,withRoles.lastName].filter(Boolean).join(' '), accessVersion: withRoles.accessVersion ?? 0 } as Record<string, unknown>, {
     expiresIn: accessExpiresIn(),
   });
 
@@ -580,7 +577,7 @@ export async function refreshTokens(
     const member = await prisma.user.findUnique({
       where: { id: account.id, tenantId: account.tenantId },
       select: {
-        isActive: true, email: true, accessVersion: true, mustChangePassword: true,
+        isActive: true, email: true, firstName:true, lastName:true, accessVersion: true, mustChangePassword: true,
         userRoles: { select: { role: { select: { name: true, permissions: true } } } },
       },
     });
@@ -616,7 +613,7 @@ export async function refreshTokens(
       permissions,
     };
 
-    const accessToken = await keyStore.sign({ ...payload, accessVersion: member.accessVersion ?? 0 } as Record<string, unknown>, {
+    const accessToken = await keyStore.sign({ ...payload, name:[member.firstName,member.lastName].filter(Boolean).join(' '), accessVersion: member.accessVersion ?? 0 } as Record<string, unknown>, {
       expiresIn: accessExpiresIn(),
     });
 
@@ -639,4 +636,36 @@ export async function revokeSession(
     return;
   }
   await prisma.session.deleteMany({ where: { userId } });
+}
+
+// End a cookie-backed session even if its access token has expired. Binding
+// the session hash and then the user gives us the two RLS scopes needed here.
+export async function endBrowserSession(prisma: AuthPrisma, token:string) {
+  const raw=rawLookupClient(prisma);
+  const hash=hashRefreshToken(token);
+  const session=await withSessionToken(raw,hash,tx=>(tx as unknown as AuthPrisma).session.findFirst({
+    where:{refreshTokenHash:hash},select:{userId:true,id:true,familyId:true},
+  }));
+  if (!session) return;
+  const account=await withAuthUserId(raw,session.userId,tx=>(tx as unknown as AuthPrisma).user.findFirst({
+    where:{id:session.userId},select:{tenantId:true,id:true},
+  }));
+  if (!account) return;
+  const {tenantId,id}=account;
+  const family=session.familyId ?? session.id;
+  await runInTenantScope({tenantId,userId:id},async()=>{
+    const member=await prisma.$transaction(async tx=>{
+      const removed=await tx.session.deleteMany({
+        where:{userId:id,user:{tenantId},OR:[{familyId:family},{id:family}]},
+      });
+      if (!removed.count) return null;
+      const next=await tx.user.update({
+        where:{tenantId,id},data:{accessVersion:{increment:1}},
+        select:{id:true,isActive:true,accessVersion:true},
+      });
+      await tx.auditLog.create({data:{tenantId,userId:id,action:'auth.logout',resource:'session'}});
+      return next;
+    });
+    if (member) await refreshAccess(tenantId,[member]);
+  });
 }

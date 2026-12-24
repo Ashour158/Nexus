@@ -1,3 +1,4 @@
+import { validTimeZone } from '../lib/time-zone.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -57,7 +58,7 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       lastName: z.string().min(1).max(100).optional(),
       phone: z.string().max(50).optional(),
       locale: z.string().max(10).optional(),
-      timezone: z.string().max(50).optional(),
+      timezone: z.string().max(50).refine(validTimeZone, 'Unknown time zone').optional(),
       avatarUrl: z.string().url().max(2048).optional(),
       notificationPrefs: z.record(z.string(), z.unknown()).optional(),
       dashboardLayout: z.record(z.string(), z.unknown()).optional(),
@@ -68,7 +69,7 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
       lastName: z.string().min(1).max(100).optional(),
       phone: z.string().max(50).optional(),
       locale: z.string().max(10).optional(),
-      timezone: z.string().max(50).optional(),
+      timezone: z.string().max(50).refine(validTimeZone, 'Unknown time zone').optional(),
       avatarUrl: z.string().url().max(2048).optional(),
       notificationPrefs: z.record(z.string(), z.unknown()).optional(),
       dashboardLayout: z.record(z.string(), z.unknown()).optional(),

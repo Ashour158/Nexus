@@ -511,7 +511,7 @@ model Contract {
   startDate       DateTime?
   endDate         DateTime?
   autoRenew       Boolean        @default(false)
-  renewalTermDays Int            @default(30)
+  renewalTermDays Int            @default(365)
   currency        String         @default("USD")
   totalValue      Decimal        @db.Decimal(19, 3)
   signedAt        DateTime?
@@ -589,6 +589,8 @@ enum SubscriptionStatus {
 }
 
 model Invoice {
+  /// Write-once legal identity at first issue. Null on pre-migration records.
+  issuerSnapshot Json?
   issuedAt       DateTime?
   sentAt         DateTime?
   voidedAt       DateTime?

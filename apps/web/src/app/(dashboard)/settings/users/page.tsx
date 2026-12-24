@@ -125,6 +125,8 @@ export default function SettingsUsersPage(): JSX.Element {
   const [inviteRoleId, setInviteRoleId] = useState('');
   const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
 
+  const [leaver, setLeaver] = useState<{ id: string; email: string } | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [active,setActive] = useState(true);
   const usersQuery = useUsers({ search, limit: 100, isActive:active });
   const rolesQuery = useRoles();
@@ -157,6 +159,19 @@ export default function SettingsUsersPage(): JSX.Element {
 
   return (
     <div className="space-y-4 px-6 py-6">
+      <dialog ref={dialog} aria-labelledby="deactivate-title" onClose={() => setLeaver(null)}
+        className="max-w-md rounded-xl bg-surface p-6 text-on-surface shadow-xl backdrop:bg-black/40">
+        <h2 id="deactivate-title" className="font-semibold">Deactivate {leaver?.email}?</h2>
+        <p className="my-3 text-sm">Access ends immediately. Open leads, accounts, contacts and deals stay assigned until you transfer them.</p>
+        <Link href="/settings/data-privacy" className="text-sm underline">Transfer CRM ownership first</Link>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={() => dialog.current?.close()}>Cancel</Button>
+          <Button type="button" disabled={!leaver || deactivateUser.isPending} onClick={() => {
+            if (!leaver) return;
+            deactivateUser.mutate(leaver.id, { onSuccess: () => { dialog.current?.close(); setActive(false); } });
+          }}>Deactivate user</Button>
+        </div>
+      </dialog>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-on-surface">User Management</h1>
@@ -241,6 +256,9 @@ export default function SettingsUsersPage(): JSX.Element {
                           const next = !u.isActive;
                           if (next && !u.identitySyncPending) {
                             updateUser.mutate({ id: u.id, data: { isActive: true } });
+                          } else if (u.isActive) {
+                            setLeaver({ id: u.id, email: u.email });
+                            dialog.current?.showModal();
                           } else {
                             deactivateUser.mutate(u.id, {onSuccess:()=>setActive(false)});
                           }

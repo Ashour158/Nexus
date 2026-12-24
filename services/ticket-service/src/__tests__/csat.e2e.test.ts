@@ -8,7 +8,7 @@
  * the API has no reason to expose.
  */
 
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { vi, afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { TicketTestApp } from './support/ticket-app.js';
 import { buildTicketApp, resetTicketDb } from './support/ticket-app.js';
 import { describeWithDb, authHeader, TICKET_DB_URL } from './support/harness.js';
@@ -18,9 +18,19 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
 
   beforeAll(async () => {
     ctx = await buildTicketApp();
+    // This DB suite starts ticket-service alone. The assignment check normally
+    // consults auth's active, support-capable directory under the caller JWT.
+    vi.spyOn(globalThis,'fetch').mockImplementation(async (input,init)=>{
+      const url = new URL(String(input));
+      if (url.pathname !== '/api/v1/me/directory' || !new Headers(init?.headers).get('authorization')
+        || url.searchParams.get('forTicket') !== 'true') throw new Error('Unexpected lookup');
+      const id = url.searchParams.get('userId');
+      return Response.json({data:{data:id === 'rep' ? [{id}] : []}});
+    });
   });
 
   afterAll(async () => {
+    vi.restoreAllMocks();
     await ctx.close();
   });
 

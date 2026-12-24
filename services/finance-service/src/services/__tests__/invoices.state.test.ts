@@ -1,3 +1,4 @@
+import { RecordPaymentSchema } from '@nexus/validation';
 import { describe, expect, it, vi } from 'vitest';
 import { runInAmbientTransaction } from '@nexus/shared-types';
 import { BusinessRuleError } from '@nexus/service-utils';
@@ -47,6 +48,7 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
     ...data,
   }));
   const prisma = {
+    legalEntity: { findFirst: vi.fn(async () => null) },
     accountCreditProfile: { findFirst: vi.fn(async () => null) },
     withholdingTaxRule: { findMany: vi.fn(async () => []) },    invoice: {
       findFirst: vi.fn(async () => row),
@@ -240,6 +242,25 @@ describe('invoice issuance evidence', () => {
     expect(event).toContain('"currency":"AED"');
     expect(event).toContain('"total":114');
   });
+  it('uses the legal entity selected at issue and keeps the saved name on mutation', async () => {
+    const { service, prisma } = serviceFor(invoiceRow());
+    const seller = { id: 'first', legalName: 'First', countryCode: 'EG', taxRegistrationNo: 'EG100' };
+    prisma.legalEntity.findFirst.mockResolvedValue(seller as never);
+    const saved = await service.sendInvoice(TENANT, 'inv_1');
+    seller.legalName = 'Second';
+    expect(saved.issuerSnapshot).toMatchObject({ id: 'first', legalName: 'First', timeZone: 'Africa/Cairo', taxRegistrationNo: 'EG100' });
+  });
+
+  it('settles a five-fil final KWD receipt without accepting fractions of a cent in EGP', async () => {
+    const { service, prisma } = serviceFor(invoiceRow({ currency: 'KWD', status: 'PARTIAL', total: '1.005', taxAmount: 0, paidAmount: 1 }));
+    prisma.payment.findMany.mockResolvedValue([{ status: 'COMPLETED', amount: 1, currency: 'KWD' }]);
+    const payment = RecordPaymentSchema.parse({ amount: 0.005, currency: 'KWD', method: 'WIRE' });
+    await service.recordPayment(TENANT, 'inv_1', payment);
+    expect(prisma.invoice.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'PAID' }) }));
+    const egp = serviceFor(invoiceRow({ status: 'SENT' }));
+    await expect(egp.service.recordPayment(TENANT, 'inv_1', { ...payment, currency: 'EGP' })).rejects.toThrow();
+  });
+
   it('timestamps first send without replacing an earlier issue time', async () => {
     const issuedAt = new Date('2026-01-01T12:00:00Z');
     const { service } = serviceFor(invoiceRow({ issuedAt, submissionState: 'CLEARED' }));

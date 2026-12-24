@@ -1,5 +1,7 @@
 'use client';
 
+import { useUsers } from '@/hooks/use-users';
+import { memberLabel } from '@/lib/member-label';
 import { AnalyticsExplorer } from './analytics-explorer';
 import { useMemo, useState, type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -109,6 +111,7 @@ export default function AnalyticsPage(): ReactElement {
 
 function SalesPerformance(): ReactElement {
   const [dateRange, setDateRange] = useState('all');
+  const directory = useUsers({limit: 100});
   const [user, setUser] = useState('all');
   const [status, setStatus] = useState('all');
   const [showFilters, setShowFilters] = useState(false);
@@ -133,13 +136,15 @@ function SalesPerformance(): ReactElement {
   });
 
   const rows = useMemo(() => {
-    const source = data?.performance ?? [];
+    const sellers = new Map((directory.data?.data ?? []).map(member => [member.id, memberLabel(member)]));
+    const source = (data?.performance ?? []).map(row => ({ ...row, ownerName:
+      sellers.get(row.ownerId) ?? (row.ownerName && row.ownerName !== row.ownerId ? row.ownerName : 'Unavailable') }));
     const q = search.trim().toLowerCase();
     const since = Date.now() - Number(dateRange) * 86_400_000;
     return source.filter((row) => {
       if (dateRange !== 'all' && !(Date.parse(row.date) >= since)) return false;
       if (status !== 'all' && status !== row.status) return false;
-      if (user !== 'all' && user !== row.ownerName) return false;
+      if (user !== 'all' && user !== row.ownerId) return false;
       if (!q) return true;
       return (
         row.customer.toLowerCase().includes(q) ||
@@ -148,7 +153,7 @@ function SalesPerformance(): ReactElement {
         row.status.toLowerCase().includes(q)
       );
     });
-  }, [data?.performance, search, dateRange, user, status]);
+  }, [directory.data, data?.performance, search, dateRange, user, status]);
 
   const totals = summarizeSales(rows);
   const price = (key: 'won' | 'open' | 'weighted') => totals.map(group => formatCurrency(group[key], group.currency)).join(' · ') || '—';
@@ -181,7 +186,7 @@ function SalesPerformance(): ReactElement {
         return '"' + safe.replaceAll('"', '""') + '"';
       }).join(',')).join('\r\n');
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.href = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
     link.download = 'filtered-transactions.csv';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -244,8 +249,11 @@ function SalesPerformance(): ReactElement {
             options={[[ 'all', 'All dates' ], ['30', 'Last 30 Days'], ['90', 'Last 90 Days']]} />
           <SelectControl label="Owner" value={user} onChange={(v) => { setUser(v); setPage(1); }} options={[
             ['all', 'All owners'],
-            ...Array.from(new Set(data.performance?.map((row) => row.ownerName)))
-              .map((owner) => [owner, owner] as [string, string]),
+            ...Array.from(new Map(data.performance?.map(row => {
+              const member = directory.data?.data?.find(item => item.id === row.ownerId);
+              return [row.ownerId, member ? memberLabel(member) :
+                row.ownerName && row.ownerName !== row.ownerId ? row.ownerName : 'Unavailable'] as [string,string];
+            }))),
           ]} />
           {showFilters && <SelectControl label="Status" value={status}
             onChange={(v) => { setStatus(v); setPage(1); }} options={[

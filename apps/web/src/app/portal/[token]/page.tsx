@@ -4,6 +4,7 @@ import { quoteUrl, readableQuote, canRespond } from '@/lib/portal-quote';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { directionFor } from '@/i18n/config';
 import { createHash } from 'node:crypto';
+import { QuoteDownload } from './quote-download';
 import { QuoteDecision } from './quote-decision';
 
 /**
@@ -72,6 +73,7 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
           ctx.decision === 'accepted' ? 'Quote accepted' : 'Quote rejected'}</h1>
         <p>{closed ? 'This offer was superseded. No response was applied. Contact your sales representative for the current offer.' :
           'Your response is confirmed. Save this reference for your records.'}</p>
+        {ctx.decision === 'accepted' && ctx.receipt && <QuoteDownload token={params.token} />}
         {ctx.receipt && <div>
           <p>Quote {ctx.receipt.quoteNumber} · {ctx.receipt.currency} {ctx.receipt.total}</p>
           <p>Seller: {ctx.receipt.sellerName || 'Issuer not configured'}</p>
@@ -171,9 +173,7 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
         ) : (
           <p className="w-full text-sm text-on-surface-variant">This quote is closed or expired and cannot receive another response.</p>
         )}
-        <a className="rounded-md border border-outline-variant px-4 py-2 text-sm font-medium" href={'/api/portal/' + encodeURIComponent(params.token)} download>
-          Download PDF
-        </a>
+        <QuoteDownload token={params.token} />
       </section>
 
       {quote.terms ? (

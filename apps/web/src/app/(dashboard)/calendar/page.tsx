@@ -1,9 +1,11 @@
 'use client';
+import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
 import { RecordPicker } from '@/components/crm/record-picker';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useActivities } from '@/hooks/use-activities';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
@@ -37,10 +39,9 @@ const TYPE_COLORS: Record<EventType, string> = {
 };
 
 export default function CalendarPage() {
-  useEffect(() => {
-    document.getElementById('hour-8')?.scrollIntoView({ block: 'start' });
-  }, []);
-
+  const {display, time, dayKey} = useWorkspaceDate();
+  const [anchor, setAnchor] = useState('');
+  const day = anchor || dayKey(Date.now());
   const qc = useQueryClient();
   const [view, setView] = useState<'day' | 'week' | 'month'>('week');
   const [showCreate, setShowCreate] = useState(false);
@@ -97,17 +98,38 @@ export default function CalendarPage() {
     },
   });
 
-  const grouped = useMemo(() => {
-    const list = events.data ?? [];
-    const g = new Map<string, CalendarEvent[]>();
-    for (const e of list) {
-      if (!e.startAt) continue;
-      const key = new Date(e.startAt).toLocaleDateString(undefined, { dateStyle: 'full' });
-      if (!g.has(key)) g.set(key, []);
-      g.get(key)?.push(e);
-    }
-    return [...g.entries()];
-  }, [events.data]);
+  const start = new Date(day+'T00:00:00Z');
+  if (view === 'week') start.setUTCDate(start.getUTCDate() - (start.getUTCDay()+6)%7);
+  if (view === 'month') start.setUTCDate(1);
+  function move(direction:number) {
+    const next = new Date(start);
+    if (view === 'month') next.setUTCMonth(next.getUTCMonth()+direction);
+    else next.setUTCDate(next.getUTCDate()+direction*(view === 'week' ? 7 : 1));
+    return next.toISOString().slice(0,10);
+  }
+  const first = start.toISOString().slice(0,10);
+  const after = move(1);
+  const dayMs = 86400000;
+  // Fetch a buffer around midnight. The final window is the user's local day.
+  const activities = useActivities({
+    limit:100, dueAfter:new Date(start.getTime()-dayMs).toISOString(),
+    dueBefore:new Date(Date.parse(after)+dayMs).toISOString(),
+  }, { enabled:hasPermission('activities:read'), allPages:true });
+  const local:CalendarEvent[] = (activities.data?.data ?? []).flatMap(row => {
+    if (!row.dueDate || row.status === 'CANCELLED') return [];
+    const eventType:EventType = row.type === 'MEETING' ? 'meeting' : row.type === 'CALL' ? 'call' : 'task';
+    return [{id:'crm-'+row.id, activityId:row.id, provider:'CRM', externalId:'',syncedAt:'',
+      startAt:row.dueDate,endAt:row.dueDate,summary:row.subject,eventType}];
+  });
+  const represented = new Set(local.map(row=>row.activityId));
+  const list = [...local,...(events.data ?? []).filter(row=>!represented.has(row.activityId))]
+    .filter(row=>Number.isFinite(Date.parse(row.startAt))).sort((a,b)=>Date.parse(a.startAt)-Date.parse(b.startAt));
+  const g = new Map<string,CalendarEvent[]>();
+  for (const row of list) {
+    const key = dayKey(new Date(row.startAt));
+    if (key >= first && key < after) g.set(key, [...(g.get(key) ?? []), row]);
+  }
+  const grouped = Array.from(g.entries());
 
   const latestSync = Math.max(0, ...(events.data ?? []).map(e => Date.parse(e.syncedAt)));
   return (
@@ -143,11 +165,18 @@ export default function CalendarPage() {
             )}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-on-surface-variant">Last synced: {latestSync ? new Date(latestSync).toLocaleString() : 'Never'}</span>
+            <span className="text-on-surface-variant">Last synced: {latestSync ? display(new Date(latestSync)) : 'Never'}</span>
             <button onClick={() => sync.mutate()} className="rounded border border-outline-variant px-2 py-1" disabled={!linked || sync.isPending || !(manage || hasPermission('activities:update'))}>Sync</button>
             {hasPermission('integrations:read') && <Link href="/settings/integrations" className="rounded border border-outline-variant px-2 py-1">Integrations</Link>}
           </div>
         </div>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <button onClick={()=>setAnchor(move(-1))}>Previous {view}</button>
+          <button className="underline" onClick={()=>setAnchor('')}>Today</button>
+          <button onClick={()=>setAnchor(move(1))}>Next {view}</button>
+          <strong>{first} – {new Date(Date.parse(after)-dayMs).toISOString().slice(0,10)}</strong>
+        </div>
+        {activities.isError && <p role="alert">CRM activities could not be loaded.</p>}
         <div className="grid gap-3 md:grid-cols-2">
           {grouped.map(([date, list]) => (
             <div key={date} className="rounded border border-outline-variant p-3">
@@ -156,7 +185,7 @@ export default function CalendarPage() {
                 {list.map((event) => (
                   <button key={event.id} onClick={() => setSelected(event)} className="w-full rounded border border-outline-variant p-2 text-start hover:bg-surface-container-low">
                     <div className="flex items-center justify-between">
-                      <p className="text-sm font-medium">{new Date(event.startAt).toLocaleTimeString(undefined, { timeStyle: 'short' })} · {event.summary || 'Meeting'}</p>
+                      <p className="text-sm font-medium">{time(new Date(event.startAt))} · {event.summary || 'Meeting'}</p>
                       <span className={`rounded px-2 py-0.5 text-xs ${TYPE_COLORS[event.eventType ?? 'meeting']}`}>{event.provider}</span>
                     </div>
                   </button>
@@ -164,50 +193,29 @@ export default function CalendarPage() {
               </div>
             </div>
           ))}
-          {grouped.length === 0 ? (
-            events.isLoading ? (
+          {!activities.isError && grouped.length === 0 ? (
+            events.isLoading || activities.isLoading ? (
               <p className="text-sm text-on-surface-variant">Loading...</p>
             ) : (
               <CRMEmptyState
                 icon={CalendarDays}
                 title="Nothing scheduled"
                 description="No meetings or tasks scheduled for this period"
-                action={<button onClick={() => setShowCreate(true)}>+ Add Event</button>}
+                action={<Link href="/tasks">Open tasks</Link>}
               />
             )
           ) : null}
         </div>
       </CRMCard>
 
-      {view === 'week' ? (
-        <CRMCard className="max-h-[420px] overflow-y-auto" title="Week working hours">
-          <div className="space-y-0">
-            {Array.from({ length: 24 }, (_, hour) => {
-              const isWorkingHour = hour >= 8 && hour < 18;
-              const label =
-                hour === 0 ? '12 AM' : hour < 12 ? `${hour} AM` : hour === 12 ? '12 PM' : `${hour - 12} PM`;
-              return (
-                <div
-                  key={hour}
-                  id={`hour-${hour}`}
-                  className={`grid grid-cols-[80px_1fr] items-center border-b border-outline-variant py-2 ${isWorkingHour ? 'bg-surface' : 'bg-surface-container-low/60'}`}
-                >
-                  <span className={`px-2 text-xs ${isWorkingHour ? 'text-on-surface-variant' : 'text-outline'}`}>{label}</span>
-                  <div className="h-8 rounded border border-dashed border-outline-variant" />
-                </div>
-              );
-            })}
-          </div>
-        </CRMCard>
-      ) : null}
-
       {selected ? (
         <CRMSidePanel title="Event details">
           <p className="mt-2 text-sm">{selected.summary}</p>
-          <p>{new Date(selected.startAt).toLocaleString()} – {new Date(selected.endAt).toLocaleString()}</p>
+          <p>{display(selected.startAt)}{selected.provider !== 'CRM' && ' – ' + display(selected.endAt)}</p>
           {selected.dealId && <Link href={'/deals/' + encodeURIComponent(selected.dealId)} className="underline">Open linked deal</Link>}
           <p className="text-sm text-on-surface-variant">Provider: {selected.provider}</p>
-          <p className="text-sm text-on-surface-variant">Synced: {new Date(selected.syncedAt).toLocaleString()}</p>
+          {selected.provider === 'CRM' ? <Link href={selected.eventType === 'task' ? '/tasks' : '/activities'}>Open CRM activities</Link>
+            : <p className="text-sm text-on-surface-variant">Synced: {display(selected.syncedAt)}</p>}
         </CRMSidePanel>
       ) : null}
 

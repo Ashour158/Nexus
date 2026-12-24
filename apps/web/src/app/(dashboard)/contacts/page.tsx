@@ -5,7 +5,7 @@ import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { useRef, useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { useConfirm } from '@/hooks/use-confirm';
 import type { Contact } from '@nexus/shared-types';
 import {
@@ -162,6 +162,7 @@ export default function ContactsPage(): ReactElement {
   });
   const usersQuery = useUsers({ limit: 200 });
   const accountsQuery = useAccounts({ limit: 200 });
+  const creating = useRef(false);
   const createContact = useCreateContact();
   const updateContact = useUpdateContact();
   const deleteContact = useDeleteContact();
@@ -387,9 +388,12 @@ export default function ContactsPage(): ReactElement {
         notify.error('Validation error', Object.values(missing)[0]);
         return;
       }
+      if (creating.current) return;
+      creating.current = true;
       createContact.mutate(
         { ...mutationPayload, accountId, ownerId },
         {
+          onSettled: () => { creating.current = false; },
           onSuccess: () => {
             setDrawerMode(null);
             setDraft(EMPTY_DRAFT);
@@ -408,14 +412,14 @@ export default function ContactsPage(): ReactElement {
         description={uiLabel("Manage contact details, ownership and communication preferences.")}
         actions={
           <>
-            <button
+            {hasPermission('contacts:create') && hasPermission('data:import') && <button
               type="button"
               onClick={() => setImportOpen(true)}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 text-sm font-bold text-on-surface transition hover:bg-surface-container-low"
             >
               <Upload className="h-4 w-4" />
               {uiLabel("Import")}
-            </button>
+            </button>}
             <ExportButton module="contacts" visible={contacts} selectedIds={selectedIds} />
             {canManageDuplicates && (
               <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium" href="/contacts/duplicates">
@@ -449,7 +453,7 @@ export default function ContactsPage(): ReactElement {
           </>
         }
         metrics={
-          <CRMMetricGrid>
+          contactsQuery.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard
               icon={Users}
               label={uiLabel("Total contacts")}
@@ -955,12 +959,19 @@ function ContactFormPanel({
   onClose: () => void;
 }) {
   const uiLabel = useWorkspaceLabel();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal?.();
+    panel?.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus();
+    return () => panel?.close?.();
+  }, []);
   return (
-    <div className="fixed inset-0 z-50 flex">
-      <button type="button" aria-label={uiLabel("Close")} className="flex-1 bg-inverse-surface/40" onClick={onClose} />
-      <form onSubmit={onSubmit} className="flex w-full max-w-md flex-col bg-surface shadow-xl">
+    <dialog ref={dialog} aria-labelledby="contact-form-heading" onCancel={onClose}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-md p-0 backdrop:bg-inverse-surface/40">
+      <form onSubmit={onSubmit} className="flex h-full w-full max-w-md flex-col bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
-          <h2 className="text-lg font-bold text-on-surface">{mode === 'edit' ? 'Edit contact' : 'New contact'}</h2>
+          <h2 id="contact-form-heading" className="text-lg font-bold text-on-surface">{mode === 'edit' ? 'Edit contact' : 'New contact'}</h2>
           <button type="button" aria-label={uiLabel("Close")} onClick={onClose} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container-high">
             <X className="h-5 w-5" />
           </button>
@@ -975,7 +986,7 @@ function ContactFormPanel({
             label={uiLabel("Linked account")}
             value={draft.accountId}
             error={fieldErrors.accountId}
-            required={requiredFields.has('accountId')}
+            required={mode === 'new' || requiredFields.has('accountId')}
             onChange={(value) => onDraftChange({ ...draft, accountId: value })}
             options={accounts.map((account) => ({ value: account.id, label: account.name }))}
           />
@@ -1044,7 +1055,7 @@ function ContactFormPanel({
           </button>
         </div>
       </form>
-    </div>
+    </dialog>
   );
 }
 

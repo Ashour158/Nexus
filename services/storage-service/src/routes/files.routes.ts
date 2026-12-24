@@ -148,10 +148,19 @@ export async function registerFilesRoutes(
 
       r.delete(
         '/files/:id',
-        { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
+        // The service enforces tenant and uploader/admin ownership. Recheck
+        // current record access for uploaders before allowing removal.
         async (request, reply) => {
           const { id } = z.object({ id: z.string() }).parse(request.params);
           const jwt = request.user as JwtPayload;
+          const roles = jwt.roles ?? [];
+          if (!roles.includes('ADMIN') && !roles.includes('SUPER_ADMIN')) {
+            const row = await files.metadata(jwt.tenantId, id);
+            if (row.uploadedBy !== jwt.sub) throw new ForbiddenError();
+            await recordAccess(request, row.entityType, row.entityId, true);
+          } else if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.SETTINGS.UPDATE)) {
+            throw new ForbiddenError();
+          }
           await files.deleteFile(jwt.tenantId, id, jwt.sub, jwt.roles ?? []);
           return reply.send({ success: true, data: { id, deleted: true } });
         }

@@ -40,6 +40,22 @@ function canReadDataset(jwt: JwtPayload, dataset: Dataset) {
   return checkPermission(jwt.permissions ?? [], `${resources[dataset] ?? dataset}:read:all`);
 }
 
+function scopedActivities(jwt:JwtPayload) {
+  return !jwt.roles?.some(role=>role==='ADMIN'||role==='SUPER_ADMIN');
+}
+
+// The BI read model has no record sharing table. A bare activities:read grant
+// never authorizes cross-owner grouping, comparison or drilldown.
+export function scopeActivityReport(jwt:JwtPayload, body:Record<string,unknown>) {
+  if(!scopedActivities(jwt))return;
+  const joins=Array.isArray(body.joins)?body.joins:[];
+  if(joins.some(join=>join?.dataset==='activities') || (body.dataset==='activities' && joins.length))
+    throw new NexusError('FORBIDDEN','Activity joins require workspace reporting rights',403);
+  if(body.dataset!=='activities')return;
+  if(!jwt.sub)throw new NexusError('FORBIDDEN','A report owner is required',403);
+  body.filters=[...(Array.isArray(body.filters)?body.filters:[]),{field:'owner_id',op:'eq',value:jwt.sub}];
+}
+
 export function requireDatasetAccess(jwt: JwtPayload, spec: Record<string, unknown>) {
   const joins = Array.isArray(spec.joins) ? spec.joins : [];
   for (const dataset of [spec.dataset, ...joins.map((join) => join?.dataset)]) {
@@ -77,6 +93,7 @@ export async function registerQueryAnalyticsRoutes(
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
           requireDatasetAccess(jwt, body);
+          scopeActivityReport(jwt,body);
           await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], body);
           try {
             // Smart period-over-period: `compareToPrevious` + `range { field, from, to }`
@@ -112,6 +129,7 @@ export async function registerQueryAnalyticsRoutes(
           const jwt = request.user as JwtPayload;
           const body = (request.body ?? {}) as Record<string, unknown>;
           requireDatasetAccess(jwt, body);
+          scopeActivityReport(jwt,body);
           await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], body);
           try {
             const result = await svc.runDrillDown(jwt.tenantId, body);
@@ -166,6 +184,7 @@ export async function registerQueryAnalyticsRoutes(
           };
           if (!isDataset(body.dataset)) throw new ValidationError('unknown or missing dataset');
           requireDatasetAccess(jwt, { dataset: body.dataset });
+          scopeActivityReport(jwt,body);
           await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], { dataset: body.dataset });
           try {
             const result = await getTimeSeries(clickhouse, jwt.tenantId, {
@@ -200,6 +219,7 @@ export async function registerQueryAnalyticsRoutes(
           };
           if (!isDataset(q.dataset)) throw new ValidationError('unknown or missing dataset');
           requireDatasetAccess(jwt, { dataset: q.dataset });
+          if (q.dataset==='activities' && scopedActivities(jwt)) throw new NexusError('FORBIDDEN','Workspace activity insights are restricted',403);
           await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], { dataset: q.dataset });
           const measure: Measure | undefined =
             q.measureField && q.measureAgg ? { field: q.measureField, agg: q.measureAgg } : undefined;

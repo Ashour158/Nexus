@@ -1,3 +1,4 @@
+import { filterReadableRecords } from '../lib/sharing.js';
 import { regulated, requireRegulatedReview } from '../lib/regulated-review.js';
 import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
@@ -161,6 +162,8 @@ export interface DealListPagination {
 export interface ReadAccessContext {
   /** Ownership-scope Prisma `where` fragment (`{}` = all, `{ ownerId: ... }`, etc.). */
   ownershipWhere?: Record<string, unknown>;
+  reader?: import('@nexus/shared-types').JwtPayload;
+  subordinates?: ReadonlySet<string>;
   /** Caller roles from the JWT, used for field-level read masking. */
   roles?: string[];
 }
@@ -354,6 +357,22 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
     }
   }
 
+  // A manual win must use the same net as an automatic close. Never infer
+  // pre-tax value from a legacy gross-only quote or mix currencies.
+  async function acceptedValue(existing:Deal) {
+    if (!prisma.quoteProjection) return undefined;
+    const offer = await prisma.quoteProjection.findFirst({
+      where: {tenantId:existing.tenantId,dealId:existing.id,accountId:existing.accountId,
+        status:{in:['ACCEPTED','SIGNED','CONVERTED','CONVERTED_TO_ORDER']}},
+      orderBy:[{projectedAt:'desc'},{id:'desc'}],
+      select:{acceptedNet:true,currency:true},
+    });
+    if (!offer) return undefined;
+    if (offer.acceptedNet == null || offer.currency !== existing.currency)
+      throw new BusinessRuleError('Review the accepted quote currency and net value before closing.');
+    return {total:Number(offer.acceptedNet),currency:offer.currency};
+  }
+
   /** Loads a deal with all detail relations or throws `NotFoundError`. */
   async function loadDealWithRelations(
     tenantId: string,
@@ -397,22 +416,42 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       }
       const { page, limit, sortDir } = pagination;
       const sortField = resolveSortField(pagination.sortBy);
-      const orderBy: Prisma.DealOrderByWithRelationInput = {
-        [sortField]: sortDir,
-      };
-
+      const orderBy: Prisma.DealOrderByWithRelationInput = { [sortField]: sortDir };
+      let visibleTotal: number | undefined;
+      // Count only visible deals. Keep just the current page of IDs so even
+      // very large teams stay below the SQL bind-parameter limit.
+      if (access?.reader && !access.reader.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN')) {
+        const ids: string[] = [];
+        let cursor: string | undefined;
+        visibleTotal = 0;
+        const offset = (page - 1) * limit;
+        for (;;) {
+          const batch: { id: string; ownerId: string; territoryId: string | null }[] = await prisma.deal.findMany({
+            where, orderBy: [orderBy, { id: sortDir }], ...(cursor && { cursor: { id: cursor }, skip: 1 }), take: 2000,
+            select: { id: true, ownerId: true, territoryId: true },
+          });
+          const visible = await filterReadableRecords(prisma, tenantId, access.reader, 'deal', batch, access.subordinates);
+          for (const row of visible) {
+            if (visibleTotal >= offset && ids.length < limit) ids.push(row.id);
+            visibleTotal++;
+          }
+          if (batch.length < 2000) break;
+          cursor = batch[batch.length - 1]!.id;
+        }
+        where.id = { in: ids };
+      }
       // RR-H13: cache-aside. Key folds tenant + filters + pagination + ownership
       // scope + roles so RBAC-scoped / field-masked results never leak.
       const result = await cachedListRead(
         'deal',
         tenantId,
-        { filters, pagination, ownership: access?.ownershipWhere ?? null, roles: access?.roles ?? null },
+        { filters, pagination, visibleTotal, allowed: where.id, ownership: access?.ownershipWhere ?? null, roles: access?.roles ?? null },
         async () => {
           const [total, rows] = await Promise.all([
-            prisma.deal.count({ where }),
+            visibleTotal ?? prisma.deal.count({ where }),
             prisma.deal.findMany({
               where,
-              skip: (page - 1) * limit,
+              skip: visibleTotal === undefined ? (page - 1) * limit : 0,
               take: limit,
               orderBy: [orderBy, { id: sortDir }],
               ...(filters.forecastWindow && { include: { stage: { select: { probability: true } } } }),
@@ -937,6 +976,16 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (stageOutcome.transition === null && safeUpdateData.forecastCategory !== undefined) {
           delete stageOutcome.patch.forecastCategory;
         }
+        if (stageOutcome.transition === 'won') {
+          const quote = await acceptedValue(existing);
+          if (quote) {
+            if ((regulated(existing.pipeline) && quote.total !== Number(existing.amount)) ||
+                candidate.currency !== existing.currency || candidate.accountId !== existing.accountId)
+              throw new BusinessRuleError('The accepted offer must match the approved deal before closing.');
+            safeUpdateData.amount = new Prisma.Decimal(quote.total);
+            candidate.amount = safeUpdateData.amount;
+          }
+        }
         Object.assign(safeUpdateData, stageOutcome.patch);
         Object.assign(candidate, stageOutcome.patch);
       }
@@ -1300,6 +1349,14 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         { status: existing.status, lostReason: existing.lostReason },
         loss?.reason
       );
+      if (statusTransition === 'won') {
+        const quote = await acceptedValue(existing);
+        if (quote) {
+          if (regulated(existing.pipeline) && quote.total !== Number(existing.amount))
+            throw new BusinessRuleError('The accepted offer must match the approved deal before closing.');
+          Object.assign(stageData,{amount:new Prisma.Decimal(quote.total)});
+        }
+      }
       Object.assign(stageData, patch);
       if (loss) {
         if (!stage.isLost || stage.isWon || !loss.reason.trim()) {
@@ -1442,6 +1499,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      */
     async markDealWon(tenantId: string, id: string, accepted?: {total:number; currency:string}): Promise<Deal> {
       const existing = await loadDealOrThrow(tenantId, id);
+      if (existing.status === 'OPEN' && !accepted) accepted = await acceptedValue(existing);
       if (existing.status === 'OPEN' && regulated(existing.pipeline) && accepted && accepted.total !== Number(existing.amount)) {
         throw new BusinessRuleError('The accepted total must match the independently approved deal value.');
       }

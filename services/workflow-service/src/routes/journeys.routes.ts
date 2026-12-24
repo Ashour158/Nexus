@@ -1,3 +1,4 @@
+import { visibleRecord } from './command-journeys.routes.js';
 import { patchSchema } from '@nexus/validation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -22,7 +23,14 @@ const CreateJourneySchema = z.object({
   description: z.string().max(1000).optional(),
   entryTrigger: z.string().min(1),
   entryConfig: z.record(z.string(), z.unknown()).default({}),
-  nodes: z.array(z.unknown()).min(1),
+  nodes: z.array(z.object({
+    type: z.enum(['TRIGGER','ACTION','EMAIL','WAIT','NOTIFY','CONDITION','BRANCH','EXIT','END','GOAL','CREATE_TASK','SET_FIELD','ASSIGN']),
+    config: z.record(z.string(), z.unknown()).optional(),
+  }).passthrough().superRefine((node, ctx) => {
+    if (node.type === 'ACTION' && !['notify','set_field','assign','create_task','task','email'].includes(String(node.config?.action ?? node.action ?? '').toLowerCase())) {
+      ctx.addIssue({ code: 'custom', message: 'Choose a supported journey action.' });
+    }
+  })).min(1),
   edges: z.array(z.unknown()).default([]),
   settings: z.record(z.string(), z.unknown()).default({}),
 });
@@ -113,6 +121,8 @@ export async function registerJourneysRoutes(
       r.post('/journeys/:id/activate', { preHandler: requirePermission(PERMISSIONS.WORKFLOWS.UPDATE) }, async (request, reply) => {
         const id = IdParamSchema.parse(request.params).id;
         const jwt = request.user as JwtPayload;
+        const draft = await journeys.getJourneyOrThrow(jwt.tenantId, id);
+        if (!CreateJourneySchema.shape.nodes.safeParse(draft.nodes).success) throw new ValidationError('Review the journey steps before activation.');
         const row = await journeys.activateJourney(jwt.tenantId, id);
         return reply.send({ success: true, data: row });
       });
@@ -155,6 +165,8 @@ export async function registerJourneysRoutes(
         const jwt = request.user as JwtPayload;
         const target = await journeys.getJourneyOrThrow(jwt.tenantId, id);
         if (target.status !== 'ACTIVE') throw new ValidationError('Activate the journey before enrolling a contact.');
+        if (!CreateJourneySchema.shape.nodes.safeParse(target.nodes).success) throw new ValidationError('Review the journey steps before enrollment.');
+        await visibleRecord(request.headers.authorization, jwt.tenantId, 'contact', body.contactId);
         const row = await journeys.enrollContact(jwt.tenantId, id, body.contactId, body.metadata);
         return reply.code(201).send({ success: true, data: row });
       });

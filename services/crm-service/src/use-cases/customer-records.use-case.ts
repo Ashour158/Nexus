@@ -101,7 +101,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     if (input.entityType === 'account' && input.data.creditLimit !== undefined && !canSetCredit(ctx)) {
       refuseCreditEdit();
     }
-    return deps.services[input.entityType].create(actor(ctx).tenantId, input.data, actor(ctx).userId, actor(ctx).email);
+    return deps.services[input.entityType].create(actor(ctx).tenantId, input.data, actor(ctx).userId, actor(ctx).displayName ?? actor(ctx).email);
   }
 
   async function update(ctx: EngineContext, input: { ifMatch?: string; entityType: CustomerEntityType; id: string; data: Record<string, unknown> }): Promise<unknown> {

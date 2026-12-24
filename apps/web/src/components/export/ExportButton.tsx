@@ -19,6 +19,8 @@ export function ExportButton({ module, filters, visible, selectedIds }: ExportBu
   const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
   const [loading, setLoading] = useState(false);
   const [scope, setScope] = useState<'current' | 'filtered' | 'all'>('current');
+  const canExport = useAuthStore(s => s.hasPermission('data:export'));
+  if (!canExport) return null;
   const hasFilter = Object.entries(filters ?? {}).some(([key, value]) =>
     !['limit', 'page', 'moduleId'].includes(key) && value != null && value !== '' && value !== 'ALL');
   const current = selectedIds?.length ? selectedIds : visible?.map(row => row.id);

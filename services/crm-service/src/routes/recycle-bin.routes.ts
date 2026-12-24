@@ -90,6 +90,7 @@ export async function registerRecycleBinRoutes(
             });
           }
           const data = await recycle.list(jwt.tenantId, {
+            ownerId: jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN') ? undefined : jwt.sub,
             module: q.module as RecycleModule | undefined,
             q: q.q,
             page: q.page,
@@ -133,7 +134,9 @@ export async function registerRecycleBinRoutes(
             error: { code: 'FORBIDDEN', message: `Missing permission to restore ${module}`, requestId: request.id },
           });
         }
-        const data = await recycle.restore(module, jwt.tenantId, id);
+        const unrestricted = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+        const restored = await recycle.restore(module, jwt.tenantId, id, unrestricted ? undefined : jwt.sub);
+        const data = unrestricted ? restored : { id };
         return reply.send({ success: true, data });
       });
 

@@ -2,7 +2,10 @@
 
 import { MentionPicker, mentionedIds, type Mention } from '@/components/mention-picker';
 import { RecordTab } from '@/components/layout/record-tabs';
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClients } from '@/lib/api-client';
+import { AccountChoice, ContactChoice } from '@/components/tickets/create-ticket-modal';
+import { useEffect, useState, useRef } from 'react';
 import { useContact } from '@/hooks/use-contacts';
 import { useCampaign } from '@/hooks/use-campaigns';
 import { useAccount } from '@/hooks/use-accounts';
@@ -17,9 +20,11 @@ import { TicketStatusPill, TicketPriorityPill, SlaBreachBadge } from '@/componen
 import { useAuthStore } from '@/stores/auth.store';
 import { AssigneePicker, memberLabel } from '@/components/tickets/assignee-picker';
 import { useUsers } from '@/hooks/use-users';
-import { formatDateTime } from '@/lib/format';
+import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 import { cn } from '@/lib/cn';
 import {
+  type Ticket,
+  useUpdateTicket,
   useTicket,
   useTicketComments,
   useTicketHistory,
@@ -36,6 +41,54 @@ type Tab = 'comments' | 'history';
 
 const fieldStyle = { borderColor: 'var(--border-color)', color: 'var(--text-primary)' } as const;
 
+function TicketCorrection({ticket}: {ticket: Ticket}) {
+  const [open,setOpen] = useState(false);
+  const [search,setSearch] = useState('');
+  const [accountId,setAccountId] = useState('');
+  const [contactId,setContactId] = useState('');
+  const update = useUpdateTicket();
+  if (!open) return <Button type="button" variant="outline" onClick={()=>{
+    setSearch('');
+    setAccountId(ticket.accountId ?? '');
+    setContactId(ticket.requesterContactId ?? '');
+    setOpen(true);
+  }}>Edit ticket</Button>;
+  return <form className="space-y-2 text-sm [&_input]:w-full [&_textarea]:w-full" onSubmit={e=>{
+    e.preventDefault();
+    const values = new FormData(e.currentTarget);
+    const value = (key:string) => String(values.get(key) ?? '').trim();
+    update.mutate({id:ticket.id, data:{
+      subject:value('subject'), description:value('description') || null, requesterEmail:value('email') || null,
+      ...(accountId !== (ticket.accountId ?? '') && {accountId:accountId || null}),
+      ...(contactId !== (ticket.requesterContactId ?? '') && {requesterContactId:contactId || null}),
+    }},{onSuccess:()=>setOpen(false)});
+  }}>
+    <label>Subject<input required name="subject" defaultValue={ticket.subject}/></label>
+    <label>Description<textarea name="description" defaultValue={ticket.description ?? ''}/></label>
+    <label>Requester email<input type="email" name="email" defaultValue={ticket.requesterEmail ?? ''}/></label>
+    <label htmlFor="ticket-account">Account</label>
+    <AccountChoice {...{search,setSearch,accountId,setAccountId}}/>
+    <ContactChoice {...{contactId,setContactId}}/>
+    <Button type="submit" disabled={update.isPending}>Save changes</Button>
+    <Button type="button" variant="outline" onClick={()=>setOpen(false)}>Cancel</Button>
+  </form>;
+}
+
+function RelatedArticles({ticketId}: {ticketId: string}) {
+  const canRead = useAuthStore(s => s.hasPermission('knowledge:read'));
+  const articles = useQuery({
+    queryKey: ['tickets',ticketId,'articles'], enabled:canRead,
+    queryFn: () => apiClients.tickets.get<Array<{articleId:string; title?:string; status?:string}>>('/tickets/'+ticketId+'/articles'),
+  });
+  if (!canRead || (!articles.isError && !articles.data?.length)) return null;
+  return <InfoCard title="Related articles">
+    {articles.isError && <p>Related articles unavailable</p>}
+    {articles.data?.map(item=><Link className="block text-primary underline" key={item.articleId} href={'/knowledge/'+encodeURIComponent(item.articleId)}>
+      {item.title ?? 'Article unavailable'} {item.status}
+    </Link>)}
+  </InfoCard>;
+}
+
 function TicketLinks({contactId, campaignId}: {contactId?: string | null; campaignId?: unknown}) {
   const canReadContact = useAuthStore(s => s.hasPermission('contacts:read'));
   const canReadCampaign = useAuthStore(s => s.hasPermission('campaigns:read'));
@@ -45,7 +98,7 @@ function TicketLinks({contactId, campaignId}: {contactId?: string | null; campai
   return <>
     <div className="text-sm">Requester contact · {canReadContact && contact.data
       ? <Link className="text-primary underline" href={`/contacts/${contact.data.id}`}>{contact.data.firstName} {contact.data.lastName}</Link>
-      : contactId ? 'Linked contact' : '—'}</div>
+      : contactId ? 'Private contact. Ask the owner or administrator to share this record.' : '—'}</div>
     {safeId(campaignId) && <div className="text-sm">Source · {canReadCampaign && campaign.data
       ? <Link className="text-primary underline" href={`/campaigns/${campaign.data.id}`}>{campaign.data.name}</Link>
       : 'Campaign'}</div>}
@@ -63,6 +116,7 @@ export default function TicketDetailPage() {
 }
 
 function TicketDetailPageContent() {
+  const { display: formatDateTime } = useWorkspaceDate();
   const params = useParams();
   const ticketId = params.id as string;
   const [tab, setTab] = useState<Tab>('comments');
@@ -84,6 +138,7 @@ function TicketDetailPageContent() {
   const [finish, setFinish] = useState<TicketStatus | null>(null);
   const [disposition, setDisposition] = useState('ANSWERED');
   const [resolution, setResolution] = useState('');
+  const finishing = useRef(false);
   const assign = useAssignTicket();
 
   const ticket = ticketQuery.data;
@@ -205,7 +260,14 @@ function TicketDetailPageContent() {
               <div className="flex gap-4">
                 <button type="button" className="rounded bg-primary px-3 py-2 text-white disabled:opacity-50"
                   disabled={!ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
-                  onClick={()=>transition.mutate({id: ticket.id, status: finish, disposition, resolution: resolution.trim()}, {onSuccess:()=>{setFinish(null);setDisposition('ANSWERED');setResolution('');}})}>
+                  onClick={()=>{
+                    if (finishing.current) return;
+                    finishing.current = true;
+                    transition.mutate({id: ticket.id, status: finish, disposition, resolution: resolution.trim()}, {
+                      onSuccess:()=>{setFinish(null);setDisposition('ANSWERED');setResolution('');},
+                      onSettled:()=>{ finishing.current = false; },
+                    });
+                  }}>
                   {finish === 'CLOSED' ? 'Close ticket' : 'Resolve ticket'}
                 </button>
                 <button type="button" onClick={()=>setFinish(null)}>Cancel</button>
@@ -218,7 +280,7 @@ function TicketDetailPageContent() {
               <AssigneePicker id="assignee-select" value={ticket.assigneeId ?? ''}
                 current={users.find(user => user.id === ticket.assigneeId)} disabled={assign.isPending}
                 onChange={assigneeId => {
-                  if (assigneeId !== (ticket.assigneeId ?? '')) assign.mutate({ id: ticket.id, assigneeId });
+                  if (assigneeId !== (ticket.assigneeId ?? '')) assign.mutate({ id: ticket.id, expectedUpdatedAt: ticket.updatedAt, assigneeId }, {onError:()=>void ticketQuery.refetch()});
                 }} />
             </div>}
           </div>
@@ -267,12 +329,15 @@ function TicketDetailPageContent() {
 
         {/* Sidebar: requester / account / SLA */}
         <aside className="space-y-4">
+          {ticket.reopenCount > 0 && !ticket.queueId && !ticket.assigneeId && <p role="status">Reopened without a queue. Assign an available resolver.</p>}
+          <RelatedArticles ticketId={ticket.id} />
           <InfoCard title="Requester & account">
+            {canUpdate && <TicketCorrection key={ticket.id} ticket={ticket} />}
             <InfoRow label="Requester email" value={ticket.requesterEmail ?? '—'} />
             <TicketLinks contactId={ticket.requesterContactId} campaignId={ticket.customFields?.campaignId} />
             <div className="text-sm">Account · {ticket.accountId && canReadAccount && account.data
               ? <Link className="text-primary underline" href={`/accounts/${account.data.id}`}>{account.data.name}</Link>
-              : ticket.accountId ? 'Account unavailable' : '—'}</div>
+              : ticket.accountId ? 'Account unavailable. Ask the owner or administrator to share this record.' : '—'}</div>
           </InfoCard>
 
           <InfoCard title="Assignment">
@@ -359,6 +424,7 @@ function CommentsTab({
   hasAccount: boolean;
   userName: (id?: string | null) => string;
 }) {
+  const { display: formatDateTime } = useWorkspaceDate();
   const commentsQuery = useTicketComments(ticketId);
   const addComment = useAddTicketComment();
   const [mentions, setMentions] = useState<Mention[]>([]);
@@ -373,6 +439,10 @@ function CommentsTab({
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canUpdate || !body.trim() || addComment.isPending) return;
+    if (!navigator.onLine) {
+      setReceipt('You are offline. Your draft has not been sent. Reconnect and try again.');
+      return;
+    }
     setReceipt('');
     addComment.mutate(
       { id: ticketId, body: body.trim(), isInternal, ...(isInternal && mentions.length > 0 && { mentions: mentionedIds(body, mentions) }) },
@@ -516,6 +586,7 @@ function HistoryTab({
   ticketId: string;
   userName: (id?: string | null) => string;
 }) {
+  const { display: formatDateTime } = useWorkspaceDate();
   const historyQuery = useTicketHistory(ticketId);
   const events = historyQuery.data ?? [];
 

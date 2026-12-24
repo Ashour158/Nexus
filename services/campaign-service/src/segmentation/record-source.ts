@@ -75,7 +75,12 @@ export function createHttpRecordSource(): SegmentRecordSource {
           throw new Error(`${module} record source returned ${response.status} for ${path}`);
         }
         const { rows: pageRows, more } = extractRows(await response.json(), page);
-        rows.push(...pageRows);
+        rows.push(...(module === 'contact'
+          ? pageRows.map(row => ({ ...row, title: row.jobTitle ?? row.title }))
+          : pageRows));
+        if (more && (rows.length >= MAX_CANDIDATES_PER_MODULE || page === Math.ceil(MAX_CANDIDATES_PER_MODULE / PAGE_SIZE))) {
+          throw new Error('Audience too large to evaluate safely. Narrow the source before replacing membership.');
+        }
         if (!more || rows.length >= MAX_CANDIDATES_PER_MODULE) break;
       }
       return rows.slice(0, MAX_CANDIDATES_PER_MODULE);

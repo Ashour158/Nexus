@@ -98,6 +98,9 @@ export default function AdminSettingsPage() {
         <div className="rounded-xl border border-error bg-error-container/40 p-4 text-sm text-error">{error}</div>
       ) : null}
 
+      <p className="text-sm text-on-surface-variant">
+        Business hours and retention record your workspace policy. Scheduling, mail delivery and data deletion require separate configuration.
+      </p>
       <form onSubmit={onSubmit} className="space-y-5 rounded-xl border border-outline-variant bg-surface p-5">
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Default currency" hint="ISO 4217 code applied to new records">
@@ -108,7 +111,7 @@ export default function AdminSettingsPage() {
               className="w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm uppercase"
             />
           </Field>
-          <Field label="From email" hint="Sender address for system notifications">
+          <Field label="From email" hint="Preferred sender. Delivery uses the address configured by the mail provider.">
             <input
               type="email"
               value={settings.fromEmail}
@@ -140,7 +143,7 @@ export default function AdminSettingsPage() {
               className="w-full rounded border border-outline-variant bg-surface px-3 py-2 text-sm"
             />
           </Field>
-          <Field label="Data retention (days)" hint="How long transactional data is kept (1–3650)">
+          <Field label="Data retention (days)" hint="Policy target (1–3650 days). This setting does not delete or archive records.">
             <input
               type="number"
               min={1}

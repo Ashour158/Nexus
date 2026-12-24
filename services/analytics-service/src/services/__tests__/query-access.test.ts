@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { JwtPayload } from '@nexus/shared-types';
-import { requireDatasetAccess } from '../../routes/query.routes.js';
+import { requireDatasetAccess, scopeActivityReport } from '../../routes/query.routes.js';
 import { createQueryAnalyticsService } from '../query.analytics.js';
 import { ratesService } from '../rates.service.js';
 
@@ -87,4 +87,16 @@ it('recovers the immutable invoice currency from creation for legacy issuance hi
   expect(sql).toContain('WHERE e.tenant_id = {tenantId:String}');
   expect(sql).toContain('currency = {nativeCurrency:String}');
   expect(params).toMatchObject({ nativeCurrency: 'AED', tenantId: 'tenant' });
+});
+
+it('adds owner scope alongside the selected filters for staff activity reports', () => {
+  const jwt = { sub:'agent', roles:['SALES_REP'], permissions:['activities:read'] } as unknown as JwtPayload;
+  const filter = {field:'activity_type', op:'eq', value:'CALL'};
+  const report = { dataset:'activities', filters:[filter] };
+  scopeActivityReport(jwt, report);
+  expect(report.filters).toEqual([filter,{field:'owner_id',op:'eq',value:'agent'}]);
+  expect(() => scopeActivityReport(jwt,{dataset:'accounts',joins:[{dataset:'activities'}]})).toThrow();
+  const admin = { dataset:'activities', filters:[] };
+  scopeActivityReport({...jwt,roles:['ADMIN']}, admin);
+  expect(admin.filters).toEqual([]);
 });

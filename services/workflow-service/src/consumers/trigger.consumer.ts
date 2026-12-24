@@ -79,7 +79,11 @@ export async function startTriggerConsumer(
       return null;
     }
     const rootEventId = readRootEventId(event) ?? event.eventId;
-    return { ...event.payload, _workflowChain: { depth, rootEventId } };
+    const module = event.type.split('.')[0] ?? '';
+    const recordId = event.payload[module + 'Id'] ?? event.payload.id;
+    const link = ['deal','contact','lead','account','ticket','quote','invoice'].includes(module) && typeof recordId === 'string'
+      ? { [module + 'Id']: recordId, entityId: recordId, entityType: module } : {};
+    return { ...event.payload, ...link, _workflowChain: { depth, rootEventId } };
   };
 
   const onEvent = async (event: {

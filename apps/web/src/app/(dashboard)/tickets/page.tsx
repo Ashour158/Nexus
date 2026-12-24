@@ -46,6 +46,7 @@ export default function TicketsPage() {
 
 function TicketRegister() {
   const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
+  const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const canManageSla = useAuthStore((s) => s.hasPermission('settings:update'));
   const canCreate = useAuthStore((s) => s.hasPermission('tickets:create'));
 
@@ -87,7 +88,7 @@ function TicketRegister() {
         description="Track support cases, SLAs, and customer conversations"
         actions={<div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <BulkWorkButton module="tickets" rows={rows} />
-            <ExportButton module="tickets" visible={rows} filters={{ status, priority, assigneeId, search }} />
+          {canExport && <ExportButton module="tickets" visible={rows} filters={{ status, priority, assigneeId, search }} />}
           <SavedViewsControl
             entityType="ticket"
             currentFilters={{ status, priority, assigneeId, search }}
@@ -111,7 +112,7 @@ function TicketRegister() {
       />
 
       <div className="min-w-0 max-w-full space-y-4 overflow-x-auto">
-        <CRMToolbar><FilterBar
+        <CRMToolbar><div className="min-w-0 w-full [&_select]:max-w-full [&_input]:min-w-0 [&>div]:flex-wrap"><FilterBar
           searchPlaceholder="Search by subject, number, description…"
           searchValue={search}
           onSearchChange={(v) => {
@@ -157,7 +158,7 @@ function TicketRegister() {
               },
             },
           ]}
-        /></CRMToolbar>
+        /></div></CRMToolbar>
 
         {ticketsQuery.isError ? (
           <CRMErrorState title="Failed to load tickets." description="Try refreshing." />
@@ -203,7 +204,7 @@ function TicketRegister() {
               align: 'center',
               cell: (row) => {
                 if (!canUpdate) return <TicketStatusPill status={row.status} />;
-                const options = Array.from(new Set([row.status, ...allowedNextStatuses(row.status)])).map(
+                const options = Array.from(new Set([row.status, ...allowedNextStatuses(row.status).filter(s => s !== 'RESOLVED' && s !== 'CLOSED')])).map(
                   (s) => ({ label: s.replace('_', ' '), value: s })
                 );
                 return (

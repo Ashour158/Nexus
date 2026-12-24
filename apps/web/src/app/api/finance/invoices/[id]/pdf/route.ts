@@ -18,12 +18,13 @@ export async function GET(
     return NextResponse.json({ error: 'PDF generation failed' }, { status: res.ok ? 502 : res.status });
   }
 
+  const filename = res.headers.get('content-disposition')?.match(/filename="([A-Za-z0-9_. -]{1,120}\.pdf)"/i)?.[1] ?? 'invoice.pdf';
   const pdfBuffer = await res.arrayBuffer();
   return new NextResponse(pdfBuffer, {
     headers: {
       'Content-Type': 'application/pdf',
       'Cache-Control': 'private, no-store',
-      'Content-Disposition': `attachment; filename="invoice-${params.id}.pdf"`,
+      'Content-Disposition': `attachment; filename="${filename}"`,
     },
   });
 }

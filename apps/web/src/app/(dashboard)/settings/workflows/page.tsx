@@ -61,7 +61,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
   });
 
   const createWorkflow = useMutation({
-    mutationFn: (payload: unknown) => apiClients.workflow.post('/workflows', payload),
+    mutationFn: (payload: unknown) => apiClients.workflow.post<{id:string}>('/workflows', payload),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['workflows'] }),
   });
   const activateWorkflow = useMutation({
@@ -74,6 +74,8 @@ export default function SettingsWorkflowsPage(): JSX.Element {
   });
   const cards = useMemo(() => workflowsQuery.data ?? [], [workflowsQuery.data]);
 
+  const [saveError, setSaveError] = useState('');
+  const [createdId, setCreatedId] = useState('');
   async function onCreateWorkflow() {
     const triggerNodeId = 'n1';
     const conditionNodeId = 'n2';
@@ -81,7 +83,13 @@ export default function SettingsWorkflowsPage(): JSX.Element {
     const endNodeId = 'n4';
     const actionCfg = safeJson(actionConfig);
     const conditional = Boolean(conditionField.trim());
-    await createWorkflow.mutateAsync({
+    if (!actionCfg) {
+      setStep(3);
+      return;
+    }
+    setSaveError('');
+    try {
+      const draft = createdId ? { id: createdId } : await createWorkflow.mutateAsync({
       name,
       trigger,
       triggerConditions: {},
@@ -110,6 +118,13 @@ export default function SettingsWorkflowsPage(): JSX.Element {
         { from: actionNodeId, to: endNodeId },
       ],
     });
+      setCreatedId(draft.id);
+      await activateWorkflow.mutateAsync(draft.id);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Workflow was not activated. Review the action and try again.');
+      return;
+    }
+    setCreatedId('');
     setWizardOpen(false);
     setStep(1);
     setName('');
@@ -156,7 +171,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
       </section>
 
       {wizardOpen ? (
-        <Modal title="Workflow Wizard" onClose={() => setWizardOpen(false)}>
+        <Modal title="Workflow Wizard" onClose={() => { setWizardOpen(false); setStep(1); setCreatedId(''); setSaveError(''); }}>
           <div className="space-y-3">
             <p className="text-xs text-on-surface-variant">Step {step} / 4</p>
             {step === 1 ? (
@@ -188,6 +203,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
                   <option value="SET_FIELD">Set Field</option>
                   <option value="WEBHOOK">Webhook</option>
                 </select>
+                {!safeJson(actionConfig) && <p role="alert">Enter valid JSON settings as an object before continuing.</p>}
                 <Textarea rows={5} value={actionConfig} onChange={(e) => setActionConfig(e.target.value)} />
               </>
             ) : null}
@@ -199,16 +215,17 @@ export default function SettingsWorkflowsPage(): JSX.Element {
                 <p><strong>Action:</strong> {actionType}</p>
               </div>
             ) : null}
+            {saveError && <p role="alert">{saveError}</p>}
             <div className="flex justify-between">
-              <Button type="button" variant="secondary" onClick={() => setStep((s) => Math.max(1, s - 1))} disabled={step === 1}>
+              <Button type="button" variant="secondary" onClick={() => setStep((s) => Math.max(1, s - 1))} disabled={step === 1 || Boolean(createdId)}>
                 Back
               </Button>
               {step < 4 ? (
-                <Button type="button" onClick={() => setStep((s) => Math.min(4, s + 1))}>
+                <Button type="button" disabled={step === 3 && !safeJson(actionConfig)} onClick={() => setStep((s) => Math.min(4, s + 1))}>
                   Next
                 </Button>
               ) : (
-                <Button type="button" isLoading={createWorkflow.isPending} onClick={onCreateWorkflow}>
+                <Button type="button" isLoading={createWorkflow.isPending || activateWorkflow.isPending} onClick={onCreateWorkflow}>
                   Review + Activate
                 </Button>
               )}
@@ -271,12 +288,12 @@ function Modal({
   );
 }
 
-function safeJson(value: string): Record<string, unknown> {
+function safeJson(value: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(value) as unknown;
-    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
-    return {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    return null;
   } catch {
-    return {};
+    return null;
   }
 }

@@ -1,6 +1,11 @@
 import Fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { registerExportRoutes } from './export.routes.js';
+import { callInternalService } from '@nexus/service-utils';
+vi.mock('@nexus/service-utils', async importOriginal => ({
+  ...await importOriginal<typeof import('@nexus/service-utils')>(),
+  callInternalService: vi.fn(async () => ({success:true})),
+}));
 import { createImportService } from '../services/import.service.js';
 
 const tenantId = 'tenant';
@@ -35,7 +40,13 @@ it('exports active custom module fields under actor permissions and records a no
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('visible');
     expect(response.body).not.toContain('secret');
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({
+    tenantId, path:'/api/v1/internal/setup-audit', body:expect.objectContaining({
+      userId:'actor',action:'EXPORT',resource:'DataExport',
+      newValue:expect.objectContaining({module:'custom-records',moduleId}),
+    }),
+  }));
+  expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
       tenantId, module: 'data-exchange', changedBy: 'actor', fieldName: 'export.prepared',
     }) });
     expect(JSON.stringify(create.mock.calls)).not.toContain('visible');

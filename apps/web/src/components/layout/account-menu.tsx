@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { ChevronsUpDown, HelpCircle, LogOut, Moon, Sparkles, Sun, User } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -14,7 +14,6 @@ import { NavigationLocale, useNavLabel } from './navigation-locale';
 export function AccountMenu() {
   const label = useNavLabel();
   const locale = useContext(NavigationLocale);
-  const router = useRouter();
   const path = usePathname();
   const identity = useAuthStore((s) => s.displayName || s.email || label('User'));
   const email = useAuthStore((s) => s.email);
@@ -56,15 +55,12 @@ export function AccountMenu() {
     };
   }, [menuOpen]);
 
-  const onLogout = () => {
-    clearSession();
-    // Clear the HttpOnly access-token cookie server-side (client JS cannot clear
-    // it) as well as the JS-readable session flag (RR-H10). Fire-and-forget; the
-    // redirect to /login happens regardless.
-    void fetch('/api/auth/session', { method: 'DELETE' }).catch(() => {});
-    document.cookie = 'nexus_session=;path=/;expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  const onLogout = async () => {
     setMenuOpen(false);
-    router.push('/login');
+    const response = await fetch('/api/auth/session', {method:'DELETE',keepalive:true}).catch(()=>null);
+    clearSession();
+    document.cookie = 'nexus_session=;path=/;expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    window.location.replace(response?.ok ? '/login' : '/login?revocation=unconfirmed');
   };
 
   return (

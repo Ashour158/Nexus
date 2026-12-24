@@ -1,3 +1,4 @@
+import { createNotesService } from '../../services/notes.service.js';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
@@ -30,10 +31,11 @@ it.skipIf(!url)('tracks account completion and alerts once per stage stay under 
       const activity = (completedAt: Date) => client.activity.create({ data: {
         tenantId, ownerId, dealId: deal.id, type: 'TASK', subject: 'Call', status: 'COMPLETED', completedAt,
       } });
-      const note = await client.note.create({ data: {
-        tenantId, authorId: ownerId, content: 'Private contents', mentions: [ownerId, 'one', 'one'],
-      } });
-      await client.note.update({ where: { id: note.id }, data: { mentions: ['one', 'two'] } });
+      const notes = createNotesService(client as never);
+      const note = await notes.createNote(tenantId, {
+        dealId: deal.id, authorId: ownerId, content: 'Private contents', mentions: [ownerId, 'one', 'one'],
+      });
+      await notes.updateNote(tenantId, note.id, { mentions: ['one', 'two'] }, ownerId);
       const mentions = await client.outboxMessage.findMany({ where: {
         tenantId, aggregateId: note.id, eventType: 'note.mentioned',
       } });

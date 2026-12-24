@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
+import { callInternalService, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { DataPrisma } from '../prisma.js';
 import { createAuditService } from '../services/audit.service.js';
 import { createExportService } from '../services/export.service.js';
@@ -30,10 +31,24 @@ export async function registerExportRoutes(app: FastifyInstance, prisma: DataPri
   type Actor = { tenantId: string; sub: string; roles?: string[] };
   // Commit a non-PII receipt before any bytes are sent. A failed audit
   // operation must not silently release an unaudited export.
-  const receipt = (actor: Actor, requestId: string, module: string, file: { format: string; rowCount: number }, moduleId?: unknown) =>
-    audit.log(actor.tenantId, 'data-exchange', requestId, 'export.prepared', null,
+  const receipt = async (actor: Actor, requestId: string, module: string, file: { format: string; rowCount: number }, moduleId?: unknown) => {
+    await audit.log(actor.tenantId, 'data-exchange', requestId, 'export.prepared', null,
       JSON.stringify({ schemaVersion: 1, module, format: file.format, rows: file.rowCount,
         ...(module === 'custom-records' ? { moduleId } : {}) }), actor.sub);
+    // The download is released only after both the data-service receipt and the
+    // workspace audit log have acknowledged it. No row content is sent.
+    await callInternalService({
+      service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+      path: '/api/v1/internal/setup-audit', method: 'POST', timeoutMs: 3000, tenantId: actor.tenantId,
+      body: {
+        id: randomUUID(), userId: actor.sub, action: 'EXPORT', resource: 'DataExport',
+        resourceId: requestId.slice(0, 120), newValue: {
+          module, format: file.format, rows: file.rowCount,
+          ...(module === 'custom-records' && typeof moduleId === 'string' && { moduleId }),
+        },
+      },
+    });
+  };
 
   app.post('/api/v1/export/:module', { preHandler: requirePermission(PERMISSIONS.DATA.EXPORT) }, async (request, reply) => {
     const { module } = ParamsSchema.parse(request.params);

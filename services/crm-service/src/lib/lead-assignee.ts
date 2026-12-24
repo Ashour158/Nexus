@@ -1,11 +1,11 @@
 // Tenant binding is derived by Auth from the caller's own bearer. Do not trust
 // a requested tenant or a stale copy of the identity in the CRM database.
-export async function eligibleLeadOwner(ownerId: string, actor: string, bearer?: string) {
+export async function eligibleLeadOwner(ownerId: string, actor: string, bearer?: string, purpose: 'forLead' | 'forTask' | 'forDeal' = 'forLead') {
   if (ownerId === actor) return true;
   if (!bearer) return false;
   try {
     const url = new URL('/api/v1/me/directory', process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000');
-    url.searchParams.set('forLead', 'true');
+    url.searchParams.set(purpose, 'true');
     url.searchParams.set('userId', ownerId);
     url.searchParams.set('limit', '1');
     const response = await fetch(url, {

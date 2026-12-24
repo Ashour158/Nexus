@@ -13,7 +13,7 @@ describe.each([
   ['createTaxRate', 'taxRate'],
 ] as const)('%s tenant boundary', (method, model) => {
   const mutate = resolvers.Mutation[method];
-  const input = { tenantId: 'tenant-a', rate: 0.15, currency: 'USD' };
+  const input = { tenantId: 'tenant-a', rate: 0.15, currency: 'USD', ...(model === 'taxZone' && { country: 'SA' }) };
   it('refuses mismatched or missing verified identities before any insert', async () => {
     const create = vi.fn();
     const prisma = { [model]: { create } };
@@ -33,4 +33,12 @@ describe.each([
     await mutate(null, { input }, { prisma, tenantId: 'tenant-a', userId: 'user' });
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'tenant-a' }) });
   });
+});
+
+it('refuses a country-less tax zone even with matching tenant identity', async () => {
+  const create = vi.fn();
+  await expect(resolvers.Mutation.createTaxZone(null, { input: { tenantId: 'tenant-a', name: 'VAT' } }, {
+    prisma: { taxZone: { create } }, tenantId: 'tenant-a', userId: 'user',
+  })).rejects.toThrow('VAT country is required');
+  expect(create).not.toHaveBeenCalled();
 });

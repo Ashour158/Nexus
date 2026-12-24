@@ -218,6 +218,13 @@ describe('segments: create, evaluate, read back', () => {
   it('does not expose historical member identities after CRM access changes', async () => {
     const id = JSON.parse((await createSegment()).body).data.id;
     await app.inject({ method: 'POST', url: `/api/v1/segments/${id}/evaluate` });
+    const original = contacts;
+    contacts = [];
+    const refused = await app.inject({ method:'POST', url:`/api/v1/segments/${id}/evaluate` });
+    expect(refused.statusCode).toBeGreaterThanOrEqual(400);
+    contacts = original;
+    const preserved = await app.inject({method:'GET',url:`/api/v1/segments/${id}/members`});
+    expect(preserved.json().data).toHaveLength(3);
     contacts = [];
     const response = await app.inject({ method: 'GET', url: `/api/v1/segments/${id}/members` });
     expect(response.statusCode).toBe(200);

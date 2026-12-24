@@ -1,7 +1,8 @@
+import { resolveAccountTax } from '../lib/account-tax.js';
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { checkBillingCurrency, check, dayNumber, Money, numeric, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
+import { checkBillingCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
 import { allocateDocumentNumber } from '../lib/document-sequence.js';
 
@@ -127,14 +128,23 @@ export async function generateRenewal(
       if ([365, 366].includes(contract.renewalTermDays)) return sum.plus(new Money(delta).times(12 / months));
       return sum.plus(recurringCharge(end, end, renewedUntil, months, delta, contract.currency).charge);
     }, new Money(contract.totalValue.toString()));
-    const total = uplift(basis.toString(), contract.annualUpliftPct.toString(), contract.currency);
+    const subtotal = uplift(basis.toString(), contract.annualUpliftPct.toString(), contract.currency);
+    const account = await tx.account.findFirst({
+      where: { tenantId, id: contract.accountId }, select: { taxZoneId: true, country: true },
+    });
+    const { taxRate } = await resolveAccountTax(tx, tenantId, contract.accountId, account);
+    const scale = precision(contract.currency);
+    const fraction = new Money(taxRate ?? 0);
+    const taxAmount = new Money(subtotal).times(fraction).toFixed(scale);
+    const total = new Money(subtotal).plus(taxAmount).toFixed(scale);
     check(new Money(total).gt(0), 'Renewal requires a positive contract value.');
     const year = now.getUTCFullYear();
     const sequence = await allocateDocumentNumber(tx, tenantId, 'renewal-quote', String(year));
     const name = 'Renewal · ' + contract.name;
     const line = {
       id: contract.id, productName: contract.name, description: name, quantity: 1,
-      listPrice: total, unitPrice: total, total, lineTotal: total, discountPercent: 0, taxPercent: 0,
+      listPrice: subtotal, unitPrice: subtotal, total: subtotal, lineTotal: subtotal, discountPercent: 0,
+      taxPercent: fraction.times(100).toNumber(), taxAmount,
     };
     // A zero-day notice still allows review through the end of that UTC day.
     const validUntil = new Date((dayNumber(end) + 1) * 86_400_000 - 1);
@@ -142,17 +152,17 @@ export async function generateRenewal(
       tenantId, accountId: contract.accountId, ownerId: contract.ownerId, dealId: contract.renewalDealId,
       renewalContractId: id, renewalFor: end, currency: contract.currency, name,
       quoteNumber: 'REN-' + year + '-' + String(sequence).padStart(6, '0'), status: 'DRAFT',
-      validUntil, expiresAt: validUntil, total, subtotal: total, lineItems: [line], terms: contract.terms,
+      validUntil, expiresAt: validUntil, total, subtotal, taxAmount, lineItems: [line], terms: contract.terms,
       // Require review and repricing before any outbound communication.
       approvalRequired: true, requiredApprovalLevel: 1,
       customFields: {
-        contractId: id, approvalPolicyId: 'default-cpq-approval', annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(2),
+        contractId: id, approvalPolicyId: 'default-cpq-approval', annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(scale),
         startDate: end.toISOString(), endDate: renewedUntil.toISOString(),
       },
     } });
     await tx.quoteRevision.create({ data: {
       tenantId, quoteId: quote.id, version: quote.version, status: quote.status, reason: 'RENEWAL',
-      createdById: actorId, snapshot: { total, currency: contract.currency, lineItems: [line], contractId: id },
+      createdById: actorId, snapshot: { total, subtotal, taxAmount, currency: contract.currency, lineItems: [line], contractId: id },
     } });
     const payload = {
       contractId: id, quoteId: quote.id, dealId: quote.dealId, accountId: quote.accountId,

@@ -36,6 +36,17 @@ const UpdateFieldPermissionBody = z
 export async function registerFieldPermissionsRoutes(app: FastifyInstance, prisma: CrmPrisma): Promise<void> {
   await app.register(
     async (r) => {
+      r.get('/field-permissions/mine', async (request, reply) => {
+        const jwt = request.user as JwtPayload;
+        const roles = jwt.roles ?? [];
+        const rules = roles.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN') ? [] :
+          await prisma.fieldPermission.findMany({
+            where: { tenantId: jwt.tenantId, module: 'deal', roleName: { in: roles }, deletedAt:null },
+            select: { field:true, canEdit:true, canRead:true },
+          });
+        const blocked = rules.filter(rule => !rules.some(other => other.field === rule.field && other.canEdit && other.canRead));
+        return reply.send({success:true,data:{blocked:blocked.map(rule=>rule.field)}});
+      });
       r.get(
         '/field-permissions',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },

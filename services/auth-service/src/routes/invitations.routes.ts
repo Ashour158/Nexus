@@ -59,7 +59,7 @@ export async function registerInvitationsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const result = await invitations.createInvitation(jwt.tenantId, jwt.sub, parsed.data);
+          const result = await invitations.createInvitation(jwt.tenantId, jwt.sub, parsed.data, jwt.permissions ?? []);
           return reply.code(result.resent ? 200 : 201).send({ success: true, data: result });
         }
       );

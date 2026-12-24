@@ -86,12 +86,17 @@ export function SessionKeeper() {
     const onFocus = () => {
       if (Date.now() - readLastRefresh() >= FOCUS_REFRESH_AFTER_MS) void refresh();
     };
+    const checkHistory = (event: PageTransitionEvent) => {
+      if (event.persisted && !document.cookie.includes('nexus_session=')) window.location.replace('/login');
+    };
+    window.addEventListener('pageshow', checkHistory);
     window.addEventListener('focus', onFocus);
 
     return () => {
       cancelled = true;
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow',checkHistory);
     };
   }, []);
 

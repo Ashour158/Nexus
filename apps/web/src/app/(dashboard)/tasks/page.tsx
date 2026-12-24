@@ -345,7 +345,7 @@ export default function TasksPage(): ReactElement {
           </>
         }
         metrics={
-          <CRMMetricGrid>
+          tasksQuery.isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard icon={CheckSquare} label={t('dailySales.Matchingtasks', undefined, 'Matching tasks')} value={stats.total} tone="blue" />
             <CRMMetricCard icon={AlertCircle} label={t('dailySales.HighPriority', undefined, 'High Priority')} value={stats.high} tone="rose" />
             <CRMMetricCard icon={Clock} label={t('dailySales.Overdue', undefined, 'Overdue')} value={stats.overdue} tone="amber" />

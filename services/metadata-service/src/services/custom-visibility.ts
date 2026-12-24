@@ -1,5 +1,4 @@
 import type { JwtPayload } from '@nexus/shared-types';
-import { resolveRecordScope } from '@nexus/service-utils';
 import type { MetadataPrisma } from '../prisma.js';
 
 type ModuleRef = { id: string; apiName: string; isActive: boolean };
@@ -27,8 +26,9 @@ export async function visibleModules(prisma: MetadataPrisma, jwt: JwtPayload, mo
 
 export function customOwner(jwt: JwtPayload, writing = false) {
   const permissions = jwt.permissions ?? [];
-  const all = resolveRecordScope(permissions, 'data:read') === 'all' &&
-    (!writing || resolveRecordScope(permissions, 'data:update') === 'all');
+  // Ordinary data:read enables the module, not access to a colleague's records.
+  const all = permissions.includes('*') || permissions.includes('data:*') ||
+    (permissions.includes('data:read:all') && (!writing || permissions.includes('data:update:all')));
   return all ? undefined : jwt.sub;
 }
 

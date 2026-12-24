@@ -1,4 +1,4 @@
-import { taxCountry } from '../lib/tax-country.js';
+import { resolveAccountTax } from '../lib/account-tax.js';
 import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
 import type {
@@ -6,7 +6,7 @@ import type {
   CpqPricingRequest,
   CpqPricingResult,
 } from '@nexus/shared-types';
-import { BusinessRuleError, callInternalService, NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import { roundMoney as round } from '../lib/money.js';
 import {
   createFlatRateTaxProvider,
@@ -592,21 +592,7 @@ export class CpqPricingEngine {
     // back to the tenant flat rate, i.e. the exact previous arithmetic — except
     // that each line's tax is now rounded to the currency scale instead of being
     // stored as a fraction of a cent.
-    // Finance holds negotiated pricing overrides. The CRM is authoritative for
-    // the bill-to country, including accounts not mirrored in finance.
-    let country = account?.country;
-    if (!this.options.taxProvider && !account?.taxZoneId &&
-        this.prisma.taxZone?.count && await this.prisma.taxZone.count({ where: { tenantId: req.tenantId, isActive: true, country: { not: null } } })) {
-      const result = await callInternalService<{ data?: { id: string; country?: string | null; billingCountry?: string | null } }>({
-        service: 'crm-service', tenantId: req.tenantId,
-        baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
-        path: '/api/v1/internal/accounts/' + encodeURIComponent(req.accountId), timeoutMs: 3000,
-      });
-      if (result.data?.id !== req.accountId) throw new BusinessRuleError('Verify the billing account before calculating tax.');
-      country = result.data.billingCountry?.trim() || result.data.country || country;
-    }
-    country = taxCountry(country);
-    const taxRate = await this.resolveTaxRate(req.tenantId, { taxZoneId: account?.taxZoneId, country });
+    const { country, taxRate } = await resolveAccountTax(this.prisma, req.tenantId, req.accountId, account, !!this.options.taxProvider);
     const taxMode: TaxMode = req.taxMode ?? 'EXCLUSIVE';
     const jurisdiction =
       req.jurisdiction ?? country ?? this.options.jurisdiction ?? '*';
@@ -724,54 +710,6 @@ export class CpqPricingEngine {
       taxMode,
       taxWarnings,
     };
-  }
-
-  // Only a country-neutral default may apply outside a configured zone.
-  private async resolveTaxRate(
-    tenantId: string,
-    account: { taxZoneId?: string | null; country?: string | null } | null
-  ): Promise<number | null> {
-    if (!('taxRate' in this.prisma) || !this.prisma.taxRate) {
-      return null;
-    }
-
-    // 1. Account's explicit tax zone.
-    const zoneId = account?.taxZoneId ?? null;
-    if (zoneId) {
-      const zoneRate = await this.prisma.taxRate.findFirst({
-        where: { tenantId, zoneId, isActive: true },
-        orderBy: { isDefault: 'desc' },
-        select: { rate: true },
-      });
-      if (zoneRate) return Number(zoneRate.rate);
-    }
-
-    // 2. Account's country → TaxZone.country join.
-    const country = account?.country ?? null;
-    if (country && 'taxZone' in this.prisma && this.prisma.taxZone) {
-      const zone = await this.prisma.taxZone.findFirst({
-        where: { tenantId, country: { equals: country.trim(), mode: 'insensitive' }, isActive: true },
-        select: {
-          rates: {
-            where: { isActive: true },
-            orderBy: { isDefault: 'desc' },
-            take: 1,
-            select: { rate: true },
-          },
-        },
-      });
-      const rate = zone?.rates?.[0]?.rate;
-      if (rate !== undefined && rate !== null) return Number(rate);
-    }
-
-    // 3. Tenant-wide default rate.
-    const defaultRate = await this.prisma.taxRate.findFirst({
-      where: { tenantId, isDefault: true, isActive: true, zone: { isActive: true, country: null } },
-      select: { rate: true },
-    });
-    if (defaultRate) return Number(defaultRate.rate);
-
-    return null;
   }
 
   // ─── Private rule helpers ─────────────────────────────────────────────────

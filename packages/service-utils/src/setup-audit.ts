@@ -4,7 +4,11 @@ import { runInTenantScope } from './tenant-scope.js';
 import { callInternalService } from './internal-client.js';
 
 const models = new Map(Object.entries({
-  'tax-rates': 'taxRate', 'tax-zones': 'taxZone', currencies: 'currency',
+  'sharing/org-defaults':'orgWideDefault', 'sharing/rules':'sharingRule', 'sharing/manual':'manualShare',
+  pipelines:'pipeline', 'pipelines/:id/restore':'pipeline', deals:'deal', 'deals/:id/restore':'deal',
+  'feature-flags': 'featureFlag', 'feature-flags/:key': 'featureFlag',
+  'integrations/api-tokens': 'apiToken', 'integrations/api-tokens/:id/rotate': 'apiToken',
+  'exchange-rates': 'exchangeRate', 'tax-rates': 'taxRate', 'tax-zones': 'taxZone', currencies: 'currency',
   'field-permissions': 'fieldPermission', 'custom-fields': 'customFieldDefinition',
   'validation-rules': 'validationRule', 'global-sets': 'globalPicklistSet', translations: 'labelTranslation',
   'custom-modules': 'customModule', 'custom-modules/:moduleId/fields': 'customModuleField',
@@ -13,12 +17,19 @@ const models = new Map(Object.entries({
   'templates/sms': 'smsTemplate', 'templates/whatsapp': 'whatsAppTemplate',
 }));
 // Do not store raw request bodies, template content, credentials, or unrelated account details.
-export const setupKeys = ['name','code','label','apiName','symbol','decimalPlaces','isBase','rate','taxType','isDefault',
+export const setupKeys = ['moduleId','format','rows','accessLevel','grantHierarchyAccess',
+  'sourceType','sourceValue','targetType','targetValue','recordId','sharedWithUserId',
+  'pipelineId','stageId','status','ownerId','key','enabled','rollout','flags','condition','requirement','scopes','rotatedFrom','name','code','label','apiName','symbol','decimalPlaces','isBase','rate','fromCurrency','toCurrency','effectiveFrom','effectiveTo','country','zoneId','taxType','isDefault',
   'isActive','module','field','roleName','canRead','canEdit','apiKey','entityType','entityKey','locale','fieldType','required','position'] as const;
 type Row = Record<string, unknown>;
 function snapshot(row: Row) {
   return Object.fromEntries(setupKeys.flatMap(k => {
-    const value = row[k];
+    const raw = row[k];
+    const value = raw instanceof Date ? raw.toISOString()
+      : k === 'rate' && raw && typeof raw === 'object' ? String(raw) : raw;
+    if (['condition', 'requirement', 'scopes'].includes(k) && value && typeof value === 'object') {
+      return [[k, JSON.stringify(value).slice(0, 2048)]];
+    }
     return typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' ? [[k, value]] : [];
   }));
 }
@@ -27,7 +38,7 @@ export function registerSetupAudit(app: FastifyInstance, prisma: object) {
   const pending = new WeakMap<FastifyRequest, { model: string; before?: Row; tenantId: string; userId: string }>();
   app.addHook('preHandler', async req => {
     if (!['POST','PUT','PATCH','DELETE'].includes(req.method)) return;
-    const model = models.get(req.routeOptions.url?.replace(/^\/api\/v1\//, '').replace(/\/:id$/, '') ?? '');
+    const model = models.get(req.routeOptions.url?.replace(/^\/(?:api\/v1\/)?/, '').replace(/\/:id$/, '') ?? '');
     const user = req.user as { tenantId?: string; sub?: string } | undefined;
     if (!model || !user?.tenantId || !user.sub) return;
     const tenantId = user.tenantId;
@@ -35,6 +46,10 @@ export function registerSetupAudit(app: FastifyInstance, prisma: object) {
     const body = (req.body ?? {}) as Row;
     let where: Row | undefined;
     if (id) where = { tenantId, id };
+    else if (model === 'orgWideDefault' && typeof body.module === 'string') {
+      where = { tenantId, module: body.module };
+    }
+    else if (model === 'featureFlag' && (req.params as Row).key) where = { tenantId, key: (req.params as Row).key };
     else if (model === 'fieldPermission' && [body.module, body.field, body.roleName].every(v => typeof v === 'string')) {
       where = { tenantId, module: body.module, field: body.field, roleName: body.roleName, deletedAt: null };
     }
@@ -56,7 +71,12 @@ export function registerSetupAudit(app: FastifyInstance, prisma: object) {
     }
     pending.delete(req);
     const { before, model, tenantId, userId } = change;
-    const row = (payload as {data?: Row}).data ?? {};
+    const result = (payload as {data?: Row}).data ?? {};
+    // Token rotation returns a one-time secret alongside the safe record.
+    const row: Row = model === 'apiToken' && result.record ? result.record as Row
+      : model === 'featureFlag' && Array.isArray(result)
+        ? { flags: result.map(item => JSON.stringify(snapshot(item))).join(', ').slice(0, 2048) }
+        : result;
     const action = req.method === 'DELETE' ? 'DELETE' : before || req.method !== 'POST' ? 'UPDATE' : 'CREATE';
     const body = {
       id: randomUUID(), userId, action, resource: model.charAt(0).toUpperCase() + model.slice(1),

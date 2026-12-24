@@ -105,7 +105,7 @@ export default function InvoicesPage(): JSX.Element {
 
   const sendInvoice = useMutation({
     mutationFn: (id: string) =>
-      apiClients.finance.post(`/invoices/${id}/send`, {}),
+      apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['invoices'] });
       notify.success('Invoice sent');

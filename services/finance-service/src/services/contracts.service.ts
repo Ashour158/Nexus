@@ -1,3 +1,4 @@
+import { renewalDays } from '../lib/renewal-period.js';
 import { assertStatusUpdate } from '../lib/revenue-state.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
@@ -107,7 +108,7 @@ export function createContractsService(prisma: FinancePrisma) {
           startDate: data.startDate ? new Date(data.startDate) : null,
           endDate: data.endDate ? new Date(data.endDate) : null,
           autoRenew: data.autoRenew,
-          renewalTermDays: data.renewalTermDays,
+          renewalTermDays: renewalDays(data),
           currency: data.currency,
           totalValue: new Prisma.Decimal(data.totalValue),
           terms: data.terms ?? null,

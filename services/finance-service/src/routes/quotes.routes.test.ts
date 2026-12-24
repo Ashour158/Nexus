@@ -5,6 +5,7 @@ import { quoteFactory } from '../test/factories/quote.factory.js';
 
 function createMockPrisma() {
   return {
+    legalEntity: { findFirst: vi.fn(async () => ({ legalName: 'Acme', taxRegistrationNo: '12345', countryCode: 'SA' })) },
     quote: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -76,6 +77,10 @@ describe('quotes routes', () => {
     prisma.quote.findFirst.mockResolvedValue(quoteFactory());
 
     const res = await app.inject({ method: 'GET', url: '/api/v1/quotes/quo_test' });
+    expect(prisma.legalEntity.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: 'ten_test', isActive: true }),
+    }));
+    expect(res.json().data).toMatchObject({ companyName: 'Acme', taxRegistrationNo: '12345' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.success).toBe(true);

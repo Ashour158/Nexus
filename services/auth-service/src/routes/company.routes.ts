@@ -1,3 +1,4 @@
+import { validTimeZone } from '../lib/time-zone.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -29,7 +30,7 @@ export async function registerCompanyRoutes(
       state: z.string().max(120).nullish(),
       country: z.string().max(120).nullish(),
       postalCode: z.string().max(30).nullish(),
-      timezone: z.string().max(60).nullish(),
+      timezone: z.string().max(60).refine(validTimeZone, 'Unknown time zone').nullish(),
       currency: z.string().max(10).nullish(),
     })
     .strict();
@@ -45,7 +46,10 @@ export async function registerCompanyRoutes(
           const company = await prisma.company.findFirst({
             where: { tenantId: jwt.tenantId },
           });
-          return reply.send({ success: true, data: company ?? null });
+          const tenant = company ? null : await prisma.tenant.findUnique({
+            where:{id:jwt.tenantId},select:{name:true},
+          });
+          return reply.send({ success: true, data: company ?? tenant });
         }
       );
 
@@ -62,7 +66,7 @@ export async function registerCompanyRoutes(
           const body = parsed.data;
           const company = await prisma.$transaction(async tx => {
             const where = { tenantId: jwt.tenantId };
-            const existing = await tx.company.findUnique({ where, select: { id: true } });
+            const existing = await tx.company.findUnique({ where });
             const saved = await tx.company.upsert({
               where, create: { ...body, tenantId: jwt.tenantId }, update: body,
             });
@@ -73,6 +77,7 @@ export async function registerCompanyRoutes(
                 action: existing ? 'UPDATE' : 'CREATE',
                 resource: 'Company',
                 resourceId: saved.id,
+                oldValue: existing ? Object.fromEntries(Object.keys(body).map(k=>[k,existing[k as keyof typeof existing]??null])) as object : undefined,
                 newValue: body,
                 ipAddress: req.ip,
                 userAgent: req.headers['user-agent'],

@@ -26,6 +26,8 @@ const ZONE = 'ckzone00000000000000000001';
 async function appWithStore() {
   const rows: any[] = [];
   const prisma: any = {
+    $transaction: async (fn: any) => fn(prisma),
+    taxZone: { findFirst: async () => ({ id: ZONE, country: 'SA' }) },
     taxRate: {
       updateMany: vi.fn(async () => ({ count: 0 })),
       create: vi.fn(async ({ data }: any) => {
@@ -34,7 +36,7 @@ async function appWithStore() {
         return row;
       }),
       update: vi.fn(async ({ where, data }: any) => Object.assign(rows.find((r) => r.id === where.id), data)),
-      findFirst: vi.fn(async ({ where }: any) => rows.find((r) => r.tenantId === where.tenantId && r.isDefault && r.isActive) ?? null),
+      findFirst: vi.fn(async ({ where }: any) => rows.find((r) => r.tenantId === where.tenantId && (where.id ? r.id === where.id : r.isDefault && r.isActive)) ?? null),
     },
   };
   const app = Fastify();
@@ -59,15 +61,25 @@ function engineOver(prisma: any) {
     },
     vendorProduct: { findMany: vi.fn(async () => []) },
     currency: { findFirst: vi.fn(async () => null) },
-    account: { findFirst: vi.fn(async () => null) },
+    account: { findFirst: vi.fn(async () => ({ country: 'SA' })) },
     promoCode: { findMany: vi.fn(async () => []) },
     taxRate: prisma.taxRate,
-    taxZone: { findFirst: vi.fn(async () => null) },
+    taxZone: { findFirst: vi.fn(async ({ where }) => where.country.equals === 'SA'
+      ? { rates: [await prisma.taxRate.findFirst({ where: { tenantId: TENANT } })] } : null) },
   };
   return new CpqPricingEngine(engPrisma as never);
 }
 
 describe('a tax rate entered on the settings page', () => {
+  it('refuses a missing VAT country', async () => {
+    const { app } = await appWithStore();
+    try {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/tax-zones', payload: { name: 'Unscoped' } });
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(res.body).toMatch(/country/);
+    } finally { await app.close(); }
+  });
+
   it('taxes a quote at 15%, not 1500%', async () => {
     const { app, prisma, rows } = await appWithStore();
     // The form's own starting value, converted by the same helper the page posts with.

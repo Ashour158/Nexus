@@ -81,6 +81,10 @@ export async function registerNotesRoutes(
         async (request, reply) => {
           const parsed = CreateNoteSchema.safeParse(request.body);
           if (!parsed.success) {
+            const input = (request.body ?? {}) as Record<string,unknown>;
+            if (!input.dealId && !input.contactId && !input.leadId && !input.accountId) {
+              throw new ValidationError('Choose a deal, contact, lead or account.');
+            }
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;

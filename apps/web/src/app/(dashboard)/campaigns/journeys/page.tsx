@@ -225,19 +225,19 @@ export default function JourneysPage() {
                   <tr className="text-start text-xs uppercase text-slate-500">
                     <th className="py-2">{tr('Person')}</th>
                     <th className="py-2">{tr('Status')}</th>
-                    <th className="py-2">{tr('Engine enrollment')}</th>
                     <th className="py-2">{tr('Enrolled')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {enrollments.data.map((row) => (
                     <tr key={row.id} className="border-t border-slate-100">
-                      <td className="py-2 font-mono text-xs">{row.entityId}</td>
+                      <td className="py-2">{row.contactName
+                        ? <a className="underline" href={`/contacts/${encodeURIComponent(row.entityId)}`}>{row.contactName}</a>
+                        : tr('Contact unavailable')}</td>
                       <td className="py-2">
                         <CRMStatusBadge tone={ENROLLMENT_TONE[row.status] ?? 'slate'}>{tr(row.status)}</CRMStatusBadge>
                         {row.error && <p className="text-xs text-red-600">{row.error}</p>}
                       </td>
-                      <td className="py-2 font-mono text-xs text-slate-500">{row.enrollmentId ?? '—'}</td>
                       <td className="py-2 text-xs text-slate-500">{new Date(row.enrolledAt).toLocaleString(locale)}</td>
                     </tr>
                   ))}

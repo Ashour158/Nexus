@@ -2,6 +2,9 @@ import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { registerBulkRoutes } from './bulk.routes.js';
 
+const owner = vi.hoisted(() => vi.fn());
+vi.mock('../lib/lead-assignee.js', () => ({ eligibleLeadOwner: owner }));
+
 const handlers = vi.hoisted(() => ({
   bulkUpdate: vi.fn(), bulkTag: vi.fn(), bulkDelete: vi.fn(), bulkReassign: vi.fn(),
 }));
@@ -26,6 +29,10 @@ it('accepts contact permissions alone and requires every entity grant for mixed 
     expect((await post('reassign', { entityType: 'all', toUserId: 'owner' })).statusCode).toBe(403);
     expect(handlers.bulkReassign).not.toHaveBeenCalled();
     permissions.push('deals:update', 'leads:update', 'accounts:update');
+    owner.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    expect((await post('reassign', { entityType: 'all', toUserId: 'owner' })).statusCode).toBe(400);
+    expect(owner).toHaveBeenCalledWith('owner', 'actor', 'Bearer caller', 'forDeal');
+    expect(handlers.bulkReassign).not.toHaveBeenCalled();
     expect((await post('reassign', { entityType: 'all', toUserId: 'owner' })).statusCode).toBe(200);
     expect(handlers.bulkReassign).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ authorization: 'Bearer caller' }));
   } finally {

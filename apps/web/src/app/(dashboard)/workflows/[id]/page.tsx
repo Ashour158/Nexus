@@ -1,4 +1,6 @@
 'use client';
+import { useUsers } from '@/hooks/use-users';
+import { memberLabel } from '@/lib/member-label';
 
 import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -93,7 +95,7 @@ const NODE_PALETTE: NodePaletteItem[] = [
   { type: 'JOIN', label: 'Merge / Join', category: 'Flow & Logic', description: 'Wait for parallel branches to converge', defaultConfig: {}, badgeColor: 'bg-indigo-500/15 text-indigo-700 border-indigo-500/40' },
   { type: 'END', label: 'Stop / End', category: 'Flow & Logic', description: 'Explicitly terminate this branch', defaultConfig: {}, badgeColor: 'bg-rose-500/15 text-rose-700 border-rose-500/40' },
   { type: 'EMAIL', label: 'Send Email', category: 'Messaging & Reminders', description: 'Send templated or custom email', defaultConfig: { to: '{{trigger.contactEmail}}', subject: 'Update on {{trigger.dealName}}', body: 'Hello {{trigger.contactName}},' }, badgeColor: 'bg-blue-500/15 text-blue-700 border-blue-500/40' },
-  { type: 'NOTIFY', label: 'Notify / Reminder', category: 'Messaging & Reminders', description: 'Send In-App, WhatsApp, or SMS reminder', defaultConfig: { channel: 'WHATSAPP', recipient: '{{trigger.ownerId}}', message: 'Reminder: {{trigger.title}}' }, badgeColor: 'bg-violet-500/15 text-violet-700 border-violet-500/40' },
+  { type: 'NOTIFY', label: 'Notify / Reminder', category: 'Messaging & Reminders', description: 'Send an in-app reminder', defaultConfig: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: {{trigger.title}}' }, badgeColor: 'bg-violet-500/15 text-violet-700 border-violet-500/40' },
   { type: 'SET_FIELD', label: 'Update Field', category: 'CRM Actions', description: 'Set a field value on the target record', defaultConfig: { field: 'status', value: 'QUALIFIED' }, badgeColor: 'bg-cyan-500/15 text-cyan-700 border-cyan-500/40' },
   { type: 'CREATE_TASK', label: 'Create Task', category: 'CRM Actions', description: 'Assign a follow-up task with due offset', defaultConfig: { title: 'Follow up with {{trigger.contactName}}', dueInHours: 24 }, badgeColor: 'bg-sky-500/15 text-sky-700 border-sky-500/40' },
   { type: 'CREATE_ACTIVITY', label: 'Log Activity', category: 'CRM Actions', description: 'Log a call, meeting, or timeline note', defaultConfig: { activityType: 'CALL', summary: 'Automated check-in' }, badgeColor: 'bg-sky-500/15 text-sky-700 border-sky-500/40' },
@@ -213,11 +215,11 @@ interface StarterBlueprint {
 
 const STARTER_BLUEPRINTS: StarterBlueprint[] = [
   {
-    name: 'Quote Expiring → WhatsApp + Email Reminder',
+    name: 'Quote Expiring → In-app + Email Reminder',
     trigger: 'quote.expiring',
     nodes: [
       { id: 't1', type: 'TRIGGER', config: { event: 'quote.expiring', _pos: { x: 60, y: 120 } } },
-      { id: 'n1', type: 'NOTIFY', config: { channel: 'WHATSAPP', recipient: '{{trigger.contactPhone}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires in 24h.', _pos: { x: 360, y: 60 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires in 24h.', _pos: { x: 360, y: 60 } } },
       { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Quote expiring soon', body: 'Review and approve your quote today.', _pos: { x: 360, y: 200 } } },
       { id: 'tk1', type: 'CREATE_TASK', config: { title: 'Call prospect before quote expires', dueInHours: 4, _pos: { x: 660, y: 120 } } },
     ],
@@ -252,7 +254,7 @@ const STARTER_BLUEPRINTS: StarterBlueprint[] = [
       { id: 't1', type: 'TRIGGER', config: { event: 'invoice.overdue', _pos: { x: 60, y: 120 } } },
       { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Invoice {{trigger.invoiceNumber}} overdue', body: 'Please settle your balance.', _pos: { x: 350, y: 120 } } },
       { id: 'w1', type: 'WAIT', config: { duration: 48, unit: 'hours', _pos: { x: 640, y: 120 } } },
-      { id: 'n1', type: 'NOTIFY', config: { channel: 'WHATSAPP', recipient: '{{trigger.ownerId}}', message: 'Escalate overdue invoice {{trigger.invoiceNumber}}', _pos: { x: 930, y: 120 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Escalate overdue invoice {{trigger.invoiceNumber}}', _pos: { x: 930, y: 120 } } },
     ],
     edges: [
       { from: 't1', to: 'e1' },
@@ -261,6 +263,21 @@ const STARTER_BLUEPRINTS: StarterBlueprint[] = [
     ],
   },
 ];
+
+function NotificationRecipient({value,onChange}: {value:string;onChange:(value:string)=>void}) {
+  const [search,setSearch] = useState('');
+  const people = useUsers({search, page:1, limit:50, isActive:true});
+  return <span className="space-y-1">
+    <Input aria-label="Search recipients" placeholder="Search by teammate name" value={search} onChange={e=>setSearch(e.target.value)}/>
+    <select className="w-full rounded border p-2 text-sm" aria-label="Notification recipient"
+      value={value} onChange={e=>onChange(e.target.value)}>
+      <option value="{{trigger.ownerId}}">Record owner</option>
+      {value !== '{{trigger.ownerId}}' && !people.data?.data?.some(user=>user.id===value) && <option value={value}>Saved recipient</option>}
+      {people.data?.data?.map(user=><option key={user.id} value={user.id}>{memberLabel(user)}</option>)}
+    </select>
+    {people.isError && <span role="alert">Could not load eligible teammates.</span>}
+  </span>;
+}
 
 export default function WorkflowCanvasPage(): JSX.Element {
   const params = useParams();
@@ -528,6 +545,13 @@ export default function WorkflowCanvasPage(): JSX.Element {
   const categories = ['Triggers', 'Flow & Logic', 'Messaging & Reminders', 'CRM Actions', 'Integrations & Governance'] as const;
   const simulatedIds = useMemo(() => new Set(simTrace.map((s) => s.nodeId)), [simTrace]);
 
+  if (!isNew && workflowQuery.isError) {
+    return <main role="alert" className="space-y-4 p-6">
+      <h1 className="text-xl font-bold">Workflow unavailable</h1>
+      <p>Check that you have permission to open this workflow or ask your administrator.</p>
+      <button type="button" className="underline" onClick={() => router.push('/workflows')}>Back to workflows</button>
+    </main>;
+  }
   if (!isNew && workflowQuery.isLoading) {
     return (
       <div className="space-y-4 p-6">
@@ -538,7 +562,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
   }
 
   return (
-    <div className="flex min-h-[36rem] flex-col gap-3 lg:h-[calc(100dvh-5rem)]">
+    <div className="flex min-h-[36rem] w-full min-w-0 max-w-full flex-col overflow-x-clip gap-3 lg:h-[calc(100dvh-5rem)]">
       <h1 className="sr-only">Workflow editor</h1>
       {/* Top Studio Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface px-4 py-2.5 shadow-sm">
@@ -562,10 +586,10 @@ export default function WorkflowCanvasPage(): JSX.Element {
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
           {/* Starter Blueprints */}
           <select
-            aria-label="Load starter blueprint"
+            aria-label="Load starter blueprint" style={{maxWidth:"100%"}}
             value=""
             onChange={(e) => {
               const bp = STARTER_BLUEPRINTS.find((b) => b.name === e.target.value);
@@ -969,7 +993,7 @@ export default function WorkflowCanvasPage(): JSX.Element {
                           onChange={(e) => updateSelectedConfig('channel', e.target.value)}
                           className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
                         >
-                          {['IN_APP', 'EMAIL', 'WHATSAPP', 'SMS'].map((ch) => (
+                          {['IN_APP'].map((ch) => (
                             <option key={ch} value={ch}>{ch}</option>
                           ))}
                         </select>
@@ -977,12 +1001,11 @@ export default function WorkflowCanvasPage(): JSX.Element {
                     )}
                     <label className="flex flex-col gap-1">
                       <span className="text-xs font-semibold text-on-surface-variant">Recipient</span>
-                      <Input
-                        value={String(selectedNode.config?.to ?? selectedNode.config?.recipient ?? '')}
-                        onChange={(e) =>
-                          updateSelectedConfig(selectedNode.type === 'EMAIL' ? 'to' : 'recipient', e.target.value)
-                        }
-                      />
+                      {selectedNode.type === 'EMAIL' ? <Input
+                        value={String(selectedNode.config?.to ?? '')}
+                        onChange={(e) => updateSelectedConfig('to', e.target.value)}
+                      /> : <NotificationRecipient value={String(selectedNode.config?.recipient ?? '{{trigger.ownerId}}')}
+                        onChange={recipient=>updateSelectedConfig('recipient',recipient)} />}
                     </label>
                     {selectedNode.type === 'EMAIL' && (
                       <label className="flex flex-col gap-1">

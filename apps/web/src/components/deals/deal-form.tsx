@@ -1,5 +1,7 @@
 'use client';
 
+import { useExpiryDraft } from '@/hooks/use-expiry-draft';
+import { useUnsavedForm } from '@/hooks/use-unsaved-form';
 import { memberLabel } from '@/lib/member-label';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Controller, useForm, type Resolver, type SubmitHandler } from 'react-hook-form';
@@ -125,6 +127,20 @@ export function DealForm({
 
   // ── Permission gate ──────────────────────────────────────────────────────
   const requiredPermission = mode === 'create' ? 'deals:create' : 'deals:update';
+  const accessToken = useAuthStore(s => s.accessToken);
+  const [restricted, setRestricted] = useState<string[] | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    setRestricted(null);
+    fetch('/bff/crm/field-permissions/mine', {headers: accessToken ? {Authorization: 'Bearer ' + accessToken} : {},
+      cache:'no-store', signal:abort.signal}).then(async response => {
+      if (!response.ok) return;
+      const result = await response.json();
+      if (!abort.signal.aborted && Array.isArray(result?.data?.blocked)) setRestricted(result.data.blocked);
+    }).catch(() => {});
+    return () => abort.abort();
+  },[accessToken]);
+  const canSetAmount = restricted !== null && !restricted.includes('amount');
   const currentUser = useAuthStore((s) => s.userId);
   const canSubmit = useAuthStore((s) => s.hasPermission(requiredPermission));
 
@@ -137,7 +153,7 @@ export function DealForm({
   const pipelinesQuery = usePipelines();
   const accountsQuery = useAccounts({ search: accountSearch, limit: 50 });
   const contactsQuery = useContacts({ search: contactSearch, limit: 100 });
-  const usersQuery = useUsers({ search: userSearch, limit: 100 });
+  const usersQuery = useUsers({ forDeal:true, search: userSearch, limit: 100 });
 
   // ── Form instance ───────────────────────────────────────────────────────
   const resolver = useMemo(() => pickResolver(mode), [mode]);
@@ -146,6 +162,7 @@ export function DealForm({
     control,
     register,
     handleSubmit,
+    getValues,
     watch,
     setValue,
     setError,
@@ -166,9 +183,16 @@ export function DealForm({
   }, [initialValues, reset]);
 
   const pipelineId = watch('pipelineId');
+  const restoredPipeline = useRef<string | undefined>(undefined);
+  const draftGuard = useUnsavedForm();
+  useExpiryDraft(() => getValues(), saved => {
+    restoredPipeline.current = saved.pipelineId;
+    reset(saved);
+    draftGuard.changed();
+  });
   const activePipeline = usePipelineStore(s => s.activePipelineId);
   useEffect(() => {
-    if (mode === 'create' && !pipelineId && activePipeline && pipelinesQuery.data?.some(p => p.id === activePipeline)) {
+    if (mode === 'create' && !pipelineId && !restoredPipeline.current && activePipeline && pipelinesQuery.data?.some(p => p.id === activePipeline)) {
       setValue('pipelineId', activePipeline);
     }
   }, [activePipeline, mode, pipelineId, pipelinesQuery.data, setValue]);
@@ -177,6 +201,11 @@ export function DealForm({
   // ── Reset stageId when pipelineId changes ───────────────────────────────
   const previousPipelineIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (restoredPipeline.current && restoredPipeline.current === pipelineId) {
+      previousPipelineIdRef.current = pipelineId;
+      restoredPipeline.current = undefined;
+      return;
+    }
     if (previousPipelineIdRef.current !== pipelineId && previousPipelineIdRef.current !== undefined) {
       setValue('stageId', '', { shouldValidate: false, shouldDirty: true });
     }
@@ -242,7 +271,7 @@ export function DealForm({
   const fields = stagesQuery.data?.find((stage) => stage.id === selectedStageId)?.requiredFields;
   const needsDate = Array.isArray(fields) && fields.includes('expectedCloseDate');
   useEffect(() => {
-    if (mode === 'create' && !pipelineId && sole) {
+    if (mode === 'create' && !pipelineId && !restoredPipeline.current && sole) {
       setValue('pipelineId', sole.id);
       if (sole.currency && !initialValues?.currency && !accountId && !watch('amount'))
         setValue('currency', sole.currency);
@@ -259,6 +288,11 @@ export function DealForm({
 
   // ── Submit ──────────────────────────────────────────────────────────────
   const onSubmit: SubmitHandler<DealFormValues> = async (values) => {
+    if (!restricted) {
+      setError('root',{message:'Could not verify editable fields. Reload this page before saving.'});
+      return;
+    }
+    values = Object.fromEntries(Object.entries(values).filter(([key]) => !restricted.includes(key))) as DealFormValues;
     if (needsDate && !values.expectedCloseDate) {
       setError('expectedCloseDate', { message: 'Choose an expected close date for this stage.' });
       setFocus('expectedCloseDate');
@@ -268,6 +302,7 @@ export function DealForm({
     try {
       if (mode === 'create') {
         const deal = await createMutation.mutateAsync(values);
+        draftGuard.saved();
         notify.success('Deal saved');
         onSuccess?.(deal);
       } else {
@@ -283,6 +318,7 @@ export function DealForm({
           id: dealId,
           data: payload,
         });
+        draftGuard.saved();
         notify.success('Deal saved');
         onSuccess?.(deal);
       }
@@ -300,7 +336,7 @@ export function DealForm({
     mode === 'create' ? (singular === 'deal' ? 'Create Deal' : 'Create ' + singular) : 'Save Changes';
 
   return (
-    <form
+    <form onChangeCapture={draftGuard.changed}
       onSubmit={handleSubmit(onSubmit)}
       data-testid="deal-form"
       className="surface-card flex flex-col gap-4 p-4 sm:p-5"
@@ -346,7 +382,7 @@ export function DealForm({
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Name */}
-        <FormField label="Deal name" required error={errors.name?.message} className="md:col-span-2">
+        <FormField label="Deal name" required error={errors.name ? 'Enter a deal name.' : undefined} className="md:col-span-2">
           {({ id, describedBy }) => (
             <Input
               id={id}
@@ -359,7 +395,7 @@ export function DealForm({
         </FormField>
 
         {/* Account combobox */}
-        <FormField label="Account" required error={errors.accountId?.message}>
+        <FormField label="Account" required error={errors.accountId ? 'Choose an account.' : undefined}>
           {({ id, describedBy }) => (
             <Controller
               control={control}
@@ -388,7 +424,7 @@ export function DealForm({
         </FormField>
 
         {/* Owner */}
-        <FormField label="Owner" required error={errors.ownerId?.message}>
+        <FormField label="Owner" required error={errors.ownerId ? 'Choose an owner.' : undefined}>
           {({ id, describedBy }) => (
             <Controller
               control={control}
@@ -415,7 +451,7 @@ export function DealForm({
         </FormField>
 
         {/* Pipeline */}
-        <FormField label="Pipeline" required error={errors.pipelineId?.message}>
+        <FormField label="Pipeline" required error={errors.pipelineId ? 'Choose a pipeline.' : undefined}>
           {({ id, describedBy }) => (
             <Select
               id={id}
@@ -434,7 +470,7 @@ export function DealForm({
         </FormField>
 
         {/* Stage — filtered by pipeline */}
-        <FormField label="Stage" required error={errors.stageId?.message}>
+        <FormField label="Stage" required error={errors.stageId ? 'Choose a stage.' : undefined}>
           {({ id, describedBy }) => (
             <Select
               id={id}
@@ -460,7 +496,7 @@ export function DealForm({
         </FormField>
 
         {/* Amount */}
-        <FormField label="Amount" required error={errors.amount?.message}>
+        {canSetAmount ? <FormField label="Amount" required error={errors.amount ? 'Enter a valid deal value.' : undefined}>
           {({ id, describedBy }) => (
             <div className="relative">
               <span
@@ -482,7 +518,7 @@ export function DealForm({
               />
             </div>
           )}
-        </FormField>
+        </FormField> : <p className="text-sm text-on-surface-variant">{restricted ? 'Amount is managed by an authorized colleague.' : 'Checking amount permissions…'}</p>}
 
         {/* Currency */}
         <FormField label="Currency" required error={errors.currency?.message}>

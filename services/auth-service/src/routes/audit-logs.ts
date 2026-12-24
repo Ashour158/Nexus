@@ -23,7 +23,7 @@ export async function registerAuditLogsRoutes(
         const snapshot = z.record(z.string(), z.union([z.string().max(2048), z.boolean(), z.number()]))
           .refine(values => Object.keys(values).every(key => setupKeys.some(k => k === key)));
         const entry = z.object({
-          id: z.string().uuid(), userId: z.string().min(1).max(120), action: z.enum(['CREATE','UPDATE','DELETE']),
+          id: z.string().uuid(), userId: z.string().min(1).max(120), action: z.enum(['CREATE','UPDATE','DELETE','EXPORT']),
           resource: z.string().min(1).max(100), resourceId: z.string().max(120).optional(),
           oldValue: snapshot.optional(), newValue: snapshot.optional(),
         }).parse(request.body);

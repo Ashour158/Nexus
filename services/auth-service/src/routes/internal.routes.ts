@@ -90,6 +90,20 @@ export async function registerInternalRoutes(
           .map(link => link.role).filter(role => role.tenantId === tenantId)).permissions,
           PERMISSIONS.APPROVALS.DECIDE)).map(user => user.id);
       }
+      // Automation can resolve active recipients without obtaining directory
+      // details or inheriting the approval workflow's decision permission.
+      r.post('/internal/workflow-recipients', async (req, reply) => {
+        const tenantId = tenant(req);
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const { target } = z.object({ target: z.string().trim().min(1).max(160) }).parse(req.body);
+        const rows = await runInTenantScope({ tenantId }, () => prisma.user.findMany({
+          where: { tenantId, isActive: true, tenant: { isActive: true },
+            OR: [{ id: target }, { userRoles: { some: { role: { tenantId, name: target } } } }] },
+          select: { id: true }, orderBy: { id: 'asc' },
+        }));
+        const ids = rows.map(row => row.id);
+        return { success: true, data: { userIds: ids.includes(target) ? [target] : ids } };
+      });
       r.get('/internal/users/by-role', async (req, reply) => {
         const tenantId = tenant(req);
         if (!tenantId) return reply.code(403).send({ success: false });

@@ -20,7 +20,8 @@ export async function reportFx(tenantId: string) {
   const factor = branches.length ? 'multiIf(' + branches.join(', ') + ', NULL)' : 'CAST(NULL AS Nullable(Decimal(38,10)))';
   const amount = (col = 'amount') => {
     if (!['amount','total','mrr'].includes(col)) throw new Error('Unknown FX measure');
-    return 'round(toDecimal128(' + col + ',2) * ' + factor + ', 2)';
+    const scale = ['KWD','BHD','OMR','JOD','TND'].includes(baseCurrency) ? 3 : ['JPY','KRW'].includes(baseCurrency) ? 0 : 2;
+    return 'round(toDecimal128(' + col + ',3) * ' + factor + ', ' + scale + ')';
   };
   return { metadata, params, amount };
 }

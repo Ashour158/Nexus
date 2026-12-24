@@ -1,3 +1,6 @@
+import { ratesService } from '../lib/currency.js';
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
+import { requireEditableInput } from '../lib/write-guards.js';
 import { TOPICS } from '@nexus/kafka';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -177,6 +180,18 @@ export async function registerDealsRoutes(
         }
       }
     }
+    if (reportOnly && rows.length) {
+      const codes = new Set(rows.map(row=>row.currency));
+      const rates=await ratesService.snapshot(jwt.tenantId);
+      const base = rates.baseCurrency || (codes.size===1 && typeof rows[0]?.currency==='string'?rows[0].currency:null);
+      for(const row of rows){
+        row.reportingCurrency=base;
+        if(!base || row.amount==null || !row.currency) {row.reportingAmount=null;continue;}
+        if(row.currency===base){row.reportingAmount=Number(row.amount);continue;}
+        const value=await ratesService.convertToBase(jwt.tenantId,Number(row.amount),String(row.currency));
+        row.reportingAmount=value.resolved?value.baseAmount:null;
+      }
+    }
     return { rows, totals };
   }
 
@@ -236,9 +251,30 @@ export async function registerDealsRoutes(
     async (r) => {
       // Writes return deal DTOs too. Never bypass the caller's current read policy on these responses.
       r.addHook('preSerialization', async (request, reply, payload) => {
-        if (request.method === 'GET' || reply.statusCode >= 400 || !payload) return payload;
+        if (reply.statusCode >= 400 || !payload) return payload;
         const jwt = request.user as JwtPayload;
         const data = (payload as {data?: Record<string, unknown>}).data;
+        // Every shape containing a linked contact uses the same sharing and
+        // field checks, including a single link and a mutation response.
+        if (data && typeof data === 'object') {
+          type Link = { contactId: string; contact: { id: string; ownerId: string; territoryId: string | null } };
+          const links: Link[] = Array.isArray(data) ? data.filter(item => item?.contact?.id) :
+            Array.isArray(data.contacts) ? data.contacts : data.contact ? [data as unknown as Link] : [];
+          if (links.length) {
+            const readable = checkPermission(jwt.permissions ?? [], PERMISSIONS.CONTACTS.READ)
+              ? await filterReadableRecords(prisma, jwt.tenantId, jwt, 'contact', links.map(link => link.contact),
+                  await resolveSubordinateIds(jwt, request.headers.authorization)) : [];
+            const ids = new Set(readable.map(row => row.id));
+            const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'contact', jwt.roles ?? []);
+            for (const link of links) {
+              if (!ids.has(link.contactId)) Reflect.deleteProperty(link, 'contact');
+              else for (const key of hidden) Reflect.deleteProperty(link.contact, key);
+            }
+            if (Array.isArray(data)) (payload as {data: unknown}).data = data.filter(row => !links.includes(row) || ids.has(row.contactId));
+            else if (Array.isArray(data.contacts)) data.contacts = links.filter(row => ids.has(row.contactId));
+          }
+        }
+        if (request.method === 'GET') return payload;
         if (data && typeof data === 'object' && 'pipelineId' in data) {
           const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'deal', jwt.roles ?? []);
           for (const key of hidden) delete data[key];
@@ -278,7 +314,7 @@ export async function registerDealsRoutes(
           const totalRevenue = sum(won);
           const decided = dealsWon + dealsLost;
           const winRate = decided ? Number(((dealsWon / decided) * 100).toFixed(1)) : 0;
-          const avgDealSize = dealsWon ? totalRevenue.dividedBy(dealsWon).toDecimalPlaces(2).toNumber() : 0;
+          const avgDealSize = dealsWon ? totalRevenue.dividedBy(dealsWon).toDecimalPlaces(['KWD','BHD','OMR','JOD','TND'].includes(currency ?? '') ? 3 : 2).toNumber() : 0;
           const stages = await prisma.stage.findMany({ where: { tenantId }, select: { id: true, name: true } });
           const pipelineByStage = stages.flatMap(stage => {
             const rows = open.filter(row => row.stageId === stage.id);
@@ -407,7 +443,7 @@ export async function registerDealsRoutes(
             limit: q.limit,
             sortBy: q.sortBy as import('../services/deals.service.js').DealListPagination['sortBy'],
             sortDir: q.sortDir,
-          }, access);
+          }, { ...access, reader: jwt, subordinates: access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization) });
           // Record-level sharing (fail-closed): drop rows the caller cannot read.
           const filtered = await filterReadableRecords(
             prisma,
@@ -431,10 +467,14 @@ export async function registerDealsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
           // Assignment Rules (opt-in): when the caller did NOT explicitly supply
           // an ownerId and an active rule assigns one, auto-assign. An explicitly
           // supplied ownerId is never overridden.
           const createData = parsed.data as Record<string, unknown>;
+          if (!await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization, 'forDeal')) {
+            throw new ValidationError('Choose an active owner with deal access.');
+          }
           const explicitOwner = Boolean((request.body as Record<string, unknown> | undefined)?.ownerId);
           if (!explicitOwner) {
             const assignee = await resolveAssignee(prisma, jwt.tenantId, 'deal', createData);
@@ -708,6 +748,12 @@ export async function registerDealsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
+          const deal = await deals.getDealById(jwt.tenantId, id, access);
+          if (!deal || !await canAccessRecord(prisma, jwt.tenantId, jwt, 'deal', deal as unknown as Record<string, unknown>, 'read',
+            await resolveSubordinateIds(jwt, request.headers.authorization))) {
+            return reply.code(403).send({success:false, error:{code:'FORBIDDEN',message:'Deal unavailable'}});
+          }
           const rows = await deals.listDealContacts(jwt.tenantId, id);
           return reply.send({ success: true, data: rows });
         }
@@ -965,10 +1011,18 @@ export async function registerDealsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
           const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.ownerId) {
+            const current = await prisma.deal.findFirst({where:{tenantId:jwt.tenantId,id,deletedAt:null}, select:{ownerId:true}});
+            if (current?.ownerId !== parsed.data.ownerId &&
+                !await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization, 'forDeal')) {
+              throw new ValidationError('Choose an active owner with deal access.');
+            }
           }
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.

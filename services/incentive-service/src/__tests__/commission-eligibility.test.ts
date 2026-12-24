@@ -170,3 +170,15 @@ it('does not accept an event-supplied margin during a finance outage', async () 
   expect(row().commissionAmount).toBe('0.00');
   expect(row().holdReason).toMatch(/margin/);
 });
+
+it('preserves fils from booked revenue through approval and independent payroll confirmation', async () => {
+  const { service, row } = fixture('REVENUE');
+  await service.computeForWonDeal('tenant', { ...win, currency: 'KWD', amount: '100.055' });
+  expect(row().bookedAmount).toBe('100.055');
+  await service.approveStatement('tenant', 's', 'mgr');
+  expect(payrollReview([row()]).totals[0].approved).toBe('10.006');
+  const confirm = (amount: string) => service.payStatement('tenant', 's', 'payroll', { amount, reference: 'P1', currency: 'KWD' });
+  await expect(confirm('10.01')).rejects.toThrow(/exact/);
+  await confirm('10.006');
+  expect(payrollReview([row()]).totals[0].paid).toBe('10.006');
+});

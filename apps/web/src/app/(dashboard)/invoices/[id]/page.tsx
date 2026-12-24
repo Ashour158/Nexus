@@ -1,5 +1,6 @@
 'use client';
 
+import { apiClients } from '@/lib/api-client';
 import { Decimal } from 'decimal.js';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useRef, useState } from 'react';
@@ -33,6 +34,7 @@ export default function InvoiceDetailPage() {
   const paymentsQuery = useInvoicePayments(id);
   const recordPayment = useRecordPayment();
   const voidInvoice = useVoidInvoice();
+  const [sending, setSending] = useState(false);
 
   // The ledger deduplicates by invoice + reference under a row lock. Keep the
   // same reference through retries even if the first response was lost.
@@ -165,7 +167,24 @@ export default function InvoiceDetailPage() {
               Record Payment
             </Button>
           )}
-          {canVoid && (
+          {inv.status === 'DRAFT' && hasPermission('invoices:update') && (
+            <Button disabled={sending || voidInvoice.isPending} onClick={async () => {
+              const warning = [
+                !inv.issuerName && 'No issuing entity configured. Check Legal Entities.',
+                !Number(inv.taxAmount) && 'No tax applied. Check tax settings or verify exemption.',
+              ].filter(Boolean).join(' ');
+              if (warning && !await confirm({ title: 'Issue invoice?', message: warning, confirmLabel: 'Issue anyway', danger: true })) return;
+              setSending(true);
+              try {
+                await apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+                await invoiceQuery.refetch();
+                notify.success('Invoice sent');
+              } catch {
+                notify.error('Failed to send invoice', 'Check the invoice status and retry.');
+              } finally { setSending(false); }
+            }}>{sending ? 'Sending…' : 'Send'}</Button>
+          )}
+          {canVoid && !sending && (
             <Button
               type="button"
               variant="destructive"
@@ -430,7 +449,7 @@ function invoiceLinePricing(item: InvoiceLineItem) {
   const discount = item.discountAmount ?? listPrice.times(pct).div(100);
   const unit = item.listPrice != null ? new Decimal(item.unitPrice ?? 0) : listPrice.minus(discount);
   return {
-    listPrice: listPrice.toString(), discountPct: pct.toString(),
+    listPrice: listPrice.toString(), discountPct: pct.toDecimalPlaces(2).toString(),
     lineDiscount: quantity.times(discount).toString(), netUnitPrice: unit.toString(),
     netLineTotal: String(item.total ?? unit.times(quantity)),
   };

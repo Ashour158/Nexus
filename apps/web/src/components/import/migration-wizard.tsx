@@ -21,7 +21,7 @@ interface ColumnMapping {
 }
 
 function downloadCsv(content: string, name: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+  const url = URL.createObjectURL(new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.download = name;
   link.href = url;

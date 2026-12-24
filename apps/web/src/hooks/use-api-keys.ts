@@ -20,6 +20,22 @@ export const API_TOKENS_ENDPOINT = '/bff/integration/integrations/api-tokens';
 
 /** Mirrors API_SCOPES in services/integration-service/src/api-tokens/token.ts. */
 export const API_TOKEN_SCOPES = [
+  'crm:accounts:read',
+  'crm:contacts:read',
+  'crm:deals:read',
+  'crm:leads:read',
+  'crm:activities:read',
+  'crm:notes:read',
+  'crm:tickets:read',
+  'crm:custom-objects:read',
+  'revenue:products:read',
+  'revenue:quotes:read',
+  'revenue:orders:read',
+  'revenue:invoices:read',
+  'revenue:payments:read',
+  'revenue:quotes:write',
+  'revenue:invoices:write',
+  'reports:read',
   'quotes:read',
   'quotes:write',
   'invoices:read',

@@ -9,6 +9,16 @@ describe('XLSX exchange', () => {
     expect(await readWorkbook(writeWorkbook(rows))).toEqual(rows);
   });
 
+  it('exports KWD totals as numeric measures and preserves large decimals and references as text', async () => {
+    const rows = [['total', 'ownerId', 'amount'], ['0.005', '00123', '123456789012345.55']];
+    const bytes = writeWorkbook(rows);
+    const sheet = XLSX.read(bytes, { type: 'array' }).Sheets.Records!;
+    expect(sheet.A2).toMatchObject({ t: 'n', v: 0.005 });
+    expect(sheet.B2.t).toBe('s');
+    expect(sheet.C2.t).toBe('s');
+    expect(await readWorkbook(bytes)).toEqual(rows);
+  });
+
   it('rejects formulas, numeric identifiers and multiple worksheets', async () => {
     for (const cell of [{ f: '1+1', v: 2, t: 'n' }, 12345, 'other']) {
       const book = XLSX.utils.book_new();

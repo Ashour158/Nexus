@@ -15,6 +15,8 @@ import { verifyKeycloakAccessToken } from '../lib/keycloak.js';
 import { JwksKeyStore } from '../lib/jwt.js';
 import {
   createSession,
+  endBrowserSession,
+  issueSession,
   hashRefreshToken,
   listWorkspacesForEmail,
   loginWithKeycloak, loginWithPassword,
@@ -39,6 +41,7 @@ function createMockPrisma() {
     },
     role: { findFirst: vi.fn(async () => null) },
     userRole: { create: vi.fn(async () => ({})) },
+    auditLog:{ create: vi.fn(async () => ({})) },
     session: {
       create: vi.fn(async ({ data }: any) => ({ id: 'ses_new', ...data })),
       findFirst: vi.fn(async () => null),
@@ -79,6 +82,31 @@ function accountRow(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+it('does not manufacture a role for users with no assignments and signs the actual name', async () => {
+  const db = createMockPrisma();
+  db.user.findUnique.mockResolvedValueOnce(accountRow({userRoles:[],firstName:'Nora',lastName:'Haddad'}));
+  const sign = vi.fn(async () => 'signed');
+  await issueSession({sign} as unknown as JwksKeyStore, db, USER, {});
+  expect(sign).toHaveBeenCalledWith(expect.objectContaining({
+    roles:[],permissions:[],name:'Nora Haddad',
+  }),expect.anything());
+  expect(db.userRole.create).not.toHaveBeenCalled();
+});
+
+it('sign-out consumes the refresh family and invalidates the previous access version', async () => {
+  const db = createMockPrisma();
+  db.session.findFirst.mockResolvedValueOnce(sessionOnly({replacedBy: 'newer'}));
+  db.user.update.mockResolvedValueOnce({...USER, accessVersion: 3});
+  await endBrowserSession(db, 'browser-refresh');
+  expect(db.session.findFirst.mock.calls[0][0].where).toEqual({refreshTokenHash: hashRefreshToken('browser-refresh')});
+  expect(db.session.deleteMany).toHaveBeenCalledWith({where:{userId: USER.id, user:{tenantId:USER.tenantId}, OR:[{familyId:'fam_1'},{id:'fam_1'}]}});
+  expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
+    where:{tenantId:USER.tenantId, id:USER.id},data:{accessVersion:{increment:1}},
+  }));
+  await endBrowserSession(db, 'missing-refresh');
+  expect(db.user.update).toHaveBeenCalledTimes(1);
+});
 
 describe('hashRefreshToken', () => {
   it('is a stable sha-256 hex digest, so the raw token is never stored', () => {

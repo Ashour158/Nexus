@@ -4,7 +4,7 @@ import { NexusError } from '@nexus/service-utils';
 export type SalesEntityType = 'lead' | 'deal';
 
 type LeadServiceAdapter = {
-  create: (tenantId: string, data: Record<string, unknown>, force?: boolean) => Promise<unknown>;
+  create: (tenantId: string, data: Record<string, unknown>, force?: boolean, creatorId?: string, creatorName?: string) => Promise<unknown>;
   get: (tenantId: string, id: string) => Promise<Record<string, unknown>>;
   update: (tenantId: string, id: string, data: Record<string, unknown>, userId?: string, userName?: string, roles?: string[], ifMatch?: string) => Promise<unknown>;
   archive: (tenantId: string, id: string, deletedBy?: string, deletedByName?: string) => Promise<unknown>;
@@ -71,7 +71,7 @@ export function createSalesRecordsUseCase(deps: SalesRecordsUseCaseDeps) {
   }
 
   async function create(ctx: EngineContext, input: { entityType: 'lead'; data: Record<string, unknown>; force?: boolean } | { entityType: 'deal'; data: Record<string, unknown> }): Promise<unknown> {
-    if (input.entityType === 'lead') return deps.leads.create(actor(ctx).tenantId, input.data, input.force);
+    if (input.entityType === 'lead') return deps.leads.create(actor(ctx).tenantId, input.data, input.force, actor(ctx).userId, actor(ctx).displayName ?? actor(ctx).email);
     return deps.deals.create(actor(ctx).tenantId, input.data, { userId: actor(ctx).userId, userEmail: actor(ctx).email });
   }
 

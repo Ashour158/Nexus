@@ -19,6 +19,7 @@ function fake(opts: { subs?: any[]; account?: any; defaultRate?: number | null }
     { id: 'fsub1', tenantId: 't1', accountId: 'acct1', status: 'ACTIVE', planName: 'Pro', quantity: 3, unitPrice: { toString: () => '100.00' }, currency: 'SAR' },
   ];
   const tx = {
+    legalEntity: { findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async () => [{ nextSequence: invoices.length + 2 }]),
     invoice: {
       create: vi.fn(async ({ data }: any) => {
@@ -45,7 +46,7 @@ function fake(opts: { subs?: any[]; account?: any; defaultRate?: number | null }
       findFirst: vi.fn(async ({ where }: any) => subs.find((s) => s.id === where.id && s.accountId === where.accountId) ?? null),
       findMany: vi.fn(async ({ where }: any) => subs.filter((s) => s.accountId === where.accountId && s.status === where.status)),
     },
-    account: { findFirst: vi.fn(async () => opts.account ?? null) },
+    account: { findFirst: vi.fn(async () => opts.account ?? { taxZoneId: 'zone-sa', country: 'SA' }) },
     taxZone: { findFirst: vi.fn(async () => null) },
     taxRate: {
       findFirst: vi.fn(async () => (opts.defaultRate == null ? null : { id: 'rate_default', rate: opts.defaultRate })),
@@ -81,6 +82,11 @@ describe('finance issues the AR invoice for a billing period', () => {
     expect(l.warn).toHaveBeenCalledWith(expect.objectContaining({ billingTotal: '300.00', financeTotal: 345 }), expect.any(String));
   });
 
+  it('refuses an unrelated country instead of charging a country-less default', async () => {
+    const { prisma, invoices } = fake({ account: { country: 'US' }, defaultRate: 0.15 });
+    expect(await handleBillingInvoiceCreated(prisma, log(), ev())).toBe('skipped-no-tax-rate');
+    expect(invoices).toHaveLength(0);
+  });
   it('a replayed event issues nothing new, including when two replicas race past the read', async () => {
     const { prisma, invoices } = fake({ defaultRate: 0.15 });
     expect(await handleBillingInvoiceCreated(prisma, log(), ev())).toBe('issued');

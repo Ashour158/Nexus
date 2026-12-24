@@ -1,3 +1,4 @@
+import { recordedIssuer } from '../lib/issuer.js';
 import { callInternalService } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 
@@ -14,7 +15,7 @@ export async function customerLabel(tenantId: string, id: string) {
   }
 }
 
-type Row = { accountId: string; orderId?: string | null; customFields?: unknown };
+type Row = { accountId: string; orderId?: string | null; customFields?: unknown; issuerSnapshot?: unknown; status?: string; issuedAt?: Date | null };
 function metadata(row: Row) {
   const fields = row.customFields as { buyer?: { name?: unknown }; legalEntityId?: unknown } | null;
   return {
@@ -44,6 +45,8 @@ export async function invoiceLabels<T extends Row>(db: FinancePrisma, tenantId: 
     const { name, issuer } = metadata(row);
     return { ...row, accountName: name || names.get(row.accountId) || null,
       orderNumber: orders.find(order => order.id === row.orderId)?.orderNumber ?? null,
-      issuerName: issuers.find(entity => issuer ? entity.id === issuer : entity.isDefault)?.legalName ?? null };
+      issuerName: row.issuedAt || (row.status && row.status !== 'DRAFT')
+        ? recordedIssuer(row.issuerSnapshot).legalName
+        : issuers.find(entity => issuer ? entity.id === issuer : entity.isDefault)?.legalName ?? null };
   });
 }

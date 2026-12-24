@@ -664,7 +664,7 @@ export default function QuoteDetailPage(): JSX.Element {
                   </td>
                   <td className="px-4 py-2 text-end font-mono text-xs">
                     {formatCurrency(pricing.lineDiscount, quote.currency)}
-                    <span className="ml-1 text-on-surface-variant">({pricing.discountPct}%)</span>
+                    <span className="ml-1 text-on-surface-variant">({Number(pricing.discountPct.toFixed(2))}%)</span>
                   </td>
                   <td className="px-4 py-2 text-end font-mono text-xs">
                     {formatCurrency(pricing.netUnitPrice, quote.currency)}

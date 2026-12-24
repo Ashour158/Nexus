@@ -1,3 +1,4 @@
+import { requireEditableInput } from '../lib/write-guards.js';
 import { maskFieldPermissions } from '../lib/write-guards.js';
 import { RecordContactPatch } from '../lib/record-patch.js';
 import { readableDuplicates } from '../lib/readable-duplicates.js';
@@ -74,7 +75,7 @@ export async function registerContactsRoutes(
   const customerRecords = createCustomerRecordsUseCase({
     services: {
       contact: {
-        create: (tenantId, data) => contacts.createContact(tenantId, data as never),
+        create: (tenantId, data, creatorId, creatorName) => contacts.createContact(tenantId, data as never, creatorId, creatorName),
         get: (tenantId, id) => contacts.getContactById(tenantId, id) as Promise<Record<string, unknown>>,
         update: (tenantId, id, updates, userId, userName, roles, ifMatch) => contacts.updateContact(tenantId, id, updates as never, userId, userName, roles, ifMatch),
         archive: (tenantId, id, deletedBy, deletedByName) => contacts.deleteContact(tenantId, id, deletedBy, deletedByName),
@@ -108,6 +109,7 @@ export async function registerContactsRoutes(
           userId: jwt.sub,
           tenantId: jwt.tenantId,
           email: jwt.email,
+          displayName: (jwt as JwtPayload & {name?:string}).name || jwt.email,
           roles: jwt.roles ?? [],
           permissions: jwt.permissions ?? [],
         },
@@ -182,6 +184,7 @@ export async function registerContactsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'contact', jwt.roles ?? [], request.body);
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const contact = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
               entityType: 'contact',
@@ -367,18 +370,13 @@ export async function registerContactsRoutes(
           const data = await prisma.outboxMessage.findMany({
             where: {
               tenantId: jwt.tenantId,
-              OR: [
-                { aggregateId: id },
-                { payload: { path: ['payload', 'contactId'], equals: id } },
-              ],
+              OR: [{ aggregateId: id }, { payload: { path: ['payload', 'contactId'], equals: id } }],
             },
+            select: { id: true, eventType: true, status: true, createdAt: true },
             orderBy: { createdAt: 'desc' },
             take: 100,
           });
-          return reply.send({
-            success: true,
-            data: data.filter((item) => item.aggregateId === id || JSON.stringify(item.payload).includes(id)),
-          });
+          return reply.send({ success: true, data });
         }
       );
 
@@ -503,6 +501,7 @@ export async function registerContactsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await requireEditableInput(prisma, jwt.tenantId, 'contact', jwt.roles ?? [], request.body);
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
           const guard = await guardRecordWrite(prisma, jwt, 'contact', id, request.headers.authorization);
           if (!guard.ok) {

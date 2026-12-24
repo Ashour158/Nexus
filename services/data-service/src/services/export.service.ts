@@ -1,3 +1,4 @@
+import { exportLabels } from '@nexus/service-utils';
 import type { DataPrisma } from '../prisma.js';
 import { serializeCsv } from '../lib/csv.js';
 
@@ -346,7 +347,13 @@ export function createExportService(_prisma: DataPrisma) {
         if (!actor.roles?.some(role => role.toLowerCase() === 'admin')) filters = { ...filters, ownerId: actor.sub };
       }
       const custom = module === 'custom-records' ? await customRecords(tenantId, filters?.moduleId, authToken) : undefined;
-      const allowed = custom?.columns ?? (Object.hasOwn(EXPORT_COLUMNS, module) ? EXPORT_COLUMNS[module] : undefined);
+      const nameFields = [
+        ['ownerId', 'ownerName', 'user'], ['assigneeId', 'assigneeName', 'user'],
+        ['accountId', 'accountName', 'account'], ['dealId', 'dealName', 'deal'],
+      ] as const;
+      const baseFields = custom?.columns ?? (Object.hasOwn(EXPORT_COLUMNS, module) ? EXPORT_COLUMNS[module] : undefined);
+      const references = nameFields.filter(([key]) => baseFields?.includes(key));
+      const allowed = baseFields && [...new Set([...baseFields, ...references.map(([, name]) => name)])];
       if (allowed) {
         if (columns?.some(column => !allowed.includes(column))) throw new Error('Unsupported export field.');
         if (!columns?.length) columns = allowed;
@@ -376,6 +383,14 @@ export function createExportService(_prisma: DataPrisma) {
       if (module === 'leads') {
         rows = rows.map(row => ({ ...row, code: row.code ?? (row.id ? 'LEAD-' + row.id : null) }));
       }
+      await Promise.all(references.map(async ([key, name, kind]) => {
+        if (!columns?.includes(name)) return;
+        const token = authToken?.startsWith('Bearer ') ? authToken : authToken ? 'Bearer ' + authToken : '';
+        const labels = await exportLabels(tenantId, token, kind, rows.filter(r => !r[name]).map(r => r[key]));
+        for (const row of rows) {
+          if (row[key] && !row[name]) row[name] = labels.get(String(row[key])) ?? 'Unavailable';
+        }
+      }));
       if (format === 'json') {
         const projected =
           columns && columns.length > 0

@@ -145,6 +145,14 @@ describe('acceptQuote', () => {
     }));
   });
 
+  it('blocks a second offer before marking the quote sent', async () => {
+    const db = makePrisma();
+    db.quote.findFirst.mockResolvedValueOnce(makeQuote()).mockResolvedValueOnce(makeQuote({ id: 'won', status: 'ACCEPTED' }));
+    const service = createQuotesService(db as never, makeProducer() as never);
+    await expect(service.sendQuote(TENANT, 'q1', 1)).rejects.toMatchObject({ statusCode: 409, code: 'DEAL_QUOTE_ACCEPTED' });
+    expect(db.quote.update).not.toHaveBeenCalled();
+  });
+
   it('refuses a sibling quote once the same deal has been accepted', async () => {
     const db = makePrisma();
     db.quote.findFirst.mockResolvedValueOnce(makeQuote({ id:'sent',status:'SENT' }))

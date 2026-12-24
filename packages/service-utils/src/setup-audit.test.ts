@@ -46,3 +46,44 @@ it('does not submit audits or send any duplicate payload when serving health pro
     expect(errors).toEqual([]);
   } finally { await app.close(); }
 });
+
+it('audits API token rotation and feature flag changes without token material', async () => {
+  vi.clearAllMocks();
+  const app = Fastify();
+  app.addHook('onRequest', async req => { Object.assign(req,{user:{sub:'admin',tenantId:'alpha'}}); });
+  registerSetupAudit(app, {
+    apiToken:{findFirst: async () => ({id:'old',name:'ERP',tokenHash:'redacted'})},
+    featureFlag:{findFirst: async () => ({key:'search',enabled:false})},
+  });
+  app.post('/api/v1/integrations/api-tokens/:id/rotate', async () => ({
+    success:true,data:{token:'redacted',record:{id:'new',name:'ERP',rotatedFrom:'old',tokenPrefix:'redacted'}},
+  }));
+  app.put('/api/v1/feature-flags/:key', async () => ({success:true,data:{key:'search',enabled:true}}));
+  try {
+    await app.inject({method:'POST',url:'/api/v1/integrations/api-tokens/old/rotate'});
+    await app.inject({method:'PUT',url:'/api/v1/feature-flags/search'});
+    const calls = vi.mocked(callInternalService).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls)).not.toContain('redacted');
+    expect(calls[0]?.[0].body).toMatchObject({resource:'ApiToken',resourceId:'new',newValue:{rotatedFrom:'old'}});
+    expect(calls[1]?.[0].body).toMatchObject({resource:'FeatureFlag',oldValue:{enabled:false},newValue:{enabled:true}});
+  } finally { await app.close(); }
+});
+
+it('records exchange rate changes with pair, actor and original decimal', async () => {
+  const app = Fastify();
+  app.addHook('onRequest', async req => { Object.assign(req, { user: { sub: 'operator', tenantId: 'one' } }); });
+  const rate = { id: 'fx', fromCurrency: 'SAR', toCurrency: 'USD' };
+  registerSetupAudit(app, { exchangeRate: { findFirst: async () => ({ ...rate, rate: { toString: () => '0.25' } }) } });
+  app.patch('/api/v1/exchange-rates/:id', async () => ({ success: true, data: { ...rate, rate: '0.26' } }));
+  try {
+    await app.inject({ method: 'PATCH', url: '/api/v1/exchange-rates/fx' });
+    expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: 'one', body: expect.objectContaining({
+        action: 'UPDATE', resource: 'ExchangeRate', userId: 'operator',
+        oldValue: { fromCurrency: 'SAR', toCurrency: 'USD', rate: '0.25' },
+        newValue: { fromCurrency: 'SAR', toCurrency: 'USD', rate: '0.26' },
+      }),
+    }));
+  } finally { await app.close(); }
+});

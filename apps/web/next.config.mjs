@@ -89,6 +89,7 @@ const nextConfig = {
       // reporting-service under /api/v1/bi. Binary exports (xlsx/pdf) stream
       // through this rewrite untouched — do NOT route them via a JSON handler.
       { source: '/bff/bi/:path*', destination: 'http://reporting-service:3021/api/v1/bi/:path*' },
+      { source: '/api/v1/ext/v1/:path*', destination: 'http://integration-service:3012/api/v1/ext/v1/:path*' },
       { source: '/bff/integration/:path*', destination: 'http://integration-service:3012/api/v1/:path*' },
       { source: '/bff/tickets/:path*', destination: 'http://ticket-service:3029/api/v1/:path*' },
       { source: '/bff/campaign/:path*', destination: 'http://campaign-service:3025/api/v1/:path*' },

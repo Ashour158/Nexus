@@ -138,6 +138,8 @@ export async function projectFinanceQuoteEvent(
     quoteNumber: stringOf(event.payload.quoteNumber),
     status: stringOf(event.payload.status) ?? event.type.replace('quote.', '').toUpperCase(),
     totalAmount: numberOf(event.payload.total ?? event.payload.totalAmount),
+    ...(['quote.accepted','quote.converted_to_order'].includes(event.type) && typeof event.payload.netAmount === 'number'
+      ? {acceptedNet:event.payload.netAmount} : {}),
     currency: stringOf(event.payload.currency) ?? 'USD',
     currentRevisionId: stringOf(event.payload.currentRevisionId ?? event.payload.revisionId),
     validUntil: dateOf(event.payload.validUntil ?? event.payload.expiresAt),

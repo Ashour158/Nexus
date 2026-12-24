@@ -1,4 +1,5 @@
 'use client';
+import { memberLabel } from '@/lib/member-label';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useDealTerms } from '@/hooks/use-terms';
 
@@ -48,7 +49,7 @@ const text = (value: unknown) => typeof value === 'string' ? value : '';
 
 export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const uiLabel = useWorkspaceLabel();
-  const [view, setView] = useState<View>(params.get('view')==='board'?'board':'list');
+  const [view, setView] = useState<View>(params.get('view') === 'board' ? 'board' : params.get('view') === 'pipeline' ? 'pipeline' : 'list');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [tools, setTools] = useState(false);
   const [compact, setCompact] = useState(false);
@@ -85,9 +86,10 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const [requestedPipeline, setRequestedPipeline] = useState(params.get('pipelineId'));
   const pipelineId = pipelines.find(p => p.id === requestedPipeline)?.id
     ?? pipelines.find(p => p.id === activePipeline)?.id ?? pipelines[0]?.id;
+  const listPipeline = pipelines.find(p => p.id === requestedPipeline)?.id;
   const stagesQuery = useStages(pipelineId);
   const stages = stagesQuery.data ?? [];
-  const owners = useUsers({ limit: 100 }).data?.data ?? [];
+  const owners = useUsers({ forDeal: true, limit: 100 }).data?.data ?? [];
   const contractEndBefore = useMemo(() => expiringSoon ? new Date(Date.now() + 90 * 86_400_000).toISOString() : undefined, [expiringSoon]);
   const move = useMoveDeal();
   const lossPrompt = useLossReason();
@@ -99,7 +101,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   // Currency and close dates aren't server filters. For dashboard drills use
   // the same complete sales snapshot, then filter and page that snapshot locally.
   const query = useDeals(scoped ? { salesSnapshot: true, limit: 100 } : {
-    pipelineId, stageId: stageId || undefined, ownerId: ownerId || undefined, status: status || undefined,
+    pipelineId: view === 'list' ? listPipeline : pipelineId, stageId: stageId || undefined, ownerId: ownerId || undefined, status: status || undefined,
     search: search || undefined, isRenewal: renewalsOnly || undefined, contractEndBefore,
     page, limit: pageSize, sortBy, sortDir: ascending ? 'asc' : 'desc',
   });
@@ -160,7 +162,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         {view === 'list' ? (
           <select className="reg-preset" aria-label={uiLabel("Deal view")} value={viewPreset} onChange={e => preset(e.target.value)}>
             {scoped && <option value="scope">{uiLabel('Filtered ' + many)}</option>}
-            <option value="OPEN">{uiLabel('All open ' + many)}</option>
+            <option value="OPEN">{view === 'list' && listPipeline ? uiLabel('Open ' + many) + ' · ' + pipelines.find(p => p.id === listPipeline)?.name : uiLabel('All open ' + many)}</option>
             <option value="">{uiLabel('All ' + many)}</option>
             {userId && <option value="mine">{uiLabel('My ' + many)}</option>}
             <option value="week">{uiLabel("Closing this week")}</option>
@@ -180,8 +182,8 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
           aria-controls="register-filters" data-active={filtered || filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
           <ListFilter size={16} /><span>{uiLabel("Filter")}</span>
         </button>
-        {view === 'list' && (
-          <button type="button" className="reg-tool reg-sort"
+        {view === 'list' && source.some(d => d.amount != null) && (
+            <button type="button" className="reg-tool reg-sort"
             aria-label={sortBy === 'amount' && !ascending ? 'Restore recent order' : 'Sort by highest value'}
             onClick={() => sort(sortBy === 'amount' && !ascending ? 'updatedAt' : 'amount')}>
             <ArrowUpDown size={16} /><span>{sortBy === 'amount' && !ascending ? 'Recent first' : 'Highest value'}</span>
@@ -196,16 +198,31 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
           options={[{ value: 'list', label: 'List', icon: List }, { value: 'pipeline', label: 'Pipeline', icon: LayoutGrid }, { value: 'board', label: 'Board', icon: Columns3 }]}
           onChange={next => {
             if (view !== next) {
-              setView(next);
+              const url = new URL(window.location.href);
+                url.searchParams.set('view', next);
+                if (next !== 'list' && pipelineId) url.searchParams.set('pipelineId', pipelineId);
+                else if (!listPipeline) url.searchParams.delete('pipelineId');
+                window.history.replaceState(window.history.state, '', url);
+                setView(next);
               modify({ status: next === 'list' ? 'OPEN' : '', currency: '', closeFrom: '', closeTo: '', closeMissing: false });
               setTools(next !== 'list');
             }
           }}
         />
         {pipelines.length > 1 && (
-          <select aria-label={uiLabel("Select pipeline")} value={scoped ? '' : pipelineId ?? ''}
-            onChange={e => { reset(); setRequestedPipeline(null); setActivePipeline(e.target.value); }}>
-            {scoped && <option disabled value="">{uiLabel("All pipelines")}</option>}
+          <select aria-label={uiLabel("Select pipeline")} value={scoped ? '' : (view === 'list' ? listPipeline : pipelineId) ?? ''}
+            onChange={e => { reset();
+              const selected = e.target.value;
+              setRequestedPipeline(selected || null);
+              if (selected) setActivePipeline(selected);
+              const url = new URL(window.location.href);
+              if (selected) url.searchParams.set('pipelineId', selected);
+              else url.searchParams.delete('pipelineId');
+              url.searchParams.delete('stageId');
+              url.searchParams.set('view', view);
+              window.history.replaceState(window.history.state, '', url);
+             }}>
+            {(scoped || view === 'list') && <option value="">{uiLabel("All pipelines")}</option>}
             {pipelines.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         )}
@@ -237,7 +254,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         <select value={ownerId} aria-label={uiLabel("Filter by owner")} onChange={e => modify({ ownerId: e.target.value })}>
           <option value="">{uiLabel("All owners")}</option>
           {ownerId && !owners.some(u => u.id === ownerId) && <option value={ownerId}>{ownerId === userId ? 'Me' : 'Selected owner'}</option>}
-          {owners.map(u => <option key={u.id} value={u.id}>{userName(u)}</option>)}
+          {owners.map(u => <option key={u.id} value={u.id}>{memberLabel(u)}</option>)}
         </select>
         <select value={stageId} aria-label={uiLabel("Filter by stage")} onChange={e => modify({ stageId: e.target.value })}>
           <option value="">{uiLabel("All stages")}</option>

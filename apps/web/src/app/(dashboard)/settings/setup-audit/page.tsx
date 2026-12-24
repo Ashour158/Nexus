@@ -36,7 +36,10 @@ type Audit = {id:string;action:string;createdAt:string;resource:string;resourceI
 function changes(row: Audit) {
   const before = row.oldValue ?? {};
   const after = row.newValue ?? {};
-  const fields = ['name','firstName','lastName','description','permissions','code','label','apiName','symbol','decimalPlaces','isBase',
+  const fields = ['person','managerName','jobTitle','roles','enabled','key','flags','rollout','scopes',
+    'condition','requirement','accessLevel','sourceType','sourceValue','targetType','targetValue',
+    'format','rows','defaultCurrency','businessHoursStart','businessHoursEnd','businessTimezone','dataRetentionDays',
+    'fromEmail','identitySyncPending','status','name','firstName','lastName','description','permissions','code','label','apiName','symbol','decimalPlaces','isBase',
     'rate','taxType','isDefault','isActive','module','field','roleName','canRead','canEdit','apiKey','entityType','entityKey','locale','fieldType','required','position'];
   const display = (v: unknown) => Array.isArray(v) ? v.filter(i => typeof i === 'string').join(', ') :
     ['number','boolean','string'].includes(typeof v) ? String(v) : '';
@@ -46,7 +49,8 @@ function changes(row: Audit) {
     if (!prev && !next) return [];
     return [key + ': ' + (prev && next && prev !== next ? prev + ' → ' + next : next || prev)];
   });
-  return summary.join(' · ') || row.resourceId || 'Workspace';
+  return summary.join(' · ') || row.resource;
+
 }
 
 function exportAudit(entries: SetupAuditEntry[]) {

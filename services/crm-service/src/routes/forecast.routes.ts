@@ -35,16 +35,19 @@ async function visibleOwners(user: JwtPayload, auth?: string): Promise<string[] 
 }
 
 /** Track exclusions in the same scope as the returned totals. */
-async function forecastCurrency(tenantId: string) {
+async function forecastCurrency(tenantId: string, deals: Array<{currency?: string | null}>) {
   const rates = await ratesService.snapshot(tenantId);
+  const codes = new Set(deals.map(d => d.currency?.toUpperCase()));
+  const single = !rates.baseCurrency && codes.size === 1 ? [...codes][0] : null;
   const unresolved: Record<string, number> = {};
   const convert = async (amount: unknown, currency: unknown, exclude?: () => void) => {
     const code = String(currency || 'unknown');
+    if (single && code.toUpperCase() === single) return Number(amount);
     const result = await ratesService.convertToBase(tenantId, Number(amount), code);
     if (!result.resolved) { unresolved[code] = (unresolved[code] ?? 0) + 1; exclude?.(); }
     return result.baseAmount;
   };
-  return { convert, info: { unresolved, fxRates: rates.toBase, baseCurrency: rates.baseCurrency || null,
+  return { convert, info: { unresolved, fxRates: single ? { [single]: '1' } : rates.toBase, baseCurrency: rates.baseCurrency || single || null,
     fxAsOf: rates.fetchedAt ? new Date(rates.fetchedAt).toISOString() : null } };
 }
 
@@ -104,7 +107,7 @@ async function computeRepRows(
     }),
   ]);
   const deals = [...openDeals, ...wonDeals];
-  const fx = await forecastCurrency(tenantId);
+  const fx = await forecastCurrency(tenantId, deals);
 
   const baseAmountByDeal = new Map<string, number>();
   const exclusions = new Map<string, { open: number; won: number }>();
@@ -175,7 +178,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const { period = 'this_quarter' } = req.query as { period?: string };
       const { start, end } = resolveForecastWindow(period);
-      const fx = await forecastCurrency(tenantId);
+
       const ownerId = (req as unknown as { user: { sub: string } }).user.sub;
       const own = emptyBuckets();
 
@@ -189,6 +192,11 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         },
         include: { stage: true },
       });
+      const closedDeals = await prisma.deal.findMany({
+        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
+        select: { ownerId: true, amount: true, currency: true },
+      });
+      const fx = await forecastCurrency(tenantId, [...openDeals, ...closedDeals]);
       const baseAmountByDeal = new Map<string, number>();
       await Promise.all(
         openDeals.map(async (d) => {
@@ -225,10 +233,6 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         }))
         .sort((a, b) => a.probability - b.probability);
 
-      const closedDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
-        select: { ownerId: true, amount: true, currency: true },
-      });
       const closedBaseAmounts = await Promise.all(
         closedDeals.map((d) => fx.convert(d.amount, d.currency))
       );
@@ -383,7 +387,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         where: { tenantId, ...(owners && { ownerId: { in: owners } }), ...forecastOpenWhere(), expectedCloseDate: { gte: start, lte: end } },
         include: { stage: true },
       });
-      const fx = await forecastCurrency(tenantId);
+      const fx = await forecastCurrency(tenantId, openDeals);
       const baseAmountByDeal = new Map<string, number>();
       await Promise.all(
         openDeals.map(async (d) => {

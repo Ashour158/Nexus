@@ -89,21 +89,23 @@ export function quoteToTemplateData(q: Record<string, unknown>): QuoteData {
       description: typeof row.description === 'string' ? row.description : '',
       qty: Number(row.quantity ?? 1),
       unitPrice: String(row.unitPrice ?? '0'),
-      discount: String(row.discountPercent ?? row.discount ?? '0') + '%',
+      discount: String(Number(Number(row.discountPercent ?? row.discount ?? 0).toFixed(2))) + '%',
+      taxRate: String(Number(Number(row.taxPercent ?? 0).toFixed(4))) + '%',
       total: String(row.total ?? '0'),
     };
   });
   return {
     quoteNumber: String(q.quoteNumber ?? 'Q-NA'),
     name: String(q.name ?? 'Quote'),
-    validUntil: q.validUntil ? String(q.validUntil) : undefined,
+    companyName: typeof q.companyName === 'string' ? q.companyName : undefined,
+    taxRegistrationNo: typeof q.taxRegistrationNo === 'string' ? q.taxRegistrationNo : undefined,
+    validUntil: q.validUntil || q.expiresAt ? String(q.validUntil ?? q.expiresAt).slice(0, 10) : undefined,
     currency: String(q.currency ?? 'USD'),
     subtotal: String(q.subtotal ?? '0'),
     discountAmount: String(q.discountAmount ?? q.discountTotal ?? '0'),
     taxAmount: String(q.taxAmount ?? q.taxTotal ?? '0'),
     total: String(q.total ?? '0'),
     terms: typeof q.terms === 'string' ? q.terms : undefined,
-    notes: typeof q.notes === 'string' ? q.notes : undefined,
     lineItems,
   } satisfies QuoteData;
 }

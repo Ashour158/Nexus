@@ -87,7 +87,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(report.json().data.openTotals).toEqual(data.openTotals);
       expect(report.json().data.data.map((row: { id: string }) => row.id))
         .toEqual(data.data.map((row: { id: string }) => row.id));
-      const shared: Record<string, unknown> = { ...scored, accountName: 'QA Company' };
+      const shared: Record<string, unknown> = { ...scored, accountName: 'QA Company', reportingAmount: null, reportingCurrency: null };
       for (const key of ['version', 'isRenewal', 'contractEndDate', 'aiLowData', 'aiWinProbability', 'aiScoredAt']) {
         delete shared[key];
       }

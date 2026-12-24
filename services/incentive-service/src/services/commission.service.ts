@@ -3,6 +3,10 @@ import { Decimal } from 'decimal.js';
 import type { Prisma } from '../../../../node_modules/.prisma/incentive-client/index.js';
 import type { IncentivePrisma } from '../prisma.js';
 
+function scale(currency?: string) {
+  return ['KWD', 'BHD', 'OMR'].includes(currency ?? '') ? 3 : ['JPY', 'KRW'].includes(currency ?? '') ? 0 : 2;
+}
+
 /** Shape of a won deal handed to the rules engine. */
 export interface WonDeal {
   dealVersion?: number;
@@ -114,7 +118,7 @@ export function payrollReview(rows: Statement[]) {
     const amount = new Decimal(row.commissionAmount.toString());
     const adjustment = new Decimal(row.adjustmentDue.toString());
     const needsApproval = row.status === 'APPROVED' && (!row.approvedBy || row.approvedBy === row.ownerId);
-    const unsupported = ['KWD', 'BHD', 'OMR', 'JPY', 'KRW'].includes(row.currency);
+    const unsupported = ['BHD', 'OMR', 'JPY', 'KRW'].includes(row.currency);
     if (row.status === 'PAID') {
       totals.paid = totals.paid.plus(amount);
       totals.adjustment = totals.adjustment.plus(adjustment);
@@ -129,7 +133,7 @@ export function payrollReview(rows: Statement[]) {
       statementId: row.id, dealId: row.dealId, ownerId: row.ownerId, updatedAt: row.updatedAt,
       status: row.status, approvedBy: row.approvedBy, approvedAt: row.approvedAt,
       paidBy: row.paidBy, paymentReference: row.paymentReference, disputed: row.disputed, paidAt: row.paidAt, periodMonth: row.periodMonth,
-      currency: row.currency, amount: amount.toFixed(2), adjustmentDue: adjustment.toFixed(2),
+      currency: row.currency, amount: amount.toFixed(scale(row.currency)), adjustmentDue: adjustment.toFixed(scale(row.currency)),
       holdReason: row.holdReason, dealVersion: statementVersion(row),
       proposedCurrency: proposed?.currency ?? null, proposedAmount: proposed?.commissionAmount ?? null,
       proposedPeriod: proposed?.periodMonth ?? null, basis: row.basis,
@@ -138,8 +142,8 @@ export function payrollReview(rows: Statement[]) {
     };
   });
   return { purpose: 'RECONCILIATION_ONLY', statements, totals: [...groups].sort(([a], [b]) => a.localeCompare(b))
-    .map(([currency, row]) => ({ currency, paid: row.paid.toFixed(2), approved: row.approved.toFixed(2),
-      adjustmentDue: row.adjustment.toFixed(2) })) };
+    .map(([currency, row]) => ({ currency, paid: row.paid.toFixed(scale(currency)), approved: row.approved.toFixed(scale(currency)),
+      adjustmentDue: row.adjustment.toFixed(scale(currency)) })) };
 }
 
 // One decision per tenant/deal, including closures without an eligible plan
@@ -213,14 +217,14 @@ async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reop
     base = new Decimal(0);
   }
   const rate = selected?.rate ?? row.ratePercent.toString();
-  const earned = base.mul(rate).div(100).toDecimalPlaces(2);
+  const earned = base.mul(rate).div(100).toDecimalPlaces(scale(row.currency));
   const delta = earned.minus(row.commissionAmount.toString());
   const evidence = row.evidence as { quoteId?: string; settled?: Record<string, string> } | null;
   const sameProof = row.basis === 'CASH'
     ? new Decimal(evidence?.settled?.[row.currency] ?? 0).eq(source?.settled[row.currency] ?? 0)
     : (evidence?.quoteId ?? null) === (source?.quote?.id ?? null);
   if (sameProof && holdReason === row.holdReason && (row.status === 'PAID'
-    ? delta.eq(row.adjustmentDue.toString()) : delta.isZero() && base.toFixed(2) === row.baseAmount.toFixed(2))) return row;
+    ? delta.eq(row.adjustmentDue.toString()) : delta.isZero() && base.toFixed(scale(row.currency)) === row.baseAmount.toFixed(scale(row.currency)))) return row;
   // Never rewrite paid payroll. Persist the exact reconciliation delta and
   // invalidate approvals if either entitlement or the evidence changes.
   return prisma.commissionStatement.update({
@@ -232,9 +236,9 @@ async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reop
         tiers, settled: source?.settled ?? {}, quoteId: source?.quote?.id ?? null,
         reopened, dealVersion: version ?? previousVersion,
       },
-      ...(row.status === 'PAID' ? { adjustmentDue: delta.toFixed(2) } : {
+      ...(row.status === 'PAID' ? { adjustmentDue: delta.toFixed(scale(row.currency)) } : {
         status: 'PENDING', approvedAt: null, approvedBy: null,
-        baseAmount: base.toFixed(2), commissionAmount: earned.toFixed(2),
+        baseAmount: base.toFixed(scale(row.currency)), commissionAmount: earned.toFixed(scale(row.currency)),
         ruleId: selected?.id ?? row.ruleId, ratePercent: rate,
       }),
     },
@@ -524,7 +528,7 @@ export function createCommissionService(prisma: IncentivePrisma) {
       if (existing.adjustmentDue && !new Decimal(existing.adjustmentDue.toString()).isZero()) {
         throw new Error('Reconcile outstanding payroll adjustments before payment');
       }
-      if (['KWD', 'BHD', 'OMR', 'JPY', 'KRW'].includes(existing.currency)) {
+      if (['BHD', 'OMR', 'JPY', 'KRW'].includes(existing.currency)) {
         throw new Error('This currency is not enabled for payroll settlement');
       }
       if (existing.status !== 'APPROVED') {
@@ -536,6 +540,7 @@ export function createCommissionService(prisma: IncentivePrisma) {
         throw new Error('Beneficiary, approver and payment confirmer must be different people');
       }
       if (!receipt.reference.trim() || receipt.currency !== existing.currency ||
+          (receipt.amount.split('.')[1]?.length ?? 0) > scale(existing.currency) ||
           !new Decimal(existing.commissionAmount.toString()).equals(receipt.amount)) {
         throw new Error('Confirm the payment reference, exact amount and currency against payroll');
       }
@@ -703,13 +708,13 @@ async function computeMemberStatement(
       dealId: deal.dealId,
       planId: plan.id, basis, holdReason,
       evidence: { tiers, dealVersion: deal.dealVersion ?? 0 },
-      bookedAmount: fullRevenue.toFixed(2), settlementPercent: plan.settlementPercent ?? 100,
+      bookedAmount: fullRevenue.toFixed(scale(deal.currency)), settlementPercent: plan.settlementPercent ?? 100,
       ruleId: rule.id,
       splitType: member.splitType,
       splitPercent: member.splitType === null ? null : member.weight.toFixed(3),
-      baseAmount: holdReason ? "0.00" : baseAmount.toFixed(2),
+      baseAmount: holdReason ? new Decimal(0).toFixed(scale(deal.currency)) : baseAmount.toFixed(scale(deal.currency)),
       ratePercent: ratePercent.toFixed(3),
-      commissionAmount: holdReason ? "0.00" : commissionAmount.toFixed(2),
+      commissionAmount: holdReason ? new Decimal(0).toFixed(scale(deal.currency)) : commissionAmount.toFixed(scale(deal.currency)),
       currency: deal.currency ?? 'USD',
       status: 'PENDING' as const,
       periodMonth: periodMonthFrom(deal.occurredAt),
@@ -730,7 +735,7 @@ async function computeMemberStatement(
       !new Decimal(already.ratePercent.toString()).eq(award.ratePercent) ||
       !new Decimal(already.splitPercent?.toString() ?? 100).eq(award.splitPercent ?? 100);
     const adjustmentDue = new Decimal(sameCurrency ? award.commissionAmount : 0)
-      .minus(already.commissionAmount.toString()).toFixed(2);
+      .minus(already.commissionAmount.toString()).toFixed(scale(already.currency));
     return prisma.commissionStatement.update({
       where,
       data: {

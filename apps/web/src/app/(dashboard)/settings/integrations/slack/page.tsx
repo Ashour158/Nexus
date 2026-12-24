@@ -19,7 +19,7 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
     { id: 'r6', label: 'High-value deal created', channel: '#big-deals', threshold: '50000', enabled: true },
   ]);
 
-  const connections = useQuery({ queryKey: ['oauth-connections'], queryFn: () => apiClients.integration.get<OAuthConnection[]>('/integrations/oauth/connections') });
+  const connections = useQuery({ queryKey: ['oauth-connections'], retry: false, queryFn: () => apiClients.integration.get<OAuthConnection[]>('/integrations/oauth/connections') });
   const connected = useMemo(() => (connections.data ?? []).some((c) => c.provider === oauthProvider), [connections.data, oauthProvider]);
 
   const connect = useMutation({
@@ -35,6 +35,8 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
     onSuccess: () => connections.refetch(),
   });
 
+  if (connections.isLoading) return <p role="status">Checking connection…</p>;
+  if (connections.isError) return <p role="status">{connections.error.message}</p>;
   return (
     <div className="max-w-4xl space-y-4 p-4">
       <h1 className="text-2xl font-semibold text-on-surface ">{providerName} Integration</h1>

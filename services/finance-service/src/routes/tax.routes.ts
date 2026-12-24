@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
+import { PERMISSIONS, requirePermission, BusinessRuleError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { rateFraction } from '../lib/tax-rate.js';
 
 const ZoneSchema = z.object({
   name: z.string().trim().min(1),
-  country: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase().optional().nullable(),
+  country: z.string().trim().regex(/^[a-z]{2}$/i).toUpperCase(),
   isActive: z.boolean().optional(),
 });
 
@@ -46,6 +46,14 @@ export async function registerTaxRoutes(
         return reply.code(201).send({ success: true, data: row });
       });
 
+      r.patch('/tax-zones/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
+        const { tenantId } = request.user as JwtPayload;
+        const data = ZoneSchema.partial().parse(request.body);
+        const row = await prisma.taxZone.update({ where: { id, tenantId }, data });
+        return reply.send({ success: true, data: row });
+      });
+
       r.get('/tax-rates', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const rows = await prisma.taxRate.findMany({
@@ -59,34 +67,44 @@ export async function registerTaxRoutes(
       r.post('/tax-rates', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const parsed = RateSchema.parse(request.body);
-        if (parsed.isDefault) {
-          await prisma.taxRate.updateMany({
-            where: { tenantId: jwt.tenantId, zoneId: parsed.zoneId, isDefault: true },
-            data: { isDefault: false },
-          });
-        }
-        const row = await prisma.taxRate.create({
-          data: {
-            tenantId: jwt.tenantId,
-            zoneId: parsed.zoneId,
-            name: parsed.name,
-            code: parsed.code,
-            rate: parsed.rate,
-            taxType: parsed.taxType ?? 'VAT',
-            isDefault: parsed.isDefault ?? false,
-            isActive: parsed.isActive ?? true,
-          },
-        });
+        const { tenantId } = jwt;
+        const row = await prisma.$transaction(async tx => {
+          const zone = await tx.taxZone.findFirst({ where: { id: parsed.zoneId, tenantId, isActive: true } });
+          if (!zone?.country) throw new BusinessRuleError('Choose an active zone with a VAT country.');
+          if (parsed.isDefault) {
+            await tx.taxRate.updateMany({
+              where: { tenantId, zoneId: parsed.zoneId, isDefault: true },
+              data: { isDefault: false },
+            });
+          }
+          return tx.taxRate.create({ data: {
+            tenantId, ...parsed, taxType: parsed.taxType ?? 'VAT',
+            isDefault: parsed.isDefault ?? false, isActive: parsed.isActive ?? true,
+          } });
+        }, { isolationLevel: 'Serializable' });
         return reply.code(201).send({ success: true, data: row });
       });
 
       r.patch('/tax-rates/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = RateSchema.partial().parse(request.body);
-        const row = await prisma.taxRate.update({
-          where: { id },
-          data: parsed,
-        });
+        const { tenantId } = request.user as JwtPayload;
+        const row = await prisma.$transaction(async tx => {
+          const existing = await tx.taxRate.findFirst({ where: { id, tenantId } });
+          if (!existing) throw new BusinessRuleError('Tax rate not found.');
+          const zoneId = parsed.zoneId ?? existing.zoneId;
+          if (parsed.zoneId || parsed.isActive) {
+            const zone = await tx.taxZone.findFirst({ where: { id: zoneId, tenantId, isActive: true } });
+            if (!zone?.country) throw new BusinessRuleError('Choose an active zone with a VAT country.');
+          }
+          if (parsed.isDefault ?? existing.isDefault) {
+            await tx.taxRate.updateMany({
+              where: { tenantId, zoneId, isDefault: true, id: { not: id } },
+              data: { isDefault: false },
+            });
+          }
+          return tx.taxRate.update({ where: { id, tenantId }, data: parsed });
+        }, { isolationLevel: 'Serializable' });
         return reply.send({ success: true, data: row });
       });
     },

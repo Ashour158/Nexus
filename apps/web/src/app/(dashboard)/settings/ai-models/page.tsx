@@ -32,7 +32,7 @@ interface RetrainResult {
   metrics?: Record<string, number>;
 }
 
-const RETRAIN_KINDS = ['deal-win', 'lead-convert'];
+const RETRAIN_KINDS = ['deal_win', 'lead_conversion'];
 
 export default function AiModelsPage() {
   const accessToken = useAuthStore((s) => s.accessToken);

@@ -79,6 +79,8 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       // Apply current tenant FX after selecting one monetary snapshot per
       // visible open deal. Missing rates stay visible in excludedCount.
       const fx = await reportFx(tenantId);
+      const code = fx.metadata.baseCurrency ?? '';
+      const digits = ['KWD','BHD','OMR','JOD','TND'].includes(code) ? 3 : ['JPY','KRW'].includes(code) ? 0 : 2;
       const res = await client.query({
         query: `
           SELECT
@@ -152,21 +154,21 @@ export function createForecastAnalyticsService(client: ClickHouseClient) {
       return {
         ...fx.metadata,
         excludedCount,
-        weightedPipeline: weightedPipeline.toFixed(2),
-        totalPipeline: totalPipeline.toFixed(2),
+        weightedPipeline: weightedPipeline.toFixed(digits),
+        totalPipeline: totalPipeline.toFixed(digits),
         winRatePct: Number(winRate.mul(100).toFixed(2)),
         winRate: Number(winRate.mul(100).toFixed(2)),
         forecastByMonth: Object.entries(byMonth)
           .map(([month, values]) => ({
             month,
-            weighted: values.weighted.toFixed(2),
-            total: values.total.toFixed(2),
+            weighted: values.weighted.toFixed(digits),
+            total: values.total.toFixed(digits),
           }))
           .sort((a, b) => a.month.localeCompare(b.month)),
         forecastByCategory: FORECAST_CATEGORIES.map((category) => ({
           category,
-          weighted: byCategory[category].weighted.toFixed(2),
-          total: byCategory[category].total.toFixed(2),
+          weighted: byCategory[category].weighted.toFixed(digits),
+          total: byCategory[category].total.toFixed(digits),
           dealCount: byCategory[category].dealCount,
         })),
       };

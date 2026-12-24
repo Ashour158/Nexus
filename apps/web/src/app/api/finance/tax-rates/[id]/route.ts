@@ -10,7 +10,7 @@ export async function PATCH(
   const auth = req.headers.get('authorization');
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const body = await req.text();
-  const res = await fetch(`${FINANCE_URL}/tax-rates/${params.id}`, {
+  const res = await fetch(`${FINANCE_URL}/tax-rates/${encodeURIComponent(params.id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', Authorization: auth },
     body,

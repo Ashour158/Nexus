@@ -20,7 +20,7 @@ vi.mock('../lib/pinned-lookup.js', () => ({
     id: 'pt_1',
     tenantId: 'tenant_1',
     token: 'tok-live',
-    entityType: 'QUOTE', quoteVersion: 1, quoteStatus: 'SENT',
+    entityType: 'QUOTE', quoteVersion: 2, quoteStatus: 'SENT',
     entityId: 'quote_1',
     createdBy: 'usr_1',
     expiresAt: new Date(Date.now() + 86_400_000),
@@ -32,6 +32,7 @@ const PDF_BYTES = Buffer.from('%PDF-1.4 fake');
 
 const calls: Array<{ url: string; headers: Record<string, string> }> = [];
 
+let quoteStatus = 'SENT';
 const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
   const target = String(url);
   const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -43,12 +44,12 @@ const fetchStub = vi.fn(async (url: string | URL | Request, init?: RequestInit) 
       return new Response(JSON.stringify({ success: false }), { status: 401 });
     }
     return new Response(
-      JSON.stringify({ success: true, data: { id: 'quote_1', version: 1, quoteNumber: 'Q-1', status: 'SENT' } }),
+      JSON.stringify({ success: true, data: { id: 'quote_1', version: 2, quoteNumber: 'Q-1', status: quoteStatus } }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
   }
 
-  const isInternalDocRoute = target.includes('/api/v1/internal/documents/quotes/');
+  const isInternalDocRoute = target.includes('/api/v1/internal/quotes/quote_1?pdfVersion=1');
   if (isInternalDocRoute) {
     if (headers['x-service-token'] !== MESH_TOKEN) {
       return new Response(JSON.stringify({ success: false }), { status: 401 });
@@ -115,11 +116,26 @@ describe('GET /portal/:token/download for a live quote link', () => {
     expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
 
-    const docCall = calls.find((c) => c.url.includes('/documents/quotes/quote_1/pdf'));
+    const docCall = calls.find((c) => c.url.includes('/quotes/quote_1?pdfVersion=1'));
     expect(docCall).toBeDefined();
-    expect(docCall?.url).toBe('http://document-service.test/api/v1/internal/documents/quotes/quote_1/pdf');
+    expect(docCall?.url).toBe('http://finance-service.test/api/v1/internal/quotes/quote_1?pdfVersion=1');
     expect(docCall?.headers['x-service-token']).toBe(MESH_TOKEN);
     expect(docCall?.headers['x-tenant-id']).toBe('tenant_1');
+  });
+
+  it.each(['ACCEPTED', 'CONVERTED'])('downloads the original package after %s only for the accepting token', async status => {
+    quoteStatus = status;
+    try {
+      const route = '/portal/tok-live/download';
+      expect((await app.inject(route)).statusCode).toBe(404);
+      prisma.portalAuditLog.findFirst.mockResolvedValue({ action: 'accepted' });
+      const response = await app.inject(route);
+      expect(response.statusCode).toBe(200);
+      expect(response.rawPayload).toEqual(PDF_BYTES);
+    } finally {
+      quoteStatus = 'SENT';
+      prisma.portalAuditLog.findFirst.mockResolvedValue(null);
+    }
   });
 
   it.each([200, 502])('treats non-PDF response with upstream status %s as a gateway failure', async (status) => {
@@ -127,7 +143,7 @@ describe('GET /portal/:token/download for a live quote link', () => {
       'fetch',
       vi.fn(async (url: string | URL | Request) =>
         String(url).endsWith('/api/v1/internal/quotes/quote_1')
-          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1', version: 1, status: 'SENT' } }), {
+          ? new Response(JSON.stringify({ success: true, data: { id: 'quote_1', version: 2, status: 'SENT' } }), {
               status: 200,
               headers: { 'content-type': 'application/json' },
             })

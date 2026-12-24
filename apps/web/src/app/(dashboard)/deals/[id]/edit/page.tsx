@@ -1,4 +1,5 @@
 'use client';
+import { memberLabel } from '@/lib/member-label';
 import { useDealHandoff } from '@/components/deals/deal-handoff';
 import {RecordFields} from '@/components/crm/record-fields';
 import {currencies} from '@/lib/profile-options';
@@ -26,7 +27,7 @@ export default function DealEditPage() {
   const canUpdate = hasPermission('deals:update');
   const dealQuery = useDeal(dealId);
   const pipelinesQuery = usePipelines();
-  const usersQuery = useUsers({ limit: 200 });
+  const usersQuery = useUsers({ forDeal: true, limit: 200 });
   const updateDeal = useUpdateDeal();
 
   const [custom,setCustom]=useState<Record<string,unknown>>({});
@@ -93,7 +94,7 @@ export default function DealEditPage() {
           ...evidence,
           customFields:{...custom,...evidence.customFields},
           name: name.trim(),
-          amount: amount ? Number(amount) : undefined,
+          amount: deal.amount != null && amount && Number(amount) !== Number(deal.amount) ? Number(amount) : undefined,
           currency: currency.trim() || undefined,
           version: deal.version,
           expectedCloseDate: expectedCloseDate === (deal.expectedCloseDate?.slice(0, 10) ?? '')
@@ -112,7 +113,7 @@ export default function DealEditPage() {
       },
       {
         onSuccess: () => {
-          router.push(`/deals/${dealId}`);
+          router.replace(ownerId && ownerId !== deal.ownerId ? '/deals' : `/deals/${dealId}`);
         },
       }
     );
@@ -162,17 +163,17 @@ export default function DealEditPage() {
       {handoff.dialog}
       <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
-          <label className="block text-xs font-medium text-on-surface-variant">Name</label>
+          <label htmlFor="evidence-name" className="block text-xs font-medium text-on-surface-variant">Name</label>
           <Input id="evidence-name" value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Amount</label>
-            <Input type="number" step="any" id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
+            <label htmlFor="evidence-amount" className="block text-xs font-medium text-on-surface-variant">Amount</label>
+            <Input type="number" step="any" disabled={deal.amount == null} id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Currency</label>
+            <label htmlFor="evidence-currency" className="block text-xs font-medium text-on-surface-variant">Currency</label>
             <select id="evidence-currency" value={currency} onChange={e=>setCurrency(e.target.value)} className="block w-full rounded border bg-surface p-2">{currencies.map(c=><option key={c.value} value={c.value}>{c.value}</option>)}</select>
             {currency!==deal.currency&&<label key={currency}><input type="checkbox" required/> Confirm new currency. Amounts are not converted.</label>}
           </div>
@@ -185,14 +186,14 @@ export default function DealEditPage() {
             <p className="mt-1 text-xs text-on-surface-variant">Set by the selected stage.</p>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
+            <label htmlFor="evidence-expectedCloseDate" className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
             <Input aria-label="Expected close date" type="date" id="evidence-expectedCloseDate" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Status</label>
+            <label htmlFor="evidence-status" className="block text-xs font-medium text-on-surface-variant">Status</label>
             <select
               disabled={deal.status === 'WON' || deal.status === 'LOST' || deal.stageId !== stageId}
               id="evidence-status" value={status}
@@ -206,7 +207,7 @@ export default function DealEditPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
+            <label htmlFor="evidence-forecastCategory" className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
             <select
               aria-label="Forecast category"
               disabled={deal.status === 'WON' || deal.status === 'LOST' || stages.some(s => s.id === stageId && (s.isWon || s.isLost))}
@@ -225,7 +226,7 @@ export default function DealEditPage() {
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Pipeline</label>
+            <label htmlFor="evidence-pipelineId" className="block text-xs font-medium text-on-surface-variant">Pipeline</label>
             <select
               id="evidence-pipelineId" value={pipelineId}
               onChange={(e) => {
@@ -245,9 +246,9 @@ export default function DealEditPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Stage</label>
+            <label htmlFor="evidence-stageId" className="block text-xs font-medium text-on-surface-variant">Stage</label>
             <select
-              aria-label="Stage" required value={stageId}
+              id="evidence-stageId" aria-label="Stage" required value={stageId}
               onChange={(e) => setStageId(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
@@ -262,7 +263,7 @@ export default function DealEditPage() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-on-surface-variant">Owner</label>
+          <label htmlFor="evidence-ownerId" className="block text-xs font-medium text-on-surface-variant">Owner</label>
           <select
             id="evidence-ownerId" value={ownerId}
             onChange={(e) => setOwnerId(e.target.value)}
@@ -270,7 +271,7 @@ export default function DealEditPage() {
           >
             {owners.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.firstName} {u.lastName}
+                {memberLabel(u)}
               </option>
             ))}
           </select>

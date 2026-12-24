@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -16,6 +17,7 @@ vi.mock('@/hooks/use-contacts', () => ({ useContact: () => ({}) }));
 vi.mock('@/hooks/use-campaigns', () => ({ useCampaign: () => ({}) }));
 vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [] } }) }));
 vi.mock('@/hooks/use-tickets', () => ({
+  useUpdateTicket: () => ({mutate: vi.fn(), isPending:false}),
   useTicket: fixture.ticketQuery,
   useTicketHistory: () => ({ data: [] }),
   useTicketComments: () => ({ data: [] }),
@@ -34,7 +36,7 @@ const toggle = () => fireEvent.click(screen.getByLabelText('Internal note'));
 
 describe('support agent workspace', () => {
   it('distinguishes missing SLA coverage and requires an accountable answer', () => {
-    render(<TicketDetailPage />);
+    render(<Workspace />);
     expect(screen.getByText('No policy applied')).toBeVisible();
     fireEvent.change(screen.getByLabelText('Change status'), { target: { value: 'RESOLVED' } });
     expect(screen.getByText('Assign a resolver first.')).toBeVisible();
@@ -54,7 +56,7 @@ describe('support agent workspace', () => {
   });
 
   it('keeps separate reply and note drafts when checking history, but clears them on ticket change', () => {
-    const { rerender } = render(<TicketDetailPage />);
+    const { rerender } = render(<Workspace />);
     fireEvent.change(reply(), { target: { value: 'Public details' } });
     toggle();
     expect(note()).toHaveValue('');
@@ -66,7 +68,7 @@ describe('support agent workspace', () => {
     toggle();
     expect(reply()).toHaveValue('Public details');
     fixture.id = 'ticket-two';
-    rerender(<TicketDetailPage />);
+    rerender(<Workspace />);
     expect(reply()).toHaveValue('');
     toggle();
     expect(note()).toHaveValue('');
@@ -74,7 +76,7 @@ describe('support agent workspace', () => {
   });
 
   it('waits for success before clearing a public draft and never infers delivery from storage', () => {
-    render(<TicketDetailPage />);
+    render(<Workspace />);
     fireEvent.change(reply(), { target: { value: '  Confirmed  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Post public reply' }));
     expect(reply()).toHaveValue('  Confirmed  ');
@@ -87,7 +89,7 @@ describe('support agent workspace', () => {
 
   it('makes read-only access clear and gates assignment separately', () => {
     session('tickets:read');
-    render(<TicketDetailPage />);
+    render(<Workspace />);
     expect(screen.getByText(/Comments are read-only/)).toBeVisible();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
@@ -96,7 +98,7 @@ describe('support agent workspace', () => {
 
   it('allows assignment without update controls for a dispatcher', () => {
     session('tickets:read', 'tickets:assign');
-    render(<TicketDetailPage />);
+    render(<Workspace />);
     expect(screen.getByRole('combobox', { name: 'Assignee' })).toBeVisible();
     expect(screen.queryByLabelText('Change status')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
@@ -104,7 +106,13 @@ describe('support agent workspace', () => {
 
   it('does not fetch ticket details without read permission', () => {
     session('contacts:read');
-    render(<TicketDetailPage />);
+    render(<Workspace />);
     expect(fixture.ticketQuery).not.toHaveBeenCalled();
   });
 });
+
+function Workspace() {
+  return <QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}>
+    <TicketDetailPage />
+  </QueryClientProvider>;
+}

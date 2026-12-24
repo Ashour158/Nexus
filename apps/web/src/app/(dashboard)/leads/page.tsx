@@ -1,4 +1,5 @@
 'use client';
+import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
 import { memberLabel } from '@/lib/member-label';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
@@ -34,7 +35,7 @@ import {
 import type { LeadStatusLiteral } from '@nexus/shared-types';
 import type { UpdateLeadInput } from '@nexus/validation';
 import { cn } from '@/lib/cn';
-import { formatDate } from '@/lib/format';
+
 import { api } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
@@ -111,6 +112,7 @@ type DeskView = { search: string; page: number; statusFilter: 'ALL' | LeadStatus
 type DeskRow = Lead & { gdprConsent?: boolean; doNotContact?: boolean; ownerName?: string };
 
 function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
+  const { display } = useWorkspaceDate();
   const uiLabel = useWorkspaceLabel();
   const due = lead.firstTouchDueAt && !lead.firstTouchComplete && !['CONVERTED','UNQUALIFIED'].includes(lead.status)
     ? new Date(lead.firstTouchDueAt) : null;
@@ -120,15 +122,15 @@ function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
       {lead.needsAssignment && <p className="font-bold text-warning">{uiLabel("Unassigned")}</p>}
       {lead.assignmentReason && <p>{lead.assignmentReason}</p>}
       {due && <p className={due.getTime() < Date.now() ? 'font-semibold text-error' : ''}>
-        {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {due.toLocaleString()}
+        {due.getTime() < Date.now() ? 'First touch overdue' : 'First touch due'} · {display(due)}
       </p>}
       {lead.firstTouchComplete && lead.responseRecorded != null && <p>
-        {lead.responseRecorded ? 'Response logged' + (lead.firstResponseAt ? ' · ' + new Date(lead.firstResponseAt).toLocaleString() : '')
+        {lead.responseRecorded ? 'Response logged' + (lead.firstResponseAt ? ' · ' + display(lead.firstResponseAt) : '')
           : 'Outreach logged · No response recorded'}
       </p>}
       {lead.firstTouchComplete && <p className={lead.firstTouchLate ? 'text-warning' : ''}>
         {uiLabel("First touch complete")}{!lead.firstTouchDueAt ? '' : lead.firstTouchLate == null ? ' · Timing unknown' : lead.firstTouchLate ? ' · Late' : ' · On time'}
-        {lead.firstTouchAt && ' · ' + new Date(lead.firstTouchAt).toLocaleString()}
+        {lead.firstTouchAt && ' · ' + display(lead.firstTouchAt)}
       </p>}
     </div>
   );
@@ -422,7 +424,7 @@ export default function LeadsPage(): ReactElement {
           </Link>
         }
         metrics={
-          <CRMMetricGrid>
+          isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
             <CRMMetricCard icon={Users} label={uiLabel("Total leads")} value={stats.total.toLocaleString()} note={`${leads.length} visible`} />
             <CRMMetricCard icon={CheckCircle2} label={uiLabel("Qualified")} value={stats.qualified.toLocaleString()} note="ready handoff" tone="emerald" />
             <CRMMetricCard icon={ListChecks} label={uiLabel("Working")} value={stats.working.toLocaleString()} note="active follow-up" tone="amber" />
@@ -672,6 +674,7 @@ function LeadTable({
   setConvertTarget: (lead: Lead) => void;
 }) {
   const uiLabel = useWorkspaceLabel();
+  const { display: displayCreated } = useWorkspaceDate();
   const canRate = useAuthStore(s => s.hasPermission('leads:update'));
   const canArchive = useAuthStore(s => s.hasPermission('leads:delete'));
   return (
@@ -710,10 +713,10 @@ function LeadTable({
       ) : null}
 
       <CRMTableShell>
-          <table className="w-full min-w-[1080px] text-left text-sm">
+          <div role="region" aria-label="Lead list" tabIndex={0} className="max-w-full overflow-x-auto"><table className="w-full min-w-[900px] text-left text-sm">
             <thead className="bg-surface-container-low text-xs font-bold uppercase tracking-wider text-on-surface-variant">
               <tr>
-                <th className="w-12 px-5 py-3">
+                <th className="w-12 px-2 2xl:px-5 py-3">
                   <input
                     type="checkbox"
                     checked={leads.length > 0 && selectedIds.length === leads.length}
@@ -721,20 +724,20 @@ function LeadTable({
                     aria-label={uiLabel("Select all leads")}
                   />
                 </th>
-                {visibleColumns.includes('name') ? <th className="px-5 py-3">{uiLabel("Lead")}</th> : null}
-                {visibleColumns.includes('company') ? <th className="px-5 py-3">{uiLabel("Company")}</th> : null}
-                {visibleColumns.includes('score') ? <th className="px-5 py-3">{uiLabel("Score")}</th> : null}
-                {visibleColumns.includes('status') ? <th className="px-5 py-3">{uiLabel("Status")}</th> : null}
-                {visibleColumns.includes('source') ? <th className="px-5 py-3">{uiLabel("Source")}</th> : null}
-                {visibleColumns.includes('owner') ? <th className="px-5 py-3">{uiLabel("Owner")}</th> : null}
-                {visibleColumns.includes('created') ? <th className="px-5 py-3">{uiLabel("Created")}</th> : null}
-                <th className="px-5 py-3 text-right">{uiLabel("Actions")}</th>
+                {visibleColumns.includes('name') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Lead")}</th> : null}
+                {visibleColumns.includes('company') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Company")}</th> : null}
+                {visibleColumns.includes('score') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Score")}</th> : null}
+                {visibleColumns.includes('status') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Status")}</th> : null}
+                {visibleColumns.includes('source') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Source")}</th> : null}
+                {visibleColumns.includes('owner') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Owner")}</th> : null}
+                {visibleColumns.includes('created') ? <th className="px-2 2xl:px-5 py-3">{uiLabel("Created")}</th> : null}
+                <th className="px-2 2xl:px-5 py-3 text-right">{uiLabel("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
               {leads.map((lead) => (
                 <tr key={lead.id} className="transition hover:bg-surface-container-low/80">
-                  <td className="px-5 py-4">
+                  <td className="px-2 2xl:px-5 py-4">
                     <input
                       type="checkbox"
                       checked={selectedSet.has(lead.id)}
@@ -747,7 +750,7 @@ function LeadTable({
                     />
                   </td>
                   {visibleColumns.includes('name') ? (
-                    <td className="px-5 py-4">
+                    <td className="px-2 2xl:px-5 py-4">
                       <div className="flex items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-xs font-semibold text-primary">
                           {initials(lead)}
@@ -762,14 +765,14 @@ function LeadTable({
                     </td>
                   ) : null}
                   {visibleColumns.includes('company') ? (
-                    <td className="px-5 py-4 text-on-surface-variant">
+                    <td className="px-2 2xl:px-5 py-4 text-on-surface-variant">
                       <EditableCell value={lead.company ?? ''} onSave={(value) => updateLead(lead.id, { company: value || undefined })}>
                         {lead.company ?? 'No company'}
                       </EditableCell>
                     </td>
                   ) : null}
                   {visibleColumns.includes('score') ? (
-                    <td className="px-5 py-4">
+                    <td className="px-2 2xl:px-5 py-4">
                       <EditableCell
                         value={String(lead.score ?? 0)}
                         onSave={(value) => {
@@ -784,7 +787,7 @@ function LeadTable({
                     </td>
                   ) : null}
                   {visibleColumns.includes('status') ? (
-                    <td className="px-5 py-4">
+                    <td className="px-2 2xl:px-5 py-4">
                       <EditableSelectCell
                         value={lead.status}
                         options={STATUS_OPTIONS.filter(option => option.value !== 'CONVERTED')}
@@ -797,14 +800,14 @@ function LeadTable({
                     </td>
                   ) : null}
                   {visibleColumns.includes('source') ? (
-                    <td className="px-5 py-4 text-on-surface-variant">
+                    <td className="px-2 2xl:px-5 py-4 text-on-surface-variant">
                       <EditableCell value={lead.source ?? ''} onSave={(value) => updateLead(lead.id, { source: (value || undefined) as UpdateLeadInput['source'] })}>
                         {lead.source ?? 'OTHER'}
                       </EditableCell>
                     </td>
                   ) : null}
                   {visibleColumns.includes('owner') ? (
-                    <td className="px-5 py-4 text-on-surface-variant">
+                    <td className="px-2 2xl:px-5 py-4 text-on-surface-variant">
                       <EditableSelectCell
                         value={lead.ownerId ?? ''}
                         options={users.map((user) => ({ label: memberLabel(user), value: user.id }))}
@@ -816,9 +819,9 @@ function LeadTable({
                     </td>
                   ) : null}
                   {visibleColumns.includes('created') ? (
-                    <td className="px-5 py-4 text-on-surface-variant">{formatDate(lead.createdAt)}</td>
+                    <td className="px-2 2xl:px-5 py-4 text-on-surface-variant">{displayCreated(lead.createdAt, false)}</td>
                   ) : null}
-                  <td className="px-5 py-4 text-right">
+                  <td className="px-2 2xl:px-5 py-4 text-right">
                     <div className="inline-flex items-center gap-2">
                       {canConvert && lead.status !== 'CONVERTED' ? (
                         <button
@@ -836,7 +839,7 @@ function LeadTable({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
       </CRMTableShell>
     </div>
   );

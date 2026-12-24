@@ -1,5 +1,7 @@
 'use client';
 
+import { DeleteDocument } from '@/components/documents/DeleteDocument';
+
 import Link from 'next/link';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -77,7 +79,7 @@ export default function DocumentsPage() {
 
       <CRMToolbar>
         <div className="flex w-full flex-wrap gap-2 text-sm">
-        <select
+        <select aria-label="Filter by record type"
           value={entityTypeFilter}
           onChange={(e) => setEntityTypeFilter(e.target.value)}
           className="rounded border border-outline-variant px-2 py-1"
@@ -113,10 +115,10 @@ export default function DocumentsPage() {
       ) : view === 'grid' ? (
         <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {docs.map((d) => (
+            <div key={d.id}>
             <Link
-              key={d.id}
               href={`/documents/${d.id}`}
-              className="rounded-xl border border-outline-variant bg-surface p-3 hover:shadow-sm transition"
+              className="block rounded-xl border border-outline-variant bg-surface p-3 hover:shadow-sm transition"
             >
               <div className="h-20 rounded bg-surface-container-high grid place-items-center">
                 {fileIcon(d.mimeType)}
@@ -125,6 +127,8 @@ export default function DocumentsPage() {
               <p className="text-xs text-on-surface-variant">{d.entityType}</p>
               <p className="text-xs text-on-surface-variant">{formatBytes(d.sizeBytes)} · {formatDate(d.createdAt)}</p>
             </Link>
+            <DeleteDocument file={d}/>
+            </div>
           ))}
         </section>
       ) : (
@@ -137,6 +141,7 @@ export default function DocumentsPage() {
                 <th className="px-3 py-2 text-start">Entity</th>
                 <th className="px-3 py-2 text-start">Size</th>
                 <th className="px-3 py-2 text-start">Uploaded</th>
+                <th className="px-3 py-2 text-start">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -151,6 +156,7 @@ export default function DocumentsPage() {
                   <td className="px-3 py-2 text-on-surface-variant">{d.entityType}</td>
                   <td className="px-3 py-2">{formatBytes(d.sizeBytes)}</td>
                   <td className="px-3 py-2">{formatDate(d.createdAt)}</td>
+                  <td><DeleteDocument file={d}/></td>
                 </tr>
               ))}
             </tbody>

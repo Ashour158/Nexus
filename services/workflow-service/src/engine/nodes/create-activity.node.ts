@@ -1,3 +1,4 @@
+import { renderText } from './automation-target.js';
 import type { ExecutionContext, NodeResult, WorkflowNode } from '../types.js';
 import { handleActionNode } from './action.node.js';
 import { causationBody, causationHeaders } from './causation.util.js';
@@ -9,6 +10,7 @@ export async function handleCreateActivityNode(
   const cfg = (node.config ?? {}) as {
     type?: string;
     subject?: string;
+    title?: string;
     ownerIdField?: string;
     dealIdField?: string;
     dueInHours?: number;
@@ -29,9 +31,12 @@ export async function handleCreateActivityNode(
         body: {
           tenantId: context.tenantId,
           type: cfg.type ?? 'TASK',
-          subject: cfg.subject ?? 'Workflow follow-up',
+          subject: renderText(cfg.subject ?? cfg.title ?? 'Workflow follow-up', context.triggerPayload) || 'Workflow follow-up',
           ownerId,
           dealId: dealId || undefined,
+          leadId: context.triggerPayload.leadId,
+          accountId: context.triggerPayload.accountId,
+          contactId: context.triggerPayload.contactId,
           dueDate: new Date(Date.now() + (cfg.dueInHours ?? 24) * 60 * 60 * 1000).toISOString(),
           ...causationBody(context),
         },

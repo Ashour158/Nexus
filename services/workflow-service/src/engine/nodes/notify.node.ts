@@ -1,3 +1,4 @@
+import { eventLink, recipients, renderText } from './automation-target.js';
 import { TOPICS } from '@nexus/kafka';
 import type { ExecutionContext, NodeResult, WorkflowNode } from '../types.js';
 
@@ -14,19 +15,28 @@ export async function handleNotifyNode(
 ): Promise<NodeResult> {
   const cfg = (node.config ?? {}) as {
     userIdField?: string;
+    channel?: string;
+    recipient?: string;
+    message?: string;
     title?: string;
     body?: string;
     actionUrl?: string;
     entityType?: string;
     entityIdField?: string;
   };
-  const userId = String(context.triggerPayload[cfg.userIdField ?? 'ownerId'] ?? '');
+  const record = context.triggerPayload;
+  const link = eventLink(record);
+  const literal = cfg.recipient?.trim();
+  if (cfg.channel && cfg.channel.toUpperCase() !== 'IN_APP') {
+    throw new Error('Choose In-app for notification steps. Use a dedicated delivery action for other channels.');
+  }
+  const userId = literal ? renderText(literal, record) : String(record[cfg.userIdField ?? 'ownerId'] ?? '');
   if (!userId) return { output: { skipped: true, reason: 'missing_recipient' } };
   if (!context.simulate && !context.producer) return { output: { skipped: true, reason: 'no_producer' } };
 
   const entityId = cfg.entityIdField
     ? String(context.triggerPayload[cfg.entityIdField] ?? '') || undefined
-    : undefined;
+    : link?.entityId;
 
   // AU-5: forward the incremented cause-chain depth so any rule listening on the
   // resulting event sees the running depth (loop guard).
@@ -40,10 +50,10 @@ export async function handleNotifyNode(
       channel: 'in_app',
       recipientId: userId,
       notificationType: 'workflow.notify',
-      title: cfg.title ?? 'Workflow notification',
-      body: cfg.body ?? 'Workflow step executed',
-      actionUrl: cfg.actionUrl,
-      entityType: cfg.entityType,
+      title: cfg.title ? renderText(cfg.title, record) : 'Workflow notification',
+      body: renderText(cfg.message ?? cfg.body ?? 'Workflow step executed', record),
+      actionUrl: cfg.actionUrl ?? link?.actionUrl,
+      entityType: cfg.entityType ?? link?.entityType,
       entityId,
       metadata: { executionId: context.executionId, workflowId: context.workflowId },
     },
@@ -54,7 +64,10 @@ export async function handleNotifyNode(
     return { output: { simulated: true, wouldPublish: { topic: TOPICS.NOTIFICATIONS, event } } };
   }
 
-  await context.producer!.publish(TOPICS.NOTIFICATIONS, event);
+  const users = literal ? await recipients(context.tenantId, userId) : [userId];
+  for (const recipientId of users) {
+    await context.producer!.publish(TOPICS.NOTIFICATIONS, { ...event, type: 'notification.requested', payload: { ...event.payload, recipientId } });
+  }
 
   return { output: { delivered: 'notification.requested', recipientId: userId, channel: 'in_app' } };
 }

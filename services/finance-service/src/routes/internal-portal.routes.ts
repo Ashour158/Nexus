@@ -1,3 +1,4 @@
+import { generatePDF } from '../lib/pdf-generator.js';
 import { packageEvidence, verifyRecipient } from '../services/quote-package.js';
 import { precision } from '../lib/settlement-engine.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -421,6 +422,26 @@ export async function registerInternalPortalRoutes(
         const { id } = req.params as { id: string };
         if (!id) return badRequest(reply, req.id, 'quote id is required');
 
+        // Only the immutable package originally delivered at the token's pinned
+        // revision is eligible, including after conversion to an order.
+        const { pdfVersion } = z.object({ pdfVersion: z.coerce.number().int().positive().optional() }).parse(req.query);
+        if (pdfVersion) {
+          const sent = await prisma.quote.findFirst({ where: { id, tenantId, archivedAt: null, supersededById: null } });
+          const binding = (sent?.customFields as { deliveryPackage?: { documentId: string; quoteVersion: number } } | null)?.deliveryPackage;
+          if (!sent?.sentAt || !binding?.documentId || binding.quoteVersion !== pdfVersion ||
+              !['SENT', 'VIEWED', 'ACCEPTED', 'CONVERTED'].includes(sent.status)) return notFound(reply, req.id, 'Sent package');
+          const document = await prisma.quoteDocument.findFirst({
+            where: { id: binding.documentId, tenantId, quoteId: id, status: 'RENDERED' },
+          });
+          if (!document?.contentBase64) return notFound(reply, req.id, 'Sent package');
+          try { packageEvidence(sent, document, pdfVersion); }
+          catch { return notFound(reply, req.id, 'Sent package'); }
+          const pdf = document.format === 'PDF' ? Buffer.from(document.contentBase64, 'base64')
+            : document.format === 'HTML' ? await generatePDF(Buffer.from(document.contentBase64, 'base64').toString('utf8'))
+              : document.renderedHtml ? await generatePDF(document.renderedHtml) : null;
+          if (!pdf) return notFound(reply, req.id, 'Sent PDF');
+          return reply.header('Cache-Control', 'private, no-store').type('application/pdf').send(pdf);
+        }
         const quote = await prisma.quote.findFirst({
           where: { id, tenantId, ownerId: z.object({ ownedBy: z.string().min(1).optional() }).parse(req.query).ownedBy },
           select: { ...QUOTE_SAFE_SELECT, dealId: true, customFields: true },

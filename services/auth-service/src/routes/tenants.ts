@@ -123,7 +123,7 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
           ...(input.data.customization && { customization: { ...previous.customization, ...input.data.customization } }),
           updatedAt: new Date().toISOString(), updatedBy: jwt.sub, revision: revision + 1 };
         await tx.tenant.update({ where: { id: jwt.tenantId }, data: { settings: { ...settings, workspace: next } as never } });
-        await tx.auditLog.create({ data: audit(request, jwt, 'WorkspaceSettings', next) });
+        await tx.auditLog.create({ data: { ...audit(request, jwt, 'WorkspaceSettings', next), oldValue: previous } });
         return next;
       });
       if (!data) return reply.code(409).send({ error: 'Settings changed. Reload before saving.' });

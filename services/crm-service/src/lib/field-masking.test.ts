@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { maskFieldPermissions } from './write-guards.js';
+import { getReadBlockedFields, maskFieldPermissions } from './write-guards.js';
 
 /**
  * What a masked field looks like on the wire.
@@ -82,5 +82,24 @@ describe('maskFieldPermissions', () => {
     )) as Record<string, unknown>;
 
     expect(out.phone).toBe(contact.phone);
+  });
+});
+
+describe('linked contact field permissions', () => {
+  it('excludes normalized values and lookup keys from nested and direct payloads', async () => {
+    const prisma = prismaWith(['phone', 'mobile', 'email'].map(field => ({ field, canRead: false })));
+    const blocked = await getReadBlockedFields(prisma, 'tenant-1', 'contact', ['SALES']);
+    const keys = ['phone', 'phoneRaw', 'phoneE164', 'phoneHash', 'mobile', 'mobileE164',
+      'mobileHash', 'email', 'emailHash', 'emails'];
+    expect(blocked).toEqual(new Set(keys));
+    const row = { id: 'c1', ...Object.fromEntries(keys.map(key => [key, 'restricted'])) };
+    expect(await maskFieldPermissions(prisma, 'tenant-1', 'contact', row, ['SALES']))
+      .toEqual({ id: 'c1', emails: [] });
+  });
+
+  it('preserves allowed fields even when another field is denied', async () => {
+    const prisma = prismaWith([{field:'phone',canRead:false},{field:'email',canRead:true}]);
+    expect(await getReadBlockedFields(prisma, 'tenant-1', 'contact', ['SALES']))
+      .toEqual(new Set(['phone','phoneRaw','phoneE164','phoneHash']));
   });
 });

@@ -222,11 +222,14 @@ describeWithDb('knowledge base depth', KB_DB_URL, () => {
     expect((await get(base,admin)).json().data.attachments).toEqual(files);
     expect((await get('/api/v1/knowledge/articles?status=DRAFT')).json().data).toEqual([]);
     expect((await get('/api/v1/knowledge/search?q=Confidential&status=DRAFT')).json().data).toEqual([]);
-    // Readers have no write grant for the view counter. Even an editor must
-    // not record a draft view as published engagement.
-    expect((await ctx.app.inject({method:'POST',url:base+'/view',headers:reader})).statusCode).toBe(403);
-    expect((await ctx.app.inject({method:'POST',url:base+'/view',headers:admin})).statusCode).toBe(404);
+    // Readers can log a view of a published article. Drafts are never
+    // visible through this counter, including to editors.
+    for (const headers of [reader, admin]) {
+      expect((await ctx.app.inject({method:'POST',url:base+'/view',headers})).statusCode).toBe(404);
+    }
+    expect((await ctx.app.inject({method:'POST',url:base+'/publish',headers:reader})).statusCode).toBe(403);
     expect((await ctx.app.inject({method:'POST',url:base+'/publish',headers:admin})).statusCode).toBe(200);
+    expect((await ctx.app.inject({method:'POST',url:base+'/view',headers:reader})).statusCode).toBe(200);
     expect((await get(base)).json().data.attachments).toEqual(files);
   });
 

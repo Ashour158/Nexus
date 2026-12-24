@@ -1012,13 +1012,17 @@ export async function registerDealsRoutes(
           }
           const jwt = request.user as JwtPayload;
           await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
-          if (parsed.data.ownerId && !await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization, 'forDeal')) {
-            throw new ValidationError('Choose an active owner with deal access.');
-          }
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
           const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.ownerId) {
+            const current = await prisma.deal.findFirst({where:{tenantId:jwt.tenantId,id,deletedAt:null}, select:{ownerId:true}});
+            if (current?.ownerId !== parsed.data.ownerId &&
+                !await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization, 'forDeal')) {
+              throw new ValidationError('Choose an active owner with deal access.');
+            }
           }
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.

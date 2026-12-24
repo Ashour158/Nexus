@@ -12,8 +12,8 @@ export function DeleteDocument({file, detail=false}: {file:Attachment; detail?:b
   const allowed = useAuthStore(s => {
     const admin = s.roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
     if (admin) return s.hasPermission('settings:update');
-    const module = file.entityType.toLowerCase() + 's';
-    return s.userId === file.uploadedBy && (s.hasPermission(module + ':update') || s.hasPermission('settings:update'));
+    const resource = file.entityType.toLowerCase() + 's';
+    return s.userId === file.uploadedBy && (s.hasPermission(resource + ':update') || s.hasPermission('settings:update'));
   });
   if (!allowed) return null;
   return (

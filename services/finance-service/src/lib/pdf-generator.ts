@@ -59,7 +59,13 @@ async function render(html: string): Promise<Buffer> {
 function releaseBrowser() {
   const previous = browser;
   browser = undefined;
-  void previous?.close().catch(() => previous.process()?.kill());
+  if (!previous) return;
+  const child = previous.process();
+  const terminate = () => {
+    if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL');
+  };
+  const deadline = setTimeout(terminate, 5000).unref();
+  void previous.close().catch(terminate).finally(() => clearTimeout(deadline));
 }
 
 export async function generatePDF(html: string): Promise<Buffer> {

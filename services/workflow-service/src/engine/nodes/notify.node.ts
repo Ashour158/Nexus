@@ -66,7 +66,7 @@ export async function handleNotifyNode(
 
   const users = literal ? await recipients(context.tenantId, userId) : [userId];
   for (const recipientId of users) {
-    await context.producer!.publish(TOPICS.NOTIFICATIONS, { ...event, payload: { ...event.payload, recipientId } });
+    await context.producer!.publish(TOPICS.NOTIFICATIONS, { ...event, type: 'notification.requested', payload: { ...event.payload, recipientId } });
   }
 
   return { output: { delivered: 'notification.requested', recipientId: userId, channel: 'in_app' } };

@@ -1,5 +1,5 @@
 import { resolveIssuer } from '../lib/issuer.js';
-import { taxCountry } from '../lib/tax-country.js';
+import { resolveAccountTax } from '../lib/account-tax.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 /**
  * billing's invoice.created -> the AR invoice finance issues for that billing period.
@@ -23,9 +23,8 @@ import { checkBillingCurrency } from '../lib/settlement-engine.js';
  * to a delivery.
  *
  * Things this refuses to do, each by returning an outcome rather than guessing:
- *   - invent a tax rate. The CPQ pricing engine falls back to a hard-coded 10% when
- *     nothing is configured; an issued tax document must not. No rate resolved from
- *     the account's tax zone, its country, or the tenant default -> not issued.
+ *   - invent a tax rate. Issuance requires a tax rate for the account's explicit
+ *     tax zone or its bill-to country. A configured zero rate is valid.
  *   - pick a subscription when the account has several. billing's event names its own
  *     subscription id, not finance's, so the link is the optional financeSubscriptionId
  *     billing now sends; without it, exactly one ACTIVE subscription on the account is
@@ -34,8 +33,8 @@ import { checkBillingCurrency } from '../lib/settlement-engine.js';
  *     (tenantId, externalInvoiceId); the handler reads first and treats the unique
  *     violation as a duplicate when two replicas race.
  *
- * The account mirror is empty in production (nothing creates a finance Account row), so
- * the Account read is allowed to return null: tax then resolves from the tenant default.
+ * The finance Account mirror may be absent. The shared resolver fetches the
+ * authoritative CRM billing country whenever country-based rates are configured.
  */
 import { NexusConsumer, TOPICS } from '@nexus/kafka';
 import { OutboxWriter } from '@nexus/outbox';
@@ -83,46 +82,6 @@ export type IssueOutcome =
 export function isBillingSubscriptionInvoice(payload: Record<string, unknown>): boolean {
   if ('billingInvoiceId' in payload) return false;
   return typeof payload.source === 'string' && payload.source.startsWith('subscription.');
-}
-
-type Rate = { fraction: number; percent: number; rowId: string; from: 'tax-zone' | 'country' | 'tenant-default' };
-
-/** Fractions in TaxRate.rate (0.15), as the pricing engine reads them. No hard-coded fallback. */
-async function resolveTaxPercent(
-  prisma: FinancePrisma,
-  tenantId: string,
-  account: { taxZoneId?: string | null; country?: string | null } | null
-): Promise<Rate | null> {
-  const db = prisma as any;
-  const mk = (r: { id?: string; rate: unknown }, from: Rate['from']): Rate => ({
-    fraction: Number(r.rate),
-    percent: Number(r.rate) * 100,
-    rowId: String(r.id ?? 'unknown'),
-    from,
-  });
-  if (account?.taxZoneId) {
-    const r = await db.taxRate.findFirst({
-      where: { tenantId, zoneId: account.taxZoneId, isActive: true },
-      orderBy: { isDefault: 'desc' },
-      select: { id: true, rate: true },
-    });
-    if (r) return mk(r, 'tax-zone');
-  }
-  const country = taxCountry(account?.country);
-  if (country) {
-    const zone = await db.taxZone.findFirst({
-      where: { tenantId, country, isActive: true },
-      select: { rates: { where: { isActive: true }, orderBy: { isDefault: 'desc' }, take: 1, select: { id: true, rate: true } } },
-    });
-    const r = zone?.rates?.[0];
-    if (r && r.rate !== undefined && r.rate !== null) return mk(r, 'country');
-  }
-  const d = await db.taxRate.findFirst({
-    where: { tenantId, isDefault: true, isActive: true, zone: { isActive: true, country: null } },
-    select: { id: true, rate: true },
-  });
-  if (d) return mk(d, 'tenant-default');
-  return null;
 }
 
 export async function handleBillingInvoiceCreated(
@@ -177,9 +136,9 @@ export async function handleBillingInvoiceCreated(
     where: { tenantId, id: accountId },
     select: { taxZoneId: true, country: true },
   });
-  const rate = await resolveTaxPercent(prisma, tenantId, account ?? null);
+  const { rate } = await resolveAccountTax(prisma, tenantId, accountId, account);
   if (!rate) {
-    log.error({ reason: 'no_rate', tenantId, accountId, billingInvoiceId }, 'REFUSED, no retry: no tax rate configured for this account, its country or the tenant; not issuing a tax document at an invented rate');
+    log.error({ reason: 'no_rate', tenantId, accountId, billingInvoiceId }, 'REFUSED, no retry: no tax rate configured for this account or its country; not issuing a tax document at an invented rate');
     return 'skipped-no-tax-rate';
   }
 

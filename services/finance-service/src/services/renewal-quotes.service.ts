@@ -1,9 +1,8 @@
 import { resolveAccountTax } from '../lib/account-tax.js';
-import { precision } from '../lib/settlement-engine.js';
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { checkBillingCurrency, check, dayNumber, Money, numeric, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
+import { checkBillingCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
 import { allocateDocumentNumber } from '../lib/document-sequence.js';
 
@@ -157,7 +156,7 @@ export async function generateRenewal(
       // Require review and repricing before any outbound communication.
       approvalRequired: true, requiredApprovalLevel: 1,
       customFields: {
-        contractId: id, approvalPolicyId: 'default-cpq-approval', annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(2),
+        contractId: id, approvalPolicyId: 'default-cpq-approval', annualUpliftPct: contract.annualUpliftPct.toString(), renewalBasis: basis.toFixed(scale),
         startDate: end.toISOString(), endDate: renewedUntil.toISOString(),
       },
     } });

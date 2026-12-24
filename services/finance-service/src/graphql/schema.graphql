@@ -644,7 +644,7 @@ input UpdateCurrencyInput {
 input CreateTaxZoneInput {
   tenantId: ID!
   name: String!
-  country: String
+  country: String!
   isActive: Boolean
 }
 

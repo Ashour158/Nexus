@@ -31,11 +31,13 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
 
 function createMockPrisma(overrides: Record<string, unknown> = {}) {
   const tx = {
+    $queryRaw: vi.fn(async () => []),
     salesOrder: {
       create: vi.fn(async ({ data }) => ({ id: 'order_1', orderNumber: data.orderNumber, ...data })),
     },
     quote: {
-      update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
+      findFirst: vi.fn(async () => null),
+      update: vi.fn(async ({ where, data }) => makeQuote({ id: where.id, ...data })),
     },
     quoteNumberConfig: {
       findUnique: vi.fn(async () => ({

@@ -27,9 +27,9 @@ const deals = [
 ] as Deal[];
 
 function register(editable = true, rows = deals) {
-  return render(<DealRegister deals={rows} owners={[]} visible={['account', 'amount', 'stage', 'expectedCloseDate']}
+  return render(<QueryClientProvider client={new QueryClient()}><DealRegister deals={rows} owners={[]} visible={['account', 'amount', 'stage', 'expectedCloseDate']}
     editable={editable} sortBy="updatedAt" ascending={false} sort={vi.fn()} showStatus={false}
-    page={1} setPage={vi.fn()} total={2} pageSize={25} compact={false} setCompact={vi.fn()} />);
+    page={1} setPage={vi.fn()} total={2} pageSize={25} compact={false} setCompact={vi.fn()} /></QueryClientProvider>);
 }
 
 describe('deal register', () => {
@@ -61,9 +61,9 @@ describe('deal register', () => {
   });
 
   it('shows all matching deals in dashboard totals while rendering only the current page', () => {
-    render(<DealRegister deals={deals.slice(0, 1)} allMatches={deals} owners={[]} visible={['amount']}
+    render(<QueryClientProvider client={new QueryClient()}><DealRegister deals={deals.slice(0, 1)} allMatches={deals} owners={[]} visible={['amount']}
       editable={false} sortBy="amount" ascending={false} sort={vi.fn()} showStatus={false}
-      page={1} setPage={vi.fn()} total={2} pageSize={1} compact={false} setCompact={vi.fn()} />);
+      page={1} setPage={vi.fn()} total={2} pageSize={1} compact={false} setCompact={vi.fn()} /></QueryClientProvider>);
     expect(screen.getByText(/1 of 2 deals.*290.*across all pages/)).toBeInTheDocument();
     expect(screen.queryByText('Upgrade')).not.toBeInTheDocument();
   });

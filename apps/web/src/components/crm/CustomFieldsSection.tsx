@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { SlidersHorizontal, Save } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -25,7 +26,7 @@ type CustomFieldDefinition = {
   position?: number;
 };
 
-type Primitive = string | number | boolean | null;
+type Primitive = string | string[] | number | boolean | null;
 
 function optionValues(options: unknown): string[] {
   if (!Array.isArray(options)) return [];
@@ -48,12 +49,13 @@ export function CustomFieldsSection({
   isSaving,
   onSave,
 }: {
-  entityType: 'account' | 'contact';
+  entityType: 'account' | 'contact' | 'deal';
   customFields: Record<string, unknown> | null | undefined;
   canUpdate: boolean;
   isSaving: boolean;
   onSave: (nextCustomFields: Record<string, unknown>) => void;
 }) {
+  const locale = useContext(NavigationLocale);
   const accessToken = useAuthStore((s) => s.accessToken);
   const tenantId = useAuthStore((s) => s.tenantId);
 
@@ -65,9 +67,10 @@ export function CustomFieldsSection({
   }, [accessToken, tenantId]);
 
   const defsQuery = useQuery<CustomFieldDefinition[]>({
-    queryKey: ['custom-field-defs', entityType, accessToken],
+    queryKey: ['custom-field-defs', entityType, accessToken, locale],
     queryFn: async () => {
-      const res = await fetch(`/api/custom-fields?entityType=${entityType}`, { headers: authHeaders });
+      const res = await fetch(`/api/custom-fields?entityType=${entityType}&locale=${encodeURIComponent(locale)}`, { headers: authHeaders });
+      if (!res.ok) throw new Error('Could not load field options');
       const json = (await res.json().catch(() => [])) as { data?: CustomFieldDefinition[] } | CustomFieldDefinition[];
       const rows = Array.isArray(json) ? json : (json.data ?? []);
       return Array.isArray(rows) ? rows : [];
@@ -94,6 +97,8 @@ export function CustomFieldsSection({
   if (defsQuery.isLoading) {
     return <div className="h-24 animate-pulse rounded-xl bg-surface-container-high" />;
   }
+
+  if (defsQuery.isError) return <button type="button" onClick={() => void defsQuery.refetch()}>Could not load custom fields. Retry</button>;
 
   if (definitions.length === 0) {
     return (
@@ -190,6 +195,15 @@ function FieldInput({
     );
   }
 
+  if (type === 'multiselect') {
+    return <label className="block">
+      {label}
+      <select multiple className={inputCls} disabled={disabled} value={Array.isArray(value) ? value : []}
+        onChange={e => onChange(Array.from(e.target.selectedOptions, option => option.value))}>
+        {optionValues(def.options).map(option => <option key={option}>{option}</option>)}
+      </select>
+    </label>;
+  }
   if (type === 'picklist' || type === 'select' || type === 'dropdown') {
     const opts = optionValues(def.options);
     return (

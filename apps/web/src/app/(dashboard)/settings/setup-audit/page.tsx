@@ -29,11 +29,54 @@ type PromotionAuditRaw = {
   diff?: Array<{ objectType: string; objectKey: string; operation: string }>;
 };
 
+type Values = Record<string, unknown> & { objects?: Array<{label:string;status:string}> };
+type Audit = {id:string;action:string;createdAt:string;resource:string;resourceId?:string;
+  oldValue?: Values; newValue?: Values;user?:{firstName:string;lastName:string}};
+
+function changes(row: Audit) {
+  const before = row.oldValue ?? {};
+  const after = row.newValue ?? {};
+  const fields = ['name','firstName','lastName','description','permissions','code','label','apiName','symbol','decimalPlaces','isBase',
+    'rate','taxType','isDefault','isActive','module','field','roleName','canRead','canEdit','apiKey','entityType','entityKey','locale','fieldType','required','position'];
+  const display = (v: unknown) => Array.isArray(v) ? v.filter(i => typeof i === 'string').join(', ') :
+    ['number','boolean','string'].includes(typeof v) ? String(v) : '';
+  const summary = fields.flatMap(key => {
+    const prev = display(before[key]);
+    const next = display(after[key]);
+    if (!prev && !next) return [];
+    return [key + ': ' + (prev && next && prev !== next ? prev + ' → ' + next : next || prev)];
+  });
+  return summary.join(' · ') || row.resourceId || 'Workspace';
+}
+
+function exportAudit(entries: SetupAuditEntry[]) {
+  const cell = (v: string) => '"' + (/^\s*[=+@-]/.test(v) ? "'" : '') + v.replaceAll('"','""') + '"';
+  const csv = ['Timestamp,Actor,Event,Target,Status,Changes', ...entries.map(row =>
+    [row.timestamp,row.actor,row.action,row.target,row.status,row.summary].map(cell).join(',')
+  )].join('\r\n');
+  const href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = 'setup-audit.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
 export default function SetupAuditTrailPage() {
   const [page,setPage]=useState(1);
   const administration=useQuery({
-    queryKey:['admin-history',page],
-    queryFn:()=>apiClients.auth.get<{data:Array<{id:string;action:string;createdAt:string;resource:string;resourceId?:string;newValue?:{objects?:Array<{label:string;status:string}>};user?:{firstName:string;lastName:string}}>;totalPages:number}>('/audit-logs',{params:{page,limit:50,sortDir:'desc'}}),
+    queryKey:['admin-history'],
+    queryFn: async ({ signal }) => {
+      const rows: Audit[] = [];
+      let totalPages = 1;
+      for (let current = 1; current <= totalPages; current++) {
+        if (signal.aborted) throw new Error('History request cancelled');
+        const response = await apiClients.auth.get<{data: Audit[]; totalPages:number}>('/audit-logs',{params:{page:current,limit:100,sortDir:'desc'}});
+        if (current === 1) totalPages = response.totalPages;
+        rows.push(...response.data);
+      }
+      return rows;
+    },
   });
   const [search, setSearch] = useState('');
 
@@ -68,11 +111,11 @@ export default function SetupAuditTrailPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const records:SetupAuditEntry[]=(administration.data?.data??[]).map(row=>({
+    const records:SetupAuditEntry[]=(administration.data??[]).map(row=>({
       id:row.id,timestamp:row.createdAt,actor:row.user?[row.user.firstName,row.user.lastName].join(' '):'System',
       action:row.action,target:row.resource,status:'Recorded',summary:row.resource === 'Guided setup'
         ? [row.resourceId, ...(row.newValue?.objects ?? []).map(item => item.label + ' (' + item.status + ')')].join(' · ')
-        : row.resourceId ?? 'Workspace',
+        : changes(row),
     }));
     const rows = [...records,...(auditQuery.data??[])].sort((a,b)=>Date.parse(b.timestamp)-Date.parse(a.timestamp));
     if (!q) return rows;
@@ -106,7 +149,7 @@ export default function SetupAuditTrailPage() {
           <input
             id="setup-audit-search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {setSearch(e.target.value); setPage(1);}}
             placeholder="Filter by actor, object, or status..."
             className="w-full rounded-lg border border-outline-variant bg-surface py-2 ps-9 pe-3 text-sm text-on-surface"
           />
@@ -118,14 +161,15 @@ export default function SetupAuditTrailPage() {
         <div className="flex gap-3">
           <button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
           <span>Administration history · page {page}</span>
-          <button disabled={page>=(administration.data?.totalPages??1)} onClick={()=>setPage(page+1)}>Next</button>
+          <button disabled={page*50>=filtered.length} onClick={()=>setPage(page+1)}>Next</button>
+          <button className="ms-auto text-primary disabled:opacity-50" disabled={!filtered.length || administration.isLoading || auditQuery.isLoading} onClick={() => exportAudit(filtered)}>Export CSV</button>
         </div>
         {auditQuery.isError && !administration.data ? (
           <div role="alert" className="flex items-center gap-2 rounded-lg border border-error/40 bg-error-container/30 p-3 text-sm text-on-error-container">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             {auditQuery.error instanceof Error ? auditQuery.error.message : 'Unable to load setup audit trail'}
           </div>
-        ) : auditQuery.isLoading ? (
+        ) : auditQuery.isLoading || administration.isLoading ? (
           <p className="text-sm text-on-surface-variant">Loading setup audit trail...</p>
         ) : filtered.length === 0 ? (
           <p className="text-sm text-on-surface-variant">No setup audit events match your filter.</p>
@@ -142,7 +186,7 @@ export default function SetupAuditTrailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant/50">
-                {filtered.map((row) => (
+                {filtered.slice((page-1)*50,page*50).map((row) => (
                   <tr key={row.id}>
                     <td className="py-2.5 pr-4 whitespace-nowrap text-xs text-on-surface-variant">
                       {new Date(row.timestamp).toLocaleString()}

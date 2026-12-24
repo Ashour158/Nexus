@@ -1,8 +1,12 @@
 'use client';
+
+import { useProfile } from '@/hooks/use-profile';
+import { useI18n } from '@/i18n/provider';
+import { memberLabel } from '@/lib/member-label';
 import { RecordReference } from '@/components/crm/record-reference';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -113,12 +117,26 @@ function isOverdue(task: TaskItem): boolean {
   return new Date(task.dueDate).getTime() < Date.now();
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return 'No due date';
-  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(value));
-}
-
 export default function TasksPage(): ReactElement {
+  const { t, locale } = useI18n();
+  const {data: profile} = useProfile();
+  function formatDate(value: string | null) {
+    if (!value) return t('dailySales.Noduedate', undefined, 'No due date');
+    const format = profile?.profile?.dashboardLayout?.dateFormat;
+    const date = new Date(value);
+    const timeZone = profile?.timezone || undefined;
+    try {
+      const dateLabel = format ? new Intl.DateTimeFormat(format === 'YYYY-MM-DD' ? 'sv-SE' : format === 'MM/DD/YYYY' ? 'en-US' : 'en-GB',
+        {day:'2-digit',month:'2-digit',year:'numeric',timeZone}).format(date) :
+        date.toLocaleDateString(locale, {dateStyle:'medium',timeZone});
+      return dateLabel + ' · ' + date.toLocaleTimeString(locale,{hour:'numeric',minute:'2-digit',timeZone,timeZoneName:'short'});
+    } catch { return date.toLocaleString(locale); }
+  }
+  function translatedStatus(value:string) {
+    const key: Record<string,string> = {TODO:'Open',DONE:'Completed',CANCELLED:'Cancelled',PLANNED:'Planned',IN_PROGRESS:'InProgress',COMPLETED:'Completed',
+      URGENT:'Urgent',HIGH:'High',NORMAL:'Medium',LOW:'Low'};
+    return locale === 'ar' && key[value] ? t('dailySales.'+key[value]) : value.replace('_',' ');
+  }
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
@@ -137,10 +155,14 @@ export default function TasksPage(): ReactElement {
   });
 
   const toast = useUiStore((s) => s.pushToast);
+  const canCreate = useAuthStore(s => s.hasPermission('activities:create'));
   const userId = useAuthStore((s) => s.userId);
   useEffect(() => {
     if (!userId) return;
     const query = new URLSearchParams(window.location.search);
+    const taskId = query.get('taskId');
+    if (taskId) setSelectedId(taskId);
+    if (!canCreate) return;
     const repId = query.get('coach');
     const period = query.get('period');
     if (!repId || !period || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(period)) return;
@@ -157,7 +179,7 @@ export default function TasksPage(): ReactElement {
     setCreateOpen(true);
     // Reload must show the saved task, not a second draft.
     window.history.replaceState(window.history.state, '', window.location.pathname);
-  }, [userId]);
+  }, [userId, canCreate]);
   const [allTeam, setAllTeam] = useState(false);
   const today = new Date();
   const midnight = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
@@ -174,6 +196,9 @@ export default function TasksPage(): ReactElement {
   };
   const tasksQuery = useActivities({ ...filters, limit: 100 }, { enabled: allTeam || Boolean(userId), allPages: true });
   const usersQuery = useUsers();
+  const [newOwner, setNewOwner] = useState('');
+  const submission = useRef<{ body: string; key: string } | null>(null);
+  const creating = useRef(false);
   const completeActivity = useCompleteActivity();
   const updateActivity = useUpdateActivity();
   const createActivity = useCreateActivity();
@@ -181,7 +206,7 @@ export default function TasksPage(): ReactElement {
   const ownerMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const user of usersQuery.data?.data ?? []) {
-      map.set(user.id, `${user.firstName} ${user.lastName}`);
+      map.set(user.id, memberLabel(user));
     }
     return map;
   }, [usersQuery.data]);
@@ -224,7 +249,7 @@ export default function TasksPage(): ReactElement {
       await completeActivity.mutateAsync({ id: task.id, outcome: 'Completed from tasks workbench' });
       toast({ variant: 'success', title: `"${task.subject}" completed` });
     } catch {
-      toast({ variant: 'error', title: 'Failed to complete task' });
+      toast({ variant: 'error', title: t('dailySales.Failedtocompletetask', undefined, 'Failed to complete task') });
     }
   }
 
@@ -237,28 +262,33 @@ export default function TasksPage(): ReactElement {
   async function handleCreate(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     if (!createDraft.subject.trim()) {
-      toast({ variant: 'error', title: 'Title is required' });
+      toast({ variant: 'error', title: t('dailySales.Titleisrequired', undefined, 'Title is required') });
       return;
     }
     if (!userId) {
-      toast({ variant: 'error', title: 'You must be signed in to create a task' });
+      toast({ variant: 'error', title: t('dailySales.Youmustbesignedintocreateatask', undefined, 'You must be signed in to create a task') });
       return;
     }
     if (coaching && (!createDraft.description.trim() || !createDraft.dueDate)) {
-      toast({ variant: 'error', title: 'Add the coaching reason and due date' });
+      toast({ variant: 'error', title: t('dailySales.Addthecoachingreasonandduedate', undefined, 'Add the coaching reason and due date') });
       return;
     }
     if (!coaching && !createDraft.relatedToId.trim()) {
-      toast({ variant: 'error', title: 'A related record is required' });
+      toast({ variant: 'error', title: t('dailySales.Arelatedrecordisrequired', undefined, 'A related record is required') });
       return;
     }
+    if (creating.current) return;
+    creating.current = true;
     try {
+      const body = JSON.stringify([createDraft, newOwner, coaching]);
+      if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() };
       await createActivity.mutateAsync({
+        requestKey: submission.current.key,
         type: 'TASK',
         subject: createDraft.subject.trim(),
         description: createDraft.description.trim() || undefined,
         priority: createDraft.priority,
-        ownerId: userId,
+        ownerId: coaching ? userId : newOwner || userId,
         ...taskDueChange(createDraft.dueDate, null),
         ...(coaching ? { entityType: 'COACHING', entityId: coaching.repId,
           customFields: { period: coaching.period, requestId: coaching.requestId } } :
@@ -266,9 +296,13 @@ export default function TasksPage(): ReactElement {
       } as never);
       toast({ variant: 'success', title: `"${createDraft.subject.trim()}" created` });
       setCreateOpen(false);
+      submission.current = null;
+      setNewOwner('');
       setCreateDraft(EMPTY_CREATE_DRAFT);
     } catch {
-      toast({ variant: 'error', title: 'Failed to create task' });
+      toast({ variant: 'error', title: t('dailySales.Failedtocreatetask', undefined, 'Failed to create task') });
+    } finally {
+      creating.current = false;
     }
   }
 
@@ -286,36 +320,36 @@ export default function TasksPage(): ReactElement {
           ...(draft.ownerId && draft.ownerId !== selectedTask.ownerId ? { ownerId: draft.ownerId } : {}),
         },
       });
-      toast({ variant: 'success', title: 'Task updated' });
+      toast({ variant: 'success', title: t('dailySales.Taskupdated', undefined, 'Task updated') });
     } catch {
-      toast({ variant: 'error', title: 'Failed to save task' });
+      toast({ variant: 'error', title: t('dailySales.Failedtosavetask', undefined, 'Failed to save task') });
     }
   }
 
   return (
     <CRMModuleShell className="space-y-6">
       <CRMPageHeader
-        eyebrow="Execution queue"
+        eyebrow={t('dailySales.Executionqueue', undefined, 'Execution queue')}
         icon={CheckSquare}
-        title="Tasks"
-        description="Manage follow-ups, ownership, priorities, and due dates efficiently."
+        title={t('dailySales.Tasks', undefined, 'Tasks')}
+        description={t('dailySales.Managefollowupsownershipprioritiesanddueda', undefined, 'Manage follow-ups, ownership, priorities, and due dates efficiently.')}
         actions={
           <>
             <ImportButton module="tasks" onImported={() => { void tasksQuery.refetch(); }} />
             <BulkWorkButton module="activities" rows={filteredTasks} />
             <ExportButton module="tasks" visible={tasks} filters={filters} />
-            <Button onClick={openCreate}>
+            {canCreate && <Button onClick={openCreate}>
               <Plus className="mr-1.5 h-4 w-4" />
-              Add Task
-            </Button>
+              {t('dailySales.AddTask', undefined, 'Add Task')}
+            </Button>}
           </>
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={CheckSquare} label="Matching tasks" value={stats.total} tone="blue" />
-            <CRMMetricCard icon={AlertCircle} label="High Priority" value={stats.high} tone="rose" />
-            <CRMMetricCard icon={Clock} label="Overdue" value={stats.overdue} tone="amber" />
-            <CRMMetricCard icon={CheckCircle2} label="Completed" value={stats.completed} tone="emerald" />
+            <CRMMetricCard icon={CheckSquare} label={t('dailySales.Matchingtasks', undefined, 'Matching tasks')} value={stats.total} tone="blue" />
+            <CRMMetricCard icon={AlertCircle} label={t('dailySales.HighPriority', undefined, 'High Priority')} value={stats.high} tone="rose" />
+            <CRMMetricCard icon={Clock} label={t('dailySales.Overdue', undefined, 'Overdue')} value={stats.overdue} tone="amber" />
+            <CRMMetricCard icon={CheckCircle2} label={t('dailySales.Completed', undefined, 'Completed')} value={stats.completed} tone="emerald" />
           </CRMMetricGrid>
         }
       />
@@ -323,35 +357,35 @@ export default function TasksPage(): ReactElement {
       <CRMToolbar>
         <label className="inline-flex items-center gap-2 text-sm">
           <input type="checkbox" checked={allTeam} onChange={(event) => setAllTeam(event.target.checked)} />
-          All team tasks
+          {t('dailySales.Allteamtasks', undefined, 'All team tasks')}
         </label>
         <label className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search tasks..."
+            placeholder={t('dailySales.Searchtasks', undefined, 'Search tasks...')}
             className="h-12 w-full rounded-lg border border-outline-variant bg-surface-container-high pl-10 pr-3 text-sm text-on-surface outline-none transition focus:border-primary/40 focus:bg-surface focus:ring-2 focus:ring-primary/30"
           />
         </label>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <FilterSelect label="Status" value={statusFilter} onChange={(value) => setStatusFilter(value as StatusFilter)} options={[
-            ['all', 'All'],
-            ['open', 'Open'],
-            ['in-progress', 'In Progress'],
-            ['completed', 'Completed'],
+          <FilterSelect label={t('dailySales.Status', undefined, 'Status')} value={statusFilter} onChange={(value) => setStatusFilter(value as StatusFilter)} options={[
+            ['all', t('dailySales.All', undefined, 'All')],
+            ['open', t('dailySales.Open', undefined, 'Open')],
+            ['in-progress', t('dailySales.InProgress', undefined, 'In Progress')],
+            ['completed', t('dailySales.Completed', undefined, 'Completed')],
           ]} />
-          <FilterSelect label="Priority" value={priorityFilter} onChange={(value) => setPriorityFilter(value as PriorityFilter)} options={[
-            ['all', 'All'],
-            ['URGENT', 'Urgent'], ['HIGH', 'High'],
-            ['NORMAL', 'Medium'],
-            ['LOW', 'Low'],
+          <FilterSelect label={t('dailySales.Priority', undefined, 'Priority')} value={priorityFilter} onChange={(value) => setPriorityFilter(value as PriorityFilter)} options={[
+            ['all', t('dailySales.All', undefined, 'All')],
+            ['URGENT', t('dailySales.Urgent', undefined, 'Urgent')], ['HIGH', t('dailySales.High', undefined, 'High')],
+            ['NORMAL', t('dailySales.Medium', undefined, 'Medium')],
+            ['LOW', t('dailySales.Low', undefined, 'Low')],
           ]} />
-          <FilterSelect label="Due Date" value={dueFilter} onChange={(value) => setDueFilter(value as DueFilter)} options={[
-            ['all', 'All'],
-            ['overdue', 'Overdue'],
-            ['today', 'Today'],
-            ['week', 'Next 7 Days'],
+          <FilterSelect label={t('dailySales.DueDate', undefined, 'Due Date')} value={dueFilter} onChange={(value) => setDueFilter(value as DueFilter)} options={[
+            ['all', t('dailySales.All', undefined, 'All')],
+            ['overdue', t('dailySales.Overdue', undefined, 'Overdue')],
+            ['today', t('dailySales.Today', undefined, 'Today')],
+            ['week', t('dailySales.Next7Days', undefined, 'Next 7 Days')],
           ]} />
         </div>
       </CRMToolbar>
@@ -360,7 +394,7 @@ export default function TasksPage(): ReactElement {
         <section className="min-w-0">
           <CRMTableShell>
             {tasksQuery.isError ? (
-              <button className="m-4 underline" onClick={() => void tasksQuery.refetch()}>Tasks unavailable. Retry</button>
+              <button className="m-4 underline" onClick={() => void tasksQuery.refetch()}>{t('dailySales.TasksunavailableRetry', undefined, 'Tasks unavailable. Retry')}</button>
             ) : tasksQuery.isLoading ? (
               <div className="space-y-3 p-4">
                 {[...Array(5)].map((_, index) => (
@@ -370,19 +404,19 @@ export default function TasksPage(): ReactElement {
             ) : filteredTasks.length === 0 ? (
               <CRMEmptyState
                 icon={CheckSquare}
-                title="No tasks found"
-                description="Change filters or create a new task from the activity workflow."
+                title={t('dailySales.Notasksfound', undefined, 'No tasks found')}
+                description={t('dailySales.Changefiltersorcreateanewtaskfromtheactivi', undefined, 'Change filters or create a new task from the activity workflow.')}
               />
             ) : (
               <table className="w-full min-w-[760px] text-sm">
                 <thead className="bg-surface-container-low text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                   <tr>
-                    <th className="w-2/5 p-4 text-left">Task Name</th>
-                    <th className="p-4 text-left">Due Date</th>
-                    <th className="p-4 text-left">Priority</th>
-                    <th className="p-4 text-left">Assigned To</th>
-                    <th className="p-4 text-left">Status</th>
-                    <th className="p-4 text-left">Action</th>
+                    <th className="w-2/5 p-4 text-start">{t('dailySales.TaskName', undefined, 'Task Name')}</th>
+                    <th className="p-4 text-start">{t('dailySales.DueDate', undefined, 'Due Date')}</th>
+                    <th className="p-4 text-start">{t('dailySales.Priority', undefined, 'Priority')}</th>
+                    <th className="p-4 text-start">{t('dailySales.AssignedTo', undefined, 'Assigned To')}</th>
+                    <th className="p-4 text-start">{t('dailySales.Status', undefined, 'Status')}</th>
+                    <th className="p-4 text-start">{t('dailySales.Action', undefined, 'Action')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -399,25 +433,25 @@ export default function TasksPage(): ReactElement {
                         {task.subject}
                         {isOverdue(task) ? (
                           <CRMStatusBadge tone="rose" className="ml-2 uppercase">
-                            Overdue
+                            {t('dailySales.Overdue', undefined, 'Overdue')}
                           </CRMStatusBadge>
                         ) : null}
                       </td>
                       <td className="p-4 text-on-surface-variant">{formatDate(task.dueDate)}{customerTime(task)}</td>
                       <td className="p-4">
                         <CRMStatusBadge tone={PRIORITY_TONES[task.priority] ?? 'amber'} className="uppercase">
-                          {task.priority}
+                          {translatedStatus(task.priority)}
                         </CRMStatusBadge>
                       </td>
-                      <td className="p-4 text-on-surface-variant">{task.ownerId ? ownerMap.get(task.ownerId) ?? task.ownerId : 'Unassigned'}</td>
+                      <td className="p-4 text-on-surface-variant">{task.ownerId ? ownerMap.get(task.ownerId) ?? task.ownerId : t('dailySales.Unassigned', undefined, 'Unassigned')}</td>
                       <td className="p-4">
                         <CRMStatusBadge tone={STATUS_TONES[task.status] ?? 'blue'} className="uppercase">
-                          {task.status.replace('_', ' ')}
+                          {translatedStatus(task.status)}
                         </CRMStatusBadge>
                       </td>
                       <td className="p-4">
                         {isCompleted(task) ? (
-                          <span className="text-xs font-semibold text-on-surface-variant">Completed</span>
+                          <span className="text-xs font-semibold text-on-surface-variant">{t('dailySales.Completed', undefined, 'Completed')}</span>
                         ) : (
                           <button
                             type="button"
@@ -427,7 +461,7 @@ export default function TasksPage(): ReactElement {
                             }}
                             className="font-semibold text-primary hover:underline"
                           >
-                            Complete
+                            {t('dailySales.Complete', undefined, 'Complete')}
                           </button>
                         )}
                       </td>
@@ -440,80 +474,80 @@ export default function TasksPage(): ReactElement {
         </section>
 
         <CRMSidePanel
-          title="Selected task"
-          description="Inspect and edit the task highlighted in the queue."
+          title={t('dailySales.Selectedtask', undefined, 'Selected task')}
+          description={t('dailySales.Inspectandeditthetaskhighlightedinthequeue', undefined, 'Inspect and edit the task highlighted in the queue.')}
           className="xl:sticky xl:top-4 xl:self-start"
         >
           {selectedTask ? (
             <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
-              <Field label="Task Name">
+              <Field label={t('dailySales.TaskName', undefined, 'Task Name')}>
                 <input className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.subject} onChange={(event) => setDraft((prev) => ({ ...prev, subject: event.target.value }))} />
               </Field>
-              <Field label="Description">
+              <Field label={t('dailySales.Description', undefined, 'Description')}>
                 <textarea className="form-textarea min-h-28 w-full resize-none rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.description} onChange={(event) => setDraft((prev) => ({ ...prev, description: event.target.value }))} />
               </Field>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                <Field label="Due date and time (local)">
+                <Field label={t('dailySales.Duedateandtimelocal', undefined, 'Due date and time (local)')}>
                   <input type="datetime-local" className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.dueDate} onChange={(event) => setDraft((prev) => ({ ...prev, dueDate: event.target.value }))} />
                 </Field>
-                <Field label="Priority">
+                <Field label={t('dailySales.Priority', undefined, 'Priority')}>
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.priority} onChange={(event) => setDraft((prev) => ({ ...prev, priority: event.target.value }))}>
-                    <option value="LOW">Low</option>
-                    <option value="NORMAL">Medium</option>
-                    <option value="HIGH">High</option>
+                    <option value="LOW">{t('dailySales.Low', undefined, 'Low')}</option>
+                    <option value="NORMAL">{t('dailySales.Medium', undefined, 'Medium')}</option>
+                    <option value="HIGH">{t('dailySales.High', undefined, 'High')}</option>
                   </select>
                 </Field>
               </div>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                <Field label="Assigned To">
+                <Field label={t('dailySales.AssignedTo', undefined, 'Assigned To')}>
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.ownerId} onChange={(event) => setDraft((prev) => ({ ...prev, ownerId: event.target.value }))}>
                     {/* Every task has an owner; the select only offers someone to hand it to. */}
-                    {!draft.ownerId && <option value="" disabled>Choose an owner</option>}
+                    {!draft.ownerId && <option value="" disabled>{t('dailySales.Chooseanowner', undefined, 'Choose an owner')}</option>}
                     {(usersQuery.data?.data ?? []).map((user) => (
-                      <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>
+                      <option key={user.id} value={user.id}>{memberLabel(user)}</option>
                     ))}
                   </select>
                 </Field>
-                <Field label="Status">
+                <Field label={t('dailySales.Status', undefined, 'Status')}>
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.status} onChange={(event) => setDraft((prev) => ({ ...prev, status: event.target.value }))}>
-                    <option value="PLANNED">Planned</option>
-                    <option value="IN_PROGRESS">In Progress</option>
-                    <option value="COMPLETED">Completed</option>
+                    <option value="PLANNED">{t('dailySales.Planned', undefined, 'Planned')}</option>
+                    <option value="IN_PROGRESS">{t('dailySales.InProgress', undefined, 'In Progress')}</option>
+                    <option value="COMPLETED">{t('dailySales.Completed', undefined, 'Completed')}</option>
                   </select>
                 </Field>
               </div>
 
               <div>
-                <p className="mb-1 text-sm font-medium text-on-surface">Associated Record</p>
+                <p className="mb-1 text-sm font-medium text-on-surface">{t('dailySales.AssociatedRecord', undefined, 'Associated Record')}</p>
                 <div className="space-y-2 rounded-lg bg-surface-container-high p-3 text-sm">
-                  <AssociatedLink href={selectedTask.leadId ? `/leads/${selectedTask.leadId}` : null} label="Lead" value={selectedTask.leadId} />
-                  <AssociatedLink href={selectedTask.dealId ? `/deals/${selectedTask.dealId}` : null} label="Deal" value={selectedTask.dealId} />
-                  <AssociatedLink href={selectedTask.contactId ? `/contacts/${selectedTask.contactId}` : null} label="Contact" value={selectedTask.contactId} />
-                  <AssociatedLink href={selectedTask.accountId ? `/accounts/${selectedTask.accountId}` : null} label="Account" value={selectedTask.accountId} />
+                  <AssociatedLink href={selectedTask.leadId ? `/leads/${selectedTask.leadId}` : null} label={t('dailySales.Lead', undefined, 'Lead')} value={selectedTask.leadId} />
+                  <AssociatedLink href={selectedTask.dealId ? `/deals/${selectedTask.dealId}` : null} label={t('dailySales.Deal', undefined, 'Deal')} value={selectedTask.dealId} />
+                  <AssociatedLink href={selectedTask.contactId ? `/contacts/${selectedTask.contactId}` : null} label={t('dailySales.Contact', undefined, 'Contact')} value={selectedTask.contactId} />
+                  <AssociatedLink href={selectedTask.accountId ? `/accounts/${selectedTask.accountId}` : null} label={t('dailySales.Account', undefined, 'Account')} value={selectedTask.accountId} />
                 </div>
               </div>
 
               <div className="grid gap-3 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm text-on-surface-variant">
-                <span className="inline-flex items-center gap-2"><CalendarDays className="h-4 w-4 text-primary" /> Created {formatDate(selectedTask.createdAt)}</span>
-                <span className="inline-flex items-center gap-2"><UserRound className="h-4 w-4 text-primary" /> Owner {selectedTask.ownerId ? ownerMap.get(selectedTask.ownerId) ?? selectedTask.ownerId : 'Unassigned'}</span>
+                <span className="inline-flex items-center gap-2"><CalendarDays className="h-4 w-4 text-primary" /> {t('dailySales.Created', undefined, 'Created')} {formatDate(selectedTask.createdAt)}</span>
+                <span className="inline-flex items-center gap-2"><UserRound className="h-4 w-4 text-primary" /> {t('dailySales.Owner', undefined, 'Owner')} {selectedTask.ownerId ? ownerMap.get(selectedTask.ownerId) ?? selectedTask.ownerId : t('dailySales.Unassigned', undefined, 'Unassigned')}</span>
                 {isOverdue(selectedTask) ? <span className="inline-flex items-center gap-2 text-error"><AlertCircle className="h-4 w-4" /> This task is overdue</span> : null}
               </div>
 
               <div className="flex justify-end gap-3 border-t border-outline-variant pt-4">
                 <button type="button" className="h-10 rounded-lg bg-surface-container-high px-4 text-sm font-bold text-on-surface" onClick={() => setSelectedId(filteredTasks[0]?.id ?? null)}>
-                  Cancel
+                  {t('dailySales.Cancel', undefined, 'Cancel')}
                 </button>
                 <Button type="submit" className="h-10 px-4 text-sm font-bold" isLoading={updateActivity.isPending}>
                   <CheckCircle2 className="mr-2 h-4 w-4" />
-                  Save Changes
+                  {t('dailySales.SaveChanges', undefined, 'Save Changes')}
                 </Button>
               </div>
             </form>
           ) : (
             <CRMEmptyState
               icon={Clock}
-              title="No task selected"
-              description="Select a task from the queue to inspect and edit it."
+              title={t('dailySales.Notaskselected', undefined, 'No task selected')}
+              description={t('dailySales.Selectataskfromthequeuetoinspectandeditit', undefined, 'Select a task from the queue to inspect and edit it.')}
               className="rounded-lg border border-dashed border-outline-variant bg-surface-container-low"
             />
           )}
@@ -523,20 +557,26 @@ export default function TasksPage(): ReactElement {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>New task</DialogTitle>
-            <DialogDescription>Create a follow-up task with an owner and due date.</DialogDescription>
+            <DialogTitle>{t('dailySales.Newtask', undefined, 'New task')}</DialogTitle>
+            <DialogDescription>{t('dailySales.Createafollowuptaskwithanownerandduedate', undefined, 'Create a follow-up task with an owner and due date.')}</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreate} className="mt-4 space-y-4">
-            <Field label="Title">
+            {!coaching && <Field label={t('dailySales.Owner', undefined, 'Owner')}>
+              <select className="form-select h-11 w-full rounded-lg" value={newOwner} onChange={e => setNewOwner(e.target.value)}>
+                <option value="">{t('dailySales.Me', undefined, 'Me')}</option>
+                {Array.from(ownerMap).filter(([id]) => id !== userId).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </Field>}
+            <Field label={t('dailySales.Title', undefined, 'Title')}>
               <input
                 className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
                 value={createDraft.subject}
                 onChange={(event) => setCreateDraft((prev) => ({ ...prev, subject: event.target.value }))}
-                placeholder="Call back the prospect"
+                placeholder={t('dailySales.Callbacktheprospect', undefined, 'Call back the prospect')}
                 required
               />
             </Field>
-            <Field label="Description">
+            <Field label={t('dailySales.Description', undefined, 'Description')}>
               <textarea
                 className="form-textarea min-h-24 w-full resize-none rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
                 value={createDraft.description}
@@ -544,7 +584,7 @@ export default function TasksPage(): ReactElement {
               />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Due date and time (local)">
+              <Field label={t('dailySales.Duedateandtimelocal', undefined, 'Due date and time (local)')}>
                 <input
                   type="datetime-local"
                   className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
@@ -552,30 +592,30 @@ export default function TasksPage(): ReactElement {
                   onChange={(event) => setCreateDraft((prev) => ({ ...prev, dueDate: event.target.value }))}
                 />
               </Field>
-              <Field label="Priority">
+              <Field label={t('dailySales.Priority', undefined, 'Priority')}>
                 <select
                   className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30"
                   value={createDraft.priority}
                   onChange={(event) => setCreateDraft((prev) => ({ ...prev, priority: event.target.value }))}
                 >
-                  <option value="LOW">Low</option>
-                  <option value="NORMAL">Medium</option>
-                  <option value="HIGH">High</option>
-                  <option value="URGENT">Urgent</option>
+                  <option value="LOW">{t('dailySales.Low', undefined, 'Low')}</option>
+                  <option value="NORMAL">{t('dailySales.Medium', undefined, 'Medium')}</option>
+                  <option value="HIGH">{t('dailySales.High', undefined, 'High')}</option>
+                  <option value="URGENT">{t('dailySales.Urgent', undefined, 'Urgent')}</option>
                 </select>
               </Field>
             </div>
-            {coaching ? <p className="text-sm">Coaching · {coaching.period} · Seller {coaching.repId} · Manager {userId}</p> :
+            {coaching ? <p className="text-sm">{t('dailySales.Coaching')} · {coaching.period} · {t('dailySales.Seller')} {coaching.repId} · {t('dailySales.Manager')} {userId}</p> :
             <RelatedRecordPicker
               value={createDraft}
               onChange={(record) => setCreateDraft((prev) => ({ ...prev, ...record }))}
             />}
             <DialogFooter className="mt-2">
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
-                Cancel
+                {t('dailySales.Cancel', undefined, 'Cancel')}
               </Button>
               <Button type="submit" isLoading={createActivity.isPending}>
-                Create task
+                {t('dailySales.Createtask', undefined, 'Create task')}
               </Button>
             </DialogFooter>
           </form>

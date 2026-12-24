@@ -136,6 +136,7 @@ export async function registerContactsRoutes(
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
           const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
+          const team = access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization);
           const result = await contacts.listContacts(jwt.tenantId, {
             accountId: q.accountId,
             ownerId: q.ownerId,
@@ -146,17 +147,8 @@ export async function registerContactsRoutes(
             limit: q.limit,
             sortBy: q.sortBy,
             sortDir: q.sortDir,
-          }, access);
-          // Record-level sharing (fail-closed): drop rows the caller cannot read.
-          const filtered = await filterReadableRecords(
-            prisma,
-            jwt.tenantId,
-            jwt,
-            'contact',
-            result.data as unknown as Record<string, unknown>[],
-            await resolveSubordinateIds(jwt, request.headers.authorization)
-          );
-          return reply.send({ success: true, data: { ...result, data: filtered } });
+          }, access, rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'contact', rows, team));
+          return reply.send({ success: true, data: result });
         }
       );
 
@@ -476,7 +468,13 @@ export async function registerContactsRoutes(
         '/contacts/:id',
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const params = IdParamSchema.safeParse(request.params);
+          if (!params.success) {
+            return reply.code(422).send({ success: false, error: {
+              code: 'VALIDATION_ERROR', message: 'Invalid contact ID', details: params.error.flatten(), requestId: request.id,
+            } });
+          }
+          const { id } = params.data;
           const jwt = request.user as JwtPayload;
           const access = await buildReadAccessContext(jwt, 'contact', request.headers.authorization, prisma);
           const contact = await contacts.getContactById(jwt.tenantId, id, access);

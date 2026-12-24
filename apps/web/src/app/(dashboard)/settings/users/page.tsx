@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -210,7 +211,7 @@ export default function SettingsUsersPage(): JSX.Element {
                     </span>
                   </td>
                   <td className="px-3 py-2 font-medium text-on-surface">
-                    {u.firstName} {u.lastName}
+                    <Link className="text-primary underline" href={`/settings/users/${u.id}`}>{[u.firstName, u.lastName].filter(Boolean).join(' ') || u.email}</Link>
                   </td>
                   <td className="px-3 py-2">{u.email}</td>
                   <td className="px-3 py-2">

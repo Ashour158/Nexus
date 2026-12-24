@@ -13,6 +13,7 @@
  *
  * type ∈ WAIT | ACTION | EMAIL | CONDITION | BRANCH | GOAL | EXIT
  */
+import { callInternalService } from '@nexus/service-utils';
 import type { ExecutionContext, NodeResult, WorkflowNode } from './types.js';
 import { handleActionNode } from './nodes/action.node.js';
 import { handleEmailNode } from './nodes/email.node.js';
@@ -166,6 +167,20 @@ export async function executeJourneyStep(
     }
 
     case 'EMAIL': {
+      // Recheck withdrawal and identity at execution time, including after WAIT.
+      if (step.config?.toField === 'email') {
+        if (context.entityType !== 'contact' && context.entityType !== 'lead') throw new Error('Select a lead or contact.');
+        const recipient = await callInternalService<{ data: { email?: string; doNotEmail?: boolean } }>({
+          tenantId: exec.tenantId, service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001',
+          path: '/api/v1/internal/reporting/recipient/' + context.entityType.toUpperCase() + '/' + encodeURIComponent(String(context.entityId)),
+        });
+        if (recipient.data.doNotEmail !== false || !recipient.data.email ||
+          recipient.data.email.trim().toLowerCase() !== String(context.email ?? '').trim().toLowerCase()) {
+          throw new Error('Cannot verify current email consent for this record.');
+        }
+        node.config = { ...step.config, to: recipient.data.email, recipientIdField: '__externalRecipient',
+          body: step.config?.body ?? step.config?.template };
+      }
       const result = await handleEmailNode(node, exec);
       return { nextStepId: step.nextStepId ?? null, output: result.output };
     }
@@ -177,8 +192,7 @@ export async function executeJourneyStep(
       return { nextStepId: null, terminal: 'EXITED', output: { exit: step.config?.reason ?? step.id } };
 
     default:
-      // Unknown step type — skip forward rather than crash (fail-open).
-      return { nextStepId: step.nextStepId ?? null, output: { skipped: true, reason: 'unknown_step_type' } };
+      throw new Error('Unknown journey step type');
   }
 }
 
@@ -209,8 +223,10 @@ async function runAction(
     case 'task':
       return handleCreateTaskNode(node, exec);
     case 'http':
-    default:
+      if (!step.config?.url) throw new Error('Missing action URL');
       return handleActionNode(node, exec);
+    default:
+      throw new Error('Unsupported journey action');
   }
 }
 

@@ -62,7 +62,7 @@ module.exports = async function walk({ actors, b, base, id }) {
   const stages = pipeline.stages ?? (await read(rep, 'crm/pipelines/' + pipeline.id + '/stages'));
   const lead = (
     await call(rep, 'crm/leads', {
-      firstName: 'Pilot',
+      firstName: 'Pilot', gdprConsent: true,
       lastName: 'Buyer',
       ownerId: self,
       assignmentMode: 'manual',

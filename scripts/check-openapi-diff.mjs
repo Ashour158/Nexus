@@ -37,6 +37,27 @@ export function breakingChanges(base, head) {
   const issues = [];
   const oldInputs = requestOnlySchemas(base);
   const newInputs = requestOnlySchemas(head);
+  // A smaller minimum admits additional requests. Limit this to direct,
+  // inline numeric inputs. A response, shared ref, or negated/composed schema
+  // would have different compatibility rules.
+  const directInputs = new Set();
+  for (const [url, pathItem] of Object.entries(base.paths ?? {})) {
+    for (const [method, operation] of Object.entries(pathItem ?? {})) {
+      if (!methods.test(method)) continue;
+      const root = '#/paths/' + url + '/' + method + '/requestBody/content/application/json/schema';
+      function collectInput(schema, path) {
+        if (!schema || schema.$ref) return;
+        if (schema.type === 'number' || schema.type === 'integer') directInputs.add(path);
+        if (schema.type === 'array') collectInput(schema.items, path + '/items');
+        if (schema.type === 'object') {
+          for (const [key, child] of Object.entries(schema.properties ?? {})) {
+            if (!key.includes('/')) collectInput(child, path + '/properties/' + key);
+          }
+        }
+      }
+      collectInput(operation?.requestBody?.content?.['application/json']?.schema, root);
+    }
+  }
   function visit(before, after, path) {
     const fail = (message) => issues.push(path + ': ' + message);
     if (isDeepStrictEqual(before, after)) return;
@@ -65,6 +86,8 @@ export function breakingChanges(base, head) {
         }
         continue;
       }
+      if (key === 'minimum' && directInputs.has(path)
+        && Number.isFinite(a) && Number.isFinite(b) && b < a) continue;
       if (key === 'enum' && Array.isArray(a) && Array.isArray(b)) {
         const ref = path.match(/^(#\/components\/schemas\/[^/]+)(?:\/properties\/[^/]+|\/items)*$/)?.[1];
         if (oldInputs.has(ref) && newInputs.has(ref) && b.every((v) => typeof v === 'string')

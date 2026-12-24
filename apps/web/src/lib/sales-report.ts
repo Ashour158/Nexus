@@ -1,3 +1,5 @@
+import { currencyDigits } from './currency';
+
 export interface SalesRow {
   id: string;
   date: string;
@@ -19,7 +21,7 @@ export function summarizeSales(rows: SalesRow[]) {
     const { currency } = row;
     const total = groups.get(currency) ?? { currency, won: 0, open: 0, weighted: 0, count: 0, wonCount: 0, openCount: 0 };
     total.count++;
-    const cents = Math.round(row.dealValue * 100);
+    const cents = Math.round(row.dealValue * 10 ** currencyDigits(currency));
     if (row.status === 'CLOSED WON') {
       total.won += cents;
       total.wonCount++;
@@ -30,7 +32,7 @@ export function summarizeSales(rows: SalesRow[]) {
     }
     groups.set(currency, total);
   }
-  return [...groups.values()].map(t => ({ ...t, won: t.won / 100, open: t.open / 100, weighted: t.weighted / 100 }));
+  return [...groups.values()].map(t => ({ ...t, won: t.won / 10 ** currencyDigits(t.currency), open: t.open / 10 ** currencyDigits(t.currency), weighted: t.weighted / 10 ** currencyDigits(t.currency) }));
 }
 
 export function reportCsv(rows: SalesRow[]) {

@@ -52,3 +52,18 @@ test('allows enum expansion only for schemas used exclusively as request bodies'
   delete operation.requestBody;
   assert.ok(change(['a', 'b', 'c']).length);
 });
+
+test('only a lower minimum on a direct numeric JSON input is compatible', () => {
+  const spec = (minimum) => {
+    const body = { content: { 'application/json': { schema: {
+      type: 'array', items: { type: 'object', properties: { age: { type: 'integer', minimum } } },
+    } } } };
+    return { paths: { '/records/{id}/items': { put: { requestBody: body } } } };
+  };
+  assert.deepEqual(breakingChanges(spec(1), spec(0)), []);
+  assert.ok(breakingChanges(spec(0), spec(1)).length);
+  const response = (n) => ({ paths: { '/x': { get: { responses: { 200: spec(n).paths['/records/{id}/items'].put.requestBody } } } } });
+  assert.ok(breakingChanges(response(1), response(0)).length);
+  const component = (n) => ({ components: { schemas: { Price: { type: 'number', minimum: n } } } });
+  assert.ok(breakingChanges(component(1), component(0)).length);
+});

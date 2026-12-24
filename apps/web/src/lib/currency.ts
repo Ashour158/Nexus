@@ -26,7 +26,7 @@ export function formatCurrency(
     return new Intl.NumberFormat(locale, {
       style: 'currency',
       currency,
-      minimumFractionDigits: 0,
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : currencyDigits(currency),
       maximumFractionDigits: currencyDigits(currency),
     }).format(amount);
   } catch {

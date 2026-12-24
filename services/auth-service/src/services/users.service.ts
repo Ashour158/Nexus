@@ -85,13 +85,36 @@ function buildUserListWhere(
     tenantId,
     isActive,
   };
-  if (filters.search?.trim()) {
-    where.email = { contains: filters.search.trim(), mode: 'insensitive' };
-  }
   if (filters.roleId) {
     where.userRoles = { some: { roleId: filters.roleId } };
   }
   return where;
+}
+
+// firstName and lastName are encrypted. SQL contains on randomized ciphertext
+// silently returns no names. Match decrypted, tenant-scoped projections before
+// counting or paging, keeping the peer directory independent of private emails.
+export async function matchingUserIds(
+  directory: Pick<AuthPrisma, 'user'>, tenantId: string, scope: Prisma.UserWhereInput, search: string, includeEmail = false,
+) {
+  const words = search.trim().toLowerCase().split(/\s+/);
+  const matches: string[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const rows: { id: string; firstName: string; lastName: string; email?: string }[] = await directory.user.findMany({
+      where: { ...scope, tenantId },
+      select: { id: true, firstName: true, lastName: true, ...(includeEmail && {email:true}) },
+      orderBy: { id:'asc' }, take: 500, ...(cursor && {cursor:{id:cursor},skip:1}),
+    });
+    for (const row of rows) {
+      const fields = [row.firstName, row.lastName, ...(includeEmail ? [row.email] : [])]
+        .map(value => (value ?? '').toLowerCase());
+      if (words.every(word => fields.some(value => value.includes(word)))) matches.push(row.id);
+    }
+    if (rows.length < 500) break;
+    cursor = rows[rows.length - 1]!.id;
+  }
+  return matches;
 }
 
 /**
@@ -119,6 +142,9 @@ export function createUsersService(prisma: AuthPrisma) {
       pagination: UserListPagination
     ): Promise<PaginatedResult<UserWithRoles>> {
       const where = buildUserListWhere(tenantId, filters);
+      if (filters.search?.trim()) {
+        where.id = { in: await matchingUserIds(prisma, tenantId, where, filters.search, true) };
+      }
       const { page, limit, sortDir } = pagination;
       const [total, rows] = await Promise.all([
         prisma.user.count({ where }),

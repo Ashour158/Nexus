@@ -213,7 +213,7 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const force = (request.query as Record<string, string>)?.force === 'true';
-          const createData = parsed.data as Record<string, unknown>;
+          const createData: Record<string, unknown> = { ...parsed.data, assignedBy: jwt.sub };
           if (parsed.data.assignmentMode !== 'auto' && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
             throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }

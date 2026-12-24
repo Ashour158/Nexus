@@ -468,7 +468,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
      * `DealContact`. `deal.created` is published by the outbox write for the
      * insert, not from here.
      */
-    async createDeal(tenantId: string, data: CreateDealInput): Promise<Deal> {
+    async createDeal(tenantId: string, data: CreateDealInput, actor?: { userId: string; userEmail?: string }): Promise<Deal> {
       const [account, pipeline, stage] = await Promise.all([
         prisma.account.findFirst({ where: { id: data.accountId, tenantId } }),
         prisma.pipeline.findFirst({ where: { id: data.pipelineId, tenantId } }),
@@ -622,8 +622,8 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         'deal',
         created.id,
         created as unknown as Record<string, unknown>,
-        created.ownerId,
-        'system'
+        actor?.userId ?? created.ownerId,
+        actor ? actor.userEmail : 'system'
       );
 
       return created;
@@ -932,6 +932,11 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       // lacks write access to `status` may still legitimately drag a deal into
       // Closed Won, and the deal must actually close.
       if (stageOutcome) {
+        // Terminal transitions must set their own category. An explicit, authorized
+        // category wins over a non-terminal stage's probability-based default.
+        if (stageOutcome.transition === null && safeUpdateData.forecastCategory !== undefined) {
+          delete stageOutcome.patch.forecastCategory;
+        }
         Object.assign(safeUpdateData, stageOutcome.patch);
         Object.assign(candidate, stageOutcome.patch);
       }
@@ -952,6 +957,16 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const expectedVersion = (data as { version?: number }).version ?? (stageOutcome ? existing.version : undefined);
       let updated: Awaited<ReturnType<typeof prisma.deal.update>>;
       try {
+        // A repeated direct assignment must preserve the approved revision just
+        // like bulk reassignment. Recheck the row after validation so a stale
+        // request cannot claim success after a concurrent owner or term change.
+        if (data.ownerId !== undefined && data.ownerId === existing.ownerId &&
+            Object.keys(data).every(key => key === 'ownerId' || key === 'version')) {
+          return await prisma.deal.findFirstOrThrow({
+            where: { id, tenantId, ownerId: existing.ownerId, updatedAt: existing.updatedAt,
+              version: expectedVersion ?? existing.version },
+          });
+        }
         updated = await prisma.deal.update({
           where: { id, tenantId, version: expectedVersion, ...revision,
             ...(regulated(existing.pipeline) && {updatedAt:existing.updatedAt}) },

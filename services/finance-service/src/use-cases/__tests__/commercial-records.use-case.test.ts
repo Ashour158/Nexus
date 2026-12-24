@@ -856,6 +856,7 @@ describe('commercial records use case', () => {
           update: vi.fn(async ({ where, data }) => ({ id: where.id, quoteId: 'quote_1', ...data })),
         },
         quote: {
+          updateMany: vi.fn(async () => ({ count: 1 })),
           findFirst: vi.fn(async ({ where }) => where.dealId ? null : makeQuote({ tenantId: 'tenant_1', status: 'SENT' })),
           update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
         },

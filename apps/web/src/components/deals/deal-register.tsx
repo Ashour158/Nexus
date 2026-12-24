@@ -1,5 +1,7 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
+import { currencyDigits } from '@/lib/currency';
 import { useDealHandoff } from '@/components/deals/deal-handoff';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useState, type ReactNode } from 'react';
@@ -145,6 +147,8 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   const move = useMoveDeal();
   const lossPrompt = useLossReason();
   const handoff = useDealHandoff();
+  const queryClient = useQueryClient();
+  const token = useAuthStore(s => s.accessToken);
   const remove = useDeleteDeal();
   const deletable = useAuthStore(s => s.hasPermission('deals:delete')) || process.env.NODE_ENV === 'development';
   const { accounts, steps, scheduled, complete, accountsLoaded } = useDealContext(deals);
@@ -160,6 +164,30 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
   const { data: targets = [] } = useStages(samePipeline ? selected[0]?.pipelineId : null);
   const comparing = compare && count === 2;
   const ownerOptions = owners.map(u => ({ label: userName(u), value: u.id }));
+  async function assignSelected(toUserId: string) {
+    if (!toUserId || busy || !editable) return;
+    const person = ownerOptions.find(o => o.value === toUserId);
+    if (!person || !await confirm({title: 'Reassign selected deals',
+      message: 'Assign ' + count + ' deals to ' + person.label + '? Linked companies stay with their current owners. Confirm account access separately. Changed owners may need a new approval.',
+      danger: false, confirmLabel: 'Reassign'})) return;
+    setBusy(true);
+    try {
+      const response = await fetch('/api/crm/bulk/reassign', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+        body: JSON.stringify({ entityType: 'deal', ids: selected.map(row => row.id), toUserId }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.error?.message ?? 'Transfer rejected');
+      const { results, unchanged, skipped } = result.data;
+      const message = results.deals + ' changed, ' + (unchanged?.deals ?? 0) + ' unchanged';
+      setIds(new Set(skipped.map((issue: { id: string }) => issue.id)));
+      if (skipped.length) notify.error(message, 'Review the selected deals before retrying.');
+      else notify.success(message);
+      await queryClient.invalidateQueries({ queryKey: ['deals'] });
+    } catch (e) {
+      notify.error('Check ownership before retrying', e instanceof Error ? e.message : 'Transfer unconfirmed');
+    } finally { setBusy(false); }
+  }
   const money = new Set(records.map(r => r.currency)).size === 1 ? records[0]?.currency : undefined;
   const pageCount = Math.ceil(total / pageSize);
   const show = (key: string) => visible.includes(key);
@@ -219,6 +247,8 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
               <Trash2 size={15} />
             </button>
           )}
+          {editable && <Picker value="" label="Reassign selected deals" disabled={busy}
+            options={ownerOptions} onChange={owner => void assignSelected(owner)}>{uiLabel('Reassign')}</Picker>}
           {editable && (samePipeline ? (
             <Picker value="" label={uiLabel('Move selected ' + many)} disabled={busy}
               options={targets.map(s => ({ value: s.id, label: s.name }))}
@@ -282,7 +312,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
                   {show('amount') && <td className="reg-value">
                     <EditField type="number" label={'Value for ' + r.name} disabled={disabled} value={String(r.amount ?? '')}
                       save={v => patch({ amount: Number(v) })}>
-                      {r.amount == null ? '—' : money ? parseDecimal(r.amount).toLocaleString('en-US', { maximumFractionDigits: 2 }) : formatCurrency(r.amount, r.currency)}
+                      {r.amount == null ? '—' : money ? parseDecimal(r.amount).toLocaleString('en-US', { maximumFractionDigits: currencyDigits(r.currency) }) : formatCurrency(r.amount, r.currency)}
                     </EditField>
                   </td>}
                   {show('expectedCloseDate') && <td className="reg-date" data-late={date.late > 0}>

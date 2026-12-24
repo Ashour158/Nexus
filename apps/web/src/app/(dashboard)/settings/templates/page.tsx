@@ -34,6 +34,7 @@ interface TemplateSummary {
 }
 
 interface TemplateDetail extends TemplateSummary {
+  htmlBody?: string;
   body?: string | null;
 }
 
@@ -143,7 +144,7 @@ export default function TemplatesPage() {
       const res = await get<TemplateDetail>(`/bff/comms/templates/${id}`);
       setLoadingDetail(false);
       if (res.ok && res.data) {
-        setDraft({ ...res.data, subject: res.data.subject ?? '', body: res.data.body ?? '' });
+        setDraft({ ...res.data, subject: res.data.subject ?? '', body: res.data.body ?? res.data.htmlBody ?? '' });
       } else {
         notify.error('Failed to load template', res.error);
       }
@@ -260,7 +261,7 @@ export default function TemplatesPage() {
     if (!res.ok) return notify.error('Failed to save template', res.error);
     notify.success(isNew ? 'Template created' : 'Template saved');
     if (res.data?.id) {
-      setDraft({ ...res.data, subject: res.data.subject ?? '', body: res.data.body ?? '' });
+      setDraft({ ...res.data, subject: res.data.subject ?? '', body: res.data.body ?? res.data.htmlBody ?? '' });
     }
     void reload();
   };

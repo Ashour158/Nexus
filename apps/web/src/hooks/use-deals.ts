@@ -188,6 +188,8 @@ export function useDeals(filters: DealListFilters = {}) {
       return { ...first, data, total: data.length };
     },
     staleTime: 30_000,
+    refetchOnMount: filters.salesSnapshot ? 'always' : true,
+    refetchInterval: filters.salesSnapshot ? 60_000 : false,
     placeholderData: (prev) => prev,
   });
 }

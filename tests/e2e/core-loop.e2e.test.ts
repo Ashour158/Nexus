@@ -160,7 +160,7 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
 
   const lead = await call(services.crm, 'POST', '/api/v1/leads', {
     body: {
-      firstName: 'Mona',
+      firstName: 'Mona', gdprConsent: true,
       lastName: 'Hassan',
       ownerId: OWNER,
       email: 'mona.hassan@example.com',
@@ -337,7 +337,12 @@ it('walks lead -> deal -> quote -> discount approval -> order -> invoice -> paym
     where: { tenantId: TENANT_ID, token, entityId: quoteId, action: 'accepted' },
     select: { attestation: true },
   });
-  expect(signatures).toEqual([{ attestation: { signerName: 'Pilot Buyer', signerTitle: 'Purchasing' } }]);
+  // A duplicate acceptance must preserve both the original buyer and the exact
+  // commercial receipt. This synthetic workspace has no configured issuer.
+  expect(signatures).toEqual([{ attestation: {
+    signerName: 'Pilot Buyer', signerTitle: 'Purchasing',
+    receipt: { currency: 'USD', quoteNumber: createdQuote.quoteNumber, sellerName: null, total: 7500 },
+  } }]);
   const acceptedQuote = await services.clients.finance.quote.findFirstOrThrow({ where: { tenantId: TENANT_ID, id: quoteId } });
   expect(acceptedQuote.status).toBe('ACCEPTED');
 
@@ -459,7 +464,7 @@ it('retains the rejected proposal as evidence and blocks commercial use', async 
   const pipelineId = pipeline.body.data.id;
   const stageId = pipeline.body.data.stages[0].id;
   const lead = await call(services.crm, 'POST', '/api/v1/leads', {
-    body: { firstName: 'Omar', lastName: 'Fahmy', ownerId: OWNER, company: 'Nile Textiles' },
+    body: { firstName: 'Omar', gdprConsent: true, lastName: 'Fahmy', ownerId: OWNER, company: 'Nile Textiles' },
   });
   const conversion = await call(services.crm, 'POST', `/api/v1/leads/${lead.body.data.id}/convert`, {
     body: { createDeal: true, dealName: 'Nile Textiles - Platform', pipelineId, stageId },

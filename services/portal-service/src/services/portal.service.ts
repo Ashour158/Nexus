@@ -85,6 +85,8 @@ async function markQuoteViewedInFinance(
 }
 
 interface QuoteSnapshot {
+  quoteNumber?: string;
+  sellerName?: string | null;
   superseded?: boolean;
   id: string;
   status: string;
@@ -152,6 +154,7 @@ function matchesQuote(row: PinnedPortalToken, quote: QuoteSnapshot) {
       !['SENT', 'VIEWED'].includes(row.quoteStatus ?? '') ||
       [quote.expiresAt, quote.validUntil].some(date => date && !(Date.parse(date) > Date.now()))) return false;
   const delta = quote.version - row.quoteVersion;
+  if (quote.status === 'SUPERSEDED' && quote.superseded) return delta === 1 || (row.quoteStatus === 'SENT' && delta === 2);
   if (quote.status === row.quoteStatus) return delta === 0;
   if (quote.status === 'VIEWED') return row.quoteStatus === 'SENT' && delta === 1;
   if (quote.status === 'ACCEPTED' || quote.status === 'REJECTED') {
@@ -262,9 +265,16 @@ export function createPortalService(
         // Return only the recorded outcome, never fresh pricing or signing rights.
         const terminal = await prisma.portalAuditLog.findFirst({
           where: { tenantId: row.tenantId, token, action: { in: ['accepted', 'rejected', 'superseded'] } },
-          select: { action: true, createdAt: true },
+          select: { action: true, createdAt: true, attestation: true },
         });
-        if (terminal) return { entityType: 'RECEIPT' as const, decision: terminal.action, recordedAt: terminal.createdAt };
+        if (terminal) {
+          const saved = (terminal.attestation as { receipt?: Record<string, unknown> } | null)?.receipt;
+          const receipt = terminal.action === 'accepted' && typeof saved?.quoteNumber === 'string' &&
+            typeof saved.currency === 'string' && typeof saved.total === 'number'
+            ? { quoteNumber: saved.quoteNumber, total: saved.total, currency: saved.currency,
+              sellerName: typeof saved.sellerName === 'string' ? saved.sellerName : null } : undefined;
+          return { entityType: 'RECEIPT' as const, decision: terminal.action, recordedAt: terminal.createdAt, ...(receipt && { receipt }) };
+        }
         let entityData = await readPortalEntity(row.entityType, row.entityId, row.tenantId) as QuoteSnapshot | null;
         if (!entityData || !matchesQuote(row, entityData)) return null;
         if (entityData.superseded) return { entityType: 'RECEIPT' as const, decision: 'superseded' };
@@ -416,7 +426,10 @@ export function createPortalService(
               ipAddress: reqCtx.ipAddress ?? null, userAgent: reqCtx.userAgent ?? null,
               ...(prior?.attestation != null
                 ? { attestation: prior.attestation }
-                : attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
+                : action === 'accepted' && quote.quoteNumber
+                  ? { attestation: { ...attestation, receipt: { quoteNumber: quote.quoteNumber, currency: quote.currency,
+                    total: quote.total, sellerName: quote.sellerName ?? null } } }
+                  : attestation && Object.keys(attestation).length ? { attestation: { ...attestation } } : {}) },
           });
           return true;
         });

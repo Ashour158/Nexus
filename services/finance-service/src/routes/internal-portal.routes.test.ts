@@ -20,7 +20,7 @@ it('pins owner-restricted portal shares to both tenant and sender without projec
   const app = Fastify();
   vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture');
   const findFirst = vi.fn().mockResolvedValue(null);
-  await registerInternalPortalRoutes(app, { quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
+  await registerInternalPortalRoutes(app, { legalEntity: { findFirst: vi.fn().mockResolvedValue({ legalName: 'Test Seller' }) }, quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
   const response = await app.inject({
     method: 'GET', url: '/api/v1/internal/quotes/q?ownedBy=sender',
     headers: { 'x-service-token': 'fixture', 'x-tenant-id': 'tenant-1' },
@@ -37,7 +37,7 @@ it('keeps shared quote decisions scoped to the current version and separate from
   const quote = { status: 'VIEWED', version: 4, expiresAt: new Date(Date.now() + 60000) };
   const count = vi.fn().mockResolvedValue(1);
   const findFirst = vi.fn(async () => quote);
-  await registerInternalPortalRoutes(app, { quote: { findFirst }, cpqTransitionLedger: { count } } as unknown as FinancePrisma, {} as NexusProducer);
+  await registerInternalPortalRoutes(app, { legalEntity: { findFirst: vi.fn().mockResolvedValue({ legalName: 'Test Seller' }) }, quote: { findFirst }, cpqTransitionLedger: { count } } as unknown as FinancePrisma, {} as NexusProducer);
   const send = (decision: string, version: number, service = 'fixture') => app.inject({
     method: 'POST', url: '/api/v1/internal/quotes/quote-42/decision',
     headers: { 'x-service-token': service, 'x-tenant-id': 'tenant-1' },
@@ -70,7 +70,7 @@ it('closes earlier sibling offers without exposing the winning quote or deal', a
   vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture');
   const findFirst = vi.fn().mockResolvedValueOnce({ id: 'alt', dealId: 'private-deal', status: 'VIEWED' })
     .mockResolvedValueOnce({ id: 'private-winner' });
-  await registerInternalPortalRoutes(app, { quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
+  await registerInternalPortalRoutes(app, { legalEntity: { findFirst: vi.fn().mockResolvedValue({ legalName: 'Test Seller' }) }, quote: { findFirst } } as unknown as FinancePrisma, {} as NexusProducer);
   const response = await app.inject({
     method: 'GET', url: '/api/v1/internal/quotes/alt',
     headers: { 'x-service-token': 'fixture', 'x-tenant-id': 'tenant-1' },

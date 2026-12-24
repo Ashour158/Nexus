@@ -1,5 +1,6 @@
 'use client';
 
+import { memberLabel } from '@/lib/member-label';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useConfirm } from '@/hooks/use-confirm';
 import {
@@ -48,7 +49,7 @@ import {
 } from '@/hooks/use-leads';
 import { useUsers } from '@/hooks/use-users';
 import { TableSkeleton } from '@/components/ui/skeleton';
-import { SavedViewsSidebar } from '@/components/saved-views-sidebar';
+import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
 import { ExportButton } from '@/components/export/ExportButton';
 import { ImportButton } from '@/components/export/ImportButton';
 import { ColumnChooser, useColumnVisibility } from '@/components/ui/column-chooser';
@@ -107,7 +108,7 @@ function initials(lead: Lead): string {
 }
 
 type DeskView = { search: string; page: number; statusFilter: 'ALL' | LeadStatusLiteral; queue: '' | 'overdue' | 'unassigned' };
-type DeskRow = Lead & { ownerName?: string };
+type DeskRow = Lead & { gdprConsent?: boolean; doNotContact?: boolean; ownerName?: string };
 
 function RoutingNote({ lead, owner }: { lead: DeskRow; owner?: boolean }) {
   const uiLabel = useWorkspaceLabel();
@@ -267,7 +268,7 @@ export default function LeadsPage(): ReactElement {
     sortBy: 'createdAt',
     sortDir: 'desc',
   });
-  const users = useUsers();
+  const users = useUsers({ forLead: true });
   const updateLead = useUpdateLead();
   const updateStatus = useUpdateLeadStatus();
   const convertLead = useConvertLead();
@@ -328,7 +329,7 @@ export default function LeadsPage(): ReactElement {
     const lead = leads.find((item) => item.id === id);
     if (!lead || lead.status === target) return;
     if (target === 'CONVERTED') {
-      if (canConvert) setConvertTarget(lead);
+      if (canConvert && (lead as DeskRow).gdprConsent && !(lead as DeskRow).doNotContact) setConvertTarget(lead);
       return;
     }
     if (lead.status === 'CONVERTED') return;
@@ -411,7 +412,7 @@ export default function LeadsPage(): ReactElement {
             {uiLabel("Codes, routing, scoring, conversion")}
           </span>
         }
-        actions={
+        actions={hasPermission('leads:create') &&
           <Link
             href="/leads/new"
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
@@ -432,10 +433,9 @@ export default function LeadsPage(): ReactElement {
 
       <div className="grid gap-6 xl:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="hidden xl:block">
-          <SavedViewsSidebar
-            module="lead"
-            onViewSelect={(view) => {
-              const filters = view.filters ?? {};
+          <SavedViewsControl
+            entityType="lead"
+            onApply={(filters) => {
               changeView({
                 search: typeof filters.search === 'string' ? filters.search : '',
                 statusFilter: STATUS_COLUMNS.find(col => col.id === filters.status)?.id ?? 'ALL',
@@ -443,7 +443,6 @@ export default function LeadsPage(): ReactElement {
               });
             }}
             currentFilters={{ search, status: statusFilter, queue }}
-            currentColumns={leadCols.visibleKeys}
           />
         </aside>
 
@@ -477,7 +476,7 @@ export default function LeadsPage(): ReactElement {
                   onChange={leadCols.setVisibleKeys}
                   onReset={leadCols.reset}
                 />
-                <ImportButton module="leads" onImported={() => void refetch()} />
+                {hasPermission('leads:create') && hasPermission('data:import') && <ImportButton module="leads" onImported={() => void refetch()} />}
                 {search === query && data && (
                   <ExportButton module="leads" visible={leads} selectedIds={selectedIds}
                     filters={{ search: query.trim(), status: statusFilter, queue }} />
@@ -549,7 +548,7 @@ export default function LeadsPage(): ReactElement {
                 title={uiLabel("No leads match this view")}
                 description={uiLabel("Adjust the filters, import leads, or create a new lead to start the pipeline.")}
                 action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
+                  <div hidden={!hasPermission('leads:create')} className="flex flex-wrap items-center justify-center gap-2">
                     <Link
                       href="/leads/new"
                       className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-on-primary transition hover:opacity-90"
@@ -694,7 +693,7 @@ function LeadTable({
             <option value="">{uiLabel("Change owner")}</option>
             {users.map((user) => (
               <option key={user.id} value={user.id}>
-                {user.firstName} {user.lastName}
+                {memberLabel(user)}
               </option>
             ))}
           </select>
@@ -808,7 +807,7 @@ function LeadTable({
                     <td className="px-5 py-4 text-on-surface-variant">
                       <EditableSelectCell
                         value={lead.ownerId ?? ''}
-                        options={users.map((user) => ({ label: `${user.firstName} ${user.lastName}`, value: user.id }))}
+                        options={users.map((user) => ({ label: memberLabel(user), value: user.id }))}
                         onSave={(value) => updateLead(lead.id, { ownerId: value })}
                       >
                         {lead.needsAssignment ? 'Custodian · ' : ''}{lead.ownerName}
@@ -824,6 +823,8 @@ function LeadTable({
                       {canConvert && lead.status !== 'CONVERTED' ? (
                         <button
                           type="button"
+                          disabled={!lead.gdprConsent || Boolean(lead.doNotContact)}
+                          title={!lead.gdprConsent || lead.doNotContact ? 'Verify consent on the lead before converting' : undefined}
                           onClick={() => setConvertTarget(lead)}
                           className="rounded-lg border border-outline-variant bg-surface px-3 py-2 text-xs font-bold text-on-surface transition hover:bg-primary-container hover:text-primary"
                         >

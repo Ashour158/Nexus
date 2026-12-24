@@ -80,15 +80,17 @@ export async function advanceEnrollment(
 
   const exec: ExecutionContext = {
     tenantId: enrollment.tenantId,
+    producer,
     executionId: enrollment.id, // reuse enrollment id as the correlation id
     workflowId: journey.id,
     triggerPayload: context,
     currentNodeId: enrollment.currentStepId ?? null,
   };
 
-  let currentStepId: string | null = enrollment.currentStepId ?? steps[0]?.id ?? null;
+  let currentStepId: string | null = enrollment.currentStepId ?? (enrollment.lastStepAt ? null : steps[0]?.id ?? null);
 
   try {
+    if (!steps.length) throw new Error('This journey has no steps');
     // Early-exit: exitCriteria is evaluated before every step.
     for (let i = 0; i < MAX_STEPS_PER_PASS; i++) {
       if (!currentStepId) {
@@ -102,14 +104,11 @@ export async function advanceEnrollment(
       }
 
       const step = byId.get(currentStepId);
-      if (!step) {
-        // Dangling pointer — treat as normal completion.
-        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'COMPLETED');
-        return;
-      }
+      if (!step) throw new Error('Journey step is missing');
 
       exec.currentNodeId = currentStepId;
       const result = await executeJourneyStep(step, context, exec);
+      if (result.output?.skipped) throw new Error(String(result.output.reason || 'Journey action skipped'));
 
       await emit(producer, 'journey.step', enrollment.tenantId, {
         journeyId: journey.id,

@@ -423,7 +423,7 @@ export async function registerInternalPortalRoutes(
 
         const quote = await prisma.quote.findFirst({
           where: { id, tenantId, ownerId: z.object({ ownedBy: z.string().min(1).optional() }).parse(req.query).ownedBy },
-          select: { ...QUOTE_SAFE_SELECT, dealId: true },
+          select: { ...QUOTE_SAFE_SELECT, dealId: true, customFields: true },
         });
         if (!quote) return notFound(reply, req.id, 'Quote');
         // A sibling may already have won while this quote still says VIEWED.
@@ -435,8 +435,14 @@ export async function registerInternalPortalRoutes(
             select: { id: true },
           })
           : null;
+        const issuerId = (quote.customFields as { legalEntityId?: unknown } | null)?.legalEntityId;
+        const issuer = await prisma.legalEntity.findFirst({
+          where: { tenantId, isActive: true, ...(typeof issuerId === 'string' ? { id: issuerId } : { isDefault: true }) },
+          select: { legalName: true },
+        });
         return reply.send({ success: true, data: { ...serializeQuote(quote as QuoteRow),
-          ...(superseded && { superseded: true }) } });
+          sellerName: issuer?.legalName ?? null,
+          ...((superseded || quote.status === 'SUPERSEDED') && { superseded: true }) } });
       });
 
       // A token recipient signs the quote only. Converting it to an order

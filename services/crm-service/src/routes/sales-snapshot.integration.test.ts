@@ -87,7 +87,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(report.json().data.openTotals).toEqual(data.openTotals);
       expect(report.json().data.data.map((row: { id: string }) => row.id))
         .toEqual(data.data.map((row: { id: string }) => row.id));
-      const shared = { ...scored };
+      const shared: Record<string, unknown> = { ...scored, accountName: 'QA Company' };
       for (const key of ['version', 'isRenewal', 'contractEndDate', 'aiLowData', 'aiWinProbability', 'aiScoredAt']) {
         delete shared[key];
       }
@@ -108,10 +108,19 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       actingId = 'manager';
       team.set(actingId, [ownerId]);
       const managed = await app.inject({ method: 'GET', url: '/api/v1/deals?view=salesSnapshot' });
+      // The manager can read the team's deals, but only owns personal accounts.
+      expect((await app.inject({ method: 'GET', url: reportUrl })).payload).not.toContain('QA Company');
       expect(managed.json().data.openTotals).toEqual({ EGP: 450001, USD: 2500 });
       const summary = await app.inject({ method: 'GET', url: '/api/v1/deals/executive-summary?currency=EGP' });
       expect(summary.json().data).toMatchObject({ totalRevenue: 50000, pipeline: 450001 });
       actingId = ownerId;
+      for (const [module, field] of [['account', 'name'], ['deal', 'accountId']] as const) {
+        const mask = await db.fieldPermission.create({ data: { tenantId, module, roleName: 'REP', field, canRead: false, canEdit: false } });
+        const scopedReport = await app.inject({ method: 'GET', url: reportUrl });
+        expect(scopedReport.statusCode).toBe(200);
+        expect(scopedReport.payload).not.toContain('QA Company');
+        await db.fieldPermission.delete({ where: { id: mask.id } });
+      }
       const targetDeal = await db.deal.findFirstOrThrow({where:{tenantId,name:'Old renewal'}});
       const change = {tenantId,objectType:'deal',objectId:targetDeal.id,fieldName:'amount',changedBy:ownerId};
       await db.fieldChangeLog.create({data:{...change,newValue:'440000'}});

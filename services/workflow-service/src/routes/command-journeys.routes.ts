@@ -12,6 +12,26 @@ import { PERMISSIONS, ValidationError, requirePermission } from '@nexus/service-
 import type { WorkflowPrisma } from '../prisma.js';
 import { createCommandJourneysService, ENTITY_TYPES } from '../services/command-journeys.service.js';
 
+function assertCampaign(journey: { entityType: string; entryTrigger: unknown }) {
+  if (journey.entityType !== 'contact' || (journey.entryTrigger as { event?: string })?.event !== 'campaign.enrolled') {
+    throw new ValidationError('Select a contact journey enabled for campaigns.');
+  }
+}
+
+async function visibleRecord(authorization: string | undefined, tenantId: string, type: string, id: string) {
+  if (!authorization || !z.string().max(160).cuid().safeParse(id).success || !ENTITY_TYPES.some(t => t === type)) {
+    throw new ValidationError('Select an accessible CRM record.');
+  }
+  const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
+  const response = await fetch(base + '/api/v1/' + type + 's/' + encodeURIComponent(id), {
+    headers: { authorization, 'x-tenant-id': tenantId }, redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  const record = response.ok ? ((await response.json()) as { data?: Record<string, unknown> }).data : undefined;
+  if (!record || record.id !== id) throw new ValidationError('Record not found or unavailable to you.');
+  return { entityType: type, entityId: id, ownerId: record.ownerId, email: record.email,
+    gdprConsent: record.gdprConsent, doNotEmail: record.doNotEmail };
+}
+
 const IdParamSchema = z.object({ id: z.string().cuid() });
 const ListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -150,16 +170,42 @@ export async function registerCommandJourneysRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           const journey = await journeys.getJourneyOrThrow(jwt.tenantId, id);
+          const context = await visibleRecord(request.headers.authorization, jwt.tenantId, journey.entityType, parsed.data.entityId);
           const row = await journeys.enroll(
             jwt.tenantId,
             id,
             parsed.data.entityType ?? journey.entityType,
             parsed.data.entityId,
-            parsed.data.context
+            { ...parsed.data.context, ...context }
           );
           return reply.code(201).send({ success: true, data: row });
         }
       );
+
+      // Campaign readers receive opaque enrollment IDs and state only, never the CRM context.
+      r.get('/journeys/:id/campaign-enrollments', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) },
+        async (request, reply) => {
+          const { id } = IdParamSchema.parse(request.params);
+          const { page, limit } = ListQuerySchema.parse(request.query);
+          const { tenantId } = request.user as JwtPayload;
+          assertCampaign(await journeys.getJourneyOrThrow(tenantId, id));
+          const { items, total } = await journeys.listEnrollments(tenantId, id, page, limit);
+          return reply.send({ success: true, data: { total, items: items.map(row => ({ id: row.id, status: row.status })) } });
+        });
+
+      r.post('/journeys/:id/campaign-enroll', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) },
+        async (request, reply) => {
+          const { id } = IdParamSchema.parse(request.params);
+          const { entityId } = EnrollSchema.parse(request.body);
+          const { tenantId } = request.user as JwtPayload;
+          assertCampaign(await journeys.getJourneyOrThrow(tenantId, id));
+          const context = await visibleRecord(request.headers.authorization, tenantId, 'contact', entityId);
+          if (context.gdprConsent !== true || context.doNotEmail !== false || !context.email) {
+            throw new ValidationError('Verify contact permission and email before enrollment.');
+          }
+          const row = await journeys.enroll(tenantId, id, 'contact', entityId, context);
+          return reply.code(201).send({ success: true, data: { id: row.id } });
+        });
 
       r.post(
         '/journeys/:id/exit',

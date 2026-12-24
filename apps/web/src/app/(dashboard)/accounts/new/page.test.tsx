@@ -15,7 +15,7 @@ vi.mock('@/stores/auth.store', () => ({
 it('saves an individual customer without company-only values and opens its record', async () => {
   save.mockResolvedValue({ id: 'new-id' });
   const query=new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}});
-  query.setQueryData(['effective-fields','test','account'],[{id:'r',name:'Region',fieldType:'text',required:true,apiKey:'region'}]);
+  query.setQueryData(['effective-fields','test','account','en'],[{id:'r',name:'Region',fieldType:'text',required:true,apiKey:'region'}]);
   render(<QueryClientProvider client={query}><NewAccountPage /></QueryClientProvider>);
   fireEvent.change(screen.getByLabelText(/Region/),{target:{value:'North'}});
   fireEvent.change(screen.getByLabelText('Industry'), { target: { value: 'Healthcare' } });
@@ -30,4 +30,21 @@ it('saves an individual customer without company-only values and opens its recor
     name: 'Test Customer', customFields:{region:'North'},accountKind: 'INDIVIDUAL', type: 'CUSTOMER', currency: 'EGP',
   }));
   expect(save.mock.calls[0][0]).not.toHaveProperty('industry');
+});
+
+it('restores an individual account and custom fields after signing back in', () => {
+  const query = new QueryClient({defaultOptions:{queries:{staleTime:Infinity}}});
+  query.setQueryData(['effective-fields','test','account','en'],[{id:'r',name:'Region',fieldType:'text',required:true,apiKey:'region'}]);
+  const form = () => render(<QueryClientProvider client={query}><NewAccountPage /></QueryClientProvider>);
+  const first = form();
+  fireEvent.click(screen.getByLabelText('Individual'));
+  fireEvent.change(screen.getByLabelText(/Full name/), { target: {value:'Nora Haddad'} });
+  fireEvent.change(screen.getByLabelText(/Region/), { target: {value:'North'} });
+  fireEvent.change(screen.getByLabelText(/Currency/), { target: {value:'EGP'} });
+  window.dispatchEvent(new Event('nexus:session-expired'));
+  first.unmount();
+  form();
+  expect(screen.getByLabelText(/Full name/)).toHaveValue('Nora Haddad');
+  expect(screen.getByLabelText(/Currency/)).toHaveValue('EGP');
+  expect(screen.getByLabelText(/Region/)).toHaveValue('North');
 });

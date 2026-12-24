@@ -109,8 +109,8 @@ export async function recordFieldChanges(
       objectType,
       objectId,
       fieldName: field,
-      oldValue: oldVal !== undefined && oldVal !== null ? String(oldVal) : null,
-      newValue: newVal !== undefined && newVal !== null ? String(newVal) : null,
+      oldValue: oldVal !== undefined && oldVal !== null ? stringify(oldVal) : null,
+      newValue: newVal !== undefined && newVal !== null ? stringify(newVal) : null,
       changedBy,
       changedByName,
     });

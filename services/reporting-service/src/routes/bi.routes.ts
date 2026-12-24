@@ -5,7 +5,7 @@
  * analytics-service executes them. The "run" convenience validates the spec
  * then calls analytics-service (guarded / fail-open) and returns rows.
  *
- * Permissions: ANALYTICS.READ for reads, ANALYTICS.EXPORT for writes/run —
+ * Permissions: ANALYTICS.READ for reads, ANALYTICS.EXPORT for writes and downloads —
  * these are the closest BI/reporting grants exposed by @nexus/service-utils.
  */
 import type { FastifyInstance } from 'fastify';
@@ -366,7 +366,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
 
   // Run convenience: validate spec, then pass through to analytics-service.
   // Fail-open — if analytics is unavailable, return empty rows + analyticsAvailable=false.
-  app.post('/api/v1/bi/reports/:id/run', WRITE, async (req, reply) => {
+  app.post('/api/v1/bi/reports/:id/run', READ, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const report = await prisma.biSavedReport.findFirst({
@@ -396,7 +396,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
   });
 
   // Run an ad-hoc spec without saving it.
-  app.post('/api/v1/bi/reports/run', WRITE, async (req, reply) => {
+  app.post('/api/v1/bi/reports/run', READ, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const body = req.body as { spec?: unknown };
     const validation = validateReportSpec(body.spec);

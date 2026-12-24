@@ -20,6 +20,8 @@ import { resolveTeamMemberIds } from './team-resolver.js';
 export interface CrmReadAccessContext {
   ownershipWhere: Record<string, unknown>;
   roles: string[];
+  /** Share a single request-local hierarchy between ownership and sharing checks. */
+  teamIds?: ReadonlySet<string>;
 }
 
 /**
@@ -27,7 +29,7 @@ export interface CrmReadAccessContext {
  * caller's roles (for field-level read masking).
  *
  * Team-scope membership is resolved from auth-service; if that resolution is
- * unavailable it fails closed to the caller's own id (see {@link resolveTeamMemberIds}).
+ * unavailable, team deal reads fail closed with 503 rather than returning personal totals.
  *
  * @param jwt       the authenticated caller
  * @param resource  the object being read: 'deal' | 'lead' | 'contact' | 'account'
@@ -44,9 +46,10 @@ export async function buildReadAccessContext(
 
   let teamMemberIds: string[] | undefined;
   if (scope === 'team') {
-    teamMemberIds = await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId);
+    teamMemberIds = await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId, { requireComplete: resource === 'deal' });
   }
 
+  const context = { roles: jwt.roles ?? [], ...(teamMemberIds && { teamIds: new Set(teamMemberIds) }) };
   const ownershipWhere = applyOwnershipScope(scope, {
     userId: jwt.sub,
     teamMemberIds,
@@ -60,10 +63,10 @@ export async function buildReadAccessContext(
     });
     if (shared.length) return {
       ownershipWhere:{AND:[{OR:[ownershipWhere,{id:{in:shared.map(row=>row.recordId)}}]}]},
-      roles:jwt.roles??[],
+      ...context,
     };
   }
-  return { ownershipWhere, roles: jwt.roles ?? [] };
+  return { ownershipWhere, ...context };
 }
 
 /**

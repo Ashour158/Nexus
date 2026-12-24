@@ -269,7 +269,7 @@ export default function FieldPermissionsSettingsPage() {
                         <button
                           type="button"
                           onClick={() =>
-                            remove.mutate(row.id, {
+                            window.confirm(`Remove the rule for ${fieldName}? This restores default access for ${row.roleName}.`) && remove.mutate(row.id, {
                               onSuccess: () => notify.success(`${fieldName} is open to ${row.roleName} again`),
                               onError: (err) => notify.error(err.message || 'The rule was not removed'),
                             })

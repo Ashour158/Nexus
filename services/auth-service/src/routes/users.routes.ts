@@ -12,7 +12,7 @@ import {
 } from '@nexus/validation';
 import type { AuthPrisma } from '../prisma.js';
 import type { UnifiedAuditLogger } from '../lib/unified-audit.js';
-import { createUsersService } from '../services/users.service.js';
+import { createUsersService, matchingUserIds } from '../services/users.service.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
 import { hashToken } from '../lib/crypto-utils.js';
 
@@ -34,12 +34,10 @@ export async function registerUsersRoutes(
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
         const { page, limit, search, userId, forApproval, forLead, forTicket } = UserListQuerySchema.extend({ forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
-        const where = {
-          tenantId, isActive: true, ...(userId ? { id: userId } : {}),
-          ...(search ? { OR: ['firstName', 'lastName'].map(field => ({
-            [field]: { contains: search, mode: 'insensitive' as const },
-          })) } : {}),
-        };
+        const scope = { tenantId, isActive: true, ...(userId ? { id: userId } : {}) };
+        const where = search?.trim()
+          ? { ...scope, id: { in: await matchingUserIds(prisma, tenantId, scope, search) } }
+          : scope;
         if ([forApproval, forLead, forTicket].filter(Boolean).length > 1) {
           return reply.code(400).send({ success: false });
         }
@@ -77,13 +75,19 @@ export async function registerUsersRoutes(
           }));
           return reply.send({ success: true, data: { data, total, page, limit, totalPages: Math.ceil(total / limit) } });
         }
+        const directoryEntry = (user: { id: string; firstName: string; lastName: string; isActive: boolean;
+          profile?: { tenantId: string; department: string | null; jobTitle: string | null } | null }) => ({
+          id: user.id, firstName: user.firstName, lastName: user.lastName, isActive: user.isActive,
+          ...(user.profile?.tenantId === tenantId && { directoryLabel: [user.profile.department, user.profile.jobTitle].filter(Boolean).join(' / ') }),
+        });
         if (forApproval || forLead) {
-          if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
+          if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.LEADS.UPDATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
             .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });
           if (forApproval && !checkPermission(permissions ?? [], PERMISSIONS.APPROVALS.DELEGATE)) return reply.code(403).send({ success: false });
           const candidates = await prisma.user.findMany({
             where, orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
             select: { id: true, firstName: true, lastName: true, isActive: true,
+              profile: { select: { tenantId: true, department: true, jobTitle: true } },
               userRoles: { select: { role: { select: { tenantId: true, name: true, permissions: true } } } } },
           });
           const eligible = candidates.filter(user => {
@@ -91,19 +95,20 @@ export async function registerUsersRoutes(
             return forLead
               ? checkPermission(grants, PERMISSIONS.LEADS.READ) && checkPermission(grants, PERMISSIONS.LEADS.UPDATE)
               : checkPermission(grants, PERMISSIONS.APPROVALS.DECIDE);
-          }).map(({id, firstName, lastName, isActive}) => ({ id, firstName, lastName, isActive }));
+          }).map(directoryEntry);
           const total = eligible.length;
           return reply.send({ success: true, data: { data: eligible.slice((page-1)*limit, page*limit), total, page, limit, totalPages: Math.ceil(total / limit) } });
         }
         const [rows, total] = await Promise.all([
           prisma.user.findMany({
-            where, select: { id: true, firstName: true, lastName: true, isActive: true },
+            where, select: { id: true, firstName: true, lastName: true, isActive: true,
+              profile: { select: { tenantId: true, department: true, jobTitle: true } } },
             orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
             skip: (page - 1) * limit, take: limit,
           }),
           prisma.user.count({ where }),
         ]);
-        return reply.send({ success: true, data: { data: rows, total, page, limit, totalPages: Math.ceil(total / limit) } });
+        return reply.send({ success: true, data: { data: rows.map(directoryEntry), total, page, limit, totalPages: Math.ceil(total / limit) } });
       });
 
       r.get(

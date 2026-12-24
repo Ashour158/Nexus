@@ -85,7 +85,7 @@ export async function registerLevelsRoutes(
 
           const existing = await (prisma as any).level.findFirst({
             where: { id, tenantId: jwt.tenantId },
-            select: { id: true },
+            select: { id: true, name: true },
           });
           if (!existing) {
             return reply.code(404).send({
@@ -106,6 +106,7 @@ export async function registerLevelsRoutes(
                 action: 'UPDATE',
                 resource: 'Level',
                 resourceId: id,
+                oldValue: { name: existing.name },
                 newValue: body as object,
                 ipAddress: req.ip,
                 userAgent: req.headers['user-agent'],
@@ -134,7 +135,7 @@ export async function registerLevelsRoutes(
 
           const existing = await (prisma as any).level.findFirst({
             where: { id, tenantId: jwt.tenantId },
-            select: { id: true },
+            select: { id: true, name: true },
           });
           if (!existing) {
             return reply.code(404).send({
@@ -167,6 +168,7 @@ export async function registerLevelsRoutes(
               action: 'DELETE',
               resource: 'Level',
               resourceId: id,
+              oldValue: { name: existing.name },
               ipAddress: req.ip,
               userAgent: req.headers['user-agent'],
             },

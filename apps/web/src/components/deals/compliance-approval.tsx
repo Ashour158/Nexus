@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 
-export function ComplianceApproval({id, ownerId, updatedAt, valueVisible, approvedAt}:{
-  id:string; ownerId?:string|null; updatedAt:string; valueVisible:boolean; approvedAt:string|null;
+export function ComplianceApproval({id, ownerId, updatedAt, valueVisible, approvedAt, closed, reviewer, evidence}:{
+  id:string; ownerId?:string|null; updatedAt:string; valueVisible:boolean; approvedAt:string|null; closed?:boolean; reviewer?:string; evidence?:string;
 }) {
   const canApprove = useAuthStore(s => s.userId !== ownerId && s.hasPermission('deals:win_loss') &&
     s.roles.some(role => ['SALES_MANAGER','ADMIN','SUPER_ADMIN'].includes(role)));
@@ -15,9 +15,12 @@ export function ComplianceApproval({id, ownerId, updatedAt, valueVisible, approv
   const date = approvedAt ?? saved;
   return <section className="rounded-lg border border-outline-variant p-4 text-sm">
     <h2 className="font-semibold">Compliance and committee approval</h2>
-    {date ? <p role="status">Approved on {new Date(date).toLocaleString()}. Changes require a new review.</p>
+    {date ? <p role="status">Approved on {new Date(date).toLocaleString()}{reviewer && ' by ' + reviewer}.{' '}
+      {evidence?.startsWith('https://') && <a className="underline" href={evidence} target="_blank" rel="noopener noreferrer">View evidence</a>}
+      {!closed && ' Changes require a new review.'}</p>
+      : closed ? <p>No approval recorded for this deal.</p>
       : <p>Before marking this deal won, an independent manager must verify the evidence and approve this revision.</p>}
-    {!date && canApprove && valueVisible && <form className="mt-3 grid gap-3" onSubmit={async event => {
+    {!closed && !date && canApprove && valueVisible && <form className="mt-3 grid gap-3" onSubmit={async event => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       setPending(true);

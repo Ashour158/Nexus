@@ -47,6 +47,18 @@ describe('createNotesService', () => {
     service = createNotesService(prisma as never);
   });
 
+  it('enqueues only newly mentioned teammates with a record link, without leaking note contents', async () => {
+    const tx = { ...prisma, outboxMessage: { create: vi.fn() } };
+    const notes = createNotesService({...tx, $transaction: (fn: (client: typeof tx) => unknown) => fn(tx)} as never);
+    const mentions = ['user_1','user_2','user_2','user_3'];
+    prisma.note.findFirst.mockResolvedValue(makeNote({mentions:['user_3']}));
+    prisma.note.update.mockResolvedValue(makeNote({mentions}));
+    await notes.updateNote(TENANT, 'note_1', {mentions}, 'user_1');
+    expect(tx.outboxMessage.create).toHaveBeenCalledOnce();
+    expect(tx.outboxMessage.create.mock.calls[0][0].data.payload).toMatchObject({userId:'user_2',actionUrl:'/deals/deal_1'});
+    expect(JSON.stringify(tx.outboxMessage.create.mock.calls)).not.toContain('Hello');
+  });
+
   describe('createNote', () => {
     it('throws BusinessRuleError when no entity reference provided', async () => {
       await expect(

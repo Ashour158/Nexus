@@ -13,11 +13,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   useArchivePipeline,
   useCreatePipeline,
-  useCreateStage,
+  useSaveStages,
   usePipelines,
   useStages,
   useUpdatePipeline,
-  useUpdateStage,
   useDeleteStage,
 } from '@/hooks/use-pipelines';
 
@@ -43,8 +42,8 @@ export default function SettingsPipelinesPage(): JSX.Element {
   const createPipeline = useCreatePipeline();
   const updatePipeline = useUpdatePipeline();
   const archivePipeline = useArchivePipeline();
-  const createStage = useCreateStage();
-  const updateStage = useUpdateStage();
+  const saveStages = useSaveStages();
+  const [stageError,setStageError] = useState('');
   const deleteStage = useDeleteStage();
 
   const [newPipelineName, setNewPipelineName] = useState('');
@@ -69,22 +68,22 @@ export default function SettingsPipelinesPage(): JSX.Element {
   async function onSaveChanges() {
     if (!selectedPipelineId) return;
     const sorted = [...activeStages].sort((a, b) => a.order - b.order);
-    for (let i = 0; i < sorted.length; i += 1) {
-      const s = sorted[i];
-      const payload = {
-        name: s.name,
-        order: i + 1,
-        isWon: !!s.isWon, isLost: !!s.isLost,
-        probability: s.isWon ? 100 : s.isLost ? 0 : Math.max(0, Math.min(100, s.probability)),
-        rottenDays: Math.max(1, s.rottenDays),
-      };
-      if (s.isNew) {
-        await createStage.mutateAsync({ pipelineId: selectedPipelineId, data: payload });
-      } else {
-        await updateStage.mutateAsync({ pipelineId: selectedPipelineId, stageId: s.id, data: payload });
-      }
+    const names = sorted.map(stage => stage.name.trim().toLowerCase());
+    if (!names.length || names.some(name => !name) || new Set(names).size !== names.length) {
+      setStageError('Nothing saved. Give every stage a unique, non-empty name.');
+      return;
     }
-    setDraftStages([]);
+    setStageError('');
+    try {
+      await saveStages.mutateAsync({pipelineId:selectedPipelineId, stages:sorted.map(stage => ({
+        id: stage.isNew ? undefined : stage.id, name: stage.name.trim(),
+        probability: stage.probability, rottenDays:stage.rottenDays,
+        isWon:!!stage.isWon,isLost:!!stage.isLost,
+      }))});
+      setDraftStages([]);
+    } catch (error) {
+      setStageError(error instanceof Error ? error.message : 'Could not save stages. Check the stage names.');
+    }
   }
 
   if (!canManage) {
@@ -170,7 +169,7 @@ export default function SettingsPipelinesPage(): JSX.Element {
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() => { setDraftStages([]); setExpandedId((v) => (v === pipeline.id ? null : pipeline.id)); }}
+                    onClick={() => { setStageError(''); setDraftStages([]); setExpandedId((v) => (v === pipeline.id ? null : pipeline.id)); }}
                   >
                     {expandedId === pipeline.id ? 'Hide stages' : 'Edit stages'}
                   </Button>
@@ -251,12 +250,13 @@ export default function SettingsPipelinesPage(): JSX.Element {
                       >
                         + Add Stage
                       </Button>
-                      <Button type="button" onClick={onSaveChanges}>
+                      <Button type="button" disabled={saveStages.isPending || stagesQuery.isLoading} onClick={onSaveChanges}>
                         Save Changes
                       </Button>
                     </div>
                   </div>
 
+                  {stageError && <p role="alert" className="text-sm text-error">{stageError}</p>}
                   {stagesQuery.isLoading ? (
                     <Skeleton className="h-40 rounded-md" />
                   ) : (
@@ -296,10 +296,13 @@ export default function SettingsPipelinesPage(): JSX.Element {
                                   return;
                                 }
                                 if (!selectedPipelineId) return;
-                                await deleteStage.mutateAsync({
-                                  pipelineId: selectedPipelineId,
-                                  stageId: stage.id,
-                                });
+                                try {
+                                  await deleteStage.mutateAsync({pipelineId:selectedPipelineId,stageId:stage.id});
+                                  setDraftStages(prev => prev.filter(s => s.id !== stage.id));
+                                  setStageError('');
+                                } catch (error) {
+                                  setStageError(error instanceof Error ? error.message : 'Could not remove this stage.');
+                                }
                               }}
                             />
                           ))}
@@ -352,6 +355,7 @@ function SortableStageRow({
           value={stage.isWon?'won':stage.isLost?'lost':'open'} onChange={e=>onChange({
             isWon:e.target.value==='won',isLost:e.target.value==='lost',
             probability:e.target.value==='won'?100:e.target.value==='lost'?0:stage.probability,
+            rottenDays:e.target.value==='open'?Math.max(1,stage.rottenDays):stage.rottenDays,
           })}>
           <option value="open">Open</option><option value="won">Won</option><option value="lost">Lost</option>
         </select>
@@ -372,9 +376,9 @@ function SortableStageRow({
         <label className="mb-1 block text-xs text-on-surface-variant">Rotten days</label>
         <Input
           type="number"
-          min={1}
+          min={stage.isWon || stage.isLost ? 0 : 1}
           value={stage.rottenDays}
-          onChange={(e) => onChange({ rottenDays: Number(e.target.value) || 1 })}
+          onChange={(e) => onChange({ rottenDays: Math.max(stage.isWon || stage.isLost ? 0 : 1, Number(e.target.value) || 0) })}
         />
       </div>
       <div className="flex items-end justify-end">

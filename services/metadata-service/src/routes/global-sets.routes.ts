@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { z } from 'zod';
+import { createTranslationsService } from '../services/translations.service.js';
+import { runInTenantScope, verifyInternalServiceToken, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import {
   CreateGlobalPicklistSetSchema,
   IdParamSchema,
@@ -20,6 +22,21 @@ export async function registerGlobalSetsRoutes(app: FastifyInstance, prisma: Met
     async (r) => {
       const READ = { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) };
       const WRITE = { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) };
+
+      r.post('/internal/field-options/resolve', async (request, reply) => {
+        const tenantId = request.headers['x-tenant-id'];
+        if (!verifyInternalServiceToken(request.headers['x-service-token']) || typeof tenantId !== 'string' || !tenantId.trim()) {
+          return reply.code(403).send({ success: false });
+        }
+        const query = z.object({ ids: z.array(z.string().max(120)), locale: z.string().max(35).optional() }).parse(request.body);
+        return runInTenantScope({ tenantId }, async () => {
+          const sets = query.ids.length ? await prisma.globalPicklistSet.findMany({
+            where: { tenantId, id: { in: query.ids }, isActive: true }, select: { id: true, options: true },
+          }) : [];
+          const labels = query.locale ? (await createTranslationsService(prisma).resolve(tenantId, query.locale, 'field')).translations : {};
+          return reply.send({ success: true, data: { sets, labels } });
+        });
+      });
 
       r.get('/global-sets', READ, async (request, reply) => {
         const jwt = request.user as JwtPayload;

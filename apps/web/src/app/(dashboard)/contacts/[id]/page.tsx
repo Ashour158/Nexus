@@ -102,6 +102,7 @@ function ContactDetailPageContent() {
   const [editRevision, setEditRevision] = useState<string>();
   const [editOpen, setEditOpen] = useState(false);
   const [documentOpen, setDocumentOpen] = useState(false);
+  const canLog = useAuthStore(s => s.hasPermission('activities:create'));
   const canUpdate = useAuthStore((s) => s.hasPermission('contacts:update'));
   const contactQuery = useContact(contactId);
   useRealtimeContact(contactId);
@@ -254,7 +255,7 @@ function ContactDetailPageContent() {
               Back to contacts
             </button>
             <div className="flex flex-wrap items-center gap-2">
-              <FollowButton entityType="contact" entityId={contactId} />
+              {canUpdate && <FollowButton entityType="contact" entityId={contactId} />}
               {canUpdate ? (
                 <>
                   <Button variant="secondary" onClick={() => setDocumentOpen(true)}>
@@ -275,14 +276,14 @@ function ContactDetailPageContent() {
                 disabledReason="Contact has opted out of calls"
               />
               <span className="relative inline-flex items-center gap-2">
-                <DetailQuickActions
+                {canLog && <DetailQuickActions
                   contactId={contactId}
                   accountId={contact.accountId ?? undefined}
                   invalidateKeys={[
                     ['contacts', contactId, 'timeline'],
                     [...activityKeys.all],
                   ]}
-                />
+                />}
               </span>
               <ComposeEmailButton
                 entityType="contact"

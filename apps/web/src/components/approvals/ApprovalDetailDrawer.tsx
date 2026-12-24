@@ -83,9 +83,12 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   }, [onClose]);
 
   const request = detail.data;
-  const account = useAccount(typeof request?.data?.accountId === 'string' && hasPermission('accounts:read') ? request.data.accountId : '');
+  const account = useAccount(!request?.data?.customerName && typeof request?.data?.accountId === 'string' && hasPermission('accounts:read') ? request.data.accountId : '');
   const eligible = useUsers({ isActive: true, forApproval: hasPermission('approvals:delegate') }).data?.data ?? [];
   const steps = request?.steps ?? [];
+  const missingReview = Boolean(request?.data?.quoteVersion && ['quote', 'quote.discount_request'].includes(request.module) &&
+    ((!request.data.customerName && !account.data?.name) || !Array.isArray(request.data.reviewLines) ||
+      !request.data.reviewLines.length || (request.data.taxAmount == null && request.data.currentTaxAmount == null)));
   const acting = approve.isPending || reject.isPending || delegate.isPending || cancel.isPending;
 
   const myPendingStep = steps.find(
@@ -183,9 +186,9 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                 <Meta label="Status" value={request.status} />
                 <Meta label="Current level" value={String(request.currentStep + 1)} />
                 <Meta label="Requested by" value={person(request.requestedBy)} />
-                {Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
+                {!request.data?.customerName && Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
                 {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: request.module === 'quote.discount_request' ? 'Requested net before tax' : 'Amount', currency: 'Currency',
-                  subtotal: 'Subtotal', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
+                  subtotal: 'Subtotal', taxAmount: 'Tax', currentTaxAmount: 'Current tax before requested discount', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
                   marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
                   const value = request.data?.[key];
                   return typeof value === 'string' || typeof value === 'number'
@@ -194,6 +197,16 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                 <Meta label="Opened" value={formatWhen(request.createdAt)} />
                 {request.policy?.name ? <Meta label="Policy" value={request.policy.name} /> : null}
               </dl>
+              {Array.isArray(request.data?.reviewLines) && request.data.reviewLines.length > 0 && (
+                <table className="w-full text-left text-sm">
+                  <caption>Submitted quote items</caption>
+                  <thead><tr><th>Product</th><th>Qty</th><th>Unit price</th><th>Net</th></tr></thead>
+                  <tbody>{request.data.reviewLines.map((line, index) => (
+                    <tr key={index}><td>{String(line?.name ?? '')}</td><td>{String(line?.quantity ?? '')}</td>
+                      <td>{String(line?.unitPrice ?? '')}</td><td>{String(line?.total ?? '')}</td></tr>
+                  ))}</tbody>
+                </table>
+              )}
 
               <section>
                 <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
@@ -265,6 +278,9 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                   </h3>
                   {canDecide ? (
                     <>
+                      {missingReview && <p role="alert" className="text-sm text-error">
+                        This revision lacks customer, item or tax details. Ask the seller to resubmit before approving.
+                      </p>}
                       <textarea
                         value={comment}
                         onChange={(e) => setComment(e.target.value)}
@@ -276,7 +292,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                         <button
                           type="button"
                           onClick={doApprove}
-                          disabled={acting}
+                          disabled={acting || missingReview}
                           className="flex-1 rounded-lg bg-success px-3 py-2 text-sm font-bold text-white transition hover:bg-success disabled:opacity-50"
                         >
                           <CheckCircle2 className="mr-1 inline h-4 w-4" /> Approve

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import InvoiceDetailPage from './page';
 
 const state = vi.hoisted(() => ({
-  post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
+  pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
@@ -23,7 +23,7 @@ vi.mock('@/hooks/use-invoices', () => ({
     lineItems: [{ productName: 'Service', quantity: 2, listPrice: 600, unitPrice: 500, discountAmount: 100, total: 1000 }],
   } }),
   useInvoicePayments: () => ({ data: [], isSuccess: !state.error, isError: state.error, refetch: state.retry }),
-  useRecordPayment: () => ({}), useVoidInvoice: () => ({}),
+  useRecordPayment: () => ({ mutate: state.pay }), useVoidInvoice: () => ({}),
 }));
 function renderPage() {
   const client = new QueryClient();
@@ -42,6 +42,21 @@ it('caps amounts to the remaining balance and shows both units of CPQ discount',
   expect(screen.getByText('Service').closest('tr')?.textContent).toMatch(/EGP\s*200/);
   fireEvent.click(screen.getByText('Record Payment'));
   expect(screen.getByRole('spinbutton')).toHaveAttribute('max', '600');
+});
+
+it('only submits a double click once and keeps a receipt reference for retries', () => {
+  renderPage();
+  fireEvent.click(screen.getByText('Record Payment'));
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '100' } });
+  const submit = screen.getByText('Save payment');
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  expect(state.pay).toHaveBeenCalledTimes(1);
+  const [first, handlers] = state.pay.mock.calls[0]!;
+  expect(first.data.reference).toMatch(/^manual-/);
+  handlers.onSettled();
+  fireEvent.click(submit);
+  expect(state.pay.mock.calls[1]?.[0].data.reference).toBe(first.data.reference);
 });
 
 it('reports a failed receipt lookup separately from no receipts', () => {

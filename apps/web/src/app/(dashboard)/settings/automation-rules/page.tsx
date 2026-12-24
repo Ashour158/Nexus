@@ -315,6 +315,7 @@ function RuleFormDrawer({
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (draft.actions.some(a => '_raw' in a.config)) return;
     const cleanActions = draft.actions.filter((a) => a.type);
     if (!draft.name.trim() || !draft.module || !draft.triggerEvent || cleanActions.length === 0) {
       return;
@@ -525,7 +526,9 @@ function RuleFormDrawer({
                       </button>
                     )}
                   </div>
+                  {'_raw' in action.config && <p className="text-sm text-error" role="alert">Enter a valid JSON object for this action.</p>}
                   <textarea
+                    aria-invalid={'_raw' in action.config}
                     value={configToInput(action.config)}
                     onChange={(e) => {
                       const next = [...draft.actions];
@@ -637,6 +640,7 @@ function valueToInput(v: unknown): string {
 
 function configToInput(config: Record<string, unknown>): string {
   if (!config || Object.keys(config).length === 0) return '';
+  if (typeof config._raw === 'string') return config._raw;
   return JSON.stringify(config);
 }
 
@@ -645,7 +649,7 @@ function parseConfig(text: string): Record<string, unknown> {
   if (!trimmed) return {};
   try {
     const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { _raw: text };
   } catch {
     return { _raw: text };
   }

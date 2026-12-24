@@ -1,4 +1,4 @@
-import { createHttpClient } from '@nexus/service-utils';
+import { createHttpClient, ServiceUnavailableError } from '@nexus/service-utils';
 
 /**
  * Team-membership resolution for `team`-scoped record visibility.
@@ -10,7 +10,8 @@ import { createHttpClient } from '@nexus/service-utils';
  * manager → report relationship, via the recursive sub-tree lookup.
  *
  * FAIL-CLOSED contract:
- *  - There is no guaranteed backing endpoint for "direct reports of a manager".
+ *  - Team deal reads require a complete response or a retryable 503.
+ *  - For legacy callers there is no guaranteed backing endpoint for "direct reports of a manager".
  *    We attempt the conventional internal endpoint
  *    (`GET /api/v1/internal/users/:id/reports`, mirroring the existing
  *    `/internal/users/:id/manager` used by approval-service). If it is missing,
@@ -28,7 +29,7 @@ const authClient = createHttpClient({
 
 /** Extract a list of string user ids from a loosely-typed internal response. */
 function extractReportIds(body: unknown): string[] {
-  if (!body || typeof body !== 'object') return [];
+  if (!body || typeof body !== 'object') throw new Error('Invalid team response');
   const root = body as Record<string, unknown>;
   // Accept a few conventional shapes: { data: [...] }, { data: { reports: [...] } },
   // { reports: [...] }, or a bare array.
@@ -43,7 +44,7 @@ function extractReportIds(body: unknown): string[] {
     if (Array.isArray(d.users)) candidates.push(d.users);
   }
   const arr = candidates[0];
-  if (!Array.isArray(arr)) return [];
+  if (root.success === false || !Array.isArray(arr)) throw new Error('Missing team data');
   const ids: string[] = [];
   for (const item of arr) {
     if (typeof item === 'string') {
@@ -53,14 +54,15 @@ function extractReportIds(body: unknown): string[] {
       if (typeof id === 'string' && id.length > 0) ids.push(id);
     }
   }
+  if (ids.length !== arr.length || ids.some(id => !id.trim())) throw new Error('Invalid team member');
   return ids;
 }
 
 /**
  * Resolve the set of user ids whose records a `team`-scoped caller may see:
- * the caller plus their direct reports. Always includes `userId`. On any
- * failure (missing endpoint, network error, empty result) falls back to
- * `[userId]` — never widens beyond what auth-service confirms.
+ * the caller plus their reporting subtree. An empty subtree is valid.
+ * If the lookup fails, callers requiring a complete result receive 503.
+ * Other callers retain their existing self-only fallback.
  *
  * @param userId  the acting user (manager) id
  * @param token   the caller's bearer token, forwarded for auth-service authz
@@ -68,7 +70,8 @@ function extractReportIds(body: unknown): string[] {
 export async function resolveTeamMemberIds(
   userId: string,
   token?: string,
-  tenantId?: string
+  tenantId?: string,
+  options?: { requireComplete: boolean }
 ): Promise<string[]> {
   const self = new Set<string>([userId]);
   try {
@@ -88,6 +91,7 @@ export async function resolveTeamMemberIds(
     );
     for (const id of extractReportIds(body)) self.add(id);
   } catch (err) {
+    if (options?.requireComplete) throw new ServiceUnavailableError('Team directory');
     // Fail-closed: no backing endpoint / error ⇒ team collapses to `own`.
     // eslint-disable-next-line no-console
     console.warn(

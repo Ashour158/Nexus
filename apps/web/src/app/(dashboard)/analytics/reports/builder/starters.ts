@@ -1,3 +1,4 @@
+import { DATASET_KEY } from '../../../../../lib/bi-types';
 import type { AggFn, Dataset, FilterOp, QuickCalc, TimeGrain } from '@/lib/bi-types';
 
 export type PreviewMode = 'table' | 'bar' | 'hbar' | 'kpi' | 'funnel';
@@ -103,3 +104,14 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
     filters: [],
   },
 ];
+
+// Event datasets can contain creation and completion for the same record.
+// Distinct IDs keep the initial report useful without requiring perRecord,
+// which the compiler only supports on the six curated templates.
+export function initialReportFields(dataset: Dataset): Pick<ReportTemplate, 'measures' | 'dimensions'> {
+  return {
+    measures: [{ mode: 'agg', field: DATASET_KEY[dataset], agg: 'count_distinct', formula: '',
+      alias: dataset === 'activities' ? 'activity_count' : 'record_count' }],
+    dimensions: dataset === 'activities' ? [{ field: 'activity_type' }] : [],
+  };
+}

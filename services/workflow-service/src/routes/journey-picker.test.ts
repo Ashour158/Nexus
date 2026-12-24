@@ -8,11 +8,11 @@ it('exposes only active journey names to campaign readers without granting workf
   app.addHook('onRequest',async request=>{
     Object.assign(request,{user:{tenantId:'demo',permissions:['campaigns:read']}});
   });
-  await registerJourneysRoutes(app,{journey:{findMany}} as never);
+  await registerJourneysRoutes(app,{journey:{findMany},commandJourney:{findMany:async()=>[{id:'one',name:'Campaign'}]}} as never);
   try {
     const picker = await app.inject({url:'/api/v1/journeys?picker=campaign'});
     expect(picker.statusCode).toBe(200);
-    expect(picker.json().data).toEqual([{id:'published',name:'Nurture'}]);
+    expect(picker.json().data).toEqual([{id:'cmd:one',name:'Campaign'},{id:'published',name:'Nurture'}]);
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       where:{tenantId:'demo',status:'ACTIVE'},select:{id:true,name:true},
     }));

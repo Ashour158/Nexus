@@ -6,7 +6,6 @@ function fwd(req: NextRequest): HeadersInit {
   return {
     'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
     authorization: req.headers.get('authorization') ?? '',
-    'Content-Type': 'application/json',
   };
 }
 

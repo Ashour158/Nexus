@@ -149,6 +149,21 @@ export async function registerPipelinesRoutes(
         }
       );
 
+      r.put('/pipelines/:id/stages', { preHandler: pipelineAdmin }, async (request, reply) => {
+        const { id } = IdParamSchema.parse(request.params);
+        const parsed = z.array(z.object({
+          id: z.string().cuid().optional(), name: z.string().trim().min(1).max(100),
+          probability: z.number().int().min(0).max(100), rottenDays: z.number().int().min(0),
+          isWon: z.boolean(), isLost: z.boolean(),
+        }).refine(stage => stage.rottenDays > 0 || stage.isWon || stage.isLost, {
+          message: 'Open stages require a stale period of at least one day',
+        })).min(1).max(200).safeParse(request.body);
+        if (!parsed.success) throw new ValidationError('Check each stage name, probability and stale period', parsed.error.flatten());
+        const jwt = request.user as JwtPayload;
+        const rows = await pipelines.saveStages(jwt.tenantId, id, parsed.data);
+        return reply.send({ success: true, data: rows });
+      });
+
       r.post(
         '/pipelines/:id/stages',
         { preHandler: pipelineAdmin },

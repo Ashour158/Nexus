@@ -207,7 +207,7 @@ describe('Registers', () => {
     click('Create task');
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/activities', expect.objectContaining({
       dealId: 'd1', type: 'TASK', subject: 'Follow up', ownerId: 'test-user',
-    })));
+    }), { headers: { 'Idempotency-Key': expect.stringMatching(/^[a-f0-9-]{36}$/) } }));
   });
 
   it('offers related record search in the activity register', async () => {

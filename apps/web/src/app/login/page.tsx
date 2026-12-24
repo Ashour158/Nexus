@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { useAuthStore } from '@/stores/auth.store';
+import { resumeExpiredForm } from '@/hooks/use-expiry-draft';
 import { establishSession } from '@/lib/auth-session';
 import { useT } from '@/i18n/provider';
 
@@ -26,6 +27,10 @@ interface Workspace {
  * (the single slug, if any); >1 reveals an inline picker and asks the user to
  * choose before the login POST goes out with the selected `workspaceSlug`.
  */
+function returnPath(value: string | null) {
+  return value && /^\/(?![\/\\])/.test(value) && !/[\u0000-\u001f]/.test(value) ? value : null;
+}
+
 export default function LoginPage() {
   const t = useT();
   const router = useRouter();
@@ -54,7 +59,7 @@ export default function LoginPage() {
       permissions: ['*'],
     });
     document.cookie = 'nexus_session=dev-preview;path=/;max-age=86400;SameSite=Lax';
-    router.replace(searchParams.get('redirect') ?? '/');
+    router.replace(returnPath(searchParams.get('redirect')) ?? '/');
   }, [router, searchParams, setSession]);
 
   const [resetToken, setResetToken] = useState('');
@@ -81,7 +86,8 @@ export default function LoginPage() {
       return;
     }
     await establishSession({ accessToken, refreshToken }, setSession);
-    const redirect = searchParams.get('redirect');
+    const redirect = returnPath(searchParams.get('redirect'));
+    if (redirect && searchParams.get('expired') === '1') resumeExpiredForm(redirect);
     router.push(redirect ?? '/deals');
   };
 
@@ -180,6 +186,9 @@ export default function LoginPage() {
           {t('auth.subtitle')}
         </p>
 
+        {searchParams.get('expired') === '1' && <p role="status" className="mt-3 text-sm">
+          Your session expired. Sign in to the same workspace to continue.
+        </p>}
         <div className="mt-6 space-y-4">
           <FormField label={t('auth.email')} required>
             {({ id }) => (

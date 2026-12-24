@@ -190,7 +190,7 @@ function HistoryRow({ data, labels }: { data: HistoryEntry; labels: Record<strin
   return (
     <>
       <p className="text-sm text-on-surface">
-        <span className="font-medium">{data.changedByName || labels[data.changedBy] || 'System'}</span>
+        <span className="font-medium">{labels[data.changedBy] || data.changedByName || 'System'}</span>
         {' changed '}
         <span className="font-medium text-primary">{field}</span>
       </p>

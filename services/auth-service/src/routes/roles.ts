@@ -1,3 +1,4 @@
+import { resolveUserPermissions } from '../lib/permissions.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
@@ -64,7 +65,8 @@ export async function registerRolesRoutes(
         ]);
         return reply.send({
           success: true,
-          data: toPaginatedResult(rows, total, q.page, q.limit),
+          data: toPaginatedResult(rows.map(role => role.isSystem
+            ? { ...role, permissions: resolveUserPermissions([role]).permissions } : role), total, q.page, q.limit),
         });
       });
 
@@ -138,7 +140,8 @@ export async function registerRolesRoutes(
             action: 'UPDATE',
             resource: 'Role',
             resourceId: id,
-            newValue: parsed.data as object,
+            oldValue: { name: existing.name, description: existing.description, permissions: existing.permissions },
+            newValue: { name: role.name, description: role.description, permissions: role.permissions },
             ipAddress: request.ip,
             userAgent: request.headers['user-agent'],
           },
@@ -172,6 +175,7 @@ export async function registerRolesRoutes(
             action: 'DELETE',
             resource: 'Role',
             resourceId: id,
+            oldValue: {name:existing.name,description:existing.description,permissions:existing.permissions},
             ipAddress: request.ip,
             userAgent: request.headers['user-agent'],
           },

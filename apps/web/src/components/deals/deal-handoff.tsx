@@ -21,7 +21,7 @@ function useLinkedAccount(accountId: AccountId) {
   const query = useQuery({
     queryKey: ['accounts', 'deal-access', tenant, user, accountId],
     queryFn: ({ signal }) => apiClients.accounts.get<{ name: string; ownerId?: string }>(
-      '/accounts/' + encodeURIComponent(accountId!), { signal }),
+      '/accounts/' + encodeURIComponent(accountId!), { signal, quietAccessDenied: true }),
     enabled: Boolean(accountId && canRead),
     retry: false,
     staleTime: 0,

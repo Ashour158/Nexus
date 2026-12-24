@@ -215,6 +215,16 @@ describe('segments: create, evaluate, read back', () => {
     expect(body.data.lastMemberCount).toBe(0);
   });
 
+  it('does not expose historical member identities after CRM access changes', async () => {
+    const id = JSON.parse((await createSegment()).body).data.id;
+    await app.inject({ method: 'POST', url: `/api/v1/segments/${id}/evaluate` });
+    contacts = [];
+    const response = await app.inject({ method: 'GET', url: `/api/v1/segments/${id}/members` });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toEqual([]);
+    expect(response.body).not.toContain('ada@acme.com');
+  });
+
   it('selects exactly the records that match, and reading members back proves it', async () => {
     const created = await createSegment();
     const id = JSON.parse(created.body).data.id;

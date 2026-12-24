@@ -1,7 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, requireAnyPermission, ValidationError } from '@nexus/service-utils';
+import { randomUUID } from 'node:crypto';
+import { isRecordField, resolveOptions } from '../lib/field-catalog.js';
+import { runInTenantScope, verifyInternalServiceToken, PERMISSIONS, requirePermission, requireAnyPermission, ValidationError } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
 const CreateCustomFieldSchema = z.object({
@@ -9,7 +11,8 @@ const CreateCustomFieldSchema = z.object({
   name: z.string().min(1).max(120),
   apiKey: z.string().max(120).optional(),
   fieldType: z.string().min(1).max(40),
-  options: z.unknown().optional(),
+  options: z.array(z.string().trim().min(1).max(200)).optional(),
+  globalSetId: z.string().min(1).max(120).optional(),
   required: z.boolean().optional(),
   showOnCard: z.boolean().optional(),
   position: z.number().optional(),
@@ -31,6 +34,20 @@ export async function registerCustomFieldsRoutes(app: FastifyInstance, prisma: C
     };
   };
 
+  app.post('/api/v1/internal/field-keys/validate', async (request, reply) => {
+    const tenantId = request.headers['x-tenant-id'];
+    if (!verifyInternalServiceToken(request.headers['x-service-token']) || typeof tenantId !== 'string' || !tenantId.trim()) {
+      return reply.code(403).send({ success: false });
+    }
+    const { entityType, apiKey } = z.object({ entityType: z.enum(['account','deal','lead','contact']), apiKey: z.string().min(1).max(120) }).parse(request.body);
+    return runInTenantScope({ tenantId }, async () => {
+      const valid = isRecordField(entityType, apiKey) || !!(await prisma.customFieldDefinition.findFirst({
+        where: { tenantId, entityType, apiKey, isActive: true, deletedAt: null }, select: { id: true },
+      }));
+      return reply.send({ success: true, data: { valid } });
+    });
+  });
+
   // List definitions (optionally filtered by entityType).
   app.get(
     '/api/v1/custom-fields',
@@ -51,6 +68,8 @@ export async function registerCustomFieldsRoutes(app: FastifyInstance, prisma: C
         select:{id:true,name:true,entityType:true,apiKey:true,fieldType:true,options:true,required:true,position:true,showOnCard:true},
         orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
       });
+      const locale = z.string().max(35).optional().parse((req.query as { locale?: string }).locale);
+      if (data.length) await resolveOptions(jwt.tenantId, data as { options: unknown }[], locale);
       return reply.send({ success: true, data });
     }
   );
@@ -66,10 +85,28 @@ export async function registerCustomFieldsRoutes(app: FastifyInstance, prisma: C
         throw new ValidationError('Invalid body', parsed.error.flatten());
       }
       const b = parsed.data;
-      const apiKey = (b.apiKey || b.name)
+      let apiKey = (b.apiKey || b.name)
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '');
+      if (!apiKey) apiKey = 'field_' + randomUUID().replaceAll('-', '');
+      const dropdown = ['select', 'multiselect', 'picklist'].includes(b.fieldType);
+      let options: unknown = b.options ?? [];
+      if (b.globalSetId && dropdown) {
+        const definition = { options: { globalSetId: b.globalSetId } as unknown };
+        await resolveOptions(jwt.tenantId, [definition]);
+        options = { globalSetId: b.globalSetId, fallback: definition.options };
+      } else if (dropdown) {
+        const values = (b.options ?? []).map(v => v.toLowerCase());
+        if (!values.length || new Set(values).size !== values.length) {
+          throw new ValidationError('Enter at least one option and remove duplicates', {});
+        }
+      }
+      const existing = await prisma.customFieldDefinition.findFirst({
+        where: { tenantId: jwt.tenantId, entityType: b.entityType, apiKey }, select: { isActive: true },
+      });
+      // Never resurrect or reinterpret historic values under a reused label.
+      if (existing && !existing.isActive && !b.apiKey) apiKey = apiKey.slice(0, 87) + '_' + randomUUID().replaceAll('-', '');
       const created = await p.customFieldDefinition.create({
         data: {
           tenantId: jwt.tenantId,
@@ -77,7 +114,7 @@ export async function registerCustomFieldsRoutes(app: FastifyInstance, prisma: C
           name: b.name,
           apiKey,
           fieldType: b.fieldType,
-          options: (b.options ?? []) as never,
+          options: options as never,
           required: Boolean(b.required),
           showOnCard: Boolean(b.showOnCard),
           position: Number.isFinite(b.position) ? Number(b.position) : 0,

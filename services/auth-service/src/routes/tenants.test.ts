@@ -19,6 +19,23 @@ async function fixture(db: AuthPrisma, tenantId: string, sub: string, permission
 }
 
 describe('Setup permissions', () => {
+  it('persists setup dismissal for just the signed-in admin without completing the workspace', async () => {
+    let settings = {};
+    const db = {
+      user: { findFirst: vi.fn().mockResolvedValue({ id: 'first' }) },
+      tenant: { findUnique: async () => ({settings}), update: async ({data}: {data: {settings: object}}) => {settings=data.settings;} },
+      $queryRaw: async () => [{settings}],
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
+      auditLog: { create: vi.fn() },
+    };
+    const first = await fixture(db as never,'alpha','first',['settings:update']);
+    const second = await fixture(db as never,'alpha','second',['settings:update']);
+    try {
+      expect((await first.patch({dismiss:true})).statusCode).toBe(200);
+      expect((await first.app.inject(endpoint)).json().data).toMatchObject({dismissed:true,completed:false});
+      expect((await second.app.inject(endpoint)).json().data.dismissed).toBeUndefined();
+    } finally { await first.app.close(); await second.app.close(); }
+  });
   it('limits reps to read, importers to marking an import, and protects workspace settings', async () => {
     let settings: Record<string, unknown> = { unrelated: 'private' };
     const permissions: string[] = [];

@@ -28,6 +28,7 @@ interface PortalContext {
   entityType: string;
   decision?: 'accepted' | 'rejected' | 'superseded' | null;
   recordedAt?: string;
+  receipt?: { quoteNumber: string; total: number; currency: string; sellerName: string | null };
   entityData: Record<string, unknown> | null;
   branding: { logoUrl?: string | null; primaryColor?: string; companyName?: string | null };
 }
@@ -71,6 +72,10 @@ export default async function PortalPage({ params: pendingParams }: { params: Pr
           ctx.decision === 'accepted' ? 'Quote accepted' : 'Quote rejected'}</h1>
         <p>{closed ? 'This offer was superseded. No response was applied. Contact your sales representative for the current offer.' :
           'Your response is confirmed. Save this reference for your records.'}</p>
+        {ctx.receipt && <div>
+          <p>Quote {ctx.receipt.quoteNumber} · {ctx.receipt.currency} {ctx.receipt.total}</p>
+          <p>Seller: {ctx.receipt.sellerName || 'Issuer not configured'}</p>
+        </div>}
         <p>Reference {reference}{ctx.recordedAt && ' · ' + formatDate(ctx.recordedAt, COPY_LOCALE)}</p>
       </main>
     );

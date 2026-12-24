@@ -1,3 +1,4 @@
+import { registerSetupAudit } from '@nexus/service-utils';
 import { startMergeConsumer } from './consumers/account-merge.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
@@ -50,6 +51,7 @@ const app = await createService({
     .map((s) => s.trim()),
 });
 
+registerSetupAudit(app, prisma);
 registerHealthRoutes(app, 'finance-service', [() => checkDatabase(prismaHealth)]);
 
 /**

@@ -31,6 +31,9 @@ describe('GET /api/v1/contacts list envelope', () => {
     });
     const producer: any = { publish: vi.fn().mockResolvedValue(undefined) };
     await registerContactsRoutes(app as any, mockPrisma(), producer);
+    const invalid = await app.inject({ method: 'GET', url: '/api/v1/contacts/missing-record' });
+    expect(invalid.statusCode).toBe(422);
+    expect(invalid.json().error).toMatchObject({code:'VALIDATION_ERROR', message:'Invalid contact ID'});
     const res = await app.inject({ method: 'GET', url: '/api/v1/contacts' });
     expect(res.statusCode).toBe(200);
     const body = res.json();

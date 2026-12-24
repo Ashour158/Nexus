@@ -38,6 +38,9 @@ export interface Invoice {
   tenantId: string;
   invoiceNumber: string;
   accountId: string;
+  accountName?: string | null;
+  issuerName?: string | null;
+  orderNumber?: string | null;
   subscriptionId?: string | null;
   contractId?: string | null;
   status: 'DRAFT' | 'SENT' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'VOID' | 'UNCOLLECTIBLE';

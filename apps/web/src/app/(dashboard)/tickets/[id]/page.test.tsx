@@ -11,6 +11,9 @@ const fixture = vi.hoisted(() => ({
   ticketQuery: vi.fn(),
 }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
+vi.mock('@/hooks/use-accounts', () => ({ useAccount: () => ({}) }));
+vi.mock('@/hooks/use-contacts', () => ({ useContact: () => ({}) }));
+vi.mock('@/hooks/use-campaigns', () => ({ useCampaign: () => ({}) }));
 vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [] } }) }));
 vi.mock('@/hooks/use-tickets', () => ({
   useTicket: fixture.ticketQuery,

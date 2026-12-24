@@ -9,7 +9,7 @@ import type {
   CreateActivityInput,
   UpdateActivityInput,
 } from '@nexus/validation';
-import { activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
+import { notifyTaskOwner, activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
 import { createHash } from 'node:crypto';
 import type { NexusProducer } from '@nexus/kafka';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
@@ -241,7 +241,8 @@ export function createActivitiesService(
       data: CreateActivityInput | (Omit<CreateActivityInput, 'entityType'> & {
         entityType: 'COACHING'; entityId: string; type: 'TASK';
       }),
-      requestId?: string
+      requestId?: string,
+      actorId?: string
     ): Promise<Activity> {
       // Validate that any referenced parent belongs to the tenant.
       const checks: Promise<void>[] = [];
@@ -294,6 +295,7 @@ export function createActivitiesService(
           },
         });
         await recordActivityEvent(tx, created, 'activity.created');
+        if (actorId && actorId !== created.ownerId) await notifyTaskOwner(tx, created);
         if (key) await tx.idempotencyKey.update({
           where: { tenantId_key: { tenantId, key } }, data: { response: { activityId: created.id, fingerprint } },
         });
@@ -370,6 +372,7 @@ export function createActivitiesService(
 
       return prisma.$transaction(async tx => {
         const updated = await tx.activity.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data: updateData });
+        if (updated.ownerId !== existing.ownerId) await notifyTaskOwner(tx, updated);
         if (data.status === 'COMPLETED' && existing.status !== 'COMPLETED') {
           await recordActivityEvent(tx, updated, 'activity.completed');
         }

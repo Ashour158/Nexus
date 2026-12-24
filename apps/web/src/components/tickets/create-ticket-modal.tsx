@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import {
 } from '@/hooks/use-tickets';
 
 interface CreateTicketModalProps {
+  handoff?: { memberId: string; campaignId: string; contactId: string; email: string };
   open: boolean;
   onClose: () => void;
   /** When set, navigate to the created ticket's detail page on success. */
@@ -41,16 +42,20 @@ function AccountChoice({search,setSearch,accountId,setAccountId}:{
   </>;
 }
 
-export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: CreateTicketModalProps) {
+export function CreateTicketModal({ open, onClose, navigateOnCreate = true, handoff }: CreateTicketModalProps) {
   const router = useRouter();
+  const submitting = useRef(false);
+  useEffect(() => { if (open) submitting.current = false; }, [open]);
   const createTicket = useCreateTicket();
+  const canCreate = useAuthStore(s => s.hasPermission('tickets:create'));
+  const limited = Boolean(handoff && !canCreate);
   const canAssign = useAuthStore(s => s.hasPermission('tickets:assign'));
 
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TicketPriority>('MEDIUM');
   const [channel, setChannel] = useState<TicketChannel>('WEB');
-  const [requesterEmail, setRequesterEmail] = useState('');
+  const [requesterEmail, setRequesterEmail] = useState(handoff?.email ?? '');
   const [search,setSearch] = useState('');
   const [accountId, setAccountId] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
@@ -68,7 +73,8 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subject.trim()) return;
+    if (!subject.trim() || submitting.current || createTicket.isPending) return;
+    submitting.current = true;
     createTicket.mutate(
       {
         subject: subject.trim(),
@@ -76,10 +82,13 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
         priority,
         channel,
         requesterEmail: requesterEmail.trim() || undefined,
+        ...(handoff && limited && { campaignHandoff: {campaignId: handoff.campaignId, memberId: handoff.memberId} }),
+        ...(handoff && { requesterContactId: handoff.contactId, customFields: { campaignId: handoff.campaignId } }),
         accountId: accountId.trim() || undefined,
         assigneeId: canAssign && assigneeId ? assigneeId : undefined,
       },
       {
+        onError: () => { submitting.current = false; },
         onSuccess: (ticket) => {
           reset();
           onClose();
@@ -160,6 +169,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
             </select>
           </div>
           <div>
+            {handoff && <p className="text-xs">Campaign and requester contact linked</p>}
             <label className={labelClass} style={labelStyle} htmlFor="ticket-requester">
               Requester email
             </label>
@@ -168,18 +178,19 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true }: Cr
               type="email"
               className={fieldClass}
               style={fieldStyle}
+              readOnly={Boolean(handoff)}
               value={requesterEmail}
               onChange={(e) => setRequesterEmail(e.target.value)}
               placeholder="customer@example.com"
             />
           </div>
-          <div>
+          {!limited && <div>
             <label className={labelClass} style={labelStyle} htmlFor="ticket-account">
               Account
             </label>
             {open && <AccountChoice {...{search,setSearch,accountId,setAccountId}} />}
-          </div>
-          {open && canAssign && <div className="sm:col-span-2">
+          </div>}
+          {!limited && open && canAssign && <div className="sm:col-span-2">
             <label className={labelClass} style={labelStyle} htmlFor="ticket-assignee">Assignee</label>
             <AssigneePicker id="ticket-assignee" value={assigneeId} onChange={setAssigneeId} />
           </div>}

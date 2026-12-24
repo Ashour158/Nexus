@@ -3,18 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useUsers, type UserRef } from '@/hooks/use-users';
 
-// A stable display code distinguishes peers across pages and searches. It is
-// not a credential or an identifier accepted by any write endpoint.
-function memberCode(value: string): string {
-  let code = 2166136261;
-  for (const c of value) code = Math.imul(code ^ c.charCodeAt(0), 16777619);
-  return (code >>> 0).toString(36).toUpperCase().padStart(7, '0');
-}
-
-export function memberLabel(member: UserRef): string {
-  const name = [member.firstName, member.lastName].filter(Boolean).join(' ').trim() || 'Team member';
-  return [name, member.directoryLabel, member.email || memberCode(member.id)].filter(Boolean).join(' \u00b7 ');
-}
+import { memberLabel } from '@/lib/member-label';
+export { memberLabel } from '@/lib/member-label';
 
 interface Props {
   id: string;

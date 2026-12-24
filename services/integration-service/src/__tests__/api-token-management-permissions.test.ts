@@ -46,6 +46,21 @@ describe('token management permissions', () => {
     expect(ROLE_PERMISSIONS.SUPER_ADMIN).toContain('*');
   });
 
+  it('serves the BFF route with the same tenant and management checks', async () => {
+    const url = '/api/v1/integrations/api-tokens';
+    const { app } = await appWith(['integrations:read']);
+    await asTenant(async () => {
+      expect((await app.inject({ method: 'GET', url })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url, payload: BODY })).statusCode).toBe(403);
+    });
+    await app.close();
+    const denied = await appWith([]);
+    await asTenant(async () => {
+      expect((await denied.app.inject({ method: 'GET', url })).statusCode).toBe(403);
+    });
+    await denied.app.close();
+  });
+
   it('lets an admin create, list, rotate and revoke', async () => {
     const { app } = await appWith(ROLE_PERMISSIONS.ADMIN);
     await asTenant(async () => {

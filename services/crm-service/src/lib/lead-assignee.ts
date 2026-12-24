@@ -5,6 +5,7 @@ export async function eligibleLeadOwner(ownerId: string, actor: string, bearer?:
   if (!bearer) return false;
   try {
     const url = new URL('/api/v1/me/directory', process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000');
+    url.searchParams.set('forLead', 'true');
     url.searchParams.set('userId', ownerId);
     url.searchParams.set('limit', '1');
     const response = await fetch(url, {

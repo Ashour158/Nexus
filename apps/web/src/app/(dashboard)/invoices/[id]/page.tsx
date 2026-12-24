@@ -2,7 +2,7 @@
 
 import { Decimal } from 'decimal.js';
 import { RecordTab } from '@/components/layout/record-tabs';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useParams } from 'next/navigation';
@@ -34,6 +34,9 @@ export default function InvoiceDetailPage() {
   const recordPayment = useRecordPayment();
   const voidInvoice = useVoidInvoice();
 
+  // The ledger deduplicates by invoice + reference under a row lock. Keep the
+  // same reference through retries even if the first response was lost.
+  const receipt = useRef({ invoiceId: id, reference: '', submitting: false });
   const [paymentForm, setPaymentForm] = useState({
     amount: '',
     method: 'BANK_TRANSFER',
@@ -93,6 +96,11 @@ export default function InvoiceDetailPage() {
       notify.error('Enter a positive amount up to ' + formatCurrency(balance.toString(), inv.currency));
       return;
     }
+    if (receipt.current.submitting) return;
+    if (!receipt.current.reference || receipt.current.invoiceId !== id) {
+      receipt.current = { invoiceId: id, reference: 'manual-' + crypto.randomUUID(), submitting: false };
+    }
+    receipt.current.submitting = true;
     recordPayment.mutate(
       {
         id,
@@ -100,15 +108,17 @@ export default function InvoiceDetailPage() {
           amount: amount.toNumber(),
           currency: inv.currency,
           method: paymentForm.method as 'BANK_TRANSFER' | 'CREDIT_CARD' | 'ACH' | 'CHECK' | 'WIRE' | 'CRYPTO' | 'OTHER',
-          reference: paymentForm.reference || undefined,
+          reference: paymentForm.reference.trim() || receipt.current.reference,
           notes: paymentForm.notes || undefined,
         },
       },
       {
         onSuccess: () => {
+          receipt.current.reference = '';
           setShowPaymentForm(false);
           setPaymentForm({ amount: '', method: 'BANK_TRANSFER', reference: '', notes: '' });
         },
+        onSettled: () => { receipt.current.submitting = false; },
       }
     );
   }
@@ -169,6 +179,12 @@ export default function InvoiceDetailPage() {
         </div>
       </header>
 
+      {(!inv.issuerName || !Number(inv.taxAmount)) && (
+        <p role="status" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {!inv.issuerName && 'No issuing entity configured. Check Legal Entities. '}
+          {!Number(inv.taxAmount) && 'No tax applied. Verify tax settings or exemption.'}
+        </p>
+      )}
       {canPay && showPaymentForm && (
         <form
           onSubmit={onRecordPayment}
@@ -318,7 +334,7 @@ export default function InvoiceDetailPage() {
                 <dt>Account</dt>
                 <dd className="font-mono text-xs">
                   <Link href={`/accounts/${inv.accountId}`} className="text-primary hover:underline">
-                    {inv.accountId.slice(0, 10)}…
+                    {inv.accountName || 'Customer unavailable'}
                   </Link>
                 </dd>
               </div>

@@ -123,8 +123,10 @@ export function useDealActivities(
 
 export function useCreateActivity() {
   const qc = useQueryClient();
-  return useMutation<Activity, Error, CreateActivityInput>({
-    mutationFn: (data) => apiClients.activities.post<Activity>('/activities', data),
+  return useMutation<Activity, Error, CreateActivityInput & { requestKey?: string }>({
+    mutationFn: ({ requestKey, ...data }) => requestKey
+      ? apiClients.activities.post<Activity>('/activities', data, { headers: { 'Idempotency-Key': requestKey } })
+      : apiClients.activities.post<Activity>('/activities', data),
     onSuccess: (activity) => {
       qc.invalidateQueries({ queryKey: activityKeys.lists() });
       if (activity.dealId) {

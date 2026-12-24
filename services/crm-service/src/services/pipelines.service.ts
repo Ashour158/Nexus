@@ -177,6 +177,36 @@ export function createPipelinesService(prisma: CrmPrisma) {
       return orderedStages(rows);
     },
 
+    async saveStages(tenantId: string, pipelineId: string, rows: Array<{
+      id?: string; name: string; probability: number; rottenDays: number; isWon: boolean; isLost: boolean;
+    }>) {
+      if (new Set(rows.map(r => r.name.trim().toLowerCase())).size !== rows.length ||
+          rows.some(r => !r.name.trim() || (r.isWon && r.isLost))) {
+        throw new BusinessRuleError('Use a different non-empty name and a single outcome for each stage');
+      }
+      const stages = await prisma.$transaction(async tx => {
+        const pipeline = await tx.pipeline.findFirst({ where: { id: pipelineId, tenantId, deletedAt: null } });
+        if (!pipeline) throw new NotFoundError('Pipeline', pipelineId);
+        const current = await tx.stage.findMany({
+          where: { tenantId, pipelineId, deletedAt: null }, select: { id: true },
+        });
+        const ids = new Set(rows.flatMap(row => row.id ? [row.id] : []));
+        if (current.length !== rows.filter(r => r.id).length || current.some(r => !ids.has(r.id))) {
+          throw new BusinessRuleError('The stage list changed. Reload before saving.');
+        }
+        const saved: Stage[] = [];
+        for (const [index, {id, ...row}] of rows.entries()) {
+          const data = { ...row, order: index + 1, probability: row.isWon ? 100 : row.isLost ? 0 : row.probability };
+          saved.push(id
+            ? await tx.stage.update({ where: { id, tenantId, pipelineId, deletedAt: null }, data })
+            : await tx.stage.create({ data: { ...data, tenantId, pipelineId, requiredFields: [], color: '#6B7280' } }));
+        }
+        return saved;
+      });
+      await invalidateListCache('deal', tenantId);
+      return stages;
+    },
+
     async createStage(
       tenantId: string,
       pipelineId: string,

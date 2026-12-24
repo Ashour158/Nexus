@@ -12,7 +12,7 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
         !/^\/(qa_|codex_|test_)/.test(db.pathname)) throw new Error('Expected loopback test database');
     const prisma = new PrismaClient({ datasources: { db: { url: url! } } });
     const tenantId = randomUUID();
-    const quote = { id: 'q1', version: 3, status: 'VIEWED', currency: 'EGP', total: 440000, subtotal: 440000,
+    const quote = { id: 'q1', quoteNumber: 'Q-100', sellerName: 'Seller', version: 3, status: 'VIEWED', currency: 'EGP', total: 440000, subtotal: 440000,
       lineItems: [{ name: 'Renewal', quantity: 1, unitPrice: 440000 }] };
     let online = false;
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
@@ -35,7 +35,9 @@ describe.skipIf(!url)('Portal decision history on disposable PostgreSQL', () => 
       online = true;
       expect(await service.accept(token, {}, 3, { ...signer, signerName: 'Different retry' })).toEqual({ accepted: true, statusFlipped: true });
       const evidence = await prisma.portalAuditLog.findFirst({ where: { tenantId, action: 'accepted' } });
-      expect(evidence?.attestation).toEqual(signer);
+      const receipt = { quoteNumber: 'Q-100', sellerName: 'Seller', currency: 'EGP', total: 440000 };
+      expect(evidence?.attestation).toEqual({ ...signer, receipt });
+      expect(await service.getPortalContext(token, {})).toMatchObject({ entityType: 'RECEIPT', receipt });
       expect(await service.accept(token)).toEqual({ accepted: true, statusFlipped: true });
       expect(await prisma.portalAuditLog.count({ where: { tenantId, action: 'accepted' } })).toBe(1);
       expect(await prisma.portalAuditLog.count({ where: { tenantId, action: 'pending_accepted' } })).toBe(1);

@@ -1,8 +1,10 @@
+import { TOPICS } from '@nexus/kafka';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  checkPermission,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -117,7 +119,7 @@ export async function registerDealsRoutes(
       },
     });
     const [subordinates, blocked] = await Promise.all([
-      resolveSubordinateIds(jwt, authorization),
+      access.teamIds ?? resolveSubordinateIds(jwt, authorization),
       getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles),
     ]);
     const rows: Record<string, unknown>[] = [];
@@ -148,6 +150,33 @@ export async function registerDealsRoutes(
         rows.push(row);
       }
     }
+    // A readable deal alone is not a grant to disclose its customer. Resolve
+    // only the surviving foreign keys, in bounded batches, under account rules.
+    if (reportOnly && rows.length && checkPermission(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) &&
+        !blocked.has('accountId') && !blocked.has('accountName') && !blocked.has('account')) {
+      const [accounts, hidden] = await Promise.all([
+        buildReadAccessContext(jwt, 'account', authorization, prisma),
+        getReadBlockedFields(prisma, jwt.tenantId, 'account', access.roles),
+      ]);
+      if (!hidden.has('name')) {
+        const ids = [...new Set(rows.flatMap(row => typeof row.accountId === 'string' ? [row.accountId] : []))];
+        const names = new Map<string, string>();
+        for (let start = 0; start < ids.length; start += 5000) {
+          const matches = await prisma.account.findMany({
+            where: { tenantId: jwt.tenantId, deletedAt: null, id: { in: ids.slice(start, start + 5000) },
+              AND: [accounts.ownershipWhere] },
+            select: { id: true, name: true, ownerId: true, territoryId: true },
+          });
+          const readable = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', matches,
+            accounts.teamIds ?? subordinates);
+          for (const account of readable) names.set(account.id, account.name);
+        }
+        for (const row of rows) {
+          const name = typeof row.accountId === 'string' && names.get(row.accountId);
+          if (name) row.accountName = name;
+        }
+      }
+    }
     return { rows, totals };
   }
 
@@ -164,7 +193,7 @@ export async function registerDealsRoutes(
       findDuplicates: async () => [],
     },
     deals: {
-      create: (tenantId, data) => deals.createDeal(tenantId, data as never),
+      create: (tenantId, data, actor) => deals.createDeal(tenantId, data as never, actor),
       get: (tenantId, id) => deals.getDealById(tenantId, id) as Promise<Record<string, unknown>>,
       update: (tenantId, id, data, actor, roles, ifMatch) => deals.updateDeal(tenantId, id, data as never, actor, roles, ifMatch),
       archive: (tenantId, id, deletedBy, deletedByName) => deals.deleteDeal(tenantId, id, deletedBy, deletedByName),
@@ -386,7 +415,7 @@ export async function registerDealsRoutes(
             jwt,
             'deal',
             result.data as unknown as Record<string, unknown>[],
-            await resolveSubordinateIds(jwt, request.headers.authorization)
+            access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
           );
           return reply.send({ success: true, data: { ...result, data: filtered } });
         }
@@ -764,6 +793,10 @@ export async function registerDealsRoutes(
             await resolveSubordinateIds(jwt, request.headers.authorization)))) {
             return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Deal unavailable', requestId: request.id } });
           }
+          const blocked = await getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles);
+          if (blocked.has('amount')) {
+            return reply.send({ success: true, data: null });
+          }
           const data = await deals.getDealScoringInsights(jwt.tenantId, id);
           return reply.send({ success: true, data });
         }
@@ -830,10 +863,21 @@ export async function registerDealsRoutes(
               deal.updatedAt.toISOString() !== body.updatedAt) {
             return reply.code(409).send({success:false,error:{message:'Refresh and review an open regulated deal owned by someone else.'}});
           }
-          const approval = await prisma.fieldChangeLog.create({
-            data:{...reviewKey(deal),changedBy:jwt.sub,
-              newValue:JSON.stringify({reason:body.reason,evidence:body.evidence})},
-            select:{id:true,changedAt:true},
+          const approval = await prisma.$transaction(async tx => {
+            const receipt = await tx.fieldChangeLog.create({
+              data:{...reviewKey(deal),changedBy:jwt.sub,
+                newValue:JSON.stringify({reason:body.reason,evidence:body.evidence})},
+              select:{id:true,changedAt:true},
+            });
+            if (deal.ownerId) await tx.outboxMessage.create({data:{
+              tenantId: jwt.tenantId, topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested',
+              aggregateId: receipt.id, key: deal.id,
+              headers: { tenantId: jwt.tenantId, source:'crm-service', eventType:'notification.requested' },
+              payload: { channel:'in_app', recipientId:deal.ownerId, notificationType:'deal.approved',
+                title:'Compliance review recorded', body:'Open the deal to check its latest approval status.',
+                entityType:'deal', entityId:deal.id, actionUrl:'/deals/' + deal.id },
+            }});
+            return receipt;
           });
           return reply.code(201).send({success:true,data:approval});
         });
@@ -888,12 +932,23 @@ export async function registerDealsRoutes(
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
             }
           }
-          if (deal?.status === 'OPEN' && regulated(deal.pipeline)) {
+          if (deal && regulated(deal.pipeline)) {
             const review = await prisma.fieldChangeLog.findFirst({
-              where:reviewKey(deal), orderBy:{changedAt:'desc'},select:{changedAt:true,changedBy:true},
+              where: deal.status === 'OPEN' ? reviewKey(deal) : {
+                tenantId: jwt.tenantId, objectId: deal.id, objectType: 'regulatedDealReview', fieldName: 'approval',
+              }, orderBy:{changedAt:'desc'},select:{changedAt:true,changedBy:true,newValue:true},
             });
             const approvedAt = review && review.changedBy !== deal.ownerId ? review.changedAt : null;
-            return reply.send({success:true,data:{...deal,regulatoryReview:{approvedAt}}});
+            let evidence: string | undefined;
+            if (approvedAt && deal.amount != null && review?.newValue) {
+              try {
+                const url = new URL(JSON.parse(String(review.newValue)).evidence);
+                if (url.protocol === 'https:' && !url.username && !url.password) evidence = url.href;
+              } catch { /* Older reviews may contain only a timestamp. */ }
+            }
+            return reply.send({success:true,data:{...deal,regulatoryReview:{
+              approvedAt, approvedBy: approvedAt ? review?.changedBy : undefined, evidence,
+            }}});
           }
           return reply.send({ success: true, data: deal });
         }

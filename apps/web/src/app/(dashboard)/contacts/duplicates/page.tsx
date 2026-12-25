@@ -109,7 +109,7 @@ export default function ContactDuplicatesPage() {
       body: body ? JSON.stringify(body) : undefined,
     });
     const result = await res.json();
-    if (res.status === 403) throw new Error('A manager or administrator must review duplicates.');
+    if (res.status === 403) throw new Error('Your role cannot review duplicates. Ask your workspace administrator to review these records.');
     if (!res.ok || result.success !== true) throw new Error(result.error?.message || 'Could not complete this action. Refresh the list and try again.');
     return result.data;
   }

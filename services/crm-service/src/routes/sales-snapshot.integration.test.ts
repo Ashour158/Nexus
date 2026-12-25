@@ -41,7 +41,9 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
     let actingId = ownerId;
     const app = Fastify();
     app.addHook('preHandler', async request => {
-      Object.assign(request, { user: { tenantId, sub: actingId, email: 'rep@example.test', roles: ['REP'], permissions: ['accounts:read:own',actingId === ownerId ? 'deals:read:own' : 'deals:read:team'] } });
+      const actor = process.env.QA_INSPECTION_LOAD === '1' && typeof request.headers['x-qa-rep'] === 'string'
+        ? request.headers['x-qa-rep'] : actingId;
+      Object.assign(request, { user: { tenantId, sub: actor, email: 'rep@example.test', roles: ['REP'], permissions: ['accounts:read:own',actor === ownerId || actor.startsWith('load-') ? 'deals:read:own' : 'deals:read:team'] } });
     });
     async function recordsFor(tenantId: string) {
       const account = await db.account.create({ data: { tenantId, ownerId, name: 'QA Company', tags: [] } });
@@ -121,7 +123,38 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
         expect(scopedReport.payload).not.toContain('QA Company');
         await db.fieldPermission.delete({ where: { id: mask.id } });
       }
+      if (process.env.QA_INSPECTION_LOAD === '1') {
+        const owners = Array.from({length:500}, () => 'load-' + randomUUID());
+        for (let start = 0; start < owners.length; start += 50) {
+          await db.deal.createMany({ data: owners.slice(start,start+50).flatMap(id =>
+            Array.from({length:20}, (_,i) => ({ ...base, ownerId:id, name:'Option '+i, amount:'1.125', currency:'KWD' }))) });
+        }
+        for (const size of [50,100,250,500]) {
+          const times = await Promise.all(owners.slice(0,size).map(async id => {
+            const start = performance.now();
+            const result = await app.inject({method:'GET',url:'/api/v1/deals?view=salesSnapshot&projection=inspection',
+              headers:{'x-qa-rep':id}});
+            expect(result.statusCode).toBe(200);
+            const payload = result.json().data;
+            expect(payload.total).toBe(20);
+            expect(payload.data.every((d:{ownerId:string}) => d.ownerId === id)).toBe(true);
+            expect(payload.openTotals.KWD).toBe(22.5);
+            return performance.now()-start;
+          }));
+          times.sort((a,b) => a-b);
+          console.info('inspection burst',size,'p95 ms',Math.round(times[Math.ceil(size*.95)-1]!));
+        }
+      }
       const targetDeal = await db.deal.findFirstOrThrow({where:{tenantId,name:'Old renewal'}});
+      const weekStart = new Date();
+      weekStart.setUTCHours(0,0,0,0);
+      weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay()+6)%7 - 7);
+      await db.dealWeeklySnapshot.create({data:{tenantId, dealId:targetDeal.id, weekStart,
+        stageId:targetDeal.stageId, stageName:'Proposal', amount:'439999.123', currency:'KWD',
+        probability:50, status:'OPEN'}});
+      const inspection = '/api/v1/deals?view=salesSnapshot&projection=inspection';
+      expect((await app.inject({method:'GET',url:inspection})).payload).toContain('439999');
+      expect((await app.inject({method:'GET',url:inspection+'&weeks=4'})).payload).not.toContain('439999');
       const change = {tenantId,objectType:'deal',objectId:targetDeal.id,fieldName:'amount',changedBy:ownerId};
       await db.fieldChangeLog.create({data:{...change,newValue:'440000'}});
       const history = '/api/v1/history/deal/' + targetDeal.id;
@@ -133,14 +166,14 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(masked.json().data.total).toBe(103);
       const maskedReport = await app.inject({ method: 'GET', url: reportUrl });
       expect(maskedReport.json().data.openTotals).toEqual({});
-      expect(maskedReport.payload).not.toMatch(/440000|490000|"amount":/);
-      for (const url of [history,history+'?field=amount','/api/v1/deals/'+targetDeal.id+'/history',
+      expect(maskedReport.payload).not.toMatch(/439999|440000|490000|"amount":/);
+      for (const url of [inspection,history,history+'?field=amount','/api/v1/deals/'+targetDeal.id+'/history',
         '/api/v1/deals/'+targetDeal.id+'/field-history','/api/v1/deals/'+targetDeal.id+'/audit',
         '/api/v1/deals/'+targetDeal.id+'/outbox','/api/v1/deals/export','/api/v1/deals?view=salesSnapshot',
         '/api/v1/accounts/'+base.accountId+'/deals']) {
         const restricted = await app.inject({method:'GET',url});
         expect(restricted.statusCode,url+' '+restricted.payload.slice(0,100)).toBe(200);
-        expect(restricted.payload,url).not.toMatch(/440000|490000|"amount":/);
+        expect(restricted.payload,url).not.toMatch(/439999|440000|490000|"amount":/);
       }
     } finally {
       team.clear();
@@ -149,6 +182,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
         await db.$transaction([
           db.fieldPermission.deleteMany({where:tenants}),
           db.fieldChangeLog.deleteMany({where:tenants}),
+          db.dealWeeklySnapshot.deleteMany({where:tenants}),
           db.deal.deleteMany({ where: tenants }),
           db.stage.deleteMany({ where: tenants }),
           db.pipeline.deleteMany({ where: tenants }),
@@ -156,5 +190,5 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
         ]);
       } finally { await db.$disconnect(); }
     }
-  }, 30000);
+  }, process.env.QA_INSPECTION_LOAD === '1' ? 240000 : 30000);
 });

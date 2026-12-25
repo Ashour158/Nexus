@@ -46,3 +46,23 @@ it('preserves submitted categories through a manager override and reports unavai
   const recovered = await summary(request, reply);
   expect(recovered.reps[0].attainment).toBe(50);
 });
+
+it('restricts both submitted and frozen commitments to whole-owner CRM access', async () => {
+  const { readLedger } = await import('../services/forecast-ledger.js');
+  const jwt = { tenantId: 'tenant', sub: 'viewer', roles: ['FINANCE'], permissions: ['deals:read', 'reports:read'] };
+  const chart = [{userId:'viewer'}, {userId:'hidden'}];
+  const reps = [{repId:'hidden',repCommit:980,finalForecast:980}];
+  let frozen = false;
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.includes('org-chart') ? {data:chart} :
+    {data:[], scopedOwners:['viewer'], baseCurrency:'USD', asOf:new Date().toISOString()}));
+  const db = {
+    forecastFreeze: {findFirst: async () => frozen ? {ledger:{chart,reps,unassigned:[]}} : null},
+    quota: {findMany:async () => []}, forecastOverride:{findMany:async () => []},
+    forecastSubmission: {findMany:async () => [{ownerId:'hidden', commitAmount:980}]},
+  };
+  for (frozen of [false,true]) {
+    const ledger = await readLedger(db as never, jwt as never, '2026-01', 'Bearer test');
+    expect(ledger.reps).toEqual([]);
+    expect(ledger.totals.repTotal).toBe(0);
+  }
+});

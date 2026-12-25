@@ -79,6 +79,7 @@ export async function registerInternalRatesRoutes(
               JOIN "Payment" p ON p."invoiceId" = i.id AND p."tenantId" = i."tenantId"
               WHERE i."tenantId" = ${tenantId} AND o."dealId" = ${dealId}
                 AND o.status IN ('CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED')
+                AND o."cancelledAt" IS NULL AND i."voidedAt" IS NULL
                 AND o.currency = i.currency AND o."accountId" = i."accountId"
                 AND i.status = 'PAID' AND p.status = 'COMPLETED'
                 AND i."paidAmount" = i.total - i."withholdingAmount" - i."creditedAmount" AND i."pendingChequeAmount" = 0
@@ -88,7 +89,7 @@ export async function registerInternalRatesRoutes(
             GROUP BY cleared.currency
           `,
           prisma.quote.findMany({
-            where: { tenantId, dealId, status: { in: ['ACCEPTED', 'CONVERTED', 'SIGNED'] } },
+            where: { tenantId, dealId, voidedAt: null, status: { in: ['ACCEPTED', 'CONVERTED', 'SIGNED'] } },
             select: { id: true, currency: true, marginTotal: true }, take: 2,
           }),
         ]);

@@ -28,6 +28,7 @@ import type { CrmPrisma } from '../prisma.js';
 import { createDealsService } from '../services/deals.service.js';
 import { resolveForecastWindow } from './forecast.routes.js';
 import { createAttachmentsService } from '../services/attachments.service.js';
+import { mondayUtc } from '../lib/weekly-pipeline.js';
 import { createQuoteProjectionsService } from '../services/quote-projections.service.js';
 import { regulated, reviewKey } from '../lib/regulated-review.js';
 import { getFieldHistory } from '../lib/field-history.js';
@@ -98,7 +99,8 @@ export async function registerDealsRoutes(
     jwt: JwtPayload,
     access: Awaited<ReturnType<typeof buildReadAccessContext>>,
     authorization?: string,
-    reportOnly = false
+    reportOnly = false,
+    inspectionWeeks?: number
   ) {
     // One consistent snapshot of the deal rows. The register's offset scan used
     // to recount and hydrate every page, including unrelated notes and JSON.
@@ -115,7 +117,7 @@ export async function registerDealsRoutes(
         actualCloseDate: true, expectedCloseDate: true, createdAt: true, accountId: true,
         updatedAt: true, stageEnteredAt: true, forecastCategory: true,
         // Reports need neither the AI explanation JSON nor the dashboard controls.
-        ...(!reportOnly && {
+        ...(!reportOnly && !inspectionWeeks && {
           version: true, contractEndDate: true, isRenewal: true,
           aiInsights: true, aiScoredAt: true, aiWinProbability: true,
         }),
@@ -190,6 +192,27 @@ export async function registerDealsRoutes(
         if(row.currency===base){row.reportingAmount=Number(row.amount);continue;}
         const value=await ratesService.convertToBase(jwt.tenantId,Number(row.amount),String(row.currency));
         row.reportingAmount=value.resolved?value.baseAmount:null;
+      }
+    }
+    if (inspectionWeeks) {
+      const weekStart = mondayUtc(new Date());
+      weekStart.setUTCDate(weekStart.getUTCDate() - 7 * inspectionWeeks);
+      // Inspect only the current reader's visible portfolio. A missing observation
+      // is never treated as zero, or silently filled from an earlier period.
+      for (let start = 0; start < rows.length; start += 1000) {
+        const batch = rows.slice(start, start + 1000);
+        const ids = batch.flatMap(row => typeof row.id === 'string' ? [row.id] : []);
+        const previous = await prisma.dealWeeklySnapshot.findMany({
+          where: { tenantId: jwt.tenantId, weekStart, dealId: { in: ids } },
+          select: { dealId: true, observedAt: true, stageId: true, amount: true,
+            currency: true, probability: true, expectedCloseDate: true, status: true },
+        });
+        const byDeal = new Map(previous.map(item => [item.dealId, item]));
+        for (const row of batch) {
+          const observation = byDeal.get(String(row.id));
+          row.baseline = observation ? Object.fromEntries(Object.entries(observation)
+            .filter(([key]) => key === 'observedAt' || Object.hasOwn(row, key))) : null;
+        }
       }
     }
     return { rows, totals };
@@ -415,10 +438,12 @@ export async function registerDealsRoutes(
           const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           // Complete dashboard source. Reuse ownership, field masking and sharing
           // from the normal register before including any record in an aggregate.
-          const snapshotQuery = request.query as { view?: string; projection?: string };
+          const snapshotQuery = request.query as { view?: string; projection?: string; weeks?: string };
           if (snapshotQuery.view === 'salesSnapshot') {
             const snapshot = await salesSnapshot(jwt, access, request.headers.authorization,
-              snapshotQuery.projection === 'report');
+              snapshotQuery.projection === 'report',
+              snapshotQuery.projection === 'inspection'
+                ? (snapshotQuery.weeks === '4' ? 4 : 1) : undefined);
             const { rows, totals } = snapshot;
             return reply.send({ success: true, data: {
               data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,

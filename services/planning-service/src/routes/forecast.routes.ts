@@ -1,3 +1,4 @@
+import { workspaceForecast } from '../lib/aggregate-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -26,7 +27,7 @@ export async function registerForecastRoutes(
   // Consolidated forecast for a period (owner or whole team) + manager roll-up.
   app.get(
     '/api/v1/forecast',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: workspaceForecast },
     async (request, reply) => {
       const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
       const q = z
@@ -53,7 +54,7 @@ export async function registerForecastRoutes(
         .object({ asOf: z.string().datetime().optional() })
         .parse(request.body ?? {});
       const asOf = body.asOf ? new Date(body.asOf) : new Date();
-      const res = await rollup.snapshotAll(asOf);
+      const res = await rollup.snapshotAll(asOf, (request as unknown as { user: { tenantId: string } }).user.tenantId);
       return reply.send({ success: true, data: { asOf, ...res } });
     }
   );

@@ -1,6 +1,7 @@
 ﻿'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -19,6 +20,10 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
 };
 
 export function Modal({ open, onClose, title, children, size = 'md' }: ModalProps) {
+  const titleId = useId();
+  const label = useWorkspaceLabel();
+  const dismiss = useRef(onClose);
+  dismiss.current = onClose;
   const containerRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -29,14 +34,16 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
 
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
-    const focusable = el.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    );
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
+    const focusable = () => Array.from(el.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]'
+    )).filter(item => item.tabIndex >= 0 && !item.matches(':disabled, input[type="hidden"]') &&
+      !item.closest('[hidden], [inert], [aria-hidden="true"]'));
 
     const trap = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
+      if (e.key !== 'Tab' || e.defaultPrevented) return;
+      const items = focusable();
+      const first = items[0];
+      const last = items.at(-1);
       if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last?.focus();
@@ -46,19 +53,19 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
       }
     };
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) dismiss.current();
     };
 
     document.addEventListener('keydown', trap);
     document.addEventListener('keydown', escape);
-    first?.focus();
+    focusable()[0]?.focus();
 
     return () => {
       document.removeEventListener('keydown', trap);
       document.removeEventListener('keydown', escape);
       previousFocusRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -68,12 +75,12 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
         ref={containerRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
-        className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl bg-surface shadow-xl ${SIZE_CLASSES[size]}`}
+        aria-labelledby={titleId}
+        className={`max-h-[90dvh] w-full overflow-y-auto rounded-2xl bg-surface shadow-xl ${SIZE_CLASSES[size]}`}
       >
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
-          <h2 id="modal-title" className="text-lg font-semibold text-on-surface">{title}</h2>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-container-high hover:text-on-surface-variant" aria-label="Close modal">
+          <h2 id={titleId} className="text-lg font-semibold text-on-surface">{label(title)}</h2>
+          <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-container-high hover:text-on-surface-variant" aria-label={label("Close modal")}>
             <X className="h-5 w-5" />
           </button>
         </div>

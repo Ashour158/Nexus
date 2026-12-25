@@ -178,6 +178,10 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         expect((await read(tenantId)).settled).toEqual({});
         await db.payment.create({ data: { ...receipt, currency: 'USD', amount: '15' } });
         expect((await read(tenantId)).settled).toEqual({ USD: '95.00' });
+        // A historical PAID status alone must never override an explicit void.
+        await db.invoice.update({ where: { tenantId, id: invoice.id }, data: { voidedAt: new Date() } });
+        expect((await read(tenantId)).settled).toEqual({});
+        await db.invoice.update({ where: { tenantId, id: invoice.id }, data: { voidedAt: null } });
         await db.payment.create({ data: { ...receipt, currency: 'EUR', amount: '1' } });
         expect((await read(tenantId)).settled).toEqual({});
       } finally {

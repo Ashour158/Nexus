@@ -1,3 +1,4 @@
+import { canReadWorkspace } from './workspace-access.js';
 import type { Actor } from './report-audience.js';
 import { callInternalService, checkPermission, NexusError } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
@@ -166,8 +167,13 @@ export async function executeReport(
 
   // Route analytics queries to ClickHouse via analytics-service
   if (query.objectType === 'pipeline_analytics' || query.objectType === 'revenue_analytics') {
-    if (opts.audience?.some(actor => !checkPermission(actor.permissions, 'deals:read:all'))) {
+    if (!opts.audience?.length || opts.audience.some(actor => !checkPermission(actor.permissions, 'deals:read:all'))) {
       throw new NexusError('FORBIDDEN', 'Tenant-wide deals access required', 403);
+    }
+    for (const actor of opts.audience) {
+      if (!await canReadWorkspace({ tenantId, roles: actor.roles }, ['deal'])) {
+        throw new NexusError('FORBIDDEN', 'Unrestricted deal access required', 403);
+      }
     }
     return executeAnalyticsReport(tenantId, query, limit, offset);
   }

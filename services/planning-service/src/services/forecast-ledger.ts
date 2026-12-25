@@ -89,7 +89,9 @@ async function targetsFor(prisma: LedgerDb, tenantId: string, period: string, vi
 
 async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roots: OrgNode[], crm: CrmSummary | null) {
   const { tenantId } = jwt;
-  const { chart, owners } = scopedChart(roots, jwt);
+  const scoped = scopedChart(roots, jwt);
+  const chart = scoped.chart;
+  let owners = scoped.owners;
   const degradedReasons: string[] = [];
   if (!roots.length) degradedReasons.push('Org chart unavailable');
   if (!crm) degradedReasons.push('CRM unavailable');
@@ -101,8 +103,9 @@ async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roo
   // CRM resolves deal visibility separately. Never manufacture zeroes for owners
   // that dropped out of that read (org outage or transfer between requests).
   const crmOwners = crm?.scopedOwners ? new Set(crm.scopedOwners) : null;
-  if (owners && crmOwners && [...owners].some(id => !crmOwners.has(id))) {
-    throw new LedgerError(503, 'Team membership changed. Refresh to reconcile.');
+  if (!crm && !isWorkspaceAdmin(jwt)) throw new LedgerError(503, 'CRM visibility unavailable');
+  if (crmOwners) {
+    owners = owners ? new Set([...owners].filter(id => crmOwners.has(id))) : crmOwners;
   }
   const visible = (id: string) => !owners || owners.has(id);
   const [targets, submissions, overrides] = await Promise.all([
@@ -194,6 +197,10 @@ export function checkCoverage(ledger: Ledger) {
   return { expected: expected.size, missing };
 }
 
+function isWorkspaceAdmin(jwt: JwtPayload) {
+  return jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+}
+
 export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string, partial = false) {
   const period = canonicalPeriod(key);
   const tenantId = jwt.tenantId;
@@ -202,19 +209,23 @@ export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: s
   let ledger: Ledger;
   if (freeze) {
     ledger = freeze.ledger as unknown as Ledger;
-    if (scope === 'team') {
+    // Frozen amounts were stored by a workspace-wide principal. Re-evaluate
+    // current source permissions even for unqualified deals:read holders.
+    const scopedOwners = isWorkspaceAdmin(jwt) ? undefined : (await readCrm(jwt, period, auth)).scopedOwners;
+    if (scope === 'team' || scopedOwners) {
       // A former manager cannot retain access after a transfer. A new manager
       // cannot inherit another manager's historical book either.
-      const current = scopedChart(await fetchOrgChart(tenantId, auth), jwt).owners!;
-      const historical = findNode(ledger.chart, jwt.sub);
+      const current = scope === 'team' ? scopedChart(await fetchOrgChart(tenantId, auth), jwt).owners : null;
+      const permitted = scopedOwners ? new Set(scopedOwners) : null;
+      const historical = scope === 'team' ? findNode(ledger.chart, jwt.sub) : undefined;
       const allowed = new Set<string>();
       function prune(node: OrgNode): OrgNode[] {
         const directReports = node.directReports?.flatMap(prune);
-        if (!current.has(node.userId)) return directReports ?? [];
+        if ((current && !current.has(node.userId)) || (permitted && !permitted.has(node.userId))) return directReports ?? [];
         allowed.add(node.userId);
         return [{ ...node, directReports }];
       }
-      const chart = historical ? prune(historical) : [];
+      const chart = scope === 'all' ? ledger.chart.flatMap(prune) : historical ? prune(historical) : [];
       ledger = { ...ledger, chart, freezeExceptions: [], reps: ledger.reps.filter(row => allowed.has(row.repId)), unassigned: [] };
     }
   } else {
@@ -234,6 +245,7 @@ export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, peri
   if (ledgerScope(jwt) !== 'all' || period !== canonicalPeriod(period)) throw new LedgerError(403, 'A tenant-wide dated forecast is required');
   const { tenantId } = jwt;
   const [roots, crm] = await Promise.all([fetchOrgChart(tenantId, auth), readCrm(jwt, period, auth)]);
+  if (crm.scopedOwners) throw new LedgerError(403, 'Cannot freeze a restricted forecast as a workspace total');
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${period}))`;
     const ledger = await liveLedger(tx, jwt, period, roots, crm);

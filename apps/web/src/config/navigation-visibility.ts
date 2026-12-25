@@ -11,7 +11,7 @@ const modulePermission: Record<string, string> = {
   workflows: 'workflows:read', 'command-center': 'workflows:read', territories: 'settings:read',
   campaigns: 'campaigns:read', chatbot: 'settings:read', portal: 'settings:read',
   integrations: 'integrations:read', 'org-chart': 'users:read', knowledge: 'knowledge:read',
-  tickets: 'tickets:read', inbox: 'mailboxes:manage', 'recycle-bin': 'data:read',
+  tickets: 'tickets:read', inbox: 'mailboxes:manage',
   incentives: 'incentives:read',
 };
 
@@ -22,6 +22,7 @@ export function moduleAccess(roles: string[], admin: boolean, can: (permission: 
     const root = path.split('/')[1];
     if (root === 'settings') return setup.allowed(path);
     if (admin) return true;
+    if (root === 'recycle-bin') return can('data:read') || (can('leads:read') && can('leads:update'));
     if (root === 'planning') return can('reports:read:team') && can('deals:read:team');
     if (path === '/campaigns/new') return can('campaigns:read') && can('campaigns:create');
     if (path === '/workflows/new') return can('workflows:read') && can('workflows:create');

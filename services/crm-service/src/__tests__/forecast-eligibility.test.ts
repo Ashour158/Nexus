@@ -3,6 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { registerForecastRoutes } from '../routes/forecast.routes.js';
 import { registerInternalReportingRoutes } from '../routes/internal-reporting.routes.js';
 
+vi.mock('../lib/team-resolver.js', () => ({
+  resolveTeamMemberIds: async (userId: string) => userId === 'manager' ? ['manager', 'rep'] : [userId],
+}));
+vi.mock('../lib/forecast-rollup.service.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/forecast-rollup.service.js')>(),
+  fetchOrgChart: async () => [{ userId: 'manager', directReports: [{ userId: 'rep' }] }, { userId: 'admin' }],
+}));
+
 vi.mock('../lib/currency.js', () => ({
   ratesService: {
     snapshot: async () => ({ baseCurrency: 'USD' }),
@@ -29,10 +37,14 @@ it('reconciles the headline, rep, stage, what-if and separate unscheduled group 
     return where.OR ? [...dated, unscheduled] : dated;
   });
   app.addHook('preHandler', async req => {
-    Object.assign(req, { user: { tenantId: 'tenant', sub: 'rep', permissions: ['*'] } });
+    Object.assign(req, { user: { tenantId: 'tenant', sub: 'rep', roles: ['ADMIN'], permissions: ['*'] } });
   });
   try {
-    await registerForecastRoutes(app, { deal: { findMany }, user: { findMany: async () => [] } } as never);
+    await registerForecastRoutes(app, {
+      deal: { findMany }, user: { findMany: async () => [] },
+      fieldPermission: { findMany: async () => [] }, manualShare: { findMany: async () => [] },
+      orgWideDefault: { findFirst: async () => null }, sharingRule: { findMany: async () => [] },
+    } as never);
     const summary = async () => (await app.inject('/api/v1/forecast?period=2027-01')).json().data;
     expect(await summary()).toMatchObject({
       pipeline: 1000, weighted: 400, openDealCount: 1, omitted: 5000, closed: 75,
@@ -78,6 +90,76 @@ it('pages a tenant-scoped, versioned baseline with tombstones and explicit null 
     expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({
       where: { tenantId: 'tenant', deletedAt: {}, id: { gt: row.id } }, orderBy: { id: 'asc' }, take: 2,
     }));
+  } finally {
+    await app.close();
+  }
+});
+
+
+it('applies private sharing before every forecast projection and never upgrades one shared deal to an entire book', async () => {
+  const app = Fastify();
+  const open = [
+    { ...base, id: 'rep-sale', amount: 470 },
+    { ...base, id: 'admin-sale', ownerId: 'admin', amount: 980 },
+    { ...base, id: 'undated', ownerId: 'admin', expectedCloseDate: null, amount: 100 },
+  ];
+  const won = [{ ...base, id: 'sold', ownerId: 'admin', amount: 73, status: 'WON' }];
+  const shares: { recordId: string; granteeType: string; granteeId: string; accessLevel: string }[] = [];
+  let hierarchy = true;
+  let blocked = '';
+  let role = 'FINANCE';
+  let sub = 'viewer';
+  let permissions = ['deals:read'];
+  const findMany = vi.fn(async ({where}) => {
+    expect(where).toMatchObject({tenantId:'tenant', isWorkspaceSample:false, AND:[expect.any(Object)]});
+    return where.status === 'WON' ? won : where.OR ? open : open.slice(0, 2);
+  });
+  const quotas = vi.fn(async () => []);
+  app.addHook('preHandler', async req => {
+    Object.assign(req, { user: { tenantId: 'tenant', sub, roles: [role], permissions } });
+  });
+  await registerForecastRoutes(app, {
+    deal: { findMany }, user: { findMany: async () => [] }, quota: {findMany: quotas},
+    fieldPermission: { findMany: async () => blocked ? [{field: blocked, canRead: false}] : [] },
+    manualShare: { findMany: async () => shares },
+    orgWideDefault: { findFirst: async () => ({accessLevel:'PRIVATE', grantHierarchyAccess:hierarchy}) },
+    sharingRule: { findMany: async () => [] },
+  } as never);
+  const get = async (path = '') => (await app.inject('/api/v1/forecast' + path)).json();
+  try {
+    for (role of ['FINANCE','CUSTOMER_SUCCESS','READ_ONLY']) {
+      expect((await get()).data).toMatchObject({pipeline:0, closed:0, stages:[], unscheduled:{pipeline:0}});
+      expect(await get('/rep-summary')).toMatchObject({data:[], scopedOwners:['viewer']});
+      expect((await get('/hierarchy')).data.tree).toEqual([]);
+    }
+    shares.push({recordId:'admin-sale', granteeType:'USER', granteeId:sub, accessLevel:'READ'});
+    expect((await get()).data).toMatchObject({pipeline:980, closed:0, unscheduled:{pipeline:0}});
+    expect(await get('/rep-summary')).toMatchObject({data:[{ownerId:'admin', pipelineTotal:980}], scopedOwners:['viewer']});
+    await get('/attainment?userId=admin');
+    expect(quotas).toHaveBeenCalledWith({where: expect.objectContaining({userId:'admin',AND:[{userId:{in:['viewer']}}]})});
+    const scenario = await app.inject({method:'POST', url:'/api/v1/forecast/whatif',
+      payload:{winDealIds:['admin-sale','rep-sale']}});
+    expect(scenario.json().data).toMatchObject({applied:{win:['admin-sale']}, scenario:{closed:980}});
+    shares.length = 0;
+    sub = 'manager';
+    role = 'SALES_MANAGER';
+    permissions = ['deals:read:team'];
+    expect((await get('/hierarchy')).data.tree).toMatchObject([{userId:'manager',rolledUp:{pipeline:470}}]);
+    hierarchy = false;
+    expect((await get()).data.pipeline).toBe(0);
+    sub = 'rep';
+    role = 'SALES_REP';
+    permissions = ['deals:read:own'];
+    expect((await get()).data.pipeline).toBe(470);
+    for (blocked of ['amount','currency','aiWinProbability','expectedCloseDate']) {
+      findMany.mockClear();
+      expect((await app.inject('/api/v1/forecast')).statusCode).toBe(403);
+      expect(findMany).not.toHaveBeenCalled();
+    }
+    sub = 'admin';
+    role = 'ADMIN';
+    permissions = ['*'];
+    expect((await get()).data).toMatchObject({pipeline:1450, closed:73, unscheduled:{pipeline:100}});
   } finally {
     await app.close();
   }

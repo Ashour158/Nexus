@@ -1,3 +1,4 @@
+import { computeBlindIndex } from '@nexus/security';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../../node_modules/.prisma/crm-client/index.js';
@@ -67,8 +68,11 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
     const accounts = createAccountsService(db as never, { publish: vi.fn().mockResolvedValue(null) } as never);
     await expect(accounts.updateAccount(tenantId, accountId, { name: 'Stale' } as never,
       ownerId, undefined, [], '"2001-01-01T00:00:00.000Z"')).rejects.toThrow(/changed/);
+    const email = 'sam@example.test';
+    const emailHash = computeBlindIndex(email);
     const [master, duplicate] = await Promise.all([false, true].map(doNotCall => db.contact.create({
-      data: { tenantId, accountId, ownerId: doNotCall ? randomUUID() : ownerId, firstName: 'Sam', lastName: 'A', doNotCall },
+      data: { tenantId, accountId, ownerId: doNotCall ? randomUUID() : ownerId, firstName: 'Sam', lastName: 'A', doNotCall,
+        ...(doNotCall && { email, emailHash }) },
     })));
     await db.consentRecord.create({ data: { tenantId, contactId: duplicate.id, channel: 'EMAIL', status: 'WITHDRAWN' } });
     await db.activity.create({ data: { tenantId, ownerId, contactId: duplicate.id, type: 'CALL', subject: 'Reschedule' } });
@@ -77,7 +81,10 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
     const results = await Promise.all([merge(), merge()]);
     expect(results.map(r => r.merged).sort()).toEqual([0, 1]);
     expect(results.every(r => r.masterId === master.id)).toBe(true);
-    expect(await db.contact.findFirst({ where: { tenantId, id: master.id } })).toMatchObject({ ownerId, doNotCall: true });
+    expect(await db.contact.findFirst({ where: { tenantId, id: master.id } })).toMatchObject({ ownerId, doNotCall: true, email, emailHash });
+    expect(await db.contact.findFirst({ where: { tenantId, id: duplicate.id } })).toMatchObject({
+      isActive: false, deletedAt: expect.any(Date), emailHash: null,
+    });
     expect(await db.consentRecord.findFirst({ where: { tenantId, contactId: master.id } })).toMatchObject({
       status: 'WITHDRAWN', recordedBy: ownerId, withdrawnAt: expect.any(Date),
     });

@@ -2,10 +2,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createTransitionsService } from '../services/transitions.service.js';
 vi.mock('../request-context.js', () => ({ alsStore: { get: () => 'tenant' } }));
 
-function fixture() {
+function fixture(active = true) {
   const create = vi.fn(async ({data}) => data);
   const publish = vi.fn();
   const prisma = {
+    playbook: { findFirst: async () => ({ isActive: active }) },
     blueprintRecordState: { findFirst: async () => null, create },
     blueprintTransition: { findFirst: async () => ({
       id: 't', playbookId: 'p', fromStageId: 'a', toStageId: 'b',
@@ -32,6 +33,23 @@ it('checks the stored record and signed-in role before mutating history or publi
   await expect(run()).resolves.toMatchObject({state:{currentStageId:'b'}});
   expect(create).toHaveBeenCalledOnce();
   expect(publish).toHaveBeenCalledOnce();
+});
+
+it('blocks actions on deactivated playbooks', async () => {
+  const {create,publish,run} = fixture(false);
+  await expect(run()).rejects.toMatchObject({statusCode:409});
+  expect(create).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it('does not publish completion after losing a concurrent transition', async () => {
+  const {create,publish,run} = fixture();
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue(Response.json({
+    success:true,data:{id:'record',tenantId:'tenant',amount:20},
+  })));
+  create.mockRejectedValueOnce({code:'P2002'});
+  await expect(run()).rejects.toMatchObject({statusCode:409});
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it.each([404,503])('refuses unavailable records (%s)', async status => {

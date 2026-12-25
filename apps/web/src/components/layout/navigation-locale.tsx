@@ -47,6 +47,14 @@ const labels: Record<string, string> = {
   Recent: 'عمليات البحث الأخيرة', Saved: 'المحفوظة', 'Delete saved search': 'حذف البحث المحفوظ',
   'Searching...': 'جارٍ البحث...', 'Search unavailable. Try again.': 'البحث غير متاح. حاول مرة أخرى.',
   'No results for': 'لا توجد نتائج عن', navigate: 'تنقل', select: 'اختيار',
+  'Close modal': 'إغلاق النافذة', 'New ticket': 'تذكرة جديدة',
+  'Checking access…': 'جارٍ التحقق من الوصول…', 'Restricted record': 'سجل مقيّد', 'Record unavailable': 'السجل غير متاح',
+  'Search emails': 'البحث في البريد', Compose: 'إنشاء رسالة', 'New Email': 'رسالة جديدة',
+  'Unable to load messages.': 'تعذر تحميل الرسائل.', 'Try again': 'إعادة المحاولة',
+  'Unable to open this thread.': 'تعذر فتح المحادثة.', 'Templates unavailable.': 'القوالب غير متاحة.',
+  To: 'إلى', Subject: 'الموضوع', Template: 'القالب',
+  'New note': 'ملاحظة جديدة', 'Edit note': 'تعديل الملاحظة',
+  'Write a new note…': 'اكتب ملاحظة جديدة…', 'Edit note…': 'عدّل الملاحظة…',
   Contact: 'جهة اتصال', Account: 'حساب', Deal: 'صفقة', Lead: 'عميل محتمل', Note: 'ملاحظة',
 };
 

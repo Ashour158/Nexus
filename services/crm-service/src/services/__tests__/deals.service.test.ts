@@ -743,5 +743,8 @@ it('validates the proposed evidence, amount and close date before changing a sta
   expect(prisma.deal.update).not.toHaveBeenCalled();
   await service.updateDeal(TENANT, 'deal_1', { ...draft, customFields: { economicBuyer: 'Amina', decision: 'Committee' } });
   expect(mockAssertValidStageTransition).toHaveBeenCalledWith(TENANT, 'pipe_1', 'stage_1', 'proposal',
-    expect.objectContaining({ name: 'Renewal', amount: 2000, expectedCloseDate: draft.expectedCloseDate }), expect.any(Object));
+    expect.objectContaining({
+      name: 'Renewal', amount: 2000, expectedCloseDate: draft.expectedCloseDate,
+      customFields: { economicBuyer: 'Amina', decision: 'Committee' },
+    }), expect.any(Object));
 });

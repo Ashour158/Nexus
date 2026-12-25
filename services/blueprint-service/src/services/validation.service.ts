@@ -2,67 +2,7 @@ import type { UpsertValidationRuleInput, ValidateTransitionInput } from '@nexus/
 import type { BlueprintPrisma } from '../prisma.js';
 import { alsStore } from '../request-context.js';
 
-type Rule = {
-  type: 'required_field' | 'min_value' | 'activity_completed' | 'contact_linked';
-  field?: string;
-  minValue?: number;
-  activityType?: string;
-  errorMessage: string;
-};
-
-function getSnapshotField(snapshot: Record<string, unknown>, field: string): unknown {
-  const parts = field.split('.');
-  let cur: unknown = snapshot;
-  for (const p of parts) {
-    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
-    cur = (cur as Record<string, unknown>)[p];
-  }
-  return cur;
-}
-
-function evalRule(rule: Rule, snapshot: Record<string, unknown>): string | null {
-  switch (rule.type) {
-    case 'required_field': {
-      if (!rule.field) return rule.errorMessage;
-      const v = getSnapshotField(snapshot, rule.field);
-      if (v === undefined || v === null || v === '') return rule.errorMessage;
-      return null;
-    }
-    case 'min_value': {
-      if (!rule.field || rule.minValue === undefined) return rule.errorMessage;
-      const raw = getSnapshotField(snapshot, rule.field);
-      const n = typeof raw === 'number' ? raw : Number(raw);
-      if (Number.isNaN(n) || n < rule.minValue) return rule.errorMessage;
-      return null;
-    }
-    case 'activity_completed': {
-      const types = snapshot.completedActivityTypes;
-      const want = rule.activityType;
-      if (!want) return rule.errorMessage;
-      if (Array.isArray(types) && types.includes(want)) return null;
-      const acts = snapshot.activities;
-      if (Array.isArray(acts)) {
-        const ok = acts.some(
-          (a) =>
-            typeof a === 'object' &&
-            a !== null &&
-            (a as Record<string, unknown>).type === want &&
-            (a as Record<string, unknown>).completed === true
-        );
-        if (ok) return null;
-      }
-      return rule.errorMessage;
-    }
-    case 'contact_linked': {
-      if (snapshot.contactId) return null;
-      const linked = snapshot.linkedContacts;
-      if (Array.isArray(linked) && linked.length > 0) return null;
-      return rule.errorMessage;
-    }
-    default:
-      return rule.errorMessage;
-  }
-}
+import { evalCriteria, evalRule } from './transition-rules.js';
 
 /**
  * Evaluate the EXIT criteria of the stage a deal is leaving (`fromStageId`).
@@ -90,17 +30,7 @@ async function evalStageExitCriteria(
   });
   if (!stage) return [];
 
-  const errors: string[] = [];
-
-  const exitCriteria = stage.exitCriteria as unknown;
-  if (Array.isArray(exitCriteria)) {
-    for (const raw of exitCriteria) {
-      if (!raw || typeof raw !== 'object') continue;
-      const rule = raw as Rule;
-      const msg = evalRule(rule, input.dealSnapshot);
-      if (msg) errors.push(msg);
-    }
-  }
+  const errors = evalCriteria(stage.exitCriteria, input.dealSnapshot);
 
   const requiredFields = stage.requiredFields;
   if (Array.isArray(requiredFields)) {
@@ -171,27 +101,11 @@ export function createValidationService(prisma: BlueprintPrisma) {
           toStageId: input.toStageId,
         },
       });
-      if (row) {
-        const rules = row.rules as unknown as Rule[];
-        if (Array.isArray(rules)) {
-          for (const r of rules) {
-            const msg = evalRule(r, input.dealSnapshot);
-            if (msg) errors.push(msg);
-          }
-        }
-      }
+      if (row) errors.push(...evalCriteria(row.rules, input.dealSnapshot));
 
-      // 2) Playbook stage EXIT criteria — a stage may block its own exit until
-      //    its `exitCriteria` (Rule[]) and `requiredFields` (string[]) are met.
-      //    This is additive: absence of a playbook stage leaves the result
-      //    exactly as the StageTransitionRule path produced it. Guarded so a
-      //    lookup failure degrades to "no extra criteria" rather than throwing.
-      try {
-        const exitErrors = await evalStageExitCriteria(prisma, input);
-        errors.push(...exitErrors);
-      } catch {
-        /* ignore — do not let exit-criteria enrichment break validation */
-      }
+      // A database fault must never authorize a move, or teach CRM's
+      // outage cache that this pipeline has no rules.
+      errors.push(...await evalStageExitCriteria(prisma, input));
 
       return { valid: errors.length === 0, errors };
     },

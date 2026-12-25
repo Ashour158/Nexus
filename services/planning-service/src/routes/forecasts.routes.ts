@@ -1,3 +1,4 @@
+import { workspaceForecast } from '../lib/aggregate-access.js';
 import { writablePeriod } from '../lib/forecast-period.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -42,7 +43,7 @@ export async function registerForecastsRoutes(
     }
   });
 
-  app.get('/api/v1/forecasts/rollup', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
+  app.get('/api/v1/forecasts/rollup', { preHandler: workspaceForecast }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const query = z.object({ period: z.string().min(1) }).parse(request.query);
     return reply.send({ success: true, data: await forecasts.getRollup(tenantId, query.period) });

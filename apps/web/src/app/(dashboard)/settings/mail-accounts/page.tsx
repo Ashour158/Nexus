@@ -1,5 +1,10 @@
 'use client';
 
+import { isAxiosError } from 'axios';
+import { useAuthStore } from '@/stores/auth.store';
+import { ModuleGate } from '@/components/layout/module-gate';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { canWriteMail } from '@/config/outreach-access';
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -66,6 +71,11 @@ function emptyDraft(): DraftState {
 }
 
 export default function MailAccountsAdminPage() {
+  return <ModuleGate path="/settings/mail-accounts"><PersonalMailAccounts /></ModuleGate>;
+}
+
+function PersonalMailAccounts() {
+  const canEdit = useAuthStore(s => canWriteMail(s.hasPermission));
   const { confirm, ConfirmDialog } = useConfirm();
   const accountsQuery = useMailAccounts();
   const del = useDeleteMailAccount();
@@ -74,6 +84,9 @@ export default function MailAccountsAdminPage() {
 
   const [draft, setDraft] = useState<DraftState | null>(null);
 
+  if (isAxiosError(accountsQuery.error) && accountsQuery.error.response?.status === 403) {
+    return <PermissionDenied />;
+  }
   const accounts = accountsQuery.data ?? [];
 
   async function handleDelete(acct: MailAccount) {
@@ -98,13 +111,13 @@ export default function MailAccountsAdminPage() {
             Your personal sending accounts. Outbound email is sent through your default account.
           </p>
         </div>
-        <button
+        {canEdit && accountsQuery.isSuccess && <button
           type="button"
           onClick={() => setDraft(emptyDraft())}
           className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface transition hover:bg-primary"
         >
           <Plus className="h-4 w-4" /> Add account
-        </button>
+        </button>}
       </header>
 
       {accountsQuery.isLoading ? (
@@ -112,20 +125,21 @@ export default function MailAccountsAdminPage() {
           <Loader2 className="h-4 w-4 animate-spin" /> Loading accounts…
         </div>
       ) : accountsQuery.isError ? (
-        <div className="flex items-center justify-center gap-2 rounded-2xl border border-outline-variant bg-surface p-12 text-sm text-error">
+        <div role="alert" className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-outline-variant bg-surface p-6 text-sm text-error">
           <AlertTriangle className="h-4 w-4" /> Could not load mail accounts.
+          <button type="button" className="underline" disabled={accountsQuery.isFetching} onClick={() => void accountsQuery.refetch()}>Try again</button>
         </div>
       ) : accounts.length === 0 ? (
         <div className="rounded-2xl border border-outline-variant bg-surface p-12 text-center">
           <Mail className="mx-auto h-8 w-8 text-on-surface-variant" />
           <p className="mt-3 text-sm text-on-surface-variant">No mail accounts configured.</p>
-          <button
+          {canEdit && <button
             type="button"
             onClick={() => setDraft(emptyDraft())}
             className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-surface hover:bg-primary"
           >
             <Plus className="h-4 w-4" /> Add your first account
-          </button>
+          </button>}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
@@ -171,7 +185,7 @@ export default function MailAccountsAdminPage() {
                 {!acct.isActive && <p className="text-warning">Inactive</p>}
               </div>
 
-              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
+              {canEdit && <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-outline-variant pt-3">
                 <button
                   type="button"
                   onClick={() => verify.mutate(acct.id)}
@@ -225,13 +239,13 @@ export default function MailAccountsAdminPage() {
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
-              </div>
+              </div>}
             </div>
           ))}
         </div>
       )}
 
-      {draft && <MailAccountFormDrawer draft={draft} setDraft={setDraft} onClose={() => setDraft(null)} />}
+      {canEdit && draft && <MailAccountFormDrawer draft={draft} setDraft={setDraft} onClose={() => setDraft(null)} />}
 
       {ConfirmDialog}
     </div>

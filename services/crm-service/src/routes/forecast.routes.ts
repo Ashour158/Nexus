@@ -1,4 +1,4 @@
-import { PERMISSIONS, requirePermission, resolveRecordScope } from '@nexus/service-utils';
+import { NexusError, PERMISSIONS, requirePermission, resolveRecordScope } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { FastifyInstance } from 'fastify';
 import type { CrmPrisma } from '../prisma.js';
@@ -16,23 +16,45 @@ import {
   type OrgNode,
 } from '../lib/forecast-rollup.service.js';
 
-async function visibleOwners(user: JwtPayload, auth?: string): Promise<string[] | undefined> {
-  const scope = resolveRecordScope(user.permissions ?? [], PERMISSIONS.DEALS.READ);
-  if (scope === 'all') return undefined;
-  if (!scope) return [];
-  const allowed = new Set([user.sub]);
-  if (scope === 'team') {
-    const seen = new Set<string>();
-    const walk = (node: OrgNode, reporting: boolean) => {
-      if (seen.has(node.userId)) return;
-      seen.add(node.userId);
-      if (reporting) allowed.add(node.userId);
-      for (const child of node.directReports ?? []) walk(child, reporting || node.userId === user.sub);
-    };
-    for (const root of await fetchOrgChart(auth, user.tenantId)) walk(root, false);
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
+import { decideAccess, filterReadableRecords, loadSharingContext } from '../lib/sharing.js';
+import { getReadBlockedFields } from '../lib/write-guards.js';
+
+// The module permission alone does not grant access to every deal. Intersect
+// register ownership, manual shares, hierarchy, territory and field policy
+// before computing any totals, FX exclusions, stage counts or what-if IDs.
+async function forecastAccess(prisma: CrmPrisma, jwt: JwtPayload, auth?: string) {
+  const { tenantId } = jwt;
+  const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.DEALS.READ);
+  const access = await buildReadAccessContext(jwt, 'deal', auth, prisma);
+  const blocked = await getReadBlockedFields(prisma, tenantId, 'deal', access.roles);
+  if (['amount', 'currency', 'ownerId', 'stageId', 'stage', 'status', 'expectedCloseDate',
+    'actualCloseDate', 'forecastCategory', 'probability', 'aiWinProbability'].some(key => blocked.has(key))) {
+    throw new NexusError('FORBIDDEN', 'Forecast requires read access to the underlying deal fields.', 403);
   }
-  return [...allowed];
+  const admin = access.roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+  const team = access.teamIds ?? (scope === 'all' && !admin
+    ? await resolveSubordinateIds(jwt, auth) : new Set([jwt.sub]));
+  const policy = await loadSharingContext(prisma, tenantId, 'deal', []);
+  // Whole-owner authority is narrower than the set of owners with at least
+  // one shared deal. A single share must never unlock a quota or frozen book.
+  const owners = scope === 'all' && decideAccess(policy, jwt, {}, 'read', team)
+    ? undefined : [...team].filter(ownerId => decideAccess(policy, jwt, { ownerId }, 'read', team));
+  async function visible<T extends { id: string; ownerId: string; territoryId?: string | null }>(rows: T[]) {
+    const result: T[] = [];
+    for (let i = 0; i < rows.length; i += 5000) {
+      result.push(...await filterReadableRecords(prisma, tenantId, jwt, 'deal', rows.slice(i, i + 5000), team));
+    }
+    return result;
+  }
+  return { owners, visible, where: { tenantId, isWorkspaceSample: false, AND: [access.ownershipWhere] } };
 }
+
+const forecastFields = {
+  id: true, ownerId: true, territoryId: true, amount: true, currency: true,
+  status: true, expectedCloseDate: true, forecastCategory: true, probability: true,
+  aiWinProbability: true, stageId: true, stage: { select: { name: true, probability: true } },
+} as const;
 
 /** Track exclusions in the same scope as the returned totals. */
 async function forecastCurrency(tenantId: string, deals: Array<{currency?: string | null}>) {
@@ -92,21 +114,21 @@ async function computeRepRows(
   tenantId: string,
   start: Date,
   end: Date,
-  owners?: string[]
+  access: Awaited<ReturnType<typeof forecastAccess>>
 ) {
   // Open pipeline bucketed on EXPECTED close date (never last-activity),
   // PLUS closed-won realized in the window (on ACTUAL close date) for attainment.
   const [openDeals, wonDeals] = await Promise.all([
     prisma.deal.findMany({
-      where: { tenantId, ...(owners && { ownerId: { in: owners } }), ...forecastOpenWhere(true), expectedCloseDate: { gte: start, lte: end } },
-      include: { stage: true },
+      where: { ...access.where, ...forecastOpenWhere(true), expectedCloseDate: { gte: start, lte: end } },
+      select: forecastFields,
     }),
     prisma.deal.findMany({
-      where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
-      include: { stage: true },
+      where: { ...access.where, status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
+      select: forecastFields,
     }),
   ]);
-  const deals = [...openDeals, ...wonDeals];
+  const deals = await access.visible([...openDeals, ...wonDeals]);
   const fx = await forecastCurrency(tenantId, deals);
 
   const baseAmountByDeal = new Map<string, number>();
@@ -158,14 +180,14 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
     // AI-weighted, bucketed by the deal's forecastCategory on EXPECTED close date.
     r.get('/forecast/rep-summary', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const owners = await visibleOwners(jwt, req.headers.authorization);
       const tenantId = jwt.tenantId;
       if (!tenantId)
         return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
+      const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rows, unresolved, baseCurrency, fxAsOf, fxRates } = await computeRepRows(prisma, tenantId, start, end, owners);
-      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, scopedOwners: owners, asOf: new Date().toISOString() });
+      const { rows, unresolved, baseCurrency, fxAsOf, fxRates } = await computeRepRows(prisma, tenantId, start, end, access);
+      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, scopedOwners: access.owners, asOf: new Date().toISOString() });
     });
 
     // Tenant-wide forecast summary: category buckets + weighted + AI-weighted +
@@ -173,29 +195,29 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
     // `committed` is forecastCategory=COMMIT (not a probability≥80 proxy).
     r.get('/forecast', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const owners = await visibleOwners(jwt, req.headers.authorization);
       const tenantId = jwt.tenantId;
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
+      const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { period = 'this_quarter' } = req.query as { period?: string };
       const { start, end } = resolveForecastWindow(period);
 
       const ownerId = (req as unknown as { user: { sub: string } }).user.sub;
       const own = emptyBuckets();
 
-      const openDeals = await prisma.deal.findMany({
+      const openDeals = await access.visible(await prisma.deal.findMany({
         where: {
-          tenantId, ...(owners && { ownerId: { in: owners } }),
+          ...access.where,
           OR: [
             { ...forecastOpenWhere(true), expectedCloseDate: { gte: start, lte: end } },
             { ...forecastOpenWhere(), expectedCloseDate: null },
           ],
         },
-        include: { stage: true },
-      });
-      const closedDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
-        select: { ownerId: true, amount: true, currency: true },
-      });
+        select: forecastFields,
+      }));
+      const closedDeals = await access.visible(await prisma.deal.findMany({
+        where: { ...access.where, status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
+        select: { id: true, territoryId: true, ownerId: true, amount: true, currency: true },
+      }));
       const fx = await forecastCurrency(tenantId, [...openDeals, ...closedDeals]);
       const baseAmountByDeal = new Map<string, number>();
       await Promise.all(
@@ -275,13 +297,14 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
     // back to a flat single-level tree when the org chart is unavailable.
     r.get('/forecast/hierarchy', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const owners = await visibleOwners(jwt, req.headers.authorization);
       const tenantId = jwt.tenantId;
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
+      const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rowsById, bucketsByOwner } = await computeRepRows(prisma, tenantId, start, end, owners);
+      const { rowsById, bucketsByOwner } = await computeRepRows(prisma, tenantId, start, end, access);
 
+      const owners = access.owners ? new Set([...access.owners, ...rowsById.keys()]) : undefined;
       const roots = await fetchOrgChart(req.headers.authorization, tenantId);
 
       interface Meta { name: string; jobTitle: string | null; managerId: string | null }
@@ -291,7 +314,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const walk = (n: OrgNode, managerId: string | null): void => {
         if (!n?.userId || visited.has(n.userId)) return;
         visited.add(n.userId);
-        if (!owners || owners.includes(n.userId)) {
+        if (!owners || owners.has(n.userId)) {
           meta.set(n.userId, { name: n.name ?? n.userId.slice(0, 8), jobTitle: n.jobTitle ?? null, managerId });
           order.push(n.userId);
         }
@@ -374,19 +397,19 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
     // SLIP (push out of the period), recompute commit/weighted/AI-weighted.
     r.post('/forecast/whatif', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const owners = await visibleOwners(jwt, req.headers.authorization);
       const tenantId = jwt.tenantId;
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
+      const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const body = (req.body ?? {}) as { periodKey?: string; winDealIds?: string[]; slipDealIds?: string[] };
       const periodKey = body.periodKey ?? 'this_quarter';
       const winSet = new Set((body.winDealIds ?? []).filter((x) => typeof x === 'string'));
       const slipSet = new Set((body.slipDealIds ?? []).filter((x) => typeof x === 'string'));
       const { start, end } = resolveForecastWindow(periodKey);
 
-      const openDeals = await prisma.deal.findMany({
-        where: { tenantId, ...(owners && { ownerId: { in: owners } }), ...forecastOpenWhere(), expectedCloseDate: { gte: start, lte: end } },
-        include: { stage: true },
-      });
+      const openDeals = await access.visible(await prisma.deal.findMany({
+        where: { ...access.where, ...forecastOpenWhere(), expectedCloseDate: { gte: start, lte: end } },
+        select: forecastFields,
+      }));
       const fx = await forecastCurrency(tenantId, openDeals);
       const baseAmountByDeal = new Map<string, number>();
       await Promise.all(
@@ -452,13 +475,14 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
     // shorthand like `this_quarter`).
     r.get('/forecast/attainment', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const owners = await visibleOwners(jwt, req.headers.authorization);
       const tenantId = jwt.tenantId;
       if (!tenantId) return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
+      const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { period = 'this_quarter', userId } = req.query as { period?: string; userId?: string };
       const { start, end } = resolveForecastWindow(period);
-      const { rowsById, baseCurrency, unresolved } = await computeRepRows(prisma, tenantId, start, end, owners);
+      const { rowsById, baseCurrency, unresolved } = await computeRepRows(prisma, tenantId, start, end, access);
 
+      const owners = access.owners;
       const quotaWhere: { tenantId: string; period: string; userId?: string } = { tenantId, period };
       if (userId) quotaWhere.userId = userId;
       const quotas = await prisma.quota.findMany({ where: {

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, Clock3, MailCheck, PauseCircle, Plus, RefreshCw, Route, Send, Users } from 'lucide-react';
 import { DueStepsQueue } from '@/components/cadences/DueStepsQueue';
+import { canEnroll } from '@/config/outreach-access';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
 import {
@@ -33,7 +34,7 @@ type Cadence = {
 export default function CadencesPage() {
   const qc = useQueryClient();
   const readSteps = useAuthStore(s => s.hasPermission('activities:read'));
-  const enroll = useAuthStore(s => s.hasPermission('activities:create') && (s.hasPermission('leads:read') || s.hasPermission('contacts:read')));
+  const enroll = useAuthStore(s => canEnroll(s.hasPermission));
   const manage = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('settings:read'));
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');

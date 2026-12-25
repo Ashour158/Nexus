@@ -25,6 +25,7 @@ import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.
 import { createService, createTenantScopedClient, enterTenantScope, globalErrorHandler } from '@nexus/service-utils';
 import { resetDatabase } from '@nexus/testing';
 import { recordSharingGuard } from '../lib/record-sharing-guard.js';
+import { registerRecordVisibility } from '../routes/record-visibility.routes.js';
 import { registerConsentRoutes } from '../routes/consent.routes.js';
 import { registerActivitiesRoutes } from '../routes/activities.routes.js';
 
@@ -89,6 +90,7 @@ describeWithDb('the record-sharing hook on routes that do not check sharing', OW
     });
     app.addHook('preHandler', recordSharingGuard(scoped as never));
 
+    registerRecordVisibility(app, scoped as never);
     await registerConsentRoutes(app, scoped as never);
     await registerActivitiesRoutes(app, scoped as never, producer as never);
     await app.ready();
@@ -130,6 +132,19 @@ describeWithDb('the record-sharing hook on routes that do not check sharing', OW
     });
     return { account, contact, activity };
   }
+
+  it('does not distinguish private from absent in the visibility probe while protecting actual data', async () => {
+    const { contact } = await seedOwnedByUserA();
+    const url = '/api/v1/contacts/' + contact.id;
+    const hidden = await get(url + '/visibility', USER_B);
+    const absent = await get('/api/v1/contacts/missing/visibility', USER_B);
+    expect(hidden.statusCode).toBe(200);
+    expect(absent.statusCode).toBe(200);
+    expect(hidden.json()).toEqual({ success: true, data: { readable: false } });
+    expect(absent.json()).toEqual(hidden.json());
+    expect((await get(url + '/visibility', USER_A)).json().data.readable).toBe(true);
+    expect((await get(url + '/consents', USER_B)).statusCode).toBe(403);
+  });
 
   it('refuses a sub-route whose route has no check of its own, and serves it to the owner', async () => {
     const { contact } = await seedOwnedByUserA();

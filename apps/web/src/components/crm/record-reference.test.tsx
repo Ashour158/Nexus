@@ -16,7 +16,7 @@ it('only links records confirmed readable and distinguishes an unavailable servi
   </QueryClientProvider>);
   expect(await screen.findByText('Restricted record')).toBeVisible();
   expect(await screen.findByText('Record unavailable')).toBeVisible();
-  expect(screen.getByRole('link')).toHaveAttribute('href', '/leads/three');
+  expect(await screen.findByRole('link')).toHaveAttribute('href', '/leads/three');
   expect(screen.getByRole('link')).toHaveTextContent('Alex Moss');
   expect(get).toHaveBeenCalledTimes(4);
   expect(get).not.toHaveBeenCalledWith('/leads/one', expect.anything());

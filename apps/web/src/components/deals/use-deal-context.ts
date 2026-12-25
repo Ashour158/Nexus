@@ -47,16 +47,16 @@ export function useDealContext(deals: RegisterDeal[]) {
     queryKey: ['accounts', 'list', 'deal-context', tenant, user, accountIds],
     queryFn: async ({ signal }) => {
       if (process.env.NODE_ENV === 'development') return lookup(accountIds, async id => {
-      const account = await apiClients.accounts.get<{ name: string }>('/accounts/' + encodeURIComponent(id), { signal, quietAccessDenied: true });
-      return account.name;
+        const account = await apiClients.accounts.get<{ name: string }>('/accounts/' + encodeURIComponent(id), { signal, quietAccessDenied: true });
+        return account.name;
       }, signal);
-      const labels = new Map<string,string>();
-      for (let start=0; start<accountIds.length; start+=30) {
-        const ids = accountIds.slice(start,start+30);
-        const rows = await apiClients.accounts.get<Array<{id:string;name:string}>>('/accounts/reference-labels', {
-          params:{ids:ids.join(',')}, signal,
+      const labels = new Map<string, string>();
+      for (let start = 0; start < accountIds.length; start += 30) {
+        const ids = accountIds.slice(start, start + 30);
+        const rows = await apiClients.accounts.get<Array<{ id: string; name: string }>>('/accounts/reference-labels', {
+          params: { ids: ids.join(',') }, signal,
         });
-        for (const row of rows) if (ids.includes(row.id)) labels.set(row.id,row.name);
+        for (const row of rows) if (ids.includes(row.id)) labels.set(row.id, row.name);
       }
       return Object.fromEntries(labels);
     },

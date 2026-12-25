@@ -1,7 +1,7 @@
-import { expect, it } from 'vitest';
-import { grantsPermission } from '../stores/auth.store';
+import { expect, it, vi } from 'vitest';
 import { mayListFields } from './dataset-access';
 
+const { grantsPermission } = await vi.importActual<typeof import('../stores/auth.store')>('../stores/auth.store');
 const grants = (...permissions: string[]) => (permission: string) => grantsPermission(permissions, permission);
 
 it('avoids a default deal catalog request for team, own, read-only and unrelated roles', () => {

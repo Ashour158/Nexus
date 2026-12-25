@@ -374,6 +374,22 @@ export function createForecastRollupService(
     return { target, currency };
   }
 
+  // Concurrent events can update the same owner bucket. Restart the whole
+  // transaction so a newer deal version always wins after a serialization abort.
+  async function retryConflict(write: () => Promise<void>): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await write();
+        return;
+      } catch (error) {
+        if (attempt >= 4 || !error || typeof error !== 'object' ||
+            !('code' in error) || error.code !== 'P2034') throw error;
+        const delay = 25 * 2 ** attempt;
+        await new Promise(resolve => setTimeout(resolve, delay + Math.floor(Math.random() * delay)));
+      }
+    }
+  }
+
   async function repairPending(tenantId: string, period: string) {
     const rows = await prisma.dealForecastState.findMany({
       where: { tenantId, period, pendingCurrency: { not: null } },
@@ -391,7 +407,7 @@ export function createForecastRollupService(
       const conversions = await Promise.all(group.map(row =>
         ratesService.convertToBase(tenantId, Number(row.pendingAmount), row.pendingCurrency!)));
       if (!conversions.some(c => c.resolved)) continue;
-      await prisma.$transaction(async tx => {
+      await retryConflict(() => prisma.$transaction(async tx => {
         let changes = 0;
         for (const [i, row] of group.entries()) {
           const conversion = conversions[i]!;
@@ -404,7 +420,7 @@ export function createForecastRollupService(
           changes += result.count;
         }
         if (changes) await recomputeAggregate(tenantId, ownerId, period, tx);
-      }, { isolationLevel: 'Serializable' });
+      }, { isolationLevel: 'Serializable' }));
     }
   }
 
@@ -451,7 +467,7 @@ export function createForecastRollupService(
       const { tenantId, dealId, ownerId, period, sourceVersion, sourceTime } = evt;
       // Replaying a won event after a transfer or FX change must never move it
       // back or reprice it. A terminal event can follow a same-version stage event.
-      await prisma.$transaction(async tx => {
+      await retryConflict(() => prisma.$transaction(async tx => {
         const prev = await tx.dealForecastState.findFirst({ where: { tenantId, dealId } });
         if (prev) {
           const sameVersionTerminal = evt.terminal && !['won','lost'].includes(prev.category);
@@ -472,7 +488,7 @@ export function createForecastRollupService(
         if (prev && (prev.ownerId !== ownerId || prev.period !== period)) {
           await recomputeAggregate(tenantId, prev.ownerId, prev.period, tx);
         }
-      }, { isolationLevel: 'Serializable' });
+      }, { isolationLevel: 'Serializable' }));
     },
 
     /** Per-owner + team roll-up for a period, from live deal-event state. */

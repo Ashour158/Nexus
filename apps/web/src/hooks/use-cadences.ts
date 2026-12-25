@@ -4,6 +4,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
 /**
@@ -69,7 +70,7 @@ export function useCadences(filters: Record<string, unknown> = {}) {
 
 export function useCadence(id: string) {
   return useQuery<Cadence>({
-    queryKey: cadenceKeys.detail(id),
+    queryKey: [...cadenceKeys.detail(id), useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'))],
     queryFn: () => apiClients.cadence.get<Cadence>(`/cadences/${id}`),
     enabled: Boolean(id),
   });

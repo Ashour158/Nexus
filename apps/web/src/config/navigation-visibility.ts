@@ -22,6 +22,13 @@ export function moduleAccess(roles: string[], admin: boolean, can: (permission: 
     const root = path.split('/')[1];
     if (root === 'settings') return setup.allowed(path);
     if (admin) return true;
+    if (root === 'status') return false;
+    if (root === 'modules') return can('data:read');
+    if (root === 'org-chart') return can('users:read:all') ||
+      (can('reports:read:team') && can('deals:read:team'));
+    if (root === 'contacts' && path.split('/')[3] === 'portal') {
+      return can('contacts:read') && can('settings:read');
+    }
     if (root === 'recycle-bin') return can('data:read') || (can('leads:read') && can('leads:update'));
     if (root === 'planning') return can('reports:read:team') && can('deals:read:team');
     if (path === '/campaigns/new') return can('campaigns:read') && can('campaigns:create');

@@ -74,11 +74,16 @@ export function useKnowledgeArticles(filters: KnowledgeFilters = {}) {
   });
 }
 
-export function useKnowledgeArticle(id: string) {
-  return useQuery<KnowledgeArticle>({
-    queryKey: [...knowledgeKeys.detail(id), useKnowledgeScope()],
-    queryFn: () =>
-      apiClients.knowledge.get<KnowledgeArticle>(`/knowledge/articles/${id}`),
+export function useKnowledgeArticle(id: string, publishedOnly = false) {
+  return useQuery<KnowledgeArticle | null>({
+    queryKey: [...knowledgeKeys.detail(id), useKnowledgeScope(), publishedOnly],
+    queryFn: async () => {
+      if (!publishedOnly) return apiClients.knowledge.get<KnowledgeArticle>(`/knowledge/articles/${id}`);
+      const articles = await apiClients.knowledge.get<KnowledgeArticle[]>('/knowledge/articles', {
+        params: { articleId: id, view: 'published-detail' },
+      });
+      return articles.find(row => row.id === id && row.status === 'PUBLISHED') ?? null;
+    },
     enabled: Boolean(id),
   });
 }

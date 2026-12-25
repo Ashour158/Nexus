@@ -4,6 +4,7 @@ import { recordUnavailable } from '@/lib/finance-read';
 
 import { FinanceAccess } from '@/components/finance/finance-access';
 
+import { useReadableId } from '@/hooks/use-record-visibility';
 import { useAccount } from '@/hooks/use-accounts';
 import { useContact } from '@/hooks/use-contacts';
 import { useDeal } from '@/hooks/use-deals';
@@ -131,11 +132,10 @@ function AuthorizedOrderDetailPage(): JSX.Element {
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
 
   const order = orderQuery.data;
-  const allowed = useAuthStore(s=>s.hasPermission);
-  const account = useAccount(allowed('accounts:read') ? order?.accountId ?? '' : '');
-  const contact = useContact(allowed('contacts:read') ? order?.contactId ?? '' : '');
-  const deal = useDeal(allowed('deals:read') ? order?.dealId ?? '' : '');
-  const quote = useQuote(allowed('quotes:read') ? order?.quoteId ?? '' : '');
+  const account = useAccount(useReadableId('accounts', order?.accountId));
+  const contact = useContact(useReadableId('contacts', order?.contactId));
+  const deal = useDeal(useReadableId('deals', order?.dealId));
+  const quote = useQuote(useReadableId('quotes', order?.quoteId));
   const unavailable = 'Unavailable in your scope';
   const schedule = usePaymentSchedule('orders', order?.id ?? '');
 

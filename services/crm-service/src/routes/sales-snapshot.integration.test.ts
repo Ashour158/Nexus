@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { registerRecordVisibility } from './record-visibility.routes.js';
 import { registerDealsRoutes } from './deals.routes.js';
 
 const team = vi.hoisted(() => new Map<string, string[]>());
@@ -52,6 +53,7 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       return { tenantId, ownerId, accountId: account.id, pipelineId: pipeline.id, stageId: stage.id, tags: [], competitors: [] };
     }
     try {
+      registerRecordVisibility(app, db as never);
       await registerDealsRoutes(app, db as never, { publish: vi.fn() } as never);
       await registerFieldHistoryRoutes(app,db as never);
       await registerCoreLoopRoutes(app,db as never,{publish:vi.fn()} as never);
@@ -145,7 +147,22 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
           console.info('inspection burst',size,'p95 ms',Math.round(times[Math.ceil(size*.95)-1]!));
         }
       }
+      const labelUrl = '/api/v1/accounts/reference-labels?ids='+base.accountId+','+other.accountId;
+      const labels = await app.inject({method:'GET',url:labelUrl});
+      expect(labels.json()).toEqual({success:true,data:[{id:base.accountId,name:'QA Company'}]});
+      const visibility = async (id: string) => {
+        const response = await app.inject({method:'GET',url:'/api/v1/deals/'+id+'/visibility'});
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['cache-control']).toContain('no-store');
+        return response.json();
+      };
       const targetDeal = await db.deal.findFirstOrThrow({where:{tenantId,name:'Old renewal'}});
+      expect(await visibility(targetDeal.id)).toEqual({ success:true, data:{ readable:true } });
+      for (const name of ['Other rep', 'Other tenant']) {
+        const outside = await db.deal.findFirstOrThrow({where:{...tenants,name}});
+        expect(await visibility(outside.id)).toEqual({ success:true, data:{ readable:false } });
+      }
+      expect(await visibility('missing')).toEqual({ success:true, data:{ readable:false } });
       const weekStart = new Date();
       weekStart.setUTCHours(0,0,0,0);
       weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay()+6)%7 - 7);

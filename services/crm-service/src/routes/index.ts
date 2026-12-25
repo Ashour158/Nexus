@@ -2,6 +2,7 @@ import type {JwtPayload} from '@nexus/shared-types';
 import {getReadBlockedFields} from '../lib/write-guards.js';
 import { removeDealProjectionCopies } from '../lib/deal-projection.js';
 import { registerGovernanceRoutes } from './internal-governance.routes.js';
+import { registerRecordVisibility } from './record-visibility.routes.js';
 import { registerPublicObjectReads } from './public-object-reads.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
@@ -86,6 +87,7 @@ export async function registerAllRoutes(
   await registerDealRoomRoutes(app, prisma, pinClient);
   await registerDealsRoutes(app, prisma, producer);
   await registerDealLineItemsRoutes(app, prisma, producer);
+  registerRecordVisibility(app, prisma);
   await registerAccountsRoutes(app, prisma, producer);
   await registerContactsRoutes(app, prisma, producer);
   await registerLeadsRoutes(app, prisma, producer);

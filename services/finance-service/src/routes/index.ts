@@ -1,6 +1,7 @@
 import { registerCreditRoutes } from './credit.routes.js';
 import { registerSettlementRoutes } from './settlement.routes.js';
 import { registerScheduleRoutes } from './schedules.routes.js';
+import { registerRecordVisibility } from './record-visibility.routes.js';
 import { registerPublicObjectReads } from './public-object-reads.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
@@ -60,6 +61,7 @@ export async function registerAllRoutes(
   await registerCpqTransitionRoutes(app, prisma, producer);
   await registerInternalOperationsRoutes(app, prisma, producer);
   await registerInternalSearchSourceRoutes(app, prisma);
+  registerRecordVisibility(app, prisma);
   await registerOrdersRoutes(app, prisma, producer);
   await registerCommissionRoutes(app, prisma, producer);
   await registerCurrencyRoutes(app, prisma);

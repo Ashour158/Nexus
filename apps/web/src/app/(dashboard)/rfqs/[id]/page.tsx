@@ -23,7 +23,7 @@ export default function RFQDetailPage() {
   const [isHydrated, setIsHydrated] = useState(false);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canRead = hasPermission('quotes:read');
-  const detail = useRFQ(id);
+  const detail = useRFQ(canRead ? id : '');
   const send = useSendRFQ();
   const convert = useConvertRFQToQuote();
 

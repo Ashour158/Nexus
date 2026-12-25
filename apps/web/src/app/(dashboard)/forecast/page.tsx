@@ -92,6 +92,18 @@ interface ForecastSubmissionEntry {
 }
 
 export default function ForecastPage() {
+  const allowed = useAuthStore(s => s.hasPermission('deals:read'));
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+  if (!allowed) return (
+    <section className="space-y-2 p-6">
+      <h1 className="text-xl font-semibold">Sales forecast</h1>
+      <p role="alert">Ask your workspace administrator for deal access to view the sales forecast.</p>
+    </section>
+  );
+  return <AuthorizedForecastPage key={actor} />;
+}
+
+function AuthorizedForecastPage() {
   // The HttpOnly session survives reloads even when the in-memory token is empty.
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);

@@ -6,41 +6,55 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { useCadence } from '@/hooks/use-cadences';
-import { useContacts } from '@/hooks/use-contacts';
-import { useLeads } from '@/hooks/use-leads';
+import { useQuery } from '@tanstack/react-query';
+import type { Cadence } from '@/hooks/use-cadences';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 
 export default function EnrollPage() {
   const { id } = useParams<{ id: string }>();
+  const manage = useAuthStore(s => s.hasPermission('settings:read') && s.hasPermission('settings:update'));
+  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
+  if (!manage) return (
+    <div className="p-6" role="alert">
+      Only administrators can manage enrollment for this cadence.
+      <Link href="/cadences" className="ms-2 underline">Back to cadences</Link>
+    </div>
+  );
+  return <AuthorizedEnrollment key={scope + '/' + id} id={id} scope={scope} />;
+}
+
+function AuthorizedEnrollment({ id, scope }: { id: string; scope: string }) {
+  const { data: cadence, isLoading, isError } = useCadence(id);
+  const canRead = useAuthStore(s => s.hasPermission(cadence?.objectType === 'CONTACT' ? 'contacts:read' : 'leads:read'));
+  if (isLoading) return <TableSkeleton rows={4} cols={3} />;
+  if (isError || !cadence) return <p className="p-6" role="alert">Could not load the cadence. Check the link and try again.</p>;
+  if (!canRead) return <p className="p-6" role="alert">You need access to the records targeted by this cadence.</p>;
+  if (!cadence.isActive) return <p className="p-6">Activate this cadence before enrolling people.</p>;
+  return <EnrollmentForm key={cadence.objectType} scope={scope} cadence={cadence} />;
+}
+
+type Candidate = {
+  id: string; ownerId?: string | null; firstName?: string | null; lastName?: string | null;
+  email?: string | null; accountName?: string | null; company?: string | null;
+};
+
+function EnrollmentForm({ cadence, scope }: { cadence: Cadence; scope: string }) {
   const router = useRouter();
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canUpdate = hasPermission('workflows:update');
+  const { id, objectType: entityType } = cadence;
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [entityType, setEntityType] = useState<'CONTACT' | 'LEAD'>('CONTACT');
   const [search, setSearch] = useState('');
   const [enrolling, setEnrolling] = useState(false);
   const [enrolledCount, setEnrolledCount] = useState<number | null>(null);
-
-  const cadenceQuery = useCadence(id);
-  const contactsQuery = useContacts({ search: search || undefined, limit: 50 });
-  const leadsQuery = useLeads({ search: search || undefined, limit: 50 });
-
-  if (!canUpdate) {
-    return (
-      <div className="p-6">
-        <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
-          You do not have permission to enroll contacts in cadences.
-        </div>
-      </div>
-    );
-  }
-
-  const cadence = cadenceQuery.data;
-  const items = entityType === 'CONTACT'
-    ? (contactsQuery.data?.data ?? [])
-    : (leadsQuery.data?.data ?? []);
+  const resource = entityType === 'CONTACT' ? 'contacts' : 'leads';
+  const candidates = useQuery({
+    queryKey: ['enrollment-candidates', scope, id, resource, search],
+    queryFn: () => apiClients[resource].get<{ data: Candidate[] }>('/' + resource, {
+      params: { search: search.trim() || undefined, page: 1, limit: 50 },
+    }),
+  });
+  const items = candidates.data?.data ?? [];
 
   const toggle = (contactId: string) => {
     setSelectedIds((prev) => {
@@ -56,9 +70,10 @@ export default function EnrollPage() {
       notify.error('Select at least one contact or lead');
       return;
     }
+    if (enrolling) return;
     setEnrolling(true);
     let success = 0;
-    let failed = 0;
+    const failed = new Set<string>();
     // Cadence enrollment contract (cadence-service /enrollments):
     // { cadenceId, objectType, objectId, ownerId }. Resolve ownerId from the
     // loaded record; skip any selection missing an owner.
@@ -68,7 +83,7 @@ export default function EnrollPage() {
     for (const objectId of selectedIds) {
       const ownerId = byId.get(objectId)?.ownerId ?? undefined;
       if (!ownerId) {
-        failed++;
+        failed.add(objectId);
         continue;
       }
       try {
@@ -80,35 +95,18 @@ export default function EnrollPage() {
         });
         success++;
       } catch {
-        failed++;
+        failed.add(objectId);
       }
     }
     setEnrolling(false);
-    setEnrolledCount(success);
+    setEnrolledCount(failed.size ? null : success);
     if (success > 0) {
       notify.success(`Enrolled ${success} ${entityType.toLowerCase()}s`);
     }
-    if (failed > 0) {
-      notify.error(`Failed to enroll ${failed} ${entityType.toLowerCase()}s`);
+    setSelectedIds(failed);
+    if (failed.size > 0) {
+      notify.error(`Failed to enroll ${failed.size} ${entityType.toLowerCase()}s`);
     }
-  }
-
-  if (cadenceQuery.isLoading) {
-    return (
-      <div className="p-6">
-        <TableSkeleton rows={4} cols={3} />
-      </div>
-    );
-  }
-
-  if (!cadence) {
-    return (
-      <div className="p-6">
-        <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
-          Cadence not found.
-        </div>
-      </div>
-    );
   }
 
   return (
@@ -145,28 +143,11 @@ export default function EnrollPage() {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <div className="inline-flex rounded-lg border p-0.5">
-          {(['CONTACT', 'LEAD'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                setEntityType(t);
-                setSelectedIds(new Set());
-              }}
-              className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                entityType === t
-                  ? 'bg-inverse-surface text-white'
-                  : 'text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              {t}s
-            </button>
-          ))}
-        </div>
         <input
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          disabled={enrolling}
+          onChange={(e) => { setSearch(e.target.value); setSelectedIds(new Set()); }}
+          aria-label={`Search ${resource}`}
           placeholder={`Search ${entityType.toLowerCase()}s...`}
           className="h-9 rounded-lg border border-outline-variant px-3 text-sm"
         />
@@ -176,9 +157,9 @@ export default function EnrollPage() {
       </div>
 
       <section className="overflow-hidden rounded-lg border border-outline-variant bg-surface">
-        {entityType === 'CONTACT' && contactsQuery.isLoading ? (
-          <TableSkeleton rows={6} cols={3} />
-        ) : entityType === 'LEAD' && leadsQuery.isLoading ? (
+        {candidates.isError ? (
+          <p role="alert" className="p-6">Could not load {resource}. Try again shortly.</p>
+        ) : candidates.isLoading ? (
           <TableSkeleton rows={6} cols={3} />
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-sm text-on-surface-variant">
@@ -191,6 +172,7 @@ export default function EnrollPage() {
                 <th className="px-4 py-3">
                   <input
                     type="checkbox"
+                    disabled={enrolling}
                     checked={selectedIds.size === items.length && items.length > 0}
                     onChange={(e) => {
                       if (e.target.checked) {
@@ -208,18 +190,19 @@ export default function EnrollPage() {
             </thead>
             <tbody className="divide-y divide-outline-variant">
               {items.map((item) => {
-                const record = item as { id: string; firstName?: string | null; lastName?: string | null; email?: string | null; accountId?: string | null; company?: string | null };
+                const record = item;
                 const name = `${record.firstName ?? ''} ${record.lastName ?? ''}`;
                 const email = record.email ?? '—';
                 const company =
                   entityType === 'CONTACT'
-                    ? record.accountId ?? '—'
+                    ? record.accountName ?? '—'
                     : record.company ?? '—';
                 return (
                   <tr key={item.id} className="hover:bg-surface-container-low">
                     <td className="px-4 py-3">
                       <input
                         type="checkbox"
+                    disabled={enrolling}
                         checked={selectedIds.has(item.id)}
                         onChange={() => toggle(item.id)}
                       />

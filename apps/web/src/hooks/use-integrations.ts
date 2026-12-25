@@ -1,6 +1,7 @@
 import type { SyncJobType } from './sync-options';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
 import { notify } from '@/lib/toast';
 
 /**
@@ -159,8 +160,10 @@ export function useConnectorCatalog() {
 // ---------------------------------------------------------------------------
 
 export function useOAuthConnections() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
   return useQuery<OAuthConnection[]>({
-    queryKey: integrationKeys.connections(),
+    queryKey: [...integrationKeys.connections(), tenant, user],
     queryFn: async () => {
       const res = await apiClients.integration.get<
         OAuthConnection[] | Paginated<OAuthConnection>
@@ -174,9 +177,9 @@ export function useOAuthConnections() {
 /** Full-page redirect to the provider connect endpoint (302s to the IdP). */
 export function connectOAuthUrl(provider: string): string {
   const base = (
-    process.env.NEXT_PUBLIC_INTEGRATION_URL ?? 'http://localhost:3012/api/v1'
+    process.env.NEXT_PUBLIC_INTEGRATION_URL ?? (process.env.NODE_ENV === 'production' ? '/bff/integration' : 'http://localhost:3012/api/v1')
   ).replace(/\/$/, '');
-  return `${base}/integrations/oauth/${provider}/connect`;
+  return `${base}/integrations/oauth/${encodeURIComponent(provider)}/connect`;
 }
 
 export function useDisconnectOAuth() {
@@ -198,8 +201,10 @@ export function useDisconnectOAuth() {
 // ---------------------------------------------------------------------------
 
 export function useSyncJobs() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
   return useQuery<SyncJob[]>({
-    queryKey: integrationKeys.jobs(),
+    queryKey: [...integrationKeys.jobs(), tenant, user],
     queryFn: async () => {
       const res = await apiClients.integration.get<
         SyncJob[] | Paginated<SyncJob>

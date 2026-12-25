@@ -1,6 +1,7 @@
 'use client';
 import { useAuthStore } from '@/stores/auth.store';
 
+import { mayListFields } from '@/lib/dataset-access';
 import { accessDenied } from '@/lib/access-denied';
 
 import { useSearchParams } from 'next/navigation';
@@ -77,9 +78,13 @@ export default function ReportBuilderPage(): ReactElement {
 
 function BuilderEntry() {
   const params = useSearchParams();
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+  const canAnalyze = useAuthStore(s => s.hasPermission('analytics:read'));
+  const firstDataset = useAuthStore(s => DATASETS.find(d => mayListFields(d.value, s.roles, s.hasPermission))?.value);
+  if (!canAnalyze) return <p className="p-6" role="alert">Ask your administrator for analytics access to build reports.</p>;
   const template = STARTER_TEMPLATES.find(t => t.id === params.get('template'));
-  const dataset = template?.dataset ?? DATASETS.find(d => d.value === params.get('dataset'))?.value ?? 'deals';
-  return <Builder key={template?.id ?? dataset} initialDataset={dataset} template={template} />;
+  const dataset = template?.dataset ?? DATASETS.find(d => d.value === params.get('dataset'))?.value ?? firstDataset ?? 'deals';
+  return <Builder key={actor + (template?.id ?? dataset)} initialDataset={dataset} template={template} />;
 }
 
 function Builder({ initialDataset, template }: { initialDataset: Dataset; template?: ReportTemplate }) {
@@ -164,13 +169,11 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   }, [dataset, perRecord, nativeCurrency, joins, measures, dimensions, filters, sortField, sortDir, limit]);
 
   const canRead = useAuthStore(s => s.hasPermission);
-  const readOnly = useAuthStore(s => s.roles.includes('READ_ONLY'));
-  const resources: Record<string, string> = { revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing' };
+  const roles = useAuthStore(s => s.roles);
   const hasSelection = spec.measures.length > 0 || Boolean(spec.dimensions?.length);
-  const canRun = [dataset, ...joins.map(j => j.dataset)].every(key => {
-    const resource = resources[key] ?? key;
-    return !(resource === 'deals' && readOnly) && canRead(resource + ':read:all');
-  });
+  const canRun = [dataset, ...joins.map(j => j.dataset)].every(key => mayListFields(key, roles, canRead))
+    && (!joins.length || ![dataset, ...joins.map(j => j.dataset)].includes('activities')
+      || roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN'));
 
   async function run() {
     setRunning(true);

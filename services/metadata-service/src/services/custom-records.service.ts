@@ -9,6 +9,7 @@ import { validateCustomRecord, type FieldDef } from './custom-record-validator.j
 import { computeFormula } from './formula-engine.js';
 
 export interface ListRecordsQuery {
+  recordId?: string;
   ownerId?: string;
   archived?: boolean;
   search?: string;
@@ -119,8 +120,9 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
           { moduleId, archived: Boolean(query.archived) })
         : null;
       if (matches) where.id = { in: matches.hits.map(hit => hit.id) };
+      if (query.recordId) where.AND = [...andFilters, { id: query.recordId }];
       const [total, rows] = await Promise.all([
-        matches ? matches.total : prisma.customRecord.count({ where }),
+        matches && !query.recordId ? matches.total : prisma.customRecord.count({ where }),
         prisma.customRecord.findMany({
           where,
           orderBy: matches ? [{ id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],

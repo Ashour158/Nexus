@@ -222,7 +222,8 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
         if (q.filter && !search) {
           try { filter = JSON.parse(q.filter); } catch { filter = undefined; }
         }
-        const result = await records.listRecords(jwt.tenantId, moduleId, { page, pageSize, filter, search, archived: q.archived === 'true', viewer: jwt, ownerId: customOwner(jwt) });
+        const recordId = z.string().trim().min(1).max(128).optional().parse(q.recordId);
+        const result = await records.listRecords(jwt.tenantId, moduleId, { page, pageSize, filter, recordId, search, archived: q.archived === 'true', viewer: jwt, ownerId: customOwner(jwt) });
         if (q.view === 'register') return reply.send({ success: true, data: {
           ...result.pagination, data: result.data.map(row => ({ ...row, values: row.data })),
         } });

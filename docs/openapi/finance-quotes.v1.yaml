@@ -15,6 +15,35 @@ x-nexus-undocumented: []
 security:
   - bearerAuth: []
 paths:
+  /api/v1/quotes/{id}/visibility:
+    get:
+      operationId: check_quotes_visibility
+      summary: Check record visibility before requesting details
+      description: Absent and restricted records both return readable false. Detail requests independently check access.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Visibility for the current tenant and caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    required: [readable]
+                    properties:
+                      readable: { type: boolean }
+        '403':
+          description: Caller lacks read access to the module
   /api/v1/quotes/config/acceptance:
     get:
       operationId: finance_get_quote_acceptance_policy

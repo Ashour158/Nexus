@@ -1,9 +1,32 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
+import { useAuthStore } from '@/stores/auth.store';
+
+function useAnalyticsActor() {
+  return useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+}
+
+export function useWorkspaceDealAccess() {
+  const actor = useAnalyticsActor();
+  const eligible = useAuthStore(s => s.hasPermission('analytics:read') &&
+    s.hasPermission('deals:read:all') && !s.roles.includes('READ_ONLY'));
+  const access = useQuery({
+    queryKey: ['analytics', 'workspace-access', actor, 'deals'],
+    gcTime: 0,
+    enabled: eligible,
+    retry: false,
+    queryFn: () => apiClients.analytics.get<{ allowed: boolean }>('/datasets', { params: { check: 'deals' } }),
+  });
+  if (!eligible) return 'restricted';
+  if (access.isError) return 'unavailable';
+  if (access.isPending) return 'checking';
+  return access.data?.allowed ? 'allowed' : 'restricted';
+}
 
 export function usePipelineSummary(pipelineId?: string) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'pipeline', 'summary', pipelineId ?? 'all'],
+    queryKey: ['analytics', 'pipeline', 'summary', pipelineId ?? 'all', actor],
     queryFn: () =>
       apiClients.analytics.get<{
         totalDeals: number;
@@ -16,8 +39,9 @@ export function usePipelineSummary(pipelineId?: string) {
 }
 
 export function usePipelineFunnel(from: string, to: string) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'pipeline', 'funnel', from, to],
+    queryKey: ['analytics', 'pipeline', 'funnel', from, to, actor],
     queryFn: () =>
       apiClients.analytics.get<
         Array<{
@@ -33,8 +57,9 @@ export function usePipelineFunnel(from: string, to: string) {
 }
 
 export function useRevenueSummary(year: number, quarter?: number) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'revenue', 'summary', year, quarter ?? 'all'],
+    queryKey: ['analytics', 'revenue', 'summary', year, quarter ?? 'all', actor],
     queryFn: () =>
       apiClients.analytics.get<{
         baseCurrency?: string | null; fxAsOf?: string | null; excludedCount?: number; missingCurrencies?: string[];
@@ -50,8 +75,9 @@ export function useRevenueSummary(year: number, quarter?: number) {
 }
 
 export function useRevenueByRep(year: number, quarter?: number) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'revenue', 'by-rep', year, quarter ?? 'all'],
+    queryKey: ['analytics', 'revenue', 'by-rep', year, quarter ?? 'all', actor],
     queryFn: () =>
       apiClients.analytics.get<
         Array<{ ownerId: string; totalRevenue: number; wonDeals: number; winRate: number }>
@@ -60,8 +86,9 @@ export function useRevenueByRep(year: number, quarter?: number) {
 }
 
 export function useActivitySummary() {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'activities', 'summary'],
+    queryKey: ['analytics', 'activities', 'summary', actor],
     queryFn: () =>
       apiClients.analytics.get<{
         volume: number;
@@ -72,8 +99,9 @@ export function useActivitySummary() {
 }
 
 export function useActivityByType(from: string, to: string) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'activities', 'by-type', from, to],
+    queryKey: ['analytics', 'activities', 'by-type', from, to, actor],
     queryFn: () =>
       apiClients.analytics.get<
         Array<{ activityType: string; count: number; completionRate: number }>
@@ -83,8 +111,9 @@ export function useActivityByType(from: string, to: string) {
 }
 
 export function useDealVelocity(from: string, to: string) {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'pipeline', 'velocity', from, to],
+    queryKey: ['analytics', 'pipeline', 'velocity', from, to, actor],
     queryFn: () =>
       apiClients.analytics.get<{
         avgDaysToClose: number;
@@ -95,8 +124,9 @@ export function useDealVelocity(from: string, to: string) {
 }
 
 export function useForecast() {
+  const actor = useAnalyticsActor();
   return useQuery({
-    queryKey: ['analytics', 'forecast', 'weighted-pipeline'],
+    queryKey: ['analytics', 'forecast', 'weighted-pipeline', actor],
     queryFn: () =>
       apiClients.analytics.get<{
         baseCurrency?: string | null;

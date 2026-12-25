@@ -1,13 +1,14 @@
 'use client';
 
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { apiClients } from '@/lib/api-client';
+import { ProviderAccess } from '@/components/integrations/provider-access';
+import { useOAuthConnections, connectOAuthUrl } from '@/hooks/use-integrations';
 import { Button } from '@/components/ui/button';
 
 type OAuthProvider = 'google' | 'microsoft' | 'slack';
 
-type OAuthConnection = { id: string; provider: OAuthProvider; scope?: string; connectedAt?: string; tenantId?: string; userId?: string };
 
 function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slack' | 'Teams'; oauthProvider: OAuthProvider }) {
   const [rules, setRules] = useState([
@@ -19,13 +20,12 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
     { id: 'r6', label: 'High-value deal created', channel: '#big-deals', threshold: '50000', enabled: true },
   ]);
 
-  const connections = useQuery({ queryKey: ['oauth-connections'], retry: false, queryFn: () => apiClients.integration.get<OAuthConnection[]>('/integrations/oauth/connections') });
+  const connections = useOAuthConnections();
   const connected = useMemo(() => (connections.data ?? []).some((c) => c.provider === oauthProvider), [connections.data, oauthProvider]);
 
   const connect = useMutation({
     mutationFn: async () => {
-      const base = process.env.NEXT_PUBLIC_INTEGRATION_URL ?? 'http://localhost:3012/api/v1';
-      window.location.href = `${base}/integrations/oauth/${oauthProvider}/connect`;
+      window.location.href = connectOAuthUrl(oauthProvider);
       return Promise.resolve();
     },
   });
@@ -42,7 +42,7 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
       <h1 className="text-2xl font-semibold text-on-surface ">{providerName} Integration</h1>
       <section className="space-y-3 rounded-xl border border-outline-variant bg-surface p-4 dark:border-outline-variant dark:bg-surface">
         <div className="flex items-center justify-between"><div><p className="text-sm dark:text-outline">OAuth connector: {oauthProvider}</p><p className="font-semibold ">{connected ? 'Connected' : 'Disconnected'}</p></div><div className="flex gap-2">{connected ? <Button onClick={() => disconnect.mutate()} variant="secondary" className="border-error/40 text-error hover:bg-error-container dark:border-error/60 " disabled={disconnect.isPending}>Disconnect</Button> : <Button onClick={() => connect.mutate()}>Connect with OAuth</Button>}</div></div>
-        <h2 className="font-semibold text-on-surface ">Notification rules</h2>
+        <h2 className="font-semibold text-on-surface ">Notification rule preview</h2>
         <div className="space-y-2">
           {rules.map((r, idx) => (
             <div key={r.id} className="grid gap-2 rounded border border-outline-variant p-3 dark:border-outline-variant md:grid-cols-5">
@@ -71,7 +71,7 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
           ))}
         </div>
         <div className="flex justify-end pt-2">
-          <Button onClick={() => alert('Rules saved')}>Save rules</Button>
+          <p>Preview only. These settings do not send notifications or persist changes.</p>
         </div>
       </section>
     </div>
@@ -79,5 +79,5 @@ function IntegrationRules({ providerName, oauthProvider }: { providerName: 'Slac
 }
 
 export default function SlackPage() {
-  return <IntegrationRules providerName="Slack" oauthProvider="slack" />;
+  return <ProviderAccess title="Slack Integration"><IntegrationRules providerName="Slack" oauthProvider="slack" /></ProviderAccess>;
 }

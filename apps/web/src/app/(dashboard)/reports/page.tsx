@@ -20,6 +20,19 @@ type Report = { asOf?: string; period?: string; source?: string; performance: Sa
 
 export default function ReportsPage() {
   const tr = useWorkspaceLabel();
+  const allowed = useAuthStore(s => s.hasPermission('deals:read'));
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+  if (!allowed) return (
+    <section className="space-y-2 p-6">
+      <h1 className="text-xl font-semibold">{tr('Sales reports')}</h1>
+      <p role="alert">{tr('Your role cannot view this report. Ask your workspace administrator for access.')}</p>
+    </section>
+  );
+  return <AuthorizedReportsPage key={actor} />;
+}
+
+function AuthorizedReportsPage() {
+  const tr = useWorkspaceLabel();
   const locale = useContext(NavigationLocale);
   const { userId, tenantId, accessToken, hasPermission, permissions } = useAuthStore();
   const users = useUsers({ limit: 100 });

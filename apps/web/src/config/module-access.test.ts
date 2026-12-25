@@ -46,3 +46,14 @@ it('distinguishes resource refusals from outages and disabled providers', () => 
   expect(accessDenied({status:503,code:'PROVIDER_DISABLED'})).toBe(false);
   expect(accessDenied({status:404})).toBe(false);
 });
+
+it('requires the grants used by the directory, portal and module detail routes', () => {
+  const visible = (...grants:string[]) => moduleAccess([], false, p => grantsPermission(grants,p));
+  expect(visible('users:read:own')('/org-chart')).toBe(false);
+  expect(visible('reports:read:team','deals:read:team')('/org-chart')).toBe(true);
+  expect(visible('contacts:read')('/contacts/one/portal')).toBe(false);
+  expect(visible('contacts:read','settings:read')('/contacts/one/portal')).toBe(true);
+  expect(visible()('/modules/inspections')).toBe(false);
+  expect(visible('data:read')('/modules/inspections')).toBe(true);
+  expect(visible('settings:read')('/status')).toBe(false);
+});

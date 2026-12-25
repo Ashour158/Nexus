@@ -65,18 +65,22 @@ export function requireDatasetAccess(jwt: JwtPayload, spec: Record<string, unkno
   }
 }
 
-export async function requireFieldAccess(tenantId: string, roles: string[], spec: Record<string, unknown>) {
-  if (roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')) return;
+async function hasFieldAccess(tenantId: string, roles: string[], spec: Record<string, unknown>) {
+  if (roles.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')) return true;
   const mapping: Record<string,string> = { revenue: 'deal', deals: 'deal', leads: 'lead', activities: 'activity', accounts: 'account', contacts: 'contact' };
   const joins = Array.isArray(spec.joins) ? spec.joins : [];
   const modules = [spec.dataset, ...joins.map(j => j?.dataset)].map(dataset => mapping[String(dataset)]).filter(Boolean);
-  if (!modules.length) return;
-  if (!roles.length) throw new NexusError('FORBIDDEN', 'Role context required for analytics', 403);
+  if (!modules.length) return true;
+  if (!roles.length) return false;
   const result = await callInternalService<{ data?: { allowed: boolean } }>({
     service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
     path: '/api/v1/internal/reporting/field-access', method: 'POST', tenantId, body: { modules, roles },
   });
-  if (!result.data?.allowed) throw new NexusError('FORBIDDEN', 'Dataset requires unrestricted record and field access', 403);
+  return result.data?.allowed === true;
+}
+
+export async function requireFieldAccess(tenantId: string, roles: string[], spec: Record<string, unknown>) {
+  if (!await hasFieldAccess(tenantId, roles, spec)) throw new NexusError('FORBIDDEN', 'Dataset requires unrestricted record and field access', 403);
 }
 
 export async function registerQueryAnalyticsRoutes(
@@ -163,6 +167,15 @@ export async function registerQueryAnalyticsRoutes(
         '/analytics/datasets',
         { preHandler: requirePermission(PERMISSIONS.ANALYTICS.READ) },
         async (request, reply) => {
+          const check = (request.query as { check?: string }).check;
+          if (check !== undefined) {
+            if (!isDataset(check)) throw new ValidationError('unknown dataset');
+            const jwt = request.user as JwtPayload;
+            // Metadata-only probe. Execution and drilldown still authorize independently.
+            const allowed = canReadDataset(jwt, check) &&
+              await hasFieldAccess(jwt.tenantId, jwt.roles ?? [], { dataset: check });
+            return reply.send({ success: true, data: { allowed } });
+          }
           const datasets = describeAllDatasets().filter(({ dataset }) => canReadDataset(request.user as JwtPayload, dataset));
           return reply.send({ success: true, data: { datasets } });
         }

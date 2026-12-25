@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { useEffect, useState } from 'react';
 
 interface SsoConfig {
@@ -10,6 +11,12 @@ interface SsoConfig {
 }
 
 export default function SsoPage() {
+  const actor = useAuthStore(s => s.tenantId + '/' + s.userId);
+  return <SsoSettings key={actor} />;
+}
+
+function SsoSettings() {
+  const canEdit = useAuthStore(s => s.hasPermission('settings:update'));
   const [config, setConfig] = useState<SsoConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({
@@ -21,38 +28,52 @@ export default function SsoPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  const fetchConfig = () =>
-    fetch('/api/auth/sso/config')
-      .then(async (r) => (await r.json()) as { success?: boolean; data?: SsoConfig } | SsoConfig | null)
-      .then((d) => {
-        // 404/no-config returns an error envelope — treat anything without a
-        // provider as "not configured" rather than rendering the envelope.
-        const cfg = (d && 'data' in d ? d.data : d) as SsoConfig | null | undefined;
-        setConfig(cfg && cfg.provider ? cfg : null);
-        setLoading(false);
-      });
-
-  useEffect(() => {
-    void fetchConfig();
-  }, []);
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    await fetch('/api/auth/sso/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form),
-    });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
-    void fetchConfig();
+  const [error, setError] = useState('');
+  const fetchConfig = async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/sso/config', { signal, cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok || !body.success || (body.data !== null && !body.data?.provider)) throw Error();
+      if (!signal?.aborted) {
+        setConfig(body.data);
+        if (body.data) {
+          const { provider, entryPoint, issuer } = body.data;
+          setForm({provider, entryPoint, issuer, certificate:''});
+        }
+      }
+    } catch {
+      if (!signal?.aborted) setError('Could not load single sign-on settings.');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
   };
 
-  const handleToggle = async () => {
-    await fetch('/api/auth/sso/config/toggle', { method: 'PATCH' });
-    void fetchConfig();
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchConfig(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  const submit = async (toggle: boolean) => {
+    if (saving || loading) return;
+    setSaving(true);
+    setSaved(false);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/sso/config' + (toggle ? '/toggle' : ''), {
+        method: toggle ? 'PATCH' : 'POST',
+        ...(!toggle && {headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}),
+      });
+      if (!response.ok || !(await response.json()).success) throw Error();
+      await fetchConfig();
+      setSaved(!toggle);
+    } catch {
+      setError('Could not update single sign-on. Check the configuration before trying again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const providers = [
@@ -69,6 +90,9 @@ export default function SsoPage() {
         Configure SAML 2.0 or Azure AD SSO for enterprise login.
       </p>
 
+      {loading && <p role="status">Checking configuration…</p>}
+      {error && <p role="alert">{error} <button type="button" onClick={() => void fetchConfig()}>Reload settings</button></p>}
+      {!loading && !error && !config && <p role="status">Single sign-on has not been configured yet.</p>}
       {!loading && config ? (
         <div
           className={`mb-6 flex items-center justify-between rounded-xl border p-4 ${
@@ -87,7 +111,7 @@ export default function SsoPage() {
           </div>
           <button
             type="button"
-            onClick={handleToggle}
+            disabled={saving || loading || !canEdit} onClick={() => void submit(true)}
             className={`rounded-lg px-4 py-2 text-sm font-medium ${
               config.isActive
                 ? 'bg-error-container text-error hover:bg-error-container'
@@ -99,8 +123,9 @@ export default function SsoPage() {
         </div>
       ) : null}
 
-      <form
-        onSubmit={handleSave}
+      {canEdit && !loading && (config || !error || form.certificate) && <form
+        onChange={() => setSaved(false)}
+        onSubmit={e => { e.preventDefault(); void submit(false); }}
         className="rounded-xl border border-outline-variant bg-surface p-5 dark:border-outline-variant dark:bg-surface"
       >
         <h2 className="mb-4 font-semibold text-on-surface dark:text-outline">IdP Configuration</h2>
@@ -112,7 +137,7 @@ export default function SsoPage() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setForm((f) => ({ ...f, provider: p.id }))}
+                onClick={() => { setSaved(false); setForm((f) => ({ ...f, provider: p.id })); }}
                 className={`flex items-center gap-2 rounded-lg border p-3 text-sm transition-colors ${
                   form.provider === p.id
                     ? 'border-primary bg-primary-container text-primary '
@@ -134,7 +159,7 @@ export default function SsoPage() {
               type="url"
               placeholder="https://login.microsoftonline.com/{tenant}/saml2"
               className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm dark:border-outline dark:bg-surface-container-high "
-              value={form.entryPoint}
+              aria-label="SSO Entry Point URL" value={form.entryPoint}
               onChange={(e) => setForm((f) => ({ ...f, entryPoint: e.target.value }))}
             />
           </div>
@@ -144,7 +169,7 @@ export default function SsoPage() {
               required
               placeholder="nexus-crm-your-company"
               className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm dark:border-outline dark:bg-surface-container-high "
-              value={form.issuer}
+              aria-label="SP Entity ID / Issuer" value={form.issuer}
               onChange={(e) => setForm((f) => ({ ...f, issuer: e.target.value }))}
             />
           </div>
@@ -154,7 +179,7 @@ export default function SsoPage() {
               required
               rows={5}
               className="w-full resize-none rounded-lg border border-outline-variant px-3 py-2 font-mono text-xs dark:border-outline dark:bg-surface-container-high "
-              value={form.certificate}
+              aria-label="IdP Certificate (PEM)" value={form.certificate}
               onChange={(e) => setForm((f) => ({ ...f, certificate: e.target.value }))}
             />
           </div>
@@ -162,12 +187,12 @@ export default function SsoPage() {
 
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || loading || !canEdit}
           className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary disabled:opacity-50"
         >
-          {saving ? 'Saving...' : saved ? 'Saved!' : 'Save Configuration'}
+          {saving ? 'Saving...' : saved && !error ? 'Saved!' : 'Save Configuration'}
         </button>
-      </form>
+      </form>}
     </div>
   );
 }

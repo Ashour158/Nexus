@@ -50,10 +50,11 @@ async function apiFetchJson<T extends { success?: boolean; data?: unknown; error
   return body;
 }
 
-export function usePipelines() {
+export function usePipelines(enabled = true) {
   const h = useHeaders();
   const actor = useAuthStore(s => s.userId);
   return useQuery<Pipeline[]>({
+    enabled,
     queryKey: [...pipelineKeys.list(), h['x-tenant-id'], actor],
     queryFn: async () => {
       const r = await apiFetchJson<{ success: boolean; data: Pipeline[] }>('/api/crm/pipelines', { method: 'GET' }, h);

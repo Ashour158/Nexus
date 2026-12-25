@@ -31,13 +31,20 @@ function formatFieldValue(value: unknown): string {
 }
 
 export default function CustomModuleRecordDetailPage() {
+  const allowed = useAuthStore(s => s.hasPermission('data:read'));
+  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
+  if (!allowed) return <p className="p-6" role="alert">Ask your administrator for access to custom module records.</p>;
+  return <ReadablePage key={scope} />;
+}
+
+function ReadablePage() {
   const params = useParams<{ moduleApiName: string; recordId: string }>();
   const router = useRouter();
   const apiName = params.moduleApiName;
   const canWrite = useAuthStore(s => s.hasPermission('data:update') && s.hasPermission('data:read'));
   const recordId = params.recordId;
 
-  const { data: modules, isLoading: modulesLoading } = useCustomModules();
+  const { data: modules, isLoading: modulesLoading, isError: catalogError } = useCustomModules();
   const mod = useMemo(() => modules?.find((m) => m.apiName === apiName), [modules, apiName]);
   const moduleId = mod?.id;
 
@@ -84,6 +91,8 @@ export default function CustomModuleRecordDetailPage() {
     }
   }
 
+  if (catalogError) return <p className="p-6" role="alert">Could not load custom modules. Please try again.</p>;
+
   if (modulesLoading || recordsLoading) {
     return (
       <div className="mx-auto max-w-5xl space-y-4 px-4 py-8 sm:px-6">
@@ -93,12 +102,13 @@ export default function CustomModuleRecordDetailPage() {
     );
   }
 
-  if (!mod || !record || isError) {
+  if (isError) return <p className="p-6" role="alert">Could not load this record. Please try again.</p>;
+  if (!mod || !record) {
     return (
       <div className="mx-auto max-w-4xl space-y-4 px-4 py-12 sm:px-6">
-        <h1 className="text-xl font-semibold text-on-surface">Record not found</h1>
+        <h1 className="text-xl font-semibold text-on-surface">Record unavailable</h1>
         <p className="text-sm text-on-surface-variant">
-          The requested record does not exist in module <code>{apiName}</code> or you do not have access to it.
+          This record may have been archived, removed or shared with another team.
         </p>
         <Link href={`/modules/${apiName}`} className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline">
           <ArrowLeft className="h-4 w-4" />

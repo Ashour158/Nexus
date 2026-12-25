@@ -2,6 +2,7 @@
 
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BASE_URLS, apiClients } from '@/lib/api-client';
+import { mayListFields } from '@/lib/dataset-access';
 import { useAuthStore } from '@/stores/auth.store';
 import type {
   BiDashboard,
@@ -24,13 +25,17 @@ const bi = apiClients.bi;
 // Flexible query engine (analytics-service)
 // ---------------------------------------------------------------------------
 
+function useBiActor() {
+  return useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+}
+
 export function useFieldCatalog(dataset: Dataset) {
-  const tenant = useAuthStore(s => s.tenantId);
-  const user = useAuthStore(s => s.userId);
-  const permissions = useAuthStore(s => s.permissions);
+  const actor = useBiActor();
+  const enabled = useAuthStore(s => mayListFields(dataset, s.roles, s.hasPermission));
   return useQuery<FieldCatalog>({
     retry: false,
-    queryKey: ['analytics', 'fields', dataset, tenant, user, permissions],
+    enabled,
+    queryKey: ['analytics', 'fields', dataset, actor],
     queryFn: () => analytics.get<FieldCatalog>('/query/fields', { params: { dataset } }),
     staleTime: 5 * 60_000,
   });
@@ -50,9 +55,14 @@ export function runDrillDown(spec: DrillDownSpec): Promise<QueryResult> {
  * joined datasets' fields can appear (dotted) in the builder dropdowns.
  */
 export function useFieldCatalogs(datasets: Dataset[]) {
+  const actor = useBiActor();
+  const roles = useAuthStore(s => s.roles);
+  const can = useAuthStore(s => s.hasPermission);
   return useQueries({
     queries: datasets.map((dataset) => ({
-      queryKey: ['analytics', 'fields', dataset],
+      enabled: mayListFields(dataset, roles, can),
+      retry: false,
+      queryKey: ['analytics', 'fields', dataset, actor],
       queryFn: () => analytics.get<FieldCatalog>('/query/fields', { params: { dataset } }),
       staleTime: 5 * 60_000,
     })),
@@ -61,8 +71,9 @@ export function useFieldCatalogs(datasets: Dataset[]) {
 
 /** Live-preview query. Disabled until `enabled` is true (e.g. spec is valid). */
 export function useQueryPreview(spec: ReportSpec | null, enabled: boolean) {
+  const actor = useBiActor();
   return useQuery<QueryResult>({
-    queryKey: ['analytics', 'query', spec],
+    queryKey: ['analytics', 'query', spec, actor],
     queryFn: () => runQuery(spec as ReportSpec),
     enabled: enabled && spec != null,
     retry: false,
@@ -84,15 +95,17 @@ export function readDashboard(dashboard: BiDashboard & { isShared?: boolean }): 
 // ---------------------------------------------------------------------------
 
 export function useDashboards() {
+  const actor = useBiActor();
   return useQuery<BiDashboard[]>({
-    queryKey: ['bi', 'dashboards'],
+    queryKey: ['bi', 'dashboards', actor],
     queryFn: () => bi.get<BiDashboard[]>('/dashboards').then(rows => rows.map(readDashboard)),
   });
 }
 
 export function useDashboard(id: string | undefined) {
+  const actor = useBiActor();
   return useQuery<BiDashboard>({
-    queryKey: ['bi', 'dashboard', id],
+    queryKey: ['bi', 'dashboard', id, actor],
     queryFn: () => bi.get<BiDashboard>(`/dashboards/${id}`).then(readDashboard),
     enabled: Boolean(id),
   });
@@ -175,8 +188,9 @@ export function useReorderWidgets(dashboardId: string) {
 // ---------------------------------------------------------------------------
 
 export function useReports() {
+  const actor = useBiActor();
   return useQuery<BiReport[]>({
-    queryKey: ['bi', 'reports'],
+    queryKey: ['bi', 'reports', actor],
     queryFn: () => bi.get<BiReport[]>('/reports'),
   });
 }
@@ -207,8 +221,9 @@ export function runAdHocReport(spec: ReportSpec): Promise<QueryResult> {
 // ---------------------------------------------------------------------------
 
 export function useReportSchedules(reportId: string | undefined) {
+  const actor = useBiActor();
   return useQuery<BiReportSchedule[]>({
-    queryKey: ['bi', 'schedules', reportId],
+    queryKey: ['bi', 'schedules', reportId, actor],
     queryFn: () => bi.get<BiReportSchedule[]>(`/reports/${reportId}/schedules`),
     enabled: Boolean(reportId),
   });

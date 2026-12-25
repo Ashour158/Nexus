@@ -41,6 +41,18 @@ const STATUS_LABEL: Record<Status, string> = {
 };
 
 export default function SystemStatusPage(): JSX.Element {
+  const allowed = useAuthStore(s => s.isAdmin());
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+  if (!allowed) return (
+    <section className="space-y-2 p-6">
+      <h1 className="text-xl font-semibold">System status</h1>
+      <p role="alert">Only workspace administrators can view service health.</p>
+    </section>
+  );
+  return <AuthorizedSystemStatusPage key={actor} />;
+}
+
+function AuthorizedSystemStatusPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const [data, setData] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);

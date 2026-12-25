@@ -7,8 +7,9 @@ const get = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api-client', () => ({ api: { get } }));
 
 it('only links records confirmed readable and distinguishes an unavailable service from denied access', async () => {
-  get.mockRejectedValueOnce({ response: { status: 403 } })
+  get.mockResolvedValueOnce({ readable: false })
     .mockRejectedValueOnce({ status: 503 })
+    .mockResolvedValueOnce({ readable: true })
     .mockResolvedValueOnce({ firstName: 'Alex', lastName: 'Moss' });
   render(<QueryClientProvider client={new QueryClient()}>
     {['one','two','three'].map(id => <RecordReference key={id} path={'/leads/' + id} label="Lead" />)}
@@ -17,6 +18,7 @@ it('only links records confirmed readable and distinguishes an unavailable servi
   expect(await screen.findByText('Record unavailable')).toBeVisible();
   expect(screen.getByRole('link')).toHaveAttribute('href', '/leads/three');
   expect(screen.getByRole('link')).toHaveTextContent('Alex Moss');
-  expect(get).toHaveBeenCalledTimes(3);
-  expect(get).toHaveBeenCalledWith('/leads/one', expect.objectContaining({ quietAccessDenied: true }));
+  expect(get).toHaveBeenCalledTimes(4);
+  expect(get).not.toHaveBeenCalledWith('/leads/one', expect.anything());
+  expect(get).toHaveBeenCalledWith('/leads/one/visibility', expect.objectContaining({ quietAccessDenied: true }));
 });

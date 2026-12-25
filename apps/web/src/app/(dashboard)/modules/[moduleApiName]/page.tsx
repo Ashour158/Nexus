@@ -31,11 +31,18 @@ import {
 } from '@/hooks/use-custom-modules';
 
 export default function ModuleRecordsPage() {
+  const allowed = useAuthStore(s => s.hasPermission('data:read'));
+  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
+  if (!allowed) return <p className="p-6" role="alert">Ask your administrator for access to custom module records.</p>;
+  return <ReadablePage key={scope} />;
+}
+
+function ReadablePage() {
   const params = useParams<{ moduleApiName: string }>();
   const apiName = params.moduleApiName;
   const canWrite = useAuthStore(s => s.hasPermission('data:update') && s.hasPermission('data:read'));
 
-  const { data: modules, isLoading: modulesLoading } = useCustomModules();
+  const { data: modules, isLoading: modulesLoading, isError: catalogError } = useCustomModules();
   const mod = useMemo(() => modules?.find((m) => m.apiName === apiName), [modules, apiName]);
   const moduleId = mod?.id;
 
@@ -104,6 +111,8 @@ export default function ModuleRecordsPage() {
     }
   };
 
+  if (catalogError) return <p className="p-6" role="alert">Could not load custom modules. Please try again.</p>;
+
   if (modulesLoading) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
@@ -116,7 +125,8 @@ export default function ModuleRecordsPage() {
   if (!mod) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <EmptyState icon="Search" title="Module not found" description={`No module with API name "${apiName}".`} cta={{ label: 'Module Builder', href: '/settings/modules' }} />
+        <EmptyState icon="Search" title="Module unavailable" description="This module may have been removed or restricted to another team."
+          cta={canConfigure ? { label: 'Module Builder', href: '/settings/modules' } : undefined} />
       </div>
     );
   }

@@ -52,20 +52,24 @@ function OrgNode({ node, depth }: { node: OrgChartNode; depth: number }) {
 }
 
 export default function OrgChartPage() {
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canView = hasPermission('users:read');
-  const { data, isLoading, isError, error } = useOrgChart();
+  const canView = useAuthStore(s => s.hasPermission('users:read:all') ||
+    (s.hasPermission('reports:read:team') && s.hasPermission('deals:read:team')));
 
   if (!canView) {
     return (
       <div className="p-6">
         <div className="rounded-lg border border-warning/30 bg-warning-container px-4 py-3 text-sm text-on-warning-container">
-          You do not have permission to view the org chart (requires users:read).
+          The organization chart requires directory access or access to team reports and deals.
         </div>
       </div>
     );
   }
 
+  return <VisibleOrgChart />;
+}
+
+function VisibleOrgChart() {
+  const { data, isLoading, isError } = useOrgChart();
   const roots = data?.nodes ?? [];
 
   return (
@@ -88,7 +92,7 @@ export default function OrgChartPage() {
 
       {isError ? (
         <div className="rounded-lg border border-error/30 bg-error-container px-4 py-3 text-sm text-on-error-container">
-          Failed to load org chart: {error instanceof Error ? error.message : 'Unknown error'}
+          Could not load the organization chart. Try again shortly.
         </div>
       ) : isLoading ? (
         <div className="rounded-xl border border-outline-variant bg-surface p-8 text-center text-sm text-on-surface-variant">

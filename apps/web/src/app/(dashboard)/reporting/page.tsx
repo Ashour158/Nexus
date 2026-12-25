@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { useEffect, useState } from 'react';
 import { BarChart3 } from 'lucide-react';
 import {
@@ -20,6 +21,18 @@ interface ReportData {
 }
 
 export default function ReportingPage() {
+  const allowed = useAuthStore(s => s.hasPermission('settings:read'));
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
+  if (!allowed) return (
+    <section className="space-y-2 p-6">
+      <h1 className="text-xl font-semibold">Saved reports</h1>
+      <p role="alert">Viewing saved report definitions requires workspace settings access.</p>
+    </section>
+  );
+  return <AuthorizedReportingPage key={actor} />;
+}
+
+function AuthorizedReportingPage() {
   const [reports, setReports] = useState<ReportData[]>([]);
   const [activeReport, setActiveReport] = useState<ReportData | null>(null);
   const [loadError, setLoadError] = useState('');

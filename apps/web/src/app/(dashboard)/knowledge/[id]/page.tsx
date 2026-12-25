@@ -29,7 +29,7 @@ export default function KnowledgeArticlePage() {
   const canRead = hasPermission('knowledge:read');
   const canManage = hasPermission('knowledge:manage');
   const { confirm, ConfirmDialog } = useConfirm();
-  const articleQuery = useKnowledgeArticle(id);
+  const articleQuery = useKnowledgeArticle(canRead ? id : '', !canManage);
   const updateArticle = useUpdateKnowledgeArticle();
   const publishArticle = usePublishKnowledgeArticle();
   const archiveArticle = useArchiveKnowledgeArticle();
@@ -94,7 +94,8 @@ export default function KnowledgeArticlePage() {
     return (
       <div className="p-6">
         <div className="rounded-xl border border-error/30 bg-error-container p-4 text-sm text-error">
-          Article not found.
+          {articleQuery.isError ? 'Could not load the article. Please try again.' :
+            'This article is unavailable. It may be unpublished or have been removed.'}
         </div>
         <Link href="/knowledge" className="mt-2 inline-block text-sm underline">
           Back to knowledge base

@@ -1,6 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowDown, ArrowUp, Mail, PauseCircle, Trash2 } from 'lucide-react';
@@ -140,12 +141,39 @@ function mapFrontendStepToBackend(s: Step): BackendCadenceStep {
 }
 
 export default function CadenceBuilderPage() {
-  const params = useParams<{ id: string }>();
+  const { id } = useParams<{ id: string }>();
+  const read = useAuthStore(s => s.hasPermission('settings:read'));
+  const write = useAuthStore(s => s.hasPermission('settings:update'));
+  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
+  if (!read || (id === 'new' && !write)) return (
+    <div className="p-6" role="alert">
+      Ask your administrator for access to cadence setup.
+      <Link href="/cadences" className="ms-2 underline">Back to cadences</Link>
+    </div>
+  );
+  if (!write) return <CadencePreview id={id} />;
+  return <CadenceEditor key={scope + '/' + id} id={id} />;
+}
+
+function CadencePreview({ id }: { id: string }) {
+  const { data, isLoading, isError } = useCadence(id);
+  if (isLoading) return <Skeleton className="h-12 w-full" />;
+  if (isError || !data) return <p role="alert">Could not load the cadence. Check the link and try again.</p>;
+  return (
+    <section className="space-y-3 p-6">
+      <Link href="/cadences" className="underline">Back to cadences</Link>
+      <h1 className="text-xl font-semibold">{data.name}</h1>
+      <p>Read only · {data.isActive ? 'Active' : 'Inactive'}</p>
+      <ol className="list-decimal space-y-2 ps-6">
+        {data.steps.map(step => <li key={step.position}>{step.subject || step.taskTitle || step.type}</li>)}
+      </ol>
+    </section>
+  );
+}
+
+function CadenceEditor({ id }: { id: string }) {
   const router = useRouter();
-  const id = params?.id ?? '';
   const isNew = id === 'new';
-  const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canRead = hasPermission('workflows:read');
   const { data: cadence, isLoading, error } = useCadence(isNew ? '' : id);
   const createMutation = useCreateCadence();
   const updateMutation = useUpdateCadence();
@@ -206,16 +234,6 @@ export default function CadenceBuilderPage() {
   }, [isNew, cadence, initialized]);
 
   const selected = useMemo(() => steps.find((s) => s.id === selectedId) ?? steps[0], [selectedId, steps]);
-
-  if (!canRead) {
-    return (
-      <div className="p-4">
-        <div className="rounded-xl border border-warning/30 bg-warning-container p-4 text-sm text-on-warning-container">
-          You do not have permission to view cadences.
-        </div>
-      </div>
-    );
-  }
 
   function updateStep(partial: Partial<Step>) {
     if (!selected) return;

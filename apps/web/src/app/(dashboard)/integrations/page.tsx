@@ -1,4 +1,6 @@
 'use client';
+
+import { ProviderAccess } from '@/components/integrations/provider-access';
 import { ModuleGate } from '@/components/layout/module-gate';
 import { accessDenied } from '@/lib/access-denied';
 import { PermissionDenied } from '@/components/ui/permission-denied';
@@ -46,7 +48,7 @@ function scopeList(connection: OAuthConnection): string[] {
 }
 
 export default function ConnectionsAndSyncPage(): JSX.Element {
-  return <ModuleGate path="/integrations"><ConnectionsAndSyncPageContent /></ModuleGate>;
+  return <ModuleGate path="/integrations"><ProviderAccess title="Connections &amp; Sync"><ConnectionsAndSyncPageContent /></ProviderAccess></ModuleGate>;
 }
 
 function ConnectionsAndSyncPageContent() {

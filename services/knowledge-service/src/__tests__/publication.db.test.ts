@@ -33,12 +33,17 @@ it.skipIf(!url)('withholds attachments and unpublished articles from portal pers
     const get = (persona: string, path = root + '/' + row.id) => app.inject({ url: path, headers: { 'x-persona': persona } });
     expect((await get('reader')).statusCode).toBe(404);
     expect((await get('reader', root + '?status=DRAFT')).json().data).toEqual([]);
+    const link = root + '?view=published-detail&articleId=' + row.id;
+    expect((await get('reader', link + '&status=DRAFT')).json().data).toEqual([]);
     await service.publishArticle(tenantId, row.id);
+    expect((await get('reader', link)).json().data).toMatchObject([{id:row.id, attachments:files}]);
+    expect((await get('foreign', link)).json().data).toEqual([]);
     expect((await get('reader')).json().data.attachments).toEqual(files);
     expect((await get('reader', root)).body).not.toContain('private.txt');
     expect((await get('foreign')).statusCode).toBe(404);
     for (const role of ['customer','support']) expect((await get(role)).statusCode).toBe(403);
     await service.archiveArticle(tenantId, row.id);
+    expect((await get('reader', link)).json().data).toEqual([]);
     expect((await get('reader')).statusCode).toBe(404);
   } finally {
     await app.close();

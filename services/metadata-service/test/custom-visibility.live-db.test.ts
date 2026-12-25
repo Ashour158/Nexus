@@ -165,6 +165,10 @@ it.skipIf(!url)('limits custom corrections, grouped reports, workflow data and s
     const make = (ownerId:string) => prisma.customRecord.create({data:{tenantId,moduleId,ownerId,data:{zone:'South'}}});
     const [a,b,c] = await Promise.all([make('rep'),make('rep'),make('other')]);
     const base = '/api/v1/custom-modules/'+moduleId+'/records';
+    const link = (id: string) => metadata.inject(base+'?view=register&recordId='+id+'&pageSize=1');
+    expect((await link(a.id)).json().data).toMatchObject({total:1,data:[{id:a.id}]});
+    expect((await link(c.id)).json().data).toMatchObject({total:0,data:[]});
+    expect((await metadata.inject(base+'/'+c.id)).statusCode).toBe(404);
     const revisions = [a,b,c].map(row => ({id:row.id,updatedAt:row.updatedAt.toISOString()}));
     const correct = (preview:boolean,rows=revisions,field='zone') => metadata.inject({
       url:base+'/correct',method:'POST',payload:{preview,rows,field,value:'North'},

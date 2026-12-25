@@ -43,7 +43,7 @@ export function AnalyticsExplorer() {
   const template = STARTER_TEMPLATES.find(t => t.dataset === dataset);
   const spec = countChart(dataset);
   const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
-  const pipelines = usePipelines();
+  const pipelines = usePipelines(canReadDeals && dataset === 'deals');
   const stages = new Map((pipelines.data ?? []).flatMap(p => (p.stages ?? []).map(stage => [stage.id, stage.name] as const)));
   const query = useQuery({
     queryKey: ['analytics', 'quick-chart', tenant, user, roles, permissions, dataset, dataset === 'deals' ? pipelines.dataUpdatedAt : null],

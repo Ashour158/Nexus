@@ -117,7 +117,8 @@ export async function registerSsoRoutes(app: FastifyInstance, prisma: AuthPrisma
         const jwt = (req as any).user as { tenantId: string };
         const tenantId = jwt.tenantId;
         const config = await prisma.ssoConfiguration.findFirst({ where: { tenantId } });
-        if (!config) return reply.status(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'SSO configuration not found', requestId: req.id } });
+        reply.header('Cache-Control', 'private, no-store');
+        if (!config) return reply.send({ success: true, data: null });
         return reply.send({ success: true, data: { ...config, certificate: config.certificate ? '***' : null } });
       });
 

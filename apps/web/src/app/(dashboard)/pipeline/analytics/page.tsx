@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, BarChart3, Gauge, Hourglass, Target } from 'lucide-react';
 import { EmptyState } from '@/components/dashboard/EmptyState';
 import { StatCard } from '@/components/dashboard/StatCard';
+import { useWorkspaceDealAccess } from '@/hooks/use-analytics';
 import { AnalyticsReadModelSection } from './analytics-readmodel';
 
 const PipelineFunnelChart = dynamic(
@@ -21,8 +22,12 @@ const DealFlowChart = dynamic(
 
 export default function PipelineAnalyticsPage() {
   const uiLabel = useWorkspaceLabel();
-  const canReadAll = useAuthStore(s => !s.roles.includes('READ_ONLY') && s.hasPermission('deals:read:all'));
-  const viewer = useAuthStore(s => [s.tenantId, s.userId].join(':'));
+  const access = useWorkspaceDealAccess();
+  const summary = access === 'allowed' ? <AnalyticsReadModelSection />
+    : access === 'unavailable' ? <p role="alert">{uiLabel("Unable to verify company-wide reporting access. Try again later.")}</p>
+    : access === 'restricted' ? <p role="status">{uiLabel("This view is limited to your accessible deals. Company-wide totals require additional access.")}</p>
+    : null;
+  const viewer = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
   const { data: reportData, isLoading, error } = useQuery({
     queryKey: ['reports', 'pipeline', viewer],
     queryFn: async () => {
@@ -71,11 +76,11 @@ export default function PipelineAnalyticsPage() {
             {uiLabel("Deep visibility into conversions, velocity, and forecast confidence.")}
           </p>
         </header>
-        {canReadAll && <AnalyticsReadModelSection />}
+        {summary}
         <EmptyState
           icon={<BarChart3 className="h-5 w-5" />}
-          title={uiLabel("Pipeline analytics not yet available")}
-          description={uiLabel("The reporting service is not configured or returned no data. Please check back later.")}
+          title={uiLabel(error ? "Unable to load the pipeline" : "No pipeline activity to display")}
+          description={uiLabel(error ? "Check your access or try again later." : "No stage data was returned for the deals you can view.")}
         />
       </div>
     );
@@ -90,7 +95,7 @@ export default function PipelineAnalyticsPage() {
         </p>
       </header>
 
-      <AnalyticsReadModelSection />
+      {summary}
 
       <section className="rounded-xl border border-outline-variant bg-surface p-4">
         <h2 className="mb-3 text-sm font-semibold text-on-surface">{uiLabel("Funnel visualization")}</h2>

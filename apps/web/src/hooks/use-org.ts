@@ -1,3 +1,4 @@
+import { useAuthStore } from '@/stores/auth.store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 
@@ -205,8 +206,9 @@ export function useDeleteLevel() {
 // ---------------------------------------------------------------------------
 
 export function useOrgChart() {
+  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
   return useQuery<OrgChart>({
-    queryKey: orgKeys.chart,
+    queryKey: [...orgKeys.chart, scope],
     queryFn: async () => {
       // The org-chart endpoint returns the tree in `data` and truncation in
       // `meta`. The typed client unwraps `data` only, so the shape is

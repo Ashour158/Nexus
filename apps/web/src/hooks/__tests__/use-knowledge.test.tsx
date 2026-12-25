@@ -61,6 +61,16 @@ describe('useKnowledge', () => {
     expect(result.current.data?.id).toBe('a1');
   });
 
+  it('resolves a reader link only within the published catalog', async () => {
+    vi.mocked(apiClients.knowledge.get).mockResolvedValueOnce([]);
+    const { result } = renderHook(() => useKnowledgeArticle('a1', true), { wrapper: createWrapper() });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(apiClients.knowledge.get).toHaveBeenCalledWith('/knowledge/articles', {
+      params: { articleId: 'a1', view: 'published-detail' },
+    });
+    expect(result.current.data).toBeNull();
+  });
+
   it('fetches categories', async () => {
     vi.mocked(apiClients.knowledge.get).mockResolvedValueOnce([{ id: 'cat1', name: 'Category 1', position: 0 }]);
 

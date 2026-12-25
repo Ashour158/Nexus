@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 
@@ -132,16 +133,20 @@ export const moduleKeys = {
 // Modules
 // ---------------------------------------------------------------------------
 
+function useModuleScope() {
+  return useAuthStore(s => [s.tenantId, s.userId, ...s.roles, ...s.permissions].join('/'));
+}
+
 export function useCustomModules() {
   return useQuery<CustomModule[]>({
-    queryKey: moduleKeys.modules(),
+    queryKey: [...moduleKeys.modules(), useModuleScope()],
     queryFn: () => api.get<CustomModule[]>('/custom-modules'),
   });
 }
 
 export function useCustomModule(moduleId: string | undefined) {
   return useQuery<CustomModule>({
-    queryKey: moduleKeys.module(moduleId ?? ''),
+    queryKey: [...moduleKeys.module(moduleId ?? ''), useModuleScope()],
     queryFn: () => api.get<CustomModule>(`/custom-modules/${moduleId}`),
     enabled: Boolean(moduleId),
   });
@@ -181,7 +186,7 @@ export function useDeleteModule() {
 
 export function useModuleFields(moduleId: string | undefined) {
   return useQuery<CustomField[]>({
-    queryKey: moduleKeys.fields(moduleId ?? ''),
+    queryKey: [...moduleKeys.fields(moduleId ?? ''), useModuleScope()],
     queryFn: () => api.get<CustomField[]>(`/custom-modules/${moduleId}/fields`),
     enabled: Boolean(moduleId),
   });
@@ -233,7 +238,7 @@ export function useReorderFields(moduleId: string) {
 
 export function useModuleLayouts(moduleId: string | undefined) {
   return useQuery<CustomLayout[]>({
-    queryKey: moduleKeys.layouts(moduleId ?? ''),
+    queryKey: [...moduleKeys.layouts(moduleId ?? ''), useModuleScope()],
     queryFn: () => api.get<CustomLayout[]>(`/custom-modules/${moduleId}/layouts`),
     enabled: Boolean(moduleId),
   });
@@ -272,7 +277,7 @@ export function useModuleRecords(
     archived: filters.archived ?? false,
   };
   return useQuery<RecordListResult>({
-    queryKey: moduleKeys.records(moduleId ?? '', normalized),
+    queryKey: [...moduleKeys.records(moduleId ?? '', normalized), useModuleScope()],
     queryFn: () =>
       api.get<RecordListResult>(`/custom-modules/${moduleId}/records`, {
         params: {
@@ -288,9 +293,15 @@ export function useModuleRecords(
 }
 
 export function useModuleRecord(moduleId: string | undefined, recordId: string | undefined) {
-  return useQuery<CustomRecord>({
-    queryKey: moduleKeys.record(moduleId ?? '', recordId ?? ''),
-    queryFn: () => api.get<CustomRecord>(`/custom-modules/${moduleId}/records/${recordId}`),
+  return useQuery<CustomRecord | null>({
+    queryKey: [...moduleKeys.record(moduleId ?? '', recordId ?? ''), useModuleScope()],
+    queryFn: async () => {
+      // Resolve a deep link inside the same owner-scoped register as the list.
+      const result = await api.get<RecordListResult>(`/custom-modules/${moduleId}/records`, {
+        params: { view: 'register', recordId, pageSize: 1 },
+      });
+      return result.data.find(row => row.id === recordId) ?? null;
+    },
     enabled: Boolean(moduleId && recordId),
   });
 }

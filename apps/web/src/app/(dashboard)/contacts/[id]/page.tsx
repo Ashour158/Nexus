@@ -104,6 +104,7 @@ function ContactDetailPageContent() {
   const [documentOpen, setDocumentOpen] = useState(false);
   const canLog = useAuthStore(s => s.hasPermission('activities:create'));
   const canUpdate = useAuthStore((s) => s.hasPermission('contacts:update'));
+  const canPortal = useAuthStore(s => s.hasPermission('settings:read'));
   const contactQuery = useContact(contactId);
   useRealtimeContact(contactId);
   const dealsQuery = useContactDeals(contactId);
@@ -292,9 +293,9 @@ function ContactDetailPageContent() {
                 disabled={contact.doNotEmail || !contact.gdprConsent}
                 disabledReason="Contact has opted out of email"
               />
-              <Link href={`/contacts/${contactId}/portal`}>
+              {canPortal && <Link href={`/contacts/${contactId}/portal`}>
                 <Button variant="secondary">Portal</Button>
-              </Link>
+              </Link>}
             </div>
           </div>
           {!canUpdate ? (

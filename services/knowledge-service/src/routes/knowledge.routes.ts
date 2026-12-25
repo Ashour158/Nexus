@@ -94,6 +94,13 @@ export async function registerKnowledgeRoutes(
 
   app.get('/api/v1/knowledge/articles', { preHandler: KB_READ }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
+    // Resolve reader links against published content only. Never reveal whether
+    // an unavailable link points at a draft, a removed article or another tenant.
+    if ((request.query as { view?: string }).view === 'published-detail') {
+      const { articleId } = z.object({ articleId: z.string().cuid() }).parse(request.query);
+      const article = await knowledge.getArticle(tenantId, articleId, false);
+      return reply.send({ success: true, data: article ? [article] : [] });
+    }
     const query = z.object({ categoryId: z.string().optional(), status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(), search: z.string().optional() }).parse(request.query);
     return reply.send({ success: true, data: await knowledge.listArticles(tenantId, editor(request) ? query : { ...query, status: 'PUBLISHED' }) });
   });

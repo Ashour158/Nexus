@@ -40,15 +40,27 @@ export async function nextActivities(dealIds: string[], signal: AbortSignal) {
 export function useDealContext(deals: RegisterDeal[]) {
   const tenant = useAuthStore(s => s.tenantId);
   const user = useAuthStore(s => s.userId);
+  const canReadAccounts = useAuthStore(s => s.hasPermission('accounts:read'));
   const accountIds = [...new Set(deals.filter(d => !d.accountName && !d.account?.name).map(d => d.accountId).filter(Boolean))].sort();
   const dealIds = deals.map(d => d.id).sort();
   const accounts = useQuery({
     queryKey: ['accounts', 'list', 'deal-context', tenant, user, accountIds],
-    queryFn: ({ signal }) => lookup(accountIds, async id => {
+    queryFn: async ({ signal }) => {
+      if (process.env.NODE_ENV === 'development') return lookup(accountIds, async id => {
       const account = await apiClients.accounts.get<{ name: string }>('/accounts/' + encodeURIComponent(id), { signal, quietAccessDenied: true });
       return account.name;
-    }, signal),
-    enabled: accountIds.length > 0,
+      }, signal);
+      const labels = new Map<string,string>();
+      for (let start=0; start<accountIds.length; start+=30) {
+        const ids = accountIds.slice(start,start+30);
+        const rows = await apiClients.accounts.get<Array<{id:string;name:string}>>('/accounts/reference-labels', {
+          params:{ids:ids.join(',')}, signal,
+        });
+        for (const row of rows) if (ids.includes(row.id)) labels.set(row.id,row.name);
+      }
+      return Object.fromEntries(labels);
+    },
+    enabled: canReadAccounts && accountIds.length > 0,
     staleTime: 60_000,
   });
   const activities = useQuery({
@@ -63,6 +75,6 @@ export function useDealContext(deals: RegisterDeal[]) {
     if (activity) steps.set(id, activity);
     scheduled.set(id, !!activity);
   }
-  return { accounts: new Map(Object.entries(accounts.data ?? {})), steps, scheduled,
-    complete: activities.isSuccess, accountsLoaded: accounts.isSuccess };
+  return { accounts: new Map(Object.entries(canReadAccounts ? accounts.data ?? {} : {})), steps, scheduled,
+    complete: activities.isSuccess, accountsLoaded: !canReadAccounts || accounts.isSuccess };
 }

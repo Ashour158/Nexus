@@ -19,12 +19,13 @@ const field = 'mt-1 block h-10 w-full min-w-0 rounded-md border border-outline-v
 type Report = { asOf?: string; period?: string; source?: string; performance: SalesRow[]; owners?: string[]; currencies?: string[] };
 
 export default function ReportsPage() {
+  const tr = useWorkspaceLabel();
   const allowed = useAuthStore(s => s.hasPermission('deals:read'));
   const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
   if (!allowed) return (
     <section className="space-y-2 p-6">
-      <h1 className="text-xl font-semibold">Sales reports</h1>
-      <p role="alert">Ask your workspace administrator for deal access to view sales reports.</p>
+      <h1 className="text-xl font-semibold">{tr('Sales reports')}</h1>
+      <p role="alert">{tr('Your role cannot view this report. Ask your workspace administrator for access.')}</p>
     </section>
   );
   return <AuthorizedReportsPage key={actor} />;

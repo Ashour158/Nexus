@@ -134,7 +134,7 @@ export const moduleKeys = {
 // ---------------------------------------------------------------------------
 
 function useModuleScope() {
-  return useAuthStore(s => [s.tenantId, s.userId, ...s.roles, ...s.permissions].join('/'));
+  return useAuthStore(s => [s.tenantId, s.userId, ...(s.roles ?? []), ...(s.permissions ?? [])].join('/'));
 }
 
 export function useCustomModules() {

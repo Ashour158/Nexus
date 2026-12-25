@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { requirePermission, PERMISSIONS } from '@nexus/service-utils';
 import { z } from 'zod';
@@ -40,10 +40,8 @@ export function registerRecordVisibility(app: FastifyInstance, prisma: CrmPrisma
     return reply.send({ success:true, data:visible.map(({id,name}) => ({id,name})) });
   });
 
-  for (const resource of ['lead', 'account', 'contact', 'deal'] as const) {
-    app.get('/api/v1/' + resource + 's/:id/visibility', {
-      preHandler: requirePermission(permissions[resource]),
-    }, async (request, reply) => {
+  const visibility = (resource: keyof typeof permissions) =>
+    async (request: FastifyRequest, reply: FastifyReply) => {
       const { id } = key.parse(request.params);
       const jwt = request.user as JwtPayload;
       const token = request.headers.authorization;
@@ -60,6 +58,9 @@ export function registerRecordVisibility(app: FastifyInstance, prisma: CrmPrisma
       const readable = !!row && await canAccessRecord(prisma, jwt.tenantId, jwt, resource, row,
         'read', access.teamIds ?? await resolveSubordinateIds(jwt, token));
       return reply.header('cache-control', 'private, no-store').send({ success: true, data: { readable } });
-    });
-  }
+    };
+  app.get('/api/v1/leads/:id/visibility', { preHandler: requirePermission(permissions.lead) }, visibility('lead'));
+  app.get('/api/v1/accounts/:id/visibility', { preHandler: requirePermission(permissions.account) }, visibility('account'));
+  app.get('/api/v1/contacts/:id/visibility', { preHandler: requirePermission(permissions.contact) }, visibility('contact'));
+  app.get('/api/v1/deals/:id/visibility', { preHandler: requirePermission(permissions.deal) }, visibility('deal'));
 }

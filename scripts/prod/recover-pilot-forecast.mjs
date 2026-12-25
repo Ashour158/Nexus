@@ -1,5 +1,5 @@
 // Run inside the matching planning-service image with normal relay replay disabled.
-// Default is inspection. No domain topics are published. Only missing-FX records
+// Default is inspection. No domain topics are published. Missing FX or explicitly selected forecast conflicts
 // are applied, using the normal tenant/version fence. Unrelated failures remain
 // available in the SAME dead-letter queue, atomically with the offset change.
 import { Kafka } from 'kafkajs';
@@ -11,6 +11,9 @@ import { createForecastRollupService, normalizeDealEvent } from './dist/services
 const topic = 'nexus.crm.deals.dlq';
 const groupId = 'dlq-replay-' + topic;
 const apply = process.env.REPAIR_WINDOW;
+if (process.env.REPAIR_KIND && process.env.REPAIR_KIND !== 'forecast-conflict') {
+  throw Error('Unknown forecast recovery kind');
+}
 const kafka = new Kafka({ brokers: process.env.KAFKA_BROKERS.split(','), logLevel: 0 });
 const admin = kafka.admin();
 const reader = kafka.consumer({ groupId: 'forecast-inspection-' + Date.now(), retry: { retries: 0 } });
@@ -49,7 +52,13 @@ try {
   let samples = 0;
   for (const message of rows.values()) {
     const event = JSON.parse(message.value.toString());
-    if (String(message.headers.errorMessage) !== 'Missing FX. Replay after rates are available.') {
+    const failure = String(message.headers.errorMessage);
+    const recoverable = process.env.REPAIR_KIND === 'forecast-conflict'
+      ? failure.includes('prisma.dealForecastState.upsert()') &&
+        failure.includes('Transaction failed due to a write conflict or a deadlock') &&
+        event.source === 'crm-service' && Number.isSafeInteger(event.payload?.dealVersion)
+      : failure === 'Missing FX. Replay after rates are available.';
+    if (!recoverable) {
       keep.push({ key: message.key, value: message.value, partition: 0,
         headers: { ...message.headers, priorDlqOffset: message.offset } });
       continue;
@@ -61,7 +70,9 @@ try {
       samples++;
       continue;
     }
-    if (!input) throw Error('Incomplete deal identity');
+    if (!input || (process.env.REPAIR_KIND === 'forecast-conflict' && input.sourceVersion == null)) {
+      throw Error('Incomplete deal identity or version');
+    }
     const id = event.tenantId + ':' + event.eventId;
     if (ids.has(id)) throw Error('Repeated event. Inspect before recovery.');
     ids.add(id);

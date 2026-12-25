@@ -355,9 +355,7 @@ function ContactDetailPageContent() {
                   label="Account"
                   value={
                     contact.accountId ? (
-                      <Link href={`/accounts/${contact.accountId}`} className="font-semibold text-primary hover:underline">
-                        <RecordReference path={'/accounts/'+contact.accountId} label="Account"/>
-                      </Link>
+                      <RecordReference path={'/accounts/'+contact.accountId} label="Account"/>
                     ) : (
                       'Unassigned'
                     )
@@ -583,7 +581,7 @@ function ContactOverviewTab({
         <DetailItem label="Twitter / X" value={contact.twitterHandle ?? 'Not set'} />
         <DetailItem label="Address" value={[contact.address, contact.city, contact.country].filter(Boolean).join(', ') || 'Not set'} />
         <DetailItem label="Timezone" value={contact.timezone ?? 'Not set'} />
-        <DetailItem label="Account" value={contact.accountId ? <Link href={`/accounts/${contact.accountId}`} className="font-semibold text-primary hover:underline"><RecordReference path={'/accounts/'+contact.accountId} label="Account"/></Link> : 'Unassigned'} />
+        <DetailItem label="Account" value={contact.accountId ? <RecordReference path={'/accounts/'+contact.accountId} label="Account"/> : 'Unassigned'} />
       </InfoCard>
 
       <InfoCard title="Consent & controls" icon={<ShieldCheck className="h-4 w-4" />}>

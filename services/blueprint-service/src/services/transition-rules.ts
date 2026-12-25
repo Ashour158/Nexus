@@ -21,27 +21,32 @@ export function getSnapshotField(snapshot: Record<string, unknown>, field: strin
   const parts = field.split('.');
   let cur: unknown = snapshot;
   for (const p of parts) {
-    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (cur === null || cur === undefined || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, p)) return undefined;
     cur = (cur as Record<string, unknown>)[p];
   }
   return cur;
 }
 
+function missing(value: unknown): boolean {
+  return value == null || (typeof value === 'string' && !value.trim()) ||
+    (Array.isArray(value) && value.length === 0);
+}
+
 /** Evaluate one criteria rule against a snapshot. Returns an error string or null. */
 export function evalRule(rule: Rule, snapshot: Record<string, unknown>): string | null {
-  const fail = (fallback: string) => rule.errorMessage ?? fallback;
+  const fail = (fallback: string) => rule.errorMessage?.trim() || fallback;
   switch (rule.type) {
     case 'required_field': {
       if (!rule.field) return fail('A required field is missing.');
       const v = getSnapshotField(snapshot, rule.field);
-      if (v === undefined || v === null || v === '') return fail(`Field "${rule.field}" is required.`);
+      if (missing(v)) return fail(`Field "${rule.field}" is required.`);
       return null;
     }
     case 'min_value': {
-      if (!rule.field || rule.minValue === undefined) return fail('A minimum-value rule is misconfigured.');
+      if (!rule.field || typeof rule.minValue !== 'number' || !Number.isFinite(rule.minValue)) return fail('A minimum-value rule is misconfigured.');
       const raw = getSnapshotField(snapshot, rule.field);
-      const n = typeof raw === 'number' ? raw : Number(raw);
-      if (Number.isNaN(n) || n < rule.minValue)
+      const n = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < rule.minValue)
         return fail(`Field "${rule.field}" must be at least ${rule.minValue}.`);
       return null;
     }
@@ -64,7 +69,7 @@ export function evalRule(rule: Rule, snapshot: Record<string, unknown>): string 
       return fail(`A completed "${want}" activity is required.`);
     }
     case 'contact_linked': {
-      if (snapshot.contactId) return null;
+      if (typeof snapshot.contactId === 'string' && snapshot.contactId.trim()) return null;
       const linked = snapshot.linkedContacts;
       if (Array.isArray(linked) && linked.length > 0) return null;
       return fail('A linked contact is required.');
@@ -79,7 +84,10 @@ export function evalCriteria(criteria: unknown, snapshot: Record<string, unknown
   if (!Array.isArray(criteria)) return [];
   const errors: string[] = [];
   for (const raw of criteria) {
-    if (!raw || typeof raw !== 'object') continue;
+    if (!raw || typeof raw !== 'object') {
+      errors.push('Invalid transition criterion.');
+      continue;
+    }
     const msg = evalRule(raw as Rule, snapshot);
     if (msg) errors.push(msg);
   }
@@ -157,8 +165,8 @@ export interface DuringViolation {
  * Returns the list of specific violations (empty ⇒ all satisfied).
  *
  * - mandatoryFields: each key must be present & non-empty in `data`.
- * - mandatoryActions: each action id must be truthy in `checklist`.
- * - checklist: each item with `required !== false` must be truthy in `checklist`.
+ * - mandatoryActions: each action id must be true in `checklist`.
+ * - checklist: each item with `required !== false` must be true in `checklist`.
  */
 export function validateDuring(
   during: DuringConfig,
@@ -169,7 +177,7 @@ export function validateDuring(
 
   for (const field of during.mandatoryFields) {
     const v = getSnapshotField(data, field);
-    if (v === undefined || v === null || v === '') {
+    if (missing(v)) {
       violations.push({
         requirement: 'mandatory_field',
         id: field,
@@ -179,7 +187,7 @@ export function validateDuring(
   }
 
   for (const action of during.mandatoryActions) {
-    if (!checklist[action.id]) {
+    if (checklist[action.id] !== true) {
       violations.push({
         requirement: 'mandatory_action',
         id: action.id,
@@ -189,7 +197,7 @@ export function validateDuring(
   }
 
   for (const item of during.checklist) {
-    if (item.required && !checklist[item.id]) {
+    if (item.required && checklist[item.id] !== true) {
       violations.push({
         requirement: 'checklist_item',
         id: item.id,

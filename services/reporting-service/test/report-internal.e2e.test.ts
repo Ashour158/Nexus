@@ -191,6 +191,17 @@ describe('reporting internal paths end to end', () => {
     expect(result.rows[0].email).toBe('other@example.com');
   });
 
+  it('rejects aggregate reports without an audience or with an own-only reader', async () => {
+    const query: ReportQuery = { objectType:'pipeline_analytics', columns:['totalDeals'], filters:[], limit:10, offset:0 };
+    for (const audience of [undefined, [{sub:'seller', roles:['REP'], permissions:['deals:read:own']}]]) {
+      await expect(executeReport({} as any, TENANT, query, { serviceToken:SERVICE_TOKEN, audience }))
+        .rejects.toThrow('Tenant-wide deals access required');
+    }
+    expect(clickhouseQueries).toHaveLength(0);
+  });
+
+  const audience = [{ sub:'owner', roles:['ADMIN'], permissions:['deals:read:all'] }];
+
   it('returns non-empty pipeline analytics rows through the internal analytics route', async () => {
     const result = await executeReport(
       {} as any,
@@ -202,7 +213,7 @@ describe('reporting internal paths end to end', () => {
         limit: 50,
         offset: 0,
       },
-      { serviceToken: SERVICE_TOKEN }
+      { serviceToken: SERVICE_TOKEN, audience }
     );
 
     expect(result.rows).toHaveLength(1);
@@ -222,7 +233,7 @@ describe('reporting internal paths end to end', () => {
         limit: 50,
         offset: 0,
       },
-      { serviceToken: SERVICE_TOKEN }
+      { serviceToken: SERVICE_TOKEN, audience }
     );
 
     expect(result.rows).toHaveLength(1);
@@ -242,7 +253,7 @@ describe('reporting internal paths end to end', () => {
       {} as any,
       TENANT,
       { objectType: 'pipeline_analytics', columns: ['totalDeals'], filters: [], limit: 10, offset: 0 },
-      { serviceToken: SERVICE_TOKEN }
+      { serviceToken: SERVICE_TOKEN, audience }
     );
 
     for (const request of [...crmRequests, ...analyticsRequests]) {

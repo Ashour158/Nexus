@@ -193,7 +193,17 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           tenantId, deletedAt: null, canRead: false,
           roleName: { in: parsed.data.roles }, module: { in: parsed.data.modules },
         }, select: { id: true } });
-        return { success: true, data: { allowed: !denial } };
+        // ClickHouse and background snapshots cannot apply per-record
+        // sharing. An unqualified read grant still needs public defaults
+        // on every CRM source, including joins. Missing defaults are private.
+        const sources = [...new Set(parsed.data.modules.filter(module =>
+          ['deal', 'lead', 'account', 'contact'].includes(module)))];
+        const visible = sources.length && !denial ? await prisma.orgWideDefault.findMany({
+          where: { tenantId, module: { in: sources }, accessLevel: { in: ['PUBLIC_READ', 'PUBLIC_READ_WRITE'] } },
+          select: { module: true },
+        }) : [];
+        return { success: true, data: { allowed: !denial && sources.every(module =>
+          visible.some(defaults => defaults.module === module)) } };
       });
 
       r.post('/internal/reporting/query', async (req, reply) => {

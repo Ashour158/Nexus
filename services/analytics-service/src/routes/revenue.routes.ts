@@ -1,3 +1,4 @@
+import { requireFieldAccess } from './query.routes.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -22,6 +23,7 @@ export async function registerRevenueAnalyticsRoutes(
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
         if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
+        await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], {dataset:'revenue'});
         return reply.send({ success: true, data: await svc.getRevenueSummary(jwt.tenantId, parsed.data) });
       });
       r.get('/analytics/revenue/by-rep', { preHandler: [requirePermission(PERMISSIONS.ANALYTICS.READ), requirePermission('deals:read:all')] }, async (request, reply) => {
@@ -29,6 +31,7 @@ export async function registerRevenueAnalyticsRoutes(
         if (!parsed.success) throw new ValidationError('Invalid query', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
         if (jwt.roles?.includes('READ_ONLY')) return reply.code(403).send({success:false, error:{code:'FORBIDDEN', message:'Tenant-wide totals require unrestricted access.'}});
+        await requireFieldAccess(jwt.tenantId, jwt.roles ?? [], {dataset:'revenue'});
         return reply.send({ success: true, data: await svc.getRevenueByRep(jwt.tenantId, parsed.data) });
       });
     },

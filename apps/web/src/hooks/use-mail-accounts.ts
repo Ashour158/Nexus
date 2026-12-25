@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 
@@ -79,8 +80,11 @@ export const mailAccountKeys = {
 };
 
 export function useMailAccounts() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
   return useQuery<MailAccount[]>({
-    queryKey: mailAccountKeys.list(),
+    queryKey: [...mailAccountKeys.list(), tenant, user],
+    retry: false,
     queryFn: () => apiClients.comms.get<MailAccount[]>('/mail-accounts'),
     staleTime: 30_000,
   });

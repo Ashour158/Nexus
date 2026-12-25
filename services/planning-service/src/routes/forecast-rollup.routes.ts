@@ -1,6 +1,6 @@
+import { workspaceForecast } from '../lib/aggregate-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { ForecastRollupService } from '../services/forecast-rollup.service.js';
 
 /**
@@ -15,7 +15,7 @@ export async function registerForecastRollupRoutes(
   // Live per-owner/team forecast for a period, derived from deal events.
   app.get(
     '/api/v1/forecasts/live-rollup',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: workspaceForecast },
     async (request, reply) => {
       const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
       const query = z.object({ period: z.string().min(1) }).parse(request.query);
@@ -26,7 +26,7 @@ export async function registerForecastRollupRoutes(
   // Quota attainment (closed-won vs quota) for one owner+period.
   app.get(
     '/api/v1/forecasts/attainment',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: workspaceForecast },
     async (request, reply) => {
       const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
       const query = z
@@ -43,7 +43,7 @@ export async function registerForecastRollupRoutes(
   // chart how commit / best-case / AI-weighted moved across the quarter.
   app.get(
     '/api/v1/forecasts/trend',
-    { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
+    { preHandler: workspaceForecast },
     async (request, reply) => {
       const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
       const query = z

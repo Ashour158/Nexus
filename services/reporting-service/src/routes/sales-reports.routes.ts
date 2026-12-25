@@ -129,7 +129,7 @@ export async function registerSalesReportsRoutes(
     }
     const viewer = jwt.roles?.includes('READ_ONLY');
     if (viewer) params.ownerId = jwt.sub;
-    const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
+    const pool = !viewer && jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN') && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
     const live = pool ? null : await liveSales(key, request.headers.authorization, params).catch(() => null);
     if (!pool && !live) return unavailable(reply, request.id);
 
@@ -201,7 +201,7 @@ export async function registerSalesReportsRoutes(
     }
     const viewer = jwt.roles?.includes('READ_ONLY');
     if (viewer) params.ownerId = jwt.sub;
-    const pool = !viewer && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
+    const pool = !viewer && jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN') && checkPermission(jwt.permissions ?? [], key === 'activity-volume' ? 'activities:read:all' : 'deals:read:all') ? getCrmReadPool() : null;
     const live = pool ? null : await liveSales(key, request.headers.authorization, params).catch(() => null);
     if (!pool && !live) return unavailable(reply, request.id);
 

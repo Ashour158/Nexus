@@ -476,7 +476,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
-      if (req.requestedBy === approverId || (req.module === 'quote' &&
+      if (req.requestedBy === approverId || (['quote', 'quote.discount_request'].includes(req.module) &&
           (req.data as Record<string, unknown> | null)?.ownerId === approverId)) {
         throw new NexusError(
           'SELF_APPROVAL',
@@ -605,7 +605,7 @@ export function createRequestsService(prisma: ApprovalPrisma, producer: NexusPro
       if (!req || (req.status !== 'PENDING' && req.status !== 'ESCALATED')) return null;
       // Self-approval guard: whoever raised a request may never decide it, even if
       // a policy (or a stale step row) lists them as an approver.
-      if (req.requestedBy === approverId || (req.module === 'quote' &&
+      if (req.requestedBy === approverId || (['quote', 'quote.discount_request'].includes(req.module) &&
           (req.data as Record<string, unknown> | null)?.ownerId === approverId)) {
         throw new NexusError(
           'SELF_APPROVAL',

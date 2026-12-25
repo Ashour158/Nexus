@@ -1,5 +1,6 @@
 'use client';
 
+import { ModuleGate } from '@/components/layout/module-gate';
 import { useAuthStore } from '@/stores/auth.store';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -28,6 +29,11 @@ interface RecycleItem {
 }
 
 export default function RecycleBinPage() {
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId]));
+  return <ModuleGate path="/recycle-bin"><RecycleItems key={actor} actor={actor} /></ModuleGate>;
+}
+
+function RecycleItems({ actor }: { actor: string }) {
   const [moduleFilter, setModuleFilter] = useState<string>('');
   const queryClient = useQueryClient();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -40,13 +46,13 @@ export default function RecycleBinPage() {
   const showLeads = !moduleFilter || moduleFilter === 'leads';
   const archived = useQuery({
     enabled: showLeads && canRecover,
-    queryKey: ['recycle-bin', 'lead-archive', page],
+    queryKey: ['recycle-bin', actor, 'lead-archive', page],
     queryFn: () => apiClients.crm.get<{ data: {id: string; firstName?: string; lastName?: string; deletedByName?: string; deletedAt: string}[]; total: number }>(
       '/leads', { params: { archived: 'true', page, limit: 100 } }),
   });
   const { data, isLoading, isError } = useQuery({
     enabled: canReadBin && moduleFilter !== 'leads',
-    queryKey: ['recycle-bin', moduleFilter],
+    queryKey: ['recycle-bin', actor, moduleFilter],
     queryFn: () =>
       apiClients.data.get<{ data: RecycleItem[]; total: number }>(
         '/recycle',
@@ -80,9 +86,9 @@ export default function RecycleBinPage() {
       id: row.id, recordId: row.id, module: 'leads', recordSnapshot: row, deletedBy: row.deletedByName || 'Unknown',
       deletedAt: row.deletedAt, expiresAt: '',
     })),
-    ...(data?.data ?? []).filter(row => !/^leads?$/i.test(row.module)),
+    ...(canReadBin ? data?.data ?? [] : []).filter(row => !/^leads?$/i.test(row.module)),
   ];
-  const unavailable = (showLeads && (archived.isError || !canRecover)) || isError;
+  const unavailable = (showLeads && canRecover && archived.isError) || (canReadBin && isError);
 
   return (
     <CRMModuleShell>
@@ -91,7 +97,7 @@ export default function RecycleBinPage() {
         title="Recycle Bin"
         badges={<div className="flex items-center gap-2 text-sm text-on-surface-variant">
           <AlertTriangle className="h-4 w-4" />
-          Archived leads remain recoverable. Other items expire after 30 days.
+          {canRecover && 'Archived leads remain recoverable. '}{canReadBin && 'Recycled items expire after 30 days.'}
         </div>}
       />
 
@@ -101,7 +107,7 @@ export default function RecycleBinPage() {
           onChange={value => { setPage(1); setModuleFilter(value); }}
           options={[
             { value: '', label: 'All' },
-            ...['leads', 'contacts', 'accounts', 'deals'].map((value) => ({
+            ...['leads', 'contacts', 'accounts', 'deals'].filter(m => m === 'leads' ? canRecover : canReadBin).map((value) => ({
               value,
               label: value.charAt(0).toUpperCase() + value.slice(1),
             })),
@@ -109,8 +115,8 @@ export default function RecycleBinPage() {
         />
       </CRMToolbar>
 
-      {unavailable && <p role="alert">{isError ? 'Some records could not be loaded. Refresh and try again.' : canRecover ? 'Archived leads could not be loaded. Refresh and try again.' : 'Lead recovery requires lead read and update access.'}</p>}
-      {showLeads && (page > 1 || (archived.data?.total ?? 0) > 100) && <div className="flex gap-4">
+      {unavailable && <p role="alert">{isError ? 'Some records could not be loaded. Refresh and try again.' : 'Archived leads could not be loaded. Refresh and try again.'}</p>}
+      {canRecover && showLeads && (page > 1 || (archived.data?.total ?? 0) > 100) && <div className="flex gap-4">
         <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
         Archived leads, page {page}
         <button disabled={page * 100 >= (archived.data?.total ?? 0)} onClick={() => setPage(page + 1)}>Next</button>
@@ -145,7 +151,7 @@ export default function RecycleBinPage() {
                   <td className="px-4 py-3 text-on-surface-variant">{item.expiresAt ? formatDateTime(item.expiresAt) : '—'}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex justify-end gap-2">
-                      {hasPermission(item.module.toLowerCase().replace(/s$/, '') + 's:update') && <button
+                      {/^(accounts?|contacts?|deals?|leads?)$/i.test(item.module) && hasPermission(item.module.toLowerCase().replace(/s$/, '') + 's:update') && <button
                         onClick={() => restoreMutation.mutate(item)}
                         disabled={restoreMutation.isPending}
                         className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs hover:bg-surface-container-low"

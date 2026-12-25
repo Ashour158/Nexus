@@ -516,7 +516,17 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
         if (addresses.size === 1) mergedData.email = [...addresses][0];
       }
       if (typeof mergedData.email === 'string' && mergedData.email.trim()) {
-        mergedData.emailHash = computeBlindIndex(mergedData.email.trim());
+        const emailHash = computeBlindIndex(mergedData.email.trim());
+        // The unique tenant/email index includes tombstones. Release only
+        // the selected address from locked donors in this transaction. An
+        // unrelated holder must still cause the whole merge to roll back.
+        await tx.contact.updateMany({
+          where: { tenantId, id: { in: duplicateIds }, emailHash },
+          data: { emailHash: null },
+        });
+        mergedData.emailHash = emailHash;
+      } else if ('email' in mergedData) {
+        mergedData.emailHash = null;
       }
       indexPhonePatch(tenantId, master, mergedData, true);
       await retainRestrictions(tx, tenantId, masterId, involved, mergedData, userId);

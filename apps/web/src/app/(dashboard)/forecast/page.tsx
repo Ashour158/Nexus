@@ -6,6 +6,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
+import { PipelineInspection } from './pipeline-inspection';
 import { AnalyticsForecastSection } from './analytics-forecast';
 import { ForecastHierarchySection } from './forecast-hierarchy';
 import { BadgeCheck, CircleDollarSign, Gauge, Trophy } from 'lucide-react';
@@ -337,6 +338,7 @@ export default function ForecastPage() {
         ) : undefined}
       />
 
+      {tenantId && userId && <PipelineInspection key={tenantId + '/' + userId} tenant={tenantId} user={userId} />}
       {data && (!data.baseCurrency || missing.length > 0) && (
         <p role="alert" className="mb-4 rounded-lg border border-warning px-4 py-3 text-sm">
           {!data.baseCurrency ? 'Confirm a base currency before forecasting.' : 'Some currencies cannot be converted.'}

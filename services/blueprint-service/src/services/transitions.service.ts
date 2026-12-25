@@ -59,6 +59,7 @@ type HistoryEntry = {
   byUserId?: string;
   at: string;
   data?: Record<string, unknown>;
+  checklist?: Record<string, boolean>;
 };
 
 export function createTransitionsService(
@@ -154,7 +155,7 @@ export function createTransitionsService(
       const playbookId = state?.playbookId ?? fallback.playbookId;
       const currentStageId = state?.currentStageId ?? fallback.currentStageId;
 
-      if (!playbookId || !currentStageId) {
+      if (!playbookId || !currentStageId || !(await requirePlaybook(playbookId)).isActive) {
         return {
           module,
           recordId,
@@ -242,6 +243,9 @@ export function createTransitionsService(
         where: { id: input.transitionId },
       });
       if (!transition) throw new NotFoundError('BlueprintTransition', input.transitionId);
+      if (!(await requirePlaybook(transition.playbookId)).isActive) {
+        throw new NexusError('STAGE_CONFLICT', 'This playbook is no longer active.', 409);
+      }
 
       const state = await prisma.blueprintRecordState.findFirst({ where: { module, recordId } });
 
@@ -307,6 +311,8 @@ export function createTransitionsService(
         byUserId: actor.userId,
         at: now.toISOString(),
         data,
+        checklist: Object.fromEntries([...during.mandatoryActions, ...during.checklist]
+          .map(({ id }) => [id, checklist[id] === true])),
       };
       const priorHistory = Array.isArray(state?.history) ? (state!.history as unknown[]) : [];
       const nextHistory = [...priorHistory, historyEntry];
@@ -318,34 +324,32 @@ export function createTransitionsService(
         ? new Date(now.getTime() + (transition.slaMinutes as number) * 60_000)
         : null;
 
+      const change = {
+        currentStageId: transition.toStageId,
+        history: nextHistory as object,
+        slaTransitionId: hasSla ? transition.id : null,
+        slaDueAt,
+        slaBreached: false,
+        slaBreachedAt: null,
+      };
       let recordState;
-      if (state) {
-        recordState = await prisma.blueprintRecordState.update({
-          where: { id: state.id },
-          data: {
-            currentStageId: transition.toStageId,
-            history: nextHistory as object,
-            slaTransitionId: hasSla ? transition.id : null,
-            slaDueAt,
-            slaBreached: false,
-            slaBreachedAt: null,
-          },
-        });
-      } else {
-        recordState = await prisma.blueprintRecordState.create({
-          data: {
-            tenantId: tid,
-            module,
-            recordId,
-            playbookId: transition.playbookId,
-            currentStageId: transition.toStageId,
-            history: nextHistory as object,
-            slaTransitionId: hasSla ? transition.id : null,
-            slaDueAt,
-            slaBreached: false,
-            slaBreachedAt: null,
-          },
-        });
+      try {
+        // Concurrent moves must not overwrite the winning transition's
+        // history, reset its SLA, or run a second set of after-actions.
+        recordState = state
+          ? await prisma.blueprintRecordState.update({
+              where: { id: state.id, tenantId: tid, currentStageId, updatedAt: state.updatedAt },
+              data: change,
+            })
+          : await prisma.blueprintRecordState.create({
+              data: { tenantId: tid, module, recordId, playbookId: transition.playbookId, ...change },
+            });
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'P2025' || code === 'P2002') {
+          throw new NexusError('STAGE_CONFLICT', 'The record changed. Refresh before trying again.', 409);
+        }
+        throw error;
       }
 
       // ── AFTER — run configured field updates / tasks / alerts / functions. ─

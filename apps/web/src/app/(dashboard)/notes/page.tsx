@@ -18,6 +18,7 @@ import {
   CRMPageHeader,
   CRMToolbar,
 } from '@/components/ui/crm';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { Textarea } from '@/components/ui/textarea';
 import { useNotes, useCreateNote, useUpdateNote, useDeleteNote } from '@/hooks/use-notes';
 import { useUsers } from '@/hooks/use-users';
@@ -27,6 +28,7 @@ import { useAuthStore } from '@/stores/auth.store';
 type NoteTab = 'all' | 'pinned';
 
 export default function NotesPage() {
+  const label = useWorkspaceLabel();
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canRead = hasPermission('notes:read');
   const { confirm, ConfirmDialog } = useConfirm();
@@ -172,10 +174,14 @@ export default function NotesPage() {
       </CRMToolbar>
 
       <form onSubmit={onSubmit} className="mb-6 rounded-xl border border-outline-variant bg-surface p-4">
+        <label htmlFor="note-content" className="mb-2 block text-sm font-medium text-on-surface">
+          {label(editing ? 'Edit note' : 'New note')}
+        </label>
         <Textarea
+          id="note-content"
           value={draftContent}
           onChange={(e) => setDraftContent(e.target.value)}
-          placeholder={editing ? 'Edit note…' : 'Write a new note…'}
+          placeholder={label(editing ? 'Edit note…' : 'Write a new note…')}
           className="mb-3"
         />
         <MentionPicker text={draftContent} mentions={mentions} onChange={(text, next) => { setDraftContent(text); setMentions(next); }} />

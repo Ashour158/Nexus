@@ -5,7 +5,7 @@ export function salesPageAllowed(path:string, roles:string[], admin:boolean, can
   if (admin) return true;
   const [,resource,action,mode] = path.split('/');
   if (!modules.has(resource)) return true;
-  if (path === '/accounts/duplicates') return roles.some(role => role.toLowerCase() === 'manager');
+  if (path === '/accounts/duplicates' || path === '/contacts/duplicates') return roles.some(role => role.toLowerCase() === 'manager');
   const key = resource === 'tasks' ? 'activities' : resource;
   if (action === 'new') return can(key + ':create');
   if (mode === 'edit' && !can(key + ':update')) return false;

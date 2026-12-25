@@ -76,7 +76,7 @@ export async function requireFieldAccess(tenantId: string, roles: string[], spec
     service: 'crm-service', baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
     path: '/api/v1/internal/reporting/field-access', method: 'POST', tenantId, body: { modules, roles },
   });
-  if (!result.data?.allowed) throw new NexusError('FORBIDDEN', 'Dataset has restricted fields', 403);
+  if (!result.data?.allowed) throw new NexusError('FORBIDDEN', 'Dataset requires unrestricted record and field access', 403);
 }
 
 export async function registerQueryAnalyticsRoutes(

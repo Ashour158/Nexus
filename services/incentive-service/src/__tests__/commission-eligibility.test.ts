@@ -36,6 +36,25 @@ function fixture(basis: 'MARGIN' | 'REVENUE' | 'CASH') {
 
 beforeEach(() => { finance.mockReset().mockResolvedValue(receipt('0')); });
 
+it.each(['NaN', 'Infinity'])('holds unverified cash when cleared funds are %s', async value => {
+  const { service, row } = fixture('CASH');
+  finance.mockResolvedValue(receipt(value));
+  await service.computeForWonDeal('tenant', win);
+  expect(row().commissionAmount).toBe('0.00');
+  await expect(service.approveStatement('tenant', 's', 'mgr')).rejects.toThrow(/threshold/);
+});
+
+it('rechecks verified margin even when changed evidence rounds to the same award', async () => {
+  const { service, row } = fixture('MARGIN');
+  finance.mockResolvedValue(receipt('0', '100.000'));
+  await service.computeForWonDeal('tenant', win);
+  await service.approveStatement('tenant', 's', 'mgr');
+  finance.mockResolvedValue(receipt('0', '100.001'));
+  await expect(service.payStatement('tenant', 's', 'finance',
+    { amount: '10.00', reference: 'pay1', currency: 'EGP' })).rejects.toThrow(/approve/);
+  expect(row()).toMatchObject({ status: 'PENDING', approvedBy: null, evidence: { marginTotal: '100.001' } });
+});
+
 it('excludes self-approved legacy amounts until an independent reviewer signs', async () => {
   const { service, row } = fixture('REVENUE');
   await service.computeForWonDeal('tenant', win);

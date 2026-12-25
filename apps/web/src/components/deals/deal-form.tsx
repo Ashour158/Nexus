@@ -246,6 +246,8 @@ export function DealForm({
   const stages = stagesQuery.data ?? [];
   const selectedStageId = watch('stageId');
   const pipelines = (pipelinesQuery.data ?? []).filter((p) => p.isActive !== false || p.id === pipelineId);
+  const missingPipeline = pipelineId && pipelinesQuery.data && !pipelines.some(p => p.id === pipelineId);
+  const missingStage = selectedStageId && stagesQuery.data && !stages.some(s => s.id === selectedStageId);
   const sole = pipelines.length === 1 ? pipelines[0] : undefined;
   const { singular } = useDealTerms();
   const accountId = watch('accountId');
@@ -293,6 +295,17 @@ export function DealForm({
       return;
     }
     values = Object.fromEntries(Object.entries(values).filter(([key]) => !restricted.includes(key))) as DealFormValues;
+    // A saved draft can refer to a stage retired while the user was signed out.
+    if (!pipelines.some(p => p.id === values.pipelineId)) {
+      setError('pipelineId', { type: 'validate', message: 'Choose an available pipeline.' });
+      setFocus('pipelineId');
+      return;
+    }
+    if (!stages.some(s => s.id === values.stageId)) {
+      setError('stageId', { type: 'validate', message: 'Choose an available stage.' });
+      setFocus('stageId');
+      return;
+    }
     if (needsDate && !values.expectedCloseDate) {
       setError('expectedCloseDate', { message: 'Choose an expected close date for this stage.' });
       setFocus('expectedCloseDate');
@@ -451,13 +464,14 @@ export function DealForm({
         </FormField>
 
         {/* Pipeline */}
-        <FormField label="Pipeline" required error={errors.pipelineId ? 'Choose a pipeline.' : undefined}>
+        <FormField label="Pipeline" required error={missingPipeline ? 'The saved pipeline is no longer available. Choose another pipeline.' : errors.pipelineId ? 'Choose a pipeline.' : undefined}>
           {({ id, describedBy }) => (
             <Select
               id={id}
               aria-describedby={describedBy}
-              invalid={Boolean(errors.pipelineId)}
+              invalid={Boolean(errors.pipelineId || missingPipeline)}
               {...register('pipelineId')}
+              value={pipelineId ?? ''}
             >
               <option value="">Select a pipeline…</option>
               {pipelines.map((p) => (
@@ -470,14 +484,15 @@ export function DealForm({
         </FormField>
 
         {/* Stage — filtered by pipeline */}
-        <FormField label="Stage" required error={errors.stageId ? 'Choose a stage.' : undefined}>
+        <FormField label="Stage" required error={missingStage ? 'The saved stage is no longer available. Choose another stage.' : errors.stageId ? 'Choose a stage.' : undefined}>
           {({ id, describedBy }) => (
             <Select
               id={id}
               aria-describedby={describedBy}
-              invalid={Boolean(errors.stageId)}
+              invalid={Boolean(errors.stageId || missingStage)}
               disabled={!pipelineId || stagesQuery.isLoading}
               {...register('stageId')}
+              value={selectedStageId ?? ''}
             >
               <option value="">
                 {pipelineId
@@ -688,7 +703,7 @@ export function DealForm({
           type="submit"
           variant="primary"
           isLoading={mutationPending || isSubmitting}
-          disabled={!canSubmit}
+          disabled={!canSubmit || pipelinesQuery.isLoading || stagesQuery.isLoading}
           title={!canSubmit ? `Requires permission: ${requiredPermission}` : undefined}
         >
           {submitLabel}

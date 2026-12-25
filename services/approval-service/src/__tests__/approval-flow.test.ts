@@ -153,6 +153,18 @@ describe('approve — self-approval guard', () => {
     expect(seed.steps[0].status).toBe('PENDING');
   });
 
+  it.each(['approve', 'reject'] as const)('prevents a stale discount step from letting its owner %s', async action => {
+    const seed = seededRequest();
+    seed.requests[0].module = 'quote.discount_request';
+    seed.requests[0].data = { ownerId: 'boss_1' };
+    seed.steps[0].approverId = 'boss_1';
+    const svc = createRequestsService(makePrisma(seed) as never, producer as never);
+    await expect(svc[action]('t1', 'req_1', 'boss_1', 'review')).rejects.toMatchObject({
+      code: 'SELF_APPROVAL', statusCode: 403,
+    });
+    expect(seed.steps[0].status).toBe('PENDING');
+  });
+
   it('lets a different approver decide', async () => {
     const seed = seededRequest();
     seed.steps[0].approverId = 'boss_1';

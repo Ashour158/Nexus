@@ -1638,7 +1638,7 @@ model DealWeeklySnapshot {
   observedAt        DateTime @default(now())
   stageId           String
   stageName         String
-  amount            Decimal @db.Decimal(18, 2)
+  amount            Decimal @db.Decimal(19, 3)
   currency          String
   expectedCloseDate DateTime?
   probability       Int

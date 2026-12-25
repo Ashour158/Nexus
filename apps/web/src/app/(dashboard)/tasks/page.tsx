@@ -5,7 +5,6 @@ import { useI18n } from '@/i18n/provider';
 import { memberLabel } from '@/lib/member-label';
 import { RecordReference } from '@/components/crm/record-reference';
 
-import Link from 'next/link';
 import { useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   AlertCircle,
@@ -665,10 +664,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function AssociatedLink({ href, label, value }: { href: string | null; label: string; value: string | null }): ReactElement | null {
   if (!value) return null;
   return href ? (
-    <Link href={href} className="flex items-center gap-2 font-medium text-primary hover:underline">
+    <span className="flex items-center gap-2 font-medium text-on-surface">
       <CheckSquare className="h-4 w-4" />
       {label} · <RecordReference path={href} label={label}/>
-    </Link>
+    </span>
   ) : (
     <span className="flex items-center gap-2 font-medium text-on-surface">
       <CheckSquare className="h-4 w-4 text-primary" />

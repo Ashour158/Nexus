@@ -261,6 +261,22 @@ function deriveRecurringRevenue(
   return out;
 }
 
+// Forward only business evidence, never bundled relations or actor metadata.
+// The edit path supplies the field-permission-filtered candidate. Drag, win
+// and loss supply the persisted record, using the same rule vocabulary.
+function blueprintEvidence(deal: Record<string, unknown>) {
+  return {
+    accountId: deal.accountId,
+    ownerId: deal.ownerId,
+    currency: deal.currency,
+    source: deal.source,
+    customFields: deal.customFields,
+    competitors: deal.competitors,
+    meddicicScore: deal.meddicicScore,
+    meddicicData: deal.meddicicData,
+  };
+}
+
 function dealSnapshotForHistory(d: Deal): Record<string, unknown> {
   return {
     name: d.name,
@@ -940,6 +956,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           ...candidate, contactIds: safeContacts.map(c => c.contactId),
         });
         await assertValidStageTransition(tenantId, targetPipelineId, existing.stageId, data.stageId, {
+          ...blueprintEvidence(candidate),
           amount: Number(candidate.amount),
           name: candidate.name,
           expectedCloseDate: candidate.expectedCloseDate instanceof Date
@@ -1319,6 +1336,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       const safeActivities = activities ?? [];
       requireStageEvidence(stage.requiredFields, { ...existing, contactIds: safeContacts.map(c => c.contactId) });
       await assertValidStageTransition(tenantId, existing.pipelineId, existing.stageId, stageId, {
+        ...blueprintEvidence(existing),
         amount: Number(existing.amount),
         name: existing.name,
         expectedCloseDate: existing.expectedCloseDate?.toISOString(),
@@ -1540,6 +1558,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           existing.stageId,
           wonStage.id,
           {
+            ...blueprintEvidence(existing),
             amount: Number(existing.amount),
             name: existing.name,
             expectedCloseDate: existing.expectedCloseDate?.toISOString(),
@@ -1660,6 +1679,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
           existing.stageId,
           lostStage.id,
           {
+            ...blueprintEvidence(existing),
             amount: Number(existing.amount),
             name: existing.name,
             expectedCloseDate: existing.expectedCloseDate?.toISOString(),

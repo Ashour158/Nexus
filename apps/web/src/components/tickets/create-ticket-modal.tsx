@@ -70,6 +70,17 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
 
   const [contactId, setContactId] = useState('');
   const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const update = () => setOffline(!navigator.onLine);
+    update();
+    window.addEventListener('offline', update);
+    window.addEventListener('online', update);
+    return () => {
+      window.removeEventListener('offline', update);
+      window.removeEventListener('online', update);
+    };
+  }, [open]);
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TicketPriority>('MEDIUM');
@@ -233,7 +244,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
           >
             Cancel
           </Button>
-          <Button type="submit" isLoading={createTicket.isPending} disabled={!subject.trim()}>
+          <Button type="submit" isLoading={createTicket.isPending} disabled={offline || !subject.trim()}>
             Create ticket
           </Button>
         </div>

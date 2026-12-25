@@ -962,13 +962,17 @@ function ContactFormPanel({
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const panel = dialog.current;
+    const opener = document.activeElement;
     panel?.showModal?.();
     panel?.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus();
-    return () => panel?.close?.();
+    return () => {
+      panel?.close?.();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog ref={dialog} aria-labelledby="contact-form-heading" onCancel={onClose}
-      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-md p-0 backdrop:bg-inverse-surface/40">
+      className="fixed inset-y-0 end-0 start-auto m-0 h-dvh max-h-none w-full max-w-md p-0 backdrop:bg-inverse-surface/40">
       <form onSubmit={onSubmit} className="flex h-full w-full max-w-md flex-col bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-outline-variant px-6 py-4">
           <h2 id="contact-form-heading" className="text-lg font-bold text-on-surface">{mode === 'edit' ? 'Edit contact' : 'New contact'}</h2>

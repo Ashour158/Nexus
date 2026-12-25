@@ -198,12 +198,13 @@ async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reop
   let base = new Decimal(String(proposed?.bookedAmount ?? row.bookedAmount ?? 0));
   if (!reopened && row.basis === 'CASH') {
     const cleared = new Decimal(source!.settled[row.currency] ?? '0');
-    if (base.lte(0) || cleared.mul(100).lt(base.mul(row.settlementPercent ?? 100))) {
+    if (!cleared.isFinite() || !cleared.isPositive() || !base.isFinite() || base.lte(0) || cleared.mul(100).lt(base.mul(row.settlementPercent ?? 100))) {
       holdReason = 'Cleared cash below settlement threshold';
     }
   } else if (!reopened && row.basis === 'MARGIN') {
     const quote = source!.quote;
-    if (!quote || quote.currency !== row.currency || quote.marginTotal == null) {
+    if (!quote?.id || quote.currency !== row.currency || quote.marginTotal == null ||
+        !new Decimal(quote.marginTotal).isFinite()) {
       holdReason = 'Missing verified margin';
     } else {
       base = Decimal.max(0, quote.marginTotal);
@@ -219,10 +220,11 @@ async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reop
   const rate = selected?.rate ?? row.ratePercent.toString();
   const earned = base.mul(rate).div(100).toDecimalPlaces(scale(row.currency));
   const delta = earned.minus(row.commissionAmount.toString());
-  const evidence = row.evidence as { quoteId?: string; settled?: Record<string, string> } | null;
+  const evidence = row.evidence as { quoteId?: string; marginTotal?: string; settled?: Record<string, string> } | null;
   const sameProof = row.basis === 'CASH'
     ? new Decimal(evidence?.settled?.[row.currency] ?? 0).eq(source?.settled[row.currency] ?? 0)
-    : (evidence?.quoteId ?? null) === (source?.quote?.id ?? null);
+    : (evidence?.quoteId ?? null) === (source?.quote?.id ?? null) &&
+      (evidence?.marginTotal ?? null) === (source?.quote?.marginTotal ?? null);
   if (sameProof && holdReason === row.holdReason && (row.status === 'PAID'
     ? delta.eq(row.adjustmentDue.toString()) : delta.isZero() && base.toFixed(scale(row.currency)) === row.baseAmount.toFixed(scale(row.currency)))) return row;
   // Never rewrite paid payroll. Persist the exact reconciliation delta and
@@ -234,6 +236,7 @@ async function reconcile(prisma: Tx, row: Statement, source: Ledger | null, reop
       evidence: {
         ...paidEvidence(row), ...(!reopened && proposed ? { proposedAward: proposed } : {}),
         tiers, settled: source?.settled ?? {}, quoteId: source?.quote?.id ?? null,
+        ...(row.basis === 'MARGIN' && { marginTotal: source?.quote?.marginTotal ?? null }),
         reopened, dealVersion: version ?? previousVersion,
       },
       ...(row.status === 'PAID' ? { adjustmentDue: delta.toFixed(scale(row.currency)) } : {

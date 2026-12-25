@@ -1,0 +1,1 @@
+ALTER TABLE "DealWeeklySnapshot" ALTER COLUMN "amount" TYPE DECIMAL(19,3);

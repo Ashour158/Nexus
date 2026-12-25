@@ -1,0 +1,22 @@
+import { expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RecordReference } from './record-reference';
+
+const get = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/api-client', () => ({ api: { get } }));
+
+it('only links records confirmed readable and distinguishes an unavailable service from denied access', async () => {
+  get.mockRejectedValueOnce({ response: { status: 403 } })
+    .mockRejectedValueOnce({ status: 503 })
+    .mockResolvedValueOnce({ firstName: 'Alex', lastName: 'Moss' });
+  render(<QueryClientProvider client={new QueryClient()}>
+    {['one','two','three'].map(id => <RecordReference key={id} path={'/leads/' + id} label="Lead" />)}
+  </QueryClientProvider>);
+  expect(await screen.findByText('Restricted record')).toBeVisible();
+  expect(await screen.findByText('Record unavailable')).toBeVisible();
+  expect(screen.getByRole('link')).toHaveAttribute('href', '/leads/three');
+  expect(screen.getByRole('link')).toHaveTextContent('Alex Moss');
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(get).toHaveBeenCalledWith('/leads/one', expect.objectContaining({ quietAccessDenied: true }));
+});

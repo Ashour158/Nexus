@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { canReadWorkspace } from '../lib/workspace-access.js';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
 import type { ReportingPrisma } from '../prisma.js';
@@ -116,7 +117,7 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
   });
 
   app.get('/api/v1/analytics/snapshots', { preHandler: [READ.preHandler, requirePermission('deals:read:all')] }, async (req, reply) => {
-    if ((req.user as JwtPayload).roles?.includes('READ_ONLY')) return reply.code(403).send({success:false});
+    if (!await canReadWorkspace(req.user as JwtPayload, ['deal'])) return reply.code(403).send({success:false});
     const jwt = (req as any).user as JwtPayload;
     const { from, to, pipelineId } = req.query as { from?: string; to?: string; pipelineId?: string };
     const fromDate = from ? new Date(from) : new Date(Date.now() - 90 * 86400000);
@@ -142,10 +143,12 @@ export async function registerFunnelRoutes(app: FastifyInstance, prisma: Reporti
 
   // Like snapshots, cohort aggregates use a tenant-wide service identity.
   app.get('/api/v1/analytics/cohort', { preHandler: [READ.preHandler, requirePermission('deals:read:all')] }, async (req, reply) => {
-    if ((req.user as JwtPayload).roles?.includes('READ_ONLY')) return reply.code(403).send({ success: false });
     const jwt = (req as any).user as JwtPayload;
     const { groupBy = 'ownerId', from, to } = req.query as { groupBy?: string; from?: string; to?: string };
 
+    if (!await canReadWorkspace(jwt, groupBy === 'industry' ? ['deal', 'account'] : ['deal'])) {
+      return reply.code(403).send({ success: false });
+    }
     const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
     const qs = new URLSearchParams({ groupBy });
     if (from) qs.set('from', from);

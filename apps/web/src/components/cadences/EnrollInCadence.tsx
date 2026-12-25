@@ -7,6 +7,8 @@ import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { PermissionDenied } from '@/components/ui/permission-denied';
+import { canEnroll } from '@/config/outreach-access';
 import { useAuthStore } from '@/stores/auth.store';
 
 type ObjectType = 'LEAD' | 'CONTACT';
@@ -17,6 +19,8 @@ type Selection = { objectType: ObjectType; ids: string[]; onDone?: () => void };
 export function EnrollInCadence(props: Selection) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
+  const allowed = useAuthStore(s => canEnroll(s.hasPermission, props.objectType));
+  if (!allowed) return null;
   return <>
     <Button type="button" variant="secondary" onClick={() => setOpen(true)}>Enroll in Cadence</Button>
     {open && createPortal(<EnrollmentForm selection={props} onClose={close} />, document.body)}
@@ -24,13 +28,22 @@ export function EnrollInCadence(props: Selection) {
 }
 
 export function EnrollmentForm({ selection, onClose }: { selection?: Selection; onClose?: () => void }) {
+  const allowed = useAuthStore(s => canEnroll(s.hasPermission, selection?.objectType));
+  if (!allowed) return <PermissionDenied />;
+  return <AuthorizedEnrollment selection={selection} onClose={onClose} />;
+}
+
+function AuthorizedEnrollment({ selection, onClose }: { selection?: Selection; onClose?: () => void }) {
   const qc = useQueryClient();
+  const canReadLead = useAuthStore(s => s.hasPermission('leads:read'));
+  const canReadContact = useAuthStore(s => s.hasPermission('contacts:read'));
   const tenant = useAuthStore(s => s.tenantId);
   const templates = useQuery({
     queryKey: ['cadences', 'rep-templates', tenant],
     queryFn: () => apiClients.cadence.get<Template[]>('/rep-steps/templates'),
   });
   const options = (templates.data ?? []).filter(t => (!selection || t.objectType === selection.objectType)
+    && (t.objectType === 'CONTACT' ? canReadContact : canReadLead)
     && t.steps.some(step => step.type !== 'WAIT'));
   const [cadenceId, setCadenceId] = useState('');
   const [emails, setEmails] = useState('');

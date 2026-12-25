@@ -106,6 +106,18 @@ export function recordSharingGuard(prisma: CrmPrisma) {
     const pattern = (request as unknown as { routeOptions?: { url?: string } }).routeOptions?.url ?? request.url;
     if (!sharingGuardMatches(pattern) || isRecordRoot(pattern)) return;
 
+    // These four Boolean probes enforce module permission, ownership and
+    // canAccessRecord in their own handlers. The generic subresource denial
+    // would distinguish a missing parent from a private one. Match only the
+    // exact registered GET pattern, never the request URL or nested resources.
+    const route = request.routeOptions?.url;
+    if (request.method === 'GET' && route && [
+      '/api/v1/accounts/:id/visibility',
+      '/api/v1/contacts/:id/visibility',
+      '/api/v1/leads/:id/visibility',
+      '/api/v1/deals/:id/visibility',
+    ].includes(route)) return;
+
     const module = sharingModuleFor(pattern);
     const id = recordIdFrom(request);
     if (!module || !id) return;

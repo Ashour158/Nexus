@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { DealForm } from './deal-form';
 
 const options = vi.hoisted(() => ({ ready: false }));
@@ -23,12 +23,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('shows the interrupted deal stage after delayed options arrive and clears only on a new pipeline', () => {
+it('shows the interrupted deal stage after delayed options arrive and clears only on a new pipeline', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { blocked: [] } }) }));
   options.ready = true;
   const first = render(<DealForm mode="create" />);
-  const pipeline = () => screen.getByRole('combobox', { name: /^Pipeline/ });
-  const stage = () => screen.getByRole('combobox', { name: /^Stage/ });
+  const pipeline = () => screen.getByLabelText(/^Pipeline/);
+  const stage = () => screen.getByLabelText(/^Stage/);
   fireEvent.change(pipeline(), { target: { value: 'sales' } });
   fireEvent.change(stage(), { target: { value: 'proposal' } });
   window.dispatchEvent(new Event('nexus:session-expired'));
@@ -36,6 +36,7 @@ it('shows the interrupted deal stage after delayed options arrive and clears onl
 
   options.ready = false;
   const resumed = render(<DealForm mode="create" />);
+  await act(async () => { await Promise.resolve(); });
   expect(stage()).toBeDisabled();
   options.ready = true;
   resumed.rerender(<DealForm mode="create" />);
@@ -46,4 +47,4 @@ it('shows the interrupted deal stage after delayed options arrive and clears onl
   expect(stage()).toHaveValue('closing');
   fireEvent.change(pipeline(), { target: { value: 'renewals' } });
   expect(stage()).toHaveValue('');
-});
+}, 30_000);

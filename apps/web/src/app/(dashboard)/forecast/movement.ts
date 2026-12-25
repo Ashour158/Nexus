@@ -21,13 +21,13 @@ export function movement(row: InspectedDeal, today: string) {
   const original = prev?.expectedCloseDate?.slice(0, 10);
   const pushed = !!(original && due && due > original && prev?.status === 'OPEN');
   const changed = !!(row.stageId && prev?.stageId && row.stageId !== prev.stageId);
-  const action = row.status !== 'OPEN' ? null
+  const action: 'overdue' | 'slipped' | 'undated' | 'soon' | null = row.status !== 'OPEN' ? null
     : due && due < today ? 'overdue'
     : pushed ? 'slipped'
     : row.expectedCloseDate === null ? 'undated'
     : due && due <= new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10) ? 'soon'
     : null;
-  return { action, changed, pushed };
+  return { action, changed, pushed } as const;
 }
 
 // Backtest only deals that were open at capture and due before today.

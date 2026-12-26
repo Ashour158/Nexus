@@ -297,6 +297,9 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
       max: rateLimitMax,
       timeWindow: rateLimitWindow,
       redis: rateLimitRedis,
+      // Authentication has its own tighter budget. Keep replicas on a common
+      // counter without charging unrelated CRM reads against session checks.
+      ...(config.name === 'auth-service' ? { nameSpace: 'fastify-rate-limit-auth:' } : {}),
       skipOnError: true,
       // Never rate-limit infra probes: liveness/readiness health checks and
       // Prometheus /metrics scrapes all originate from a single IP with no JWT,

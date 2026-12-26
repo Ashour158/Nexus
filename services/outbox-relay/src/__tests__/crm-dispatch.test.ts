@@ -55,7 +55,7 @@ function message(id: string, dispatchTenant: string, leased = false): CrmRow {
   };
 }
 
-function setup(rows: CrmRow[], ready = true) {
+function setup(rows: CrmRow[], ready = true, maxRetries = 1) {
   const send = vi.fn().mockResolvedValue(undefined);
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const update = vi.fn().mockResolvedValue({});
@@ -69,7 +69,8 @@ function setup(rows: CrmRow[], ready = true) {
   const relay = new OutboxRelay({
     services: [svc], producer: { send } as never,
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
-    pollIntervalMs: 5000, batchSize: 10, maxRetries: 1, dlqEnabled: false,
+    pollIntervalMs: 5000, batchSize: 10, maxRetries, dlqEnabled: false,
+    isBrokerReady: () => true,
   });
   return { send, updateMany, update, findMany, query, poll: () => relay['pollService'](svc) };
 }
@@ -103,3 +104,50 @@ it('uses the previous poll when the CRM index is absent', async () => {
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: { createdAt: 'asc' }, take: 10 }));
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+function activityReminder(): CrmRow {
+  return {
+    ...message('event1', 'a'),
+    topic: 'nexus.platform.notifications',
+    headers: { tenantId: 'a', source: 'crm-service', eventType: 'notification.requested' },
+    aggregateId: 'activity1',
+    payload: {
+      channel: 'reminder', source: 'Activity', sourceId: 'activity1',
+      version: '580677', reminderKey: 'TASK_DUE', userId: 'owner',
+      dueAt: '2027-01-03T07:33:05.378+00:00', actionUrl: '/tasks', variables: {},
+    },
+  };
+}
+
+it('recovers a connected producer timeout on a later poll with the same event and revision', async () => {
+  const reminder = activityReminder();
+  const rows = [reminder, message('next', 'a'), message('other', 'b')];
+  const { poll, send, update, updateMany } = setup(rows, true, 0);
+  send.mockRejectedValueOnce(new Error('Connection timeout'));
+  await poll();
+  expect(update.mock.calls[0]![0]).toMatchObject({
+    where: { id: 'event1', status: 'PROCESSING', updatedAt: updateMany.mock.calls[0]![0].data.updatedAt },
+    data: { status: 'PENDING' },
+  });
+  expect(send.mock.calls.map(([op]) => JSON.parse(op.messages[0].value).eventId)).toEqual(['event1', 'other']);
+  rows.pop();
+  await poll();
+  expect(send.mock.calls[2]![0]).toEqual(send.mock.calls[0]![0]);
+  expect(update.mock.calls[2]![0].data).toMatchObject({ status: 'SENT', error: null });
+  expect(JSON.parse(send.mock.calls[3]![0].messages[0].value).eventId).toBe('next');
+});
+
+it.each(['email', 'invalid version', 'wrong tenant', 'wrong source', 'permanent failure'])(
+  'retains terminal failure handling for %s', async scenario => {
+    const reminder = activityReminder();
+    const payload = reminder.payload as Record<string, unknown>;
+    if (scenario === 'email') payload.channel = 'email';
+    if (scenario === 'invalid version') payload.version = '0';
+    if (scenario === 'wrong tenant') reminder.dispatchTenant = 'b';
+    if (scenario === 'wrong source') payload.sourceId = 'different';
+    const { poll, send, update } = setup([reminder], true, 0);
+    send.mockRejectedValueOnce(new Error(scenario === 'permanent failure' ? 'record too large' : 'Connection timeout'));
+    await poll();
+    expect(update.mock.calls[0]![0].data.status).toBe('FAILED');
+  }
+);

@@ -7,6 +7,7 @@
 #   JWT_SECRET, KEYCLOAK_ADMIN_PASSWORD
 
 x-release-metadata: &release-metadata
+  AUDIT_RECOVERY_KEY: ${AUDIT_RECOVERY_KEY:-}
   NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
   NEXUS_GOVERNANCE_FAIL_CLOSED: "true"
   GIT_SHA: ${GIT_SHA:-release-sha-required}
@@ -48,7 +49,9 @@ services:
 
   redis:
     restart: always
-    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD}']
+    # Leave room for snapshots and allocator overhead. Preserve queued jobs
+    # and rate counters under pressure rather than evicting arbitrary keys.
+    command: ['redis-server', '--requirepass', '${REDIS_PASSWORD}', '--maxmemory', '${NEXUS_REDIS_MAXMEMORY:-1024mb}', '--maxmemory-policy', 'noeviction']
     healthcheck:
       test: ['CMD', 'redis-cli', '-a', '${REDIS_PASSWORD}', 'ping']
       interval: 10s
@@ -57,7 +60,7 @@ services:
       start_period: 10s
     deploy:
       resources:
-        limits: { cpus: '0.5', memory: 256M }
+        limits: { cpus: '0.5', memory: '${NEXUS_REDIS_CONTAINER_MEMORY:-2304M}' }
         reservations: { cpus: '0.25', memory: 128M }
 
   zookeeper:
@@ -103,6 +106,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_HEAP_OPTS: '${NEXUS_KAFKA_HEAP_OPTS:--Xms512m -Xmx1024m}'
     volumes:
       - kafka_data:/var/lib/kafka/data
     healthcheck:
@@ -113,7 +117,7 @@ services:
       start_period: 60s
     deploy:
       resources:
-        limits: { cpus: '1.0', memory: 1G }
+        limits: { cpus: '1.0', memory: '${NEXUS_KAFKA_CONTAINER_MEMORY:-2816M}' }
         reservations: { cpus: '0.5', memory: 512M }
   minio:
     # pgsty/silo, not minio/minio. MinIO stopped publishing the free community

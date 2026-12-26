@@ -60,6 +60,7 @@
 
 import { Kafka, logLevel, type Producer } from 'kafkajs';
 import { Counter } from 'prom-client';
+import type { AuditRecovery } from './audit-recovery.js';
 
 /**
  * Prometheus counters for the trail, so a gap is visible to an operator instead
@@ -104,6 +105,7 @@ export interface AuditTrailLogger {
 }
 
 export interface AuditTrailOptions {
+  recovery?: AuditRecovery;
   publisher?: AuditPublisher;
   topic?: string;
   /** Bounded queue: memory must not grow without limit if Kafka is unreachable. */
@@ -205,6 +207,10 @@ export class AuditTrail {
   private readonly publishTimeoutMs: number;
   private readonly logger: AuditTrailLogger;
   private readonly autoDrain: boolean;
+  private readonly recovery?: AuditRecovery;
+  private replayTimer?: ReturnType<typeof setInterval>;
+  private replaying?: Promise<void>;
+  private retryAfter = 0;
   private readonly queue: AuditTrailEvent[] = [];
   private drainPromise: Promise<void> | null = null;
   private closing = false;
@@ -223,6 +229,49 @@ export class AuditTrail {
     this.publishTimeoutMs = options.publishTimeoutMs ?? resolvePublishTimeoutMs();
     this.logger = options.logger ?? {};
     this.autoDrain = options.autoDrain ?? true;
+    this.recovery = options.recovery;
+    if (this.enabled && this.recovery && this.autoDrain) {
+      this.replayTimer = setInterval(() => { void this.replay(); }, 5000);
+      this.replayTimer.unref?.();
+    }
+  }
+
+  replay(): Promise<void> {
+    if (this.replaying) return this.replaying;
+    if (!this.recovery || this.closing || Date.now() < this.retryAfter) return Promise.resolve();
+    this.replaying = this.replayBatch(this.recovery).catch(() => {
+      auditEventsTotal.inc({ outcome: 'replay_error' });
+      this.logError('Audit recovery store unavailable or entry unreadable', {});
+    }).finally(() => { this.replaying = undefined; });
+    return this.replaying;
+  }
+
+  private async replayBatch(store: AuditRecovery): Promise<void> {
+    for (let i = 0; i < 100 && !this.closing; i++) {
+      const item = await store.claim(this.publishTimeoutMs + 15000);
+      if (!item) return;
+      if (await this.publishWithDeadline(item.event) !== 'published') {
+        this.retryAfter = Date.now() + 5000;
+        auditEventsTotal.inc({ outcome: 'replay_delayed' });
+        return;
+      }
+      await item.acknowledge();
+      this.published++;
+      auditEventsTotal.inc({ outcome: 'recovered' });
+    }
+  }
+
+  private async defer(event: AuditTrailEvent): Promise<boolean> {
+    if (!this.recovery) return false;
+    try {
+      await this.recovery.save(event);
+      auditEventsTotal.inc({ outcome: 'deferred' });
+      return true;
+    } catch {
+      this.retryAfter = 0;
+      this.logError('Audit recovery enqueue failed', { eventId: event.id });
+      return false;
+    }
   }
 
   /** Enqueue an event. Never throws, never blocks the caller. */
@@ -287,6 +336,7 @@ export class AuditTrail {
   async close(): Promise<void> {
     if (this.closingPromise) return this.closingPromise;
     this.closing = true;
+    clearInterval(this.replayTimer);
     this.closingPromise = this.flushOnClose();
     return this.closingPromise;
   }
@@ -295,7 +345,7 @@ export class AuditTrail {
   private async flushOnClose(): Promise<void> {
     const publishedBefore = this.published;
     const failedBefore = this.failed;
-    await this.drain();
+    await Promise.all([this.drain(), this.replaying]);
 
     // A `record()` that landed between the drain's last queue check and the
     // drain promise clearing is still in the queue and can no longer be
@@ -325,7 +375,13 @@ export class AuditTrail {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, 100);
         for (const event of batch) {
+          // Avoid waiting for a broker deadline for every queued mutation.
+          if (Date.now() < this.retryAfter && await this.defer(event)) continue;
           const outcome = await this.publishWithDeadline(event);
+          if (outcome !== 'published' && this.recovery) {
+            this.retryAfter = Date.now() + 5000;
+            if (await this.defer(event)) continue;
+          }
           if (outcome === 'published') {
             this.published += 1;
             auditEventsTotal.inc({ outcome: 'published' });
@@ -364,8 +420,8 @@ export class AuditTrail {
       timer.unref?.();
     });
     try {
-      const attempt = this.publisher
-        .publish(this.topic, event as unknown as Record<string, unknown>)
+      const attempt = Promise.resolve()
+        .then(() => this.publisher.publish(this.topic, event as unknown as Record<string, unknown>))
         .then<'published'>(() => 'published')
         .catch((err: unknown) => {
           this.logError('audit publish failed', {

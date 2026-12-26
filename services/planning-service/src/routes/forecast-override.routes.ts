@@ -177,7 +177,7 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
     const { periodKey, partial } = request.query as { periodKey?: string; partial?: string };
     if (!periodKey) return reply.code(400).send({ success: false, error: 'periodKey required' });
     return handleLedger(reply, async () => {
-      const { chart: _chart, fxRates: _rates, ...summary } = await readLedger(prisma, (request as unknown as { user: JwtPayload }).user, periodKey, request.headers.authorization ?? '', partial === 'true');
+      const { chart: _chart, fxRates: _rates, ...summary } = await readLedger(prisma, (request as unknown as { user: JwtPayload }).user, periodKey, request.headers.authorization ?? '', partial === 'true', true);
       return summary;
     });
   });

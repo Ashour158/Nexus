@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 // Isolated QA tenant only. Needs one free custom_modules plan slot.
 // req(actor, path, data?) returns envelope.data using the actor's authenticated BFF session.
-module.exports = async function governance({ actors, base, req, uid, id }) {
+module.exports = async function governance({ actors, base, req, uid, id, newAdminSession }) {
   assert.ok(base === 'https://pilot.test' || /^http:\/\/127\.0\.0\.1:\d+$/.test(base), 'Expected disposable host');
   assert.match(String(id), /^\d+$/);
   const { SUPER_ADMIN: admin, SALES_REP: rep, READ_ONLY: reader } = actors;
@@ -95,7 +95,29 @@ module.exports = async function governance({ actors, base, req, uid, id }) {
     const recordPath = records + '/' + saved.id;
     await call(rep, recordPath, 'GET', 404);
     await call(admin, recordPath, 'PATCH', 200, {values:{amount:11}});
-    assert.equal((await req(admin, recordPath)).data.doubled, 22);
+    const revised = await req(admin, recordPath);
+    assert.equal(revised.data.doubled, 22);
+    const matching = async actor => (await req(actor, root + '/search?q=Synthetic%20review'))
+      .hits.filter(hit => hit.id === saved.id && hit.apiName === apiName);
+    assert.equal((await matching(admin)).length, 1);
+    assert.equal((await matching(rep)).length, 0);
+    const second = await req(admin, records, {values:{amount:4, field3:'Other review'}});
+    const secondPath = records + '/' + second.id;
+    const stamp = ({id,updatedAt}) => ({id,updatedAt});
+    const change = {field:'amount',value:13,rows:[stamp(revised),stamp(second)]};
+    const correct = records + '/correct';
+    await call(reader, correct, 'POST', 403, change);
+    const preview = await req(admin, correct, change);
+    assert.deepEqual(preview.map(row => row.status), ['ready','ready']);
+    assert.equal((await req(admin, recordPath)).data.amount, 11);
+    await call(admin, secondPath, 'PATCH', 200, {values:{amount:8}});
+    const commit = {...change,preview:false};
+    const outcomes = await req(admin, correct, commit);
+    assert.deepEqual(outcomes.map(row => row.status), ['saved','conflict']);
+    assert.equal((await req(admin, recordPath)).data.doubled, 26);
+    assert.equal((await req(admin, secondPath)).data.doubled, 16);
+    assert.deepEqual((await req(admin, correct, commit)).map(row => row.status), ['conflict','conflict']);
+    console.log('Verified scoped search, bulk preview, stale row isolation, formula recomputation and replay');
 
     // Select the last catalog field, hide one, move another and persist through navigation.
     const page = admin.p;
@@ -116,6 +138,24 @@ module.exports = async function governance({ actors, base, req, uid, id }) {
     await verifySelection();
     await page.reload({waitUntil:'domcontentloaded'});
     await verifySelection();
+    const mobile = await newAdminSession();
+    try {
+      await mobile.goto(address, {waitUntil:'domcontentloaded'});
+      await button(mobile,'Saved views').click();
+      const view = name => mobile.getByRole('listitem').filter({has:mobile.getByText(name,{exact:true})});
+      await view('Private review').waitFor();
+      await button(view('Team review'),'Use view').click();
+      const headings = mobile.getByRole('columnheader',{name:/^Review field /});
+      await headings.nth(39).waitFor();
+      assert.equal((await headings.first().textContent()).trim(), 'Review field 40');
+      await mobile.reload({waitUntil:'domcontentloaded'});
+      await headings.nth(39).waitFor();
+      assert.equal((await headings.first().textContent()).trim(), 'Review field 40');
+      await verifySelection();
+      console.log('Verified private and shared views after fresh mobile sign-in and independent desktop selection');
+    } finally {
+      await mobile.close();
+    }
     await button(page,'Columns').click();
     await button(page,'Reset to default').click();
     await page.reload({waitUntil:'domcontentloaded'});
@@ -123,12 +163,15 @@ module.exports = async function governance({ actors, base, req, uid, id }) {
     assert.equal(await page.getByRole('columnheader',{name:'Review field 40',exact:true}).count(),0);
 
     await req(admin, recordPath + '/archive', {archived:true});
+    assert.equal((await matching(admin)).length, 0);
+    assert.equal((await req(admin, correct, {...commit,rows:[stamp(revised)]}))[0].status, 'unavailable');
     const archivedGuard = await call(admin, fields + '/' + identities[2], 'DELETE', 422);
     assert.match(message(archivedGuard), /saved values/i);
     await req(admin, recordPath + '/archive', {archived:false});
     const restored = await req(admin, recordPath);
     assert.equal(restored.data.field3, 'Synthetic review');
-    assert.equal(restored.data.doubled, 22);
+    assert.equal(restored.data.doubled, 26);
+    assert.equal((await matching(admin)).length, 1);
     console.log('Verified mandatory fields, scoped record reads, column edits across reload, formula updates and archived values');
   } finally {
     // Preserve the synthetic audit trail but return the active module slot.

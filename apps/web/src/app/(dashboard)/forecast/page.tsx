@@ -73,6 +73,12 @@ type TeamRepRow = {
 };
 
 type TeamSummaryPayload = {
+  accuracy?: {
+    won: number; sellerAbsoluteError: number; managerAbsoluteError: number; excluded: number;
+    sellerWape: number | null; managerWape: number | null;
+    asOf: string; fxAsOf: string; wonSince: string;
+    rows: { repId: string; won: number; sellerDelta: number; managerDelta: number }[];
+  } | null;
   baseCurrency: string | null;
   frozenAt?: string | null;
   reps: TeamRepRow[];
@@ -481,6 +487,22 @@ function AuthorizedForecastPage() {
                   if (await confirm({ title: 'Freeze ' + period + '?', confirmLabel: 'Freeze period',
                     message: 'This permanently locks submissions, overrides and targets for everyone in this period. Reports will use the captured hierarchy, rates and amounts.' })) freezeMutation.mutate(period);
                 }}>Freeze period</button>}
+              {teamData.accuracy ? <details className="mt-4 rounded-md border border-outline-variant p-3">
+                <summary className="cursor-pointer font-medium">Forecast error against booked wins since freeze</summary>
+                <p className="mt-2">Current deal ownership and rates as of {new Date(teamData.accuracy.fxAsOf).toLocaleString()}.
+                  {' '}Compared {teamData.accuracy.rows.length} submissions. Excluded {teamData.accuracy.excluded} sellers.</p>
+                <p>Absolute error as a share of booked wins · Seller {teamData.accuracy.sellerWape == null ? '—' : teamData.accuracy.sellerWape + '%'}
+                  {' '}· After overrides {teamData.accuracy.managerWape == null ? '—' : teamData.accuracy.managerWape + '%'}</p>
+                <p>Positive differences indicate an overestimate. Percentages require positive total bookings.</p>
+                <ul className="mt-2 divide-y divide-outline-variant">
+                  {teamData.accuracy.rows.map(r => <li className="py-2" key={r.repId}>
+                    <strong>{teamData.reps.find(rep => rep.repId === r.repId)?.repName}</strong>
+                    {' '}· Won {fmt(r.won, teamData.baseCurrency)} · Seller difference {fmt(r.sellerDelta, teamData.baseCurrency)}
+                    {' '}· After overrides {fmt(r.managerDelta, teamData.baseCurrency)}
+                  </li>)}
+                </ul>
+              </details> : teamData.frozenAt && periods.indexOf(period) >= 4 &&
+                <p>Forecast error needs a pre-close snapshot and comparable bookings.</p>}
               {teamData.frozenAt && <p>Team forecast frozen {new Date(teamData.frozenAt).toLocaleString()}. The CRM overview shows current deals.</p>}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">

@@ -27,6 +27,7 @@ interface AiModel {
 interface RetrainResult {
   kind: string;
   trained: boolean;
+  activated?: boolean;
   keptPriors?: boolean;
   reason?: string;
   sampleSize?: number;
@@ -56,7 +57,9 @@ function Metrics({ values }: { values?: AiModel['metrics'] }) {
       <p>Held out {values.holdout} · Accuracy {metric('holdoutAccuracy')}</p>
       <p>Brier {metric('holdoutBrier')} · Baseline {metric('baselineBrier')}</p>
       <p>Positive rate · Training {metric('positiveRate')} · Held out {metric('holdoutPositiveRate')}</p>
-      {(values.holdoutPositiveRate === 1 || values.holdoutPositiveRate === 0) &&
+      {typeof values.outcomeShift === 'number' && <p>Outcome rate change in the newest cohort · {(values.outcomeShift * 100).toFixed(1)} percentage points</p>}
+      {typeof values.activationBlock === 'string' && <p className="text-warning">{values.activationBlock}</p>}
+      {!values.activationBlock && (values.holdoutPositiveRate === 1 || values.holdoutPositiveRate === 0) &&
         <p className="text-warning">Only one outcome in the held-out records.</p>}
     </> : <p>No held-out evaluation recorded.</p>}
   </>;
@@ -115,7 +118,7 @@ function ModelList() {
       }
       const result = (body.data ?? body) as RetrainResult;
       setLastResult(result);
-      if (result.trained) {
+      if (result.activated) {
         notify.success(`Retrained ${kind} model`);
       }
       void fetchModels();
@@ -152,7 +155,7 @@ function ModelList() {
       <div className="mb-6">
         <h1 className="text-xl font-semibold text-on-surface">AI Models</h1>
         <p className="mt-0.5 text-sm text-on-surface-variant">
-          Manual retraining replaces the active model on success. Scheduled candidates stay inactive.
+          Manual retraining can replace the active model only when the evaluation includes both outcomes and beats the baseline. Scheduled candidates stay inactive.
           Evaluations use the newest fifth of labelled records by creation date.
           Lower Brier scores indicate smaller probability errors. The baseline predicts the training set’s positive rate.
           These retrospective checks use current record values and cannot establish live performance.
@@ -168,13 +171,13 @@ function ModelList() {
       {lastResult ? (
         <div
           className={`mb-4 rounded-lg border px-4 py-3 text-sm ${
-            lastResult.trained
+            lastResult.activated
               ? 'border-success/30 bg-success-container text-on-success-container'
               : 'border-warning/30 bg-warning-container text-on-warning-container'
           }`}
         >
           <p className="font-semibold">
-            {lastResult.trained
+            {lastResult.activated
               ? `Retrained the ${lastResult.kind} model.`
               : `No change to the ${lastResult.kind} model.`}
           </p>
@@ -249,7 +252,7 @@ function ModelList() {
                           : 'bg-success-container text-success'
                       }`}
                     >
-                      {active ? 'Active' : active === undefined ? 'Unknown' : model.metrics?.mode === 'candidate' ? 'Candidate' : 'Inactive'}
+                      {active ? 'Active' : active === undefined ? 'Unknown' : model.metrics?.activationBlock ? 'Held back' : model.metrics?.mode === 'candidate' ? 'Candidate' : 'Inactive'}
                     </span>
                     {canTrain && active && model.metrics?.mode === 'manual' && 'previousActiveId' in model.metrics &&
                       (confirm === model.id ? <div className="space-y-1">

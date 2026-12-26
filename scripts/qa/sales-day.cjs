@@ -252,9 +252,26 @@ module.exports = async function salesDay(input) {
     await row(grid,transfer.subject).waitFor({state:'detached'});
     stage='recipient verification';
     assert.equal((await read(seller,transfer)).ownerId,uid(seller));
-    const received=await day(seller,false);
-    await row(received,transfer.subject).waitFor();
-    assert.equal(await row(received,transfer.subject).count(),1);
+    stage='handoff without account access';
+    const access=await req(seller,'crm/accounts/'+company.id+'/visibility');
+    assert.equal(access.readable,false,'Task ownership must not transfer the manager account');
+    let detailRequests=0;
+    const observe=r=>{
+      if(new URL(r.url()).pathname==='/bff/crm/accounts/'+company.id) detailRequests++;
+    };
+    seller.p.on('request',observe);
+    try {
+      const received=await day(seller,false);
+      await row(received,transfer.subject).waitFor();
+      assert.equal(await row(received,transfer.subject).count(),1);
+      const handedOff=await choose(received,transfer.subject);
+      await handedOff.getByText('Account unavailable in your scope',{exact:true}).waitFor();
+      assert.equal(await handedOff.getByText(company.name,{exact:true}).count(),0);
+      assert.equal(await btn(handedOff,'Log Call').count(),0);
+      assert.equal(detailRequests,0,'Private account fetched from My Day');
+    } finally {
+      seller.p.off('request',observe);
+    }
   });
 
   const models='/api/ai/models';

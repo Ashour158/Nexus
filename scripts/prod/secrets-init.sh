@@ -216,6 +216,7 @@ MINIO_ROOT_PASSWORD=$(rand)
 JWT_SECRET=$(rand)
 INTERNAL_SERVICE_TOKEN=$(rand)
 ENCRYPTION_MASTER_KEY=$(openssl rand -base64 32 | tr -d '\n')
+AUDIT_RECOVERY_KEY=$(openssl rand -base64 32 | tr -d '\n')
 # Independent AES key. Keep this exact value across upgrades and restores.
 INTEGRATION_ENCRYPTION_KEY=$(openssl rand -base64 24 | tr -d '\n')
 NEXUS_EXTERNAL_PROVIDERS_ENABLED=false

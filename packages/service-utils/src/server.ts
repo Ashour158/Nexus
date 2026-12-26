@@ -37,6 +37,7 @@ import {
   registerAuditTrailShutdown,
   type AuditPublisher,
 } from './audit-trail.js';
+import { auditRecovery } from './audit-recovery.js';
 import { registerBodyGuards } from './input-guard.js';
 import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
 import {
@@ -638,7 +639,11 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // where audit-consumer stores it append-only. Bodies are deliberately not
   // recorded. Publishing never fails the customer's request; gaps are logged and
   // counted (see audit-trail.ts).
+  const recoveryKey = process.env.AUDIT_RECOVERY_KEY || process.env.ENCRYPTION_MASTER_KEY;
   const auditTrail = createAuditTrail({
+    recovery: !config.auditPublisher && rateLimitRedis && recoveryKey
+      ? auditRecovery(rateLimitRedis, config.name, recoveryKey)
+      : undefined,
     logger: app.log,
     enabled: isAuditTrailEnabled(),
     publisher: config.auditPublisher,

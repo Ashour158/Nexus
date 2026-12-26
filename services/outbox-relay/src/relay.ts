@@ -59,6 +59,29 @@ function isMissingTableError(err: unknown): boolean {
   return errWithCode?.code === '42P01' || errWithCode?.meta?.code === '42P01';
 }
 
+// Kafka may time out after committing the record while the producer still
+// reports connected. Only the versioned reminder projection can safely absorb
+// both outcomes here. Never treat a generic email or push as reminder state.
+function retryActivitySchedule(
+  message: OutboxMessage & { dispatchTenant?: string },
+  headers: Record<string, unknown>,
+  error: Error,
+): boolean {
+  if (message.topic !== 'nexus.platform.notifications' ||
+      headers.source !== 'crm-service' || headers.eventType !== 'notification.requested' ||
+      typeof headers.tenantId !== 'string' || !headers.tenantId ||
+      (message.dispatchTenant !== undefined && message.dispatchTenant !== headers.tenantId)) return false;
+  const payload = message.payload as Record<string, unknown> | null;
+  if (payload?.channel !== 'reminder' || payload.source !== 'Activity' ||
+      !message.aggregateId || payload.sourceId !== message.aggregateId ||
+      typeof payload.version !== 'string' || !/^[1-9]\d{0,18}$/.test(payload.version) ||
+      BigInt(payload.version) > 9223372036854775807n ||
+      !['TASK_DUE', 'MEETING_UPCOMING', 'FOLLOWUP_OVERDUE'].includes(String(payload.reminderKey))) return false;
+  return error.name === 'KafkaJSRequestTimeoutError' ||
+    (error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ||
+    /\b(?:connection|request) (?:timeout|timed out)\b/i.test(error.message);
+}
+
 export class OutboxRelay {
   private producer: Producer;
   private services: ServiceConnection[];
@@ -263,7 +286,7 @@ export class OutboxRelay {
         updates.push(
           svc.prisma.outboxMessage.update({
             where: owner,
-            data: { status: 'SENT', sentAt: new Date() },
+            data: { status: 'SENT', sentAt: new Date(), error: null },
           })
         );
       } else if (this.isBrokerReady && !this.isBrokerReady()) {
@@ -282,6 +305,19 @@ export class OutboxRelay {
         );
         await svc.prisma.outboxMessage.update({ where: owner, data: { status: 'PENDING' } });
         break;
+      } else if (svc.name === 'crm' && lastError &&
+                 retryActivitySchedule(message, this.parseHeadersJson(message), lastError)) {
+        // Return the existing claim to the durable queue. Keep its original
+        // event ID and revision so a duplicate cannot re-arm a sent reminder.
+        await svc.prisma.outboxMessage.update({
+          where: owner,
+          data: { status: 'PENDING', error: 'Activity reminder publication timed out' },
+        });
+        this.log.warn({ service: svc.name, messageId: message.id },
+          'Activity reminder acknowledgement uncertain; retrying on the next poll');
+        if (tenant === undefined) break;
+        blocked.add(tenant);
+        continue;
       } else {
         // publishWithRetry already retried the Kafka send this.maxRetries times.
         // The OutboxMessage schema has no retry counter, so a persistent failure

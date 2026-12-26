@@ -185,6 +185,24 @@ jobs:
           printf 'exit code: %s\n' "$rc"
           exit "$rc"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise eight roles against the running release
+        timeout-minutes: 12
+        env:
+          PILOT_URL: http://127.0.0.1:3100
+          NEXUS_EXTENDED_QA: '1'
+          NEXUS_DRILL_FIXTURES: '1'
+          DRILL_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          # Install only the pinned driver. Chromium is provided by the runner.
+          version=$(node -p "require('./apps/web/package.json').devDependencies.playwright")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install --prefix "$RUNNER_TEMP/browser-tools" --ignore-scripts --no-audit --no-fund "playwright@$version"
+          NODE_PATH="$RUNNER_TEMP/browser-tools/node_modules" node scripts/qa/role-walk.cjs
+
       - name: The ordered steps that executed
         if: always()
         run: |

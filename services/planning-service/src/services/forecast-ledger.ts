@@ -1,3 +1,4 @@
+import { writablePeriod } from '../lib/forecast-period.js';
 import { Decimal } from 'decimal.js';
 import { resolveRecordScope } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -14,6 +15,7 @@ type CrmRow = {
   excludedFx?: { open: number; won: number };
 };
 type CrmSummary = {
+  wonSince?: string;
   data: CrmRow[]; baseCurrency: string | null; fxAsOf: string | null; fxRates?: Record<string,string>;
   fxEvidence?: Record<string, { rate: string; source: string | null; effectiveFrom: string | null; effectiveTo: string | null }>;
   asOf: string; unresolved?: Record<string, number>; scopedOwners?: string[];
@@ -51,10 +53,10 @@ function scopedChart(roots: OrgNode[], jwt: JwtPayload) {
   return { chart: [root], owners };
 }
 
-async function readCrm(jwt: JwtPayload, period: string, authorization: string): Promise<CrmSummary> {
+async function readCrm(jwt: JwtPayload, period: string, authorization: string, wonSince?: string): Promise<CrmSummary> {
   const base = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/(?:\/api\/v1)?\/?$/, '');
   try {
-    const response = await fetch(base + '/api/v1/forecast/rep-summary?periodKey=' + period, {
+    const response = await fetch(base + '/api/v1/forecast/rep-summary?periodKey=' + period + (wonSince ? '&wonSince=' + encodeURIComponent(wonSince) : ''), {
       headers: { authorization, 'x-tenant-id': jwt.tenantId }, signal: AbortSignal.timeout(10000),
     });
     if (response.status === 403 || response.status === 401) throw new LedgerError(response.status, 'No access to team forecast');
@@ -203,7 +205,47 @@ function isWorkspaceAdmin(jwt: JwtPayload) {
   return jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
 }
 
-export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string, partial = false) {
+// Evaluate only submitted open commitments captured before the period ended.
+// Current CRM attribution is explicitly separate from the immutable frozen totals.
+export function evaluateCommitments(ledger: Ledger, frozenAt: Date, source: CrmSummary, now = new Date()) {
+  const cutoff = frozenAt.toISOString();
+  const asOf = Date.parse(source.asOf);
+  const fxTime = Date.parse(source.fxAsOf ?? '');
+  if (writablePeriod(ledger.period, now) || !writablePeriod(ledger.period, frozenAt) ||
+      !ledger.baseCurrency || source.baseCurrency !== ledger.baseCurrency ||
+      source.wonSince !== cutoff || !Number.isFinite(asOf) || !Number.isFinite(fxTime) ||
+      writablePeriod(ledger.period, new Date(asOf)) || asOf > now.getTime() + 60_000 ||
+      now.getTime() - asOf > 300_000) return null;
+  const owners = source.scopedOwners ? new Set(source.scopedOwners) : null;
+  const byOwner = new Map(source.data.map(row => [row.ownerId, row]));
+  if (byOwner.size !== source.data.length) return null;
+  const rows = [];
+  let sellerError = new Decimal(0);
+  let managerError = new Decimal(0);
+  let actual = new Decimal(0);
+  for (const rep of ledger.reps) {
+    if (!rep.submitted || rep.repCommit == null || rep.finalForecast == null ||
+        !Number.isFinite(rep.repCommit) || !Number.isFinite(rep.finalForecast) ||
+        (owners && !owners.has(rep.repId))) continue;
+    const result = byOwner.get(rep.repId);
+    if (result && (result.excludedFx?.won !== 0 || !Number.isFinite(result.closed))) continue;
+    const won = result?.closed ?? 0;
+    const sellerDelta = new Decimal(rep.repCommit).minus(won);
+    const managerDelta = new Decimal(rep.finalForecast).minus(won);
+    actual = actual.plus(won);
+    sellerError = sellerError.plus(sellerDelta.abs());
+    managerError = managerError.plus(managerDelta.abs());
+    rows.push({ repId: rep.repId, won, sellerDelta: sellerDelta.toNumber(), managerDelta: managerDelta.toNumber() });
+  }
+  if (!rows.length) return null;
+  const wape = (error: Decimal) => actual.gt(0) ? error.div(actual).mul(100).toDecimalPlaces(2).toNumber() : null;
+  return { rows, excluded: ledger.reps.length - rows.length, won: actual.toNumber(),
+    sellerAbsoluteError: sellerError.toNumber(), managerAbsoluteError: managerError.toNumber(),
+    sellerWape: wape(sellerError), managerWape: wape(managerError),
+    asOf: source.asOf, fxAsOf: source.fxAsOf, wonSince: cutoff };
+}
+
+export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string, partial = false, measure = false) {
   const period = canonicalPeriod(key);
   const tenantId = jwt.tenantId;
   const scope = ledgerScope(jwt);
@@ -237,9 +279,17 @@ export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: s
     })]);
     ledger = await liveLedger(prisma, jwt, period, roots, crm);
   }
+  let accuracy: ReturnType<typeof evaluateCommitments> = null;
+  if (measure && freeze && !writablePeriod(period) && writablePeriod(period, freeze.createdAt)) {
+    const source = await readCrm(jwt, period, auth, freeze.createdAt.toISOString()).catch(error => {
+      if (error.statusCode !== 503) throw error;
+      return null;
+    });
+    if (source) accuracy = evaluateCommitments(ledger, freeze.createdAt, source);
+  }
   const sum = (key: 'repCommit' | 'finalForecast') => ledger.reps.some(row => row[key] == null) ? null :
     ledger.reps.reduce((total, row) => total.plus(row[key]!), new Decimal(0)).toNumber();
-  return { ...ledger, coverageCheck: checkCoverage(ledger), frozenAt: freeze?.createdAt ?? null,
+  return { ...ledger, accuracy, coverageCheck: checkCoverage(ledger), frozenAt: freeze?.createdAt ?? null,
     totals: { repTotal: sum('repCommit'), managerTotal: sum('finalForecast') } };
 }
 

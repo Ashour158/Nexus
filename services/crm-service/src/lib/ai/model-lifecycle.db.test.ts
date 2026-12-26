@@ -85,18 +85,37 @@ it.skipIf(!url)('trains, activates and restores only the caller tenant’s model
         expect(active[0]?.version).toBe(version);
         activated.push(active[0]!.id);
       }
+      // Reverse only the held-out signal. The next fit must remain in
+      // history without replacing the active version or its rollback chain.
+      const recent = { tenantId, createdAt: { gte: examples[19]!.createdAt } };
+      if (kind === 'lead_conversion') {
+        for (const status of ['CONVERTED', 'UNQUALIFIED'] as const) {
+          const value = status === 'CONVERTED' ? 5 : 95;
+          await db.lead.updateMany({ where: { ...recent, status }, data: { score: value, dataQualityScore: value } });
+        }
+      } else {
+        for (const status of ['WON', 'LOST'] as const) {
+          const value = status === 'WON' ? 5 : 95;
+          await db.deal.updateMany({ where: { ...recent, status }, data: { meddicicScore: value, dataQualityScore: value } });
+        }
+      }
+      const blocked = (await call('admin', '/retrain', { kind })).json().data;
+      expect(blocked).toMatchObject({ trained: true, activated: false, version: 4, metrics: { outcomeShift: 0 } });
+      expect(blocked.metrics.holdoutBrier).toBeGreaterThan(blocked.metrics.baselineBrier);
+      expect(blocked.metrics.activationBlock).toContain('baseline');
       const activeId = activated[1]!;
+      expect((await db.aiModel.findFirst({ where: { tenantId, kind, isActive: true } }))?.id).toBe(activeId);
       expect((await call('seller', '/rollback', { activeId })).statusCode).toBe(403);
       expect((await call('other', '/rollback', { activeId })).statusCode).toBe(409);
       expect((await call('admin', '/rollback', { activeId })).json().data).toEqual({ kind, restoredVersion: 2 });
       expect((await call('admin', '/rollback', { activeId })).statusCode).toBe(409);
       const versions = await db.aiModel.findMany({ where: { tenantId, kind }, orderBy: { version: 'asc' } });
-      expect(versions.map(model => model.isActive)).toEqual([false, true, false]);
+      expect(versions.map(model => model.isActive)).toEqual([false, true, false, false]);
       expect(versions[1]?.id).toBe(activated[0]);
       expect(versions[2]?.metrics).toMatchObject({ rolledBackBy: ownerId });
     }
     const visible = await call('admin');
-    expect(visible.json().data).toHaveLength(6);
+    expect(visible.json().data).toHaveLength(8);
     expect(visible.body).not.toContain('rolledBackBy');
     expect(visible.body).not.toContain('coefficients');
     expect((await call('other')).json().data).toHaveLength(1);

@@ -20,8 +20,11 @@ it.each(['manual','candidate'] as const)('evaluates %s deal fits against the tra
   } });
   const saved = aiModel.create.mock.calls[0]![0].data;
   expect(saved.metrics).toMatchObject(result.metrics!);
-  if (mode === 'manual') expect(saved.metrics.previousActiveId).toBeNull();
-  expect(saved.isActive).toBe(mode === 'manual');
+  expect(result.activated).toBe(false);
+  expect(saved.metrics.activationBlock).toContain('only one outcome');
+  expect(saved.metrics.outcomeShift).toBe(0.5);
+  expect(aiModel.updateMany).not.toHaveBeenCalled();
+  expect(saved.isActive).toBe(false);
   expect(saved.coefficients).not.toHaveProperty('stageProbability');
   expect(saved.coefficients).not.toHaveProperty('stageProgress');
   expect(saved.coefficients).not.toHaveProperty('dealAgeDays');

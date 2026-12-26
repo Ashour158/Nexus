@@ -55,6 +55,27 @@ const assert = require('node:assert/strict');
       .catch(() => {});
 
     const adminPage = p;
+    if (extended && process.env.NEXUS_DRILL_FIXTURES === '1') {
+      // Only the ephemeral runner can provision the newly registered test
+      // workspace. Leave existing subscriptions and every other user alone.
+      assert.equal(process.env.GITHUB_ACTIONS, 'true');
+      assert.equal(process.env.DRILL_RUNNER, 'github-hosted');
+      assert.equal(base, 'http://127.0.0.1:3100');
+      assert.match(email, /^qa\d+@example\.test$/);
+      const { execFileSync } = require('node:child_process');
+      const result = execFileSync('docker', [
+        'exec', '-i', 'nexus-postgres', 'psql', '-XAtq', '-U', 'nexus',
+        '-d', 'nexus_auth', '-v', 'ON_ERROR_STOP=1', '-v', 'email=' + email,
+      ], { encoding: 'utf8', input: `
+        INSERT INTO "TenantEntitlement" (id, "tenantId", plan, enabled, limits, "updatedAt")
+        SELECT 'drill-' || u."tenantId", u."tenantId", 'Disposable', true,
+          (SELECT jsonb_object_agg(metric, jsonb_build_object('mode','hard','limit',500))
+           FROM unnest(ARRAY['custom_modules','sandboxes','rollup_fields','legal_entities',
+                            'workflow_runs','e_invoices','ai_agent_runs']) AS metric), now()
+        FROM "User" u WHERE u.email = :'email' AND u."createdAt" > now() - interval '5 minutes'
+        RETURNING 1;` });
+      assert.equal(result.trim(), '1');
+    }
     const api = async (path, data, auth = token) => {
       const csrf = (await adminPage.context().cookies(base)).find(c => c.name === 'csrf_token_client');
       const r = await adminPage.request.fetch(base + '/bff/auth' + path, {
@@ -175,7 +196,30 @@ const assert = require('node:assert/strict');
       step = 'Commercial handoff and reporting hierarchy';
       await require('./role-handoff.cjs')({ ...context, ids });
       step = 'Custom module governance';
-      await require('./governance.cjs')(context);
+      await require('./governance.cjs')({ ...context, newAdminSession: async () => {
+        // A separate browser context signs in normally. Copying storage here
+        // would make a browser-local column preference look portable.
+        const device = await b.newPage();
+        try {
+          await device.setViewportSize({width:390,height:844});
+          await device.goto(base + '/login');
+          await device.locator('form input[type=email]').fill(email);
+          await device.locator('form input[type=password]').fill(pw);
+          const [response] = await Promise.all([
+            device.waitForResponse(r => r.url().endsWith('/auth/login') && r.request().method() === 'POST'),
+            device.locator('form button[type=submit]').click(),
+          ]);
+          assert(response.ok(), 'Fresh device login ' + response.status());
+          const claims = JSON.parse(Buffer.from((await response.json()).data.accessToken.split('.')[1], 'base64url'));
+          assert.equal(claims.sub, context.uid(actors.SUPER_ADMIN));
+          await device.waitForURL(u => !u.pathname.includes('login'));
+          await device.getByRole('button', {name:'Reject non-essential'}).click({timeout:3500}).catch(() => {});
+          return device;
+        } catch (error) {
+          await device.close();
+          throw error;
+        }
+      } });
     }
     step='Marketing and support';
     await require('./operations.cjs')({actors,base,id});

@@ -100,7 +100,8 @@ export async function registerDealsRoutes(
     access: Awaited<ReturnType<typeof buildReadAccessContext>>,
     authorization?: string,
     reportOnly = false,
-    inspectionWeeks?: number
+    inspectionWeeks?: number,
+    dashboard = false
   ) {
     // One consistent snapshot of the deal rows. The register's offset scan used
     // to recount and hydrate every page, including unrelated notes and JSON.
@@ -160,7 +161,8 @@ export async function registerDealsRoutes(
     }
     // A readable deal alone is not a grant to disclose its customer. Resolve
     // only the surviving foreign keys, in bounded batches, under account rules.
-    if (reportOnly && rows.length && checkPermission(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) &&
+    if ((reportOnly || dashboard) && rows.some(row => typeof row.accountId === 'string') &&
+        checkPermission(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) &&
         !blocked.has('accountId') && !blocked.has('accountName') && !blocked.has('account')) {
       const [accounts, hidden] = await Promise.all([
         buildReadAccessContext(jwt, 'account', authorization, prisma),
@@ -169,14 +171,19 @@ export async function registerDealsRoutes(
       if (!hidden.has('name')) {
         const ids = [...new Set(rows.flatMap(row => typeof row.accountId === 'string' ? [row.accountId] : []))];
         const names = new Map<string, string>();
+        let accountTeam = accounts.teamIds ?? subordinates;
         for (let start = 0; start < ids.length; start += 5000) {
           const matches = await prisma.account.findMany({
             where: { tenantId: jwt.tenantId, deletedAt: null, id: { in: ids.slice(start, start + 5000) },
               AND: [accounts.ownershipWhere] },
             select: { id: true, name: true, ownerId: true, territoryId: true },
           });
-          const readable = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', matches,
-            accounts.teamIds ?? subordinates);
+          // A seller can own every deal but still need hierarchy access to the
+          // linked accounts. Avoid an auth round trip for own-account portfolios.
+          if (!accountTeam && matches.some(row => row.ownerId && row.ownerId !== jwt.sub)) {
+            accountTeam = await resolveSubordinateIds(jwt, authorization);
+          }
+          const readable = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', matches, accountTeam);
           for (const account of readable) names.set(account.id, account.name);
         }
         for (const row of rows) {
@@ -456,7 +463,8 @@ export async function registerDealsRoutes(
             const snapshot = await salesSnapshot(jwt, access, request.headers.authorization,
               snapshotQuery.projection === 'report',
               snapshotQuery.projection === 'inspection'
-                ? (snapshotQuery.weeks === '4' ? 4 : 1) : undefined);
+                ? (snapshotQuery.weeks === '4' ? 4 : 1) : undefined,
+              snapshotQuery.projection === 'dashboard');
             const { rows, totals } = snapshot;
             return reply.send({ success: true, data: {
               data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,

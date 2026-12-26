@@ -9,6 +9,12 @@ export const NavigationLocale = createContext('en');
 const labels: Record<string, string> = {
   ...workspaceArabic,
   ...arabic.nav,
+  'Checking account access…': 'جارٍ التحقق من صلاحية الوصول إلى الحساب…',
+  'Retry account access': 'إعادة التحقق من صلاحية الوصول إلى الحساب',
+  'Account unavailable in your scope': 'الحساب خارج نطاق صلاحياتك',
+  'Retry customer names': 'إعادة تحميل أسماء العملاء',
+  'Retry customer name': 'إعادة تحميل اسم العميل',
+  'Unknown owner': 'المسؤول غير معروف',
   Sales: 'المبيعات', Customer: 'العملاء', Quoting: 'عروض الأسعار',
   'Product & Revenue': 'المنتجات والإيرادات', 'Analytics & Reporting': 'التحليلات والتقارير',
   Operations: 'العمليات', 'Communications & Support': 'التواصل والدعم',

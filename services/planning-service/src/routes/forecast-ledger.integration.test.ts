@@ -138,8 +138,9 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
       {userId:'east', directReports:revision===0 ? [{userId:'seller'}] : []},
       {userId:'west', directReports:revision===0 ? [{userId:'peer'}] : [{userId:'peer'},{userId:'seller'}]},
     ]}] });
-    const row = { closed:145+revision, pipelineTotal:200, weighted:90, commitTotal:80, bestCaseTotal:100, aiWeighted:50 };
+    const row = { excludedFx: {open:0,won:0}, closed:145+revision, pipelineTotal:200, weighted:90, commitTotal:80, bestCaseTotal:100, aiWeighted:50 };
     return Response.json({
+      wonSince: new URL(url).searchParams.get('wonSince'),
       asOf:new Date(Date.now()-(outage==='delay'?600000:0)).toISOString(),
       fxAsOf:outage==='fx'?null:new Date().toISOString(),baseCurrency:outage==='fx'?null:'EGP',
       fxRates:{EUR:String(51+revision)},data:[{...row,ownerId:'seller'},{...row,ownerId:'peer'}],
@@ -170,6 +171,25 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
     expect((await readLedger(db,manager('east'),'2025-10','token')).reps).toHaveLength(0);
     expect((await readLedger(db,manager('west'),'2025-10','token')).reps.map(row=>row.repId)).toEqual(['peer']);
     expect((await readLedger(db,manager('west'),'2025-11','token')).reps).toHaveLength(2);
+    // All three snapshots were imported after close. Only the synthetic
+    // pre-close capture can participate in a historical evaluation.
+    const measured = (jwt: JwtPayload) => readLedger(db,jwt,'2025-10','token',true,true);
+    expect((await measured(admin)).accuracy).toBeNull();
+    await db.forecastFreeze.updateMany({where:{tenantId,period:'2025-10'},data:{createdAt:new Date('2025-10-15T00:00:00Z')}});
+    expect((await measured(admin)).accuracy).toBeNull();
+    outage = '';
+    expect((await measured(admin)).accuracy).toMatchObject({
+      wonSince:'2025-10-15T00:00:00.000Z', excluded:1, won:148,
+      sellerAbsoluteError:452,managerAbsoluteError:562,sellerWape:305.41,managerWape:379.73,
+      rows:[{repId:'seller',sellerDelta:452,managerDelta:562}],
+    });
+    expect((await measured(manager('west'))).accuracy).toBeNull();
+    expect((await measured(manager('east'))).accuracy).toBeNull();
+    outage = 'fx';
+    expect((await measured(admin)).accuracy).toBeNull();
+    outage = 'delay';
+    expect((await measured(admin)).accuracy).toBeNull();
+    outage = 'crm';
     expect((await live('2026-01')).degradedReasons).toContain('CRM unavailable');
     outage='org';
     await expect(readLedger(db,manager('west'),'2026-01','token')).rejects.toMatchObject({statusCode:503});

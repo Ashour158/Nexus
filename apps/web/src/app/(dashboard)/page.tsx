@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { CalendarDays, Plus } from 'lucide-react';
 import { useDeals } from '@/hooks/use-deals';
-import { useAccounts } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { usePipelines } from '@/hooks/use-pipelines';
@@ -60,13 +59,11 @@ function SalesDashboard() {
   const deals = useDeals({ salesSnapshot: true, limit: 100 });
   const recent = useActivities({ limit: 100 }, { enabled: canReadActivities });
   const users = useUsers({ limit: 100 });
-  const accounts = useAccounts({ limit: 100 });
   const pipelines = usePipelines();
-  const names = new Map((accounts.isError || accounts.isPlaceholderData ? [] : accounts.data?.data ?? []).map((a) => [a.id, a.name]));
   const dealsUnavailable = deals.isError || deals.isPlaceholderData;
-  const loaded: SalesDeal[] = (dealsUnavailable ? [] : deals.data?.data ?? []).map((d: SalesDeal) => ({
-    ...d, accountName: d.accountName || d.account?.name || names.get(d.accountId),
-  }));
+  // The projection applies both deal and account permissions. Never rebuild
+  // omitted labels from the account register or cached customer details.
+  const loaded: SalesDeal[] = dealsUnavailable ? [] : deals.data?.data ?? [];
   const base = useBaseCurrency();
   const currencies = [...new Set(loaded.map((d) => d.currency))].sort();
   if (base.data && !currencies.includes(base.data)) currencies.push(base.data);
@@ -76,7 +73,7 @@ function SalesDashboard() {
   const owners = new Map((users.data?.data ?? []).map((u) => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
   for (const deal of loaded) {
     if (!owners.has(deal.ownerId)) {
-      owners.set(deal.ownerId, deal.ownerName || (deal.ownerId === userId ? 'Me' : 'Unknown owner · ' + (deal.ownerId || '').slice(-5)));
+      owners.set(deal.ownerId, deal.ownerName || (deal.ownerId === userId ? uiLabel('Me') : uiLabel('Unknown owner')));
     }
   }
 

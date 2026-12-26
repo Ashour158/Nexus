@@ -27,6 +27,7 @@ function createMockPrisma() {
     },
     account: {
       findFirst: vi.fn(),
+      findMany: vi.fn(),
     },
     contact: {
       findFirst: vi.fn(),
@@ -85,6 +86,28 @@ describe('deals routes', () => {
     const body = JSON.parse(res.payload);
     expect(body.success).toBe(true);
     expect(body.data.data).toEqual([]);
+  });
+
+  it('resolves unique dashboard accounts in one tenant-scoped read and omits missing labels', async () => {
+    const app = createTestApp(prisma, producer);
+    prisma.deal.findMany.mockResolvedValue(['customer', 'customer', 'absent'].map((accountId, i) => ({
+      id: 'deal-' + i, ownerId: 'usr_test', status: 'OPEN', amount: 120, currency: 'USD', accountId,
+    })));
+    prisma.account.findMany.mockResolvedValue([{id:'customer', ownerId:'usr_test', name:'Pilot customer'}]);
+    try {
+      const res = await app.inject({ method:'GET', url:'/api/v1/deals?view=salesSnapshot&projection=dashboard' });
+      expect(res.statusCode).toBe(200);
+      const { data } = res.json();
+      expect(data.openTotals).toEqual({USD:360});
+      expect(data.data.map((row: {accountName?: string}) => row.accountName))
+        .toEqual(['Pilot customer','Pilot customer',undefined]);
+      expect(prisma.account.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.account.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({tenantId:'ten_test', deletedAt:null, id:{in:['customer','absent']}}),
+      }));
+    } finally {
+      await app.close();
+    }
   });
 
   it('POST /api/v1/deals invalid body returns 400', async () => {

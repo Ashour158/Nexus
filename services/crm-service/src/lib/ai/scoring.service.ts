@@ -561,6 +561,7 @@ export async function detectAtRiskDeal(
 
 export interface RetrainResult {
   trained: boolean;
+  activated: boolean;
   reason: string;
   kind: ModelKind;
   version: number | null;
@@ -569,6 +570,7 @@ export interface RetrainResult {
     auc: number; logloss: number; accuracy: number; positiveRate: number;
     mode: 'manual' | 'candidate'; cohort: string; holdout: number; holdoutAccuracy: number;
     holdoutBrier: number; baselineBrier: number; holdoutPositiveRate: number;
+    outcomeShift: number; activationBlock: string | null;
   } | null;
 }
 
@@ -585,7 +587,7 @@ export async function retrainModel(
   mode: 'manual' | 'candidate' = 'manual'
 ): Promise<RetrainResult> {
   const fail = (reason: string): RetrainResult => ({
-    trained: false,
+    trained: false, activated: false,
     reason,
     kind,
     version: null,
@@ -707,15 +709,26 @@ export async function retrainModel(
       baselineError += (result.metrics.positiveRate - labels[i]!) ** 2;
       holdoutPositives += labels[i]!;
     }
+    // A fit can finish without being safe to serve. Keep even a rejected
+    // evaluation in the tenant history so teams can inspect distribution shifts.
+    const holdoutBrier = squaredError / holdout;
+    const baselineBrier = baselineError / holdout;
+    const activationBlock = holdoutPositives === 0 || holdoutPositives === holdout
+      ? 'The held-out records contain only one outcome.'
+      : !Number.isFinite(holdoutBrier) || !(holdoutBrier < baselineBrier)
+        ? 'The model did not beat the training-rate baseline on the held-out records.'
+        : null;
+    const activate = mode === 'manual' && !activationBlock;
     const metrics = {
       ...result.metrics, mode, holdout, holdoutAccuracy: correct / holdout,
-      holdoutBrier: squaredError / holdout, cohort: 'latest_created',
-      baselineBrier: baselineError / holdout, holdoutPositiveRate: holdoutPositives / holdout,
+      holdoutBrier, cohort: 'latest_created',
+      baselineBrier, holdoutPositiveRate: holdoutPositives / holdout,
+      outcomeShift: holdoutPositives / holdout - result.metrics.positiveRate, activationBlock,
     };
     const version = (last?.version ?? 0) + 1;
     await prisma.$transaction(async tx => {
       let previousActiveId: string | null = null;
-      if (mode === 'manual') {
+      if (activate) {
         const previous = await tx.aiModel.findFirst({
           where: { tenantId, kind, isActive: true }, orderBy: { version: 'desc' }, select: { id: true },
         });
@@ -735,16 +748,17 @@ export async function retrainModel(
           featureMeans: result.standardizer.means as unknown as object,
           featureStds: result.standardizer.stds as unknown as object,
           sampleSize: result.sampleSize,
-          metrics: mode === 'manual' ? { ...metrics, previousActiveId } : metrics,
-          isActive: mode === 'manual',
+          metrics: activate ? { ...metrics, previousActiveId } : metrics,
+          isActive: activate,
           trainedAt: new Date(),
         },
       });
     }, { isolationLevel: 'Serializable' });
 
     return {
-      trained: true,
-      reason: `Trained v${version} on ${result.sampleSize} records.`,
+      trained: true, activated: activate,
+      reason: activationBlock ? `Kept v${version} inactive. ${activationBlock}`
+        : `Trained v${version} on ${result.sampleSize} records.`,
       kind,
       version,
       sampleSize: result.sampleSize,

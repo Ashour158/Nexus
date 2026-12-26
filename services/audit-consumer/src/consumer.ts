@@ -64,8 +64,11 @@ export class AuditConsumer {
             offset: message.offset,
             error: err instanceof Error ? err.message : String(err),
           });
-          // Do not throw — malformed / bad messages must not crash the consumer.
-          // Offset is not committed, so the message will be retried.
+          // Returning would allow a subsequent commit to jump over this
+          // failed append. Keep this partition on the same offset for retry.
+          this.consumer.seek({ topic, partition, offset: message.offset });
+          const resume = payload.pause();
+          setTimeout(resume, 1000).unref();
         }
       },
     });
@@ -130,7 +133,7 @@ export class AuditConsumer {
         changes: event.changes as any,
         metadata: metadata as any,
         timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
-        correlationId: message.headers?.correlationId?.toString() ?? null,
+        correlationId: message.headers?.correlationId?.toString() ?? event.correlationId ?? null,
       },
     });
     });

@@ -58,10 +58,16 @@ export async function postLockedCredit(tx: Prisma.TransactionClient, outbox: Out
   check(!invoice.externalInvoiceId && !invoice.submissionState && !invoice.clearedAt &&
     invoice.withholdingAmount.isZero() && invoice.pendingChequeAmount.isZero(),
     'Reconcile external billing, tax submissions, withholding and deposited cheques before correcting this invoice.');
-  const paid = new Money(invoice.paidAmount?.toString() ?? 0);
+  // Legacy PAID rows can omit paidAmount. Treat the net as the expected cash
+  // and require receipt evidence before reopening any part of the receivable.
+  const settled = invoice.status === 'PAID';
+  const expectedCash = new Money(invoice.total.toString()).minus(invoice.creditedAmount.toString());
+  const paid = new Money(invoice.paidAmount?.toString() ?? (settled ? expectedCash : 0));
   const receipts = await tx.payment.findMany({ where: { tenantId, invoiceId, status: 'COMPLETED' } });
-  check(receipts.every(p => p.currency === currency) &&
+  check(paid.gte(0) && (!settled || paid.eq(expectedCash)) &&
+    receipts.every(p => p.currency === currency) &&
     receipts.reduce((n,p) => n.plus(p.amount.toString()), new Money(0)).eq(paid) &&
+    entries.every(e => e.currency === currency && new Money(e.netAmount.toString()).plus(e.taxAmount.toString()).eq(e.amount.toString())) &&
     entries.reduce((n,e) => n.plus(e.amount.toString()), new Money(0)).eq(invoice.creditedAmount.toString()),
     'Reconcile receipts and prior credits before posting a correction.');
   const active = entries.filter(e => !e.reversalOf && !entries.some(r => r.reversalOf === e.id));
@@ -71,6 +77,8 @@ export async function postLockedCredit(tx: Prisma.TransactionClient, outbox: Out
   check(previous || !active.some(e => e.lineIndex === lineIndex), 'This line has already been credited.');
   const line = creditLines(invoice)[lineIndex];
   check(line && line.net.plus(line.tax).gt(0), 'Choose a positive invoice line.');
+  check(!previous || (line.net.eq(previous.netAmount.toString()) && line.tax.eq(previous.taxAmount.toString())),
+    'Reconcile the credited line and its tax before reversing this credit.');
   const net = previous ? new Money(previous.netAmount.toString()).neg() : line.net;
   const tax = previous ? new Money(previous.taxAmount.toString()).neg() : line.tax;
   const amount = net.plus(tax);
@@ -85,7 +93,10 @@ export async function postLockedCredit(tx: Prisma.TransactionClient, outbox: Out
   const status = remaining.isZero() ? 'PAID' : paid.gt(0) ? 'PARTIAL' :
     invoice.dueDate && invoice.dueDate < now ? 'OVERDUE' : 'SENT';
   const updated = await tx.invoice.update({ where: { id: invoiceId, tenantId },
-    data: { creditedAmount: credited.toFixed(precision(currency)), status, paidAt: remaining.isZero() ? now : null } });
+    data: {
+      ...(settled && invoice.paidAmount == null && { paidAmount: paid.toFixed(precision(currency)) }),
+      creditedAmount: credited.toFixed(precision(currency)), status, paidAt: remaining.isZero() ? now : null,
+    } });
   await outbox.schedule(tx as never, {
     topic: TOPICS.INVOICES, tenantId, aggregateId: invoiceId, correlationId: 'invoice.credit:' + entry.id,
     headers: { eventType: previous ? 'invoice.credit.reversed' : 'invoice.credited', source: 'finance-service', tenantId },

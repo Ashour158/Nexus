@@ -115,7 +115,8 @@ async function computeRepRows(
   tenantId: string,
   start: Date,
   end: Date,
-  access: Awaited<ReturnType<typeof forecastAccess>>
+  access: Awaited<ReturnType<typeof forecastAccess>>,
+  wonSince?: Date
 ) {
   // Open pipeline bucketed on EXPECTED close date (never last-activity),
   // PLUS closed-won realized in the window (on ACTUAL close date) for attainment.
@@ -125,7 +126,7 @@ async function computeRepRows(
       select: forecastFields,
     }),
     prisma.deal.findMany({
-      where: { ...access.where, status: 'WON', deletedAt: null, actualCloseDate: { gte: start, lte: end } },
+      where: { ...access.where, status: 'WON', deletedAt: null, actualCloseDate: { gte: wonSince && wonSince > start ? wonSince : start, lte: end } },
       select: forecastFields,
     }),
   ]);
@@ -185,10 +186,16 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       if (!tenantId)
         return reply.code(400).send({ success: false, error: { code: 'VALIDATION_ERROR', message: 'tenant is required', requestId: req.id } });
       const access = await forecastAccess(prisma, jwt, req.headers.authorization);
-      const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
+      const { periodKey = 'this_quarter', wonSince } = req.query as { periodKey?: string; wonSince?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rows, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence } = await computeRepRows(prisma, tenantId, start, end, access);
-      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence, scopedOwners: access.owners, asOf: new Date().toISOString() });
+      // Only bookings after the forecast snapshot can close its open commitment.
+      const cutoff = typeof wonSince === 'string' ? new Date(wonSince) : null;
+      if (wonSince !== undefined && (!cutoff || !Number.isFinite(cutoff.getTime()) ||
+          cutoff.toISOString() !== wonSince || cutoff > end)) {
+        return reply.code(400).send({ success: false, error: 'Choose a valid UTC cutoff before the end of the period.' });
+      }
+      const { rows, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence } = await computeRepRows(prisma, tenantId, start, end, access, cutoff ?? undefined);
+      return reply.send({ success: true, data: rows, wonSince, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence, scopedOwners: access.owners, asOf: new Date().toISOString() });
     });
 
     // Tenant-wide forecast summary: category buckets + weighted + AI-weighted +

@@ -158,6 +158,7 @@ export function usePipelineDeals(
 export function useDeals(filters: DealListFilters = {}) {
   const normalized: Record<string, unknown> = {
     view: filters.salesSnapshot ? 'salesSnapshot' : undefined,
+    projection: filters.salesSnapshot ? 'dashboard' : undefined,
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
     pipelineId: filters.pipelineId,

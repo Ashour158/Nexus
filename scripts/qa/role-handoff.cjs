@@ -96,15 +96,32 @@ module.exports = async function roleHandoff({ actors, base, req, uid, id, ids })
   const shares = await req(admin, 'crm/sharing/manual?module=account&recordId=' + account.id);
   assert.ok(!shares.some(s => s.granteeType === 'USER' && s.granteeId === uid(finance)),
     'Refusing to overwrite existing finance access');
-  await financeAccess(false);
-  const grant = await req(admin, 'crm/sharing/manual', {
-    module: 'account', recordId: account.id, granteeType: 'USER', granteeId: uid(finance), accessLevel: 'READ',
-  });
+  // A newly provisioned workspace explicitly shares the account directory
+  // with Finance. Manual grants are additive, so removing one alone cannot
+  // revoke the role grant. Exercise both policies in this disposable workspace.
+  const rules = await req(admin, 'crm/sharing/rules?module=account');
+  const directory = rules.filter(rule => rule.module === 'account' && rule.isActive &&
+    rule.name === 'Finance account directory' && rule.sourceType === 'ALL' && rule.sourceValue === 'account' &&
+    rule.targetType === 'ROLE' && rule.targetValue === 'FINANCE' && rule.accessLevel === 'READ');
+  assert.equal(directory.length, 1, 'Expected the provisioned read-only Finance directory rule');
+  const rulePath = 'crm/sharing/rules/' + directory[0].id;
+  await financeAccess(true);
   try {
-    await financeAccess(true);
+    await change('PATCH', rulePath, { isActive: false });
+    await financeAccess(false);
+    const grant = await req(admin, 'crm/sharing/manual', {
+      module: 'account', recordId: account.id, granteeType: 'USER', granteeId: uid(finance), accessLevel: 'READ',
+    });
+    try {
+      await financeAccess(true);
+      assert.equal(await visible(finance, 'accounts', outside.id), false, 'Manual grant exposed unrelated account');
+    } finally {
+      await change('DELETE', 'crm/sharing/manual/' + grant.id);
+    }
+    await financeAccess(false);
   } finally {
-    await change('DELETE', 'crm/sharing/manual/' + grant.id);
+    await change('PATCH', rulePath, { isActive: true });
   }
-  await financeAccess(false);
-  console.log('Verified finance order, quote, invoice and customer label before, during and after sharing');
+  await financeAccess(true);
+  console.log('Verified Finance directory, private order labels, explicit share, revocation and restored policy');
 };

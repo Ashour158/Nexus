@@ -1,7 +1,7 @@
 // Isolated pilot only. No SQL edits, external addresses, injected grants or approval policies.
 const assert = require('node:assert/strict');
 module.exports = async function walk({ actors, b, base, id }) {
-  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(base, /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/);
   const {
     SUPER_ADMIN: admin,
     SALES_REP: rep,

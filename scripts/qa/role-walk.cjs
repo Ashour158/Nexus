@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
     p;
   try {
     const base = process.env.PILOT_URL;
-    assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.match(base, /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/);
     const id = Date.now(),
       email = 'qa' + id + '@example.test',
       pw = 'Aa9!' + require('crypto').randomBytes(15).toString('hex');
@@ -60,7 +60,7 @@ const assert = require('node:assert/strict');
       // workspace. Leave existing subscriptions and every other user alone.
       assert.equal(process.env.GITHUB_ACTIONS, 'true');
       assert.equal(process.env.DRILL_RUNNER, 'github-hosted');
-      assert.equal(base, 'http://127.0.0.1:3100');
+      assert.equal(base, 'http://localhost:3100');
       assert.match(email, /^qa\d+@example\.test$/);
       const { execFileSync } = require('node:child_process');
       const result = execFileSync('docker', [

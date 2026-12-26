@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 // Isolated QA tenant only. Needs one free custom_modules plan slot.
 // req(actor, path, data?) returns envelope.data using the actor's authenticated BFF session.
 module.exports = async function governance({ actors, base, req, uid, id, newAdminSession }) {
-  assert.ok(base === 'https://pilot.test' || /^http:\/\/127\.0\.0\.1:\d+$/.test(base), 'Expected disposable host');
+  assert.ok(base === 'https://pilot.test' || /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/.test(base), 'Expected disposable host');
   assert.match(String(id), /^\d+$/);
   const { SUPER_ADMIN: admin, SALES_REP: rep, READ_ONLY: reader } = actors;
   const claims = actor => JSON.parse(Buffer.from(actor.token.split('.')[1], 'base64url'));

@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = async function operations({ actors, base, id }) {
-  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(base, /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/);
   const marketing = actors.MARKETING.p;
   const support = actors.CUSTOMER_SUCCESS.p;
   const button = (p, name) => p.getByRole('button', { name, exact: true }).first();

@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 
 function syntheticContext({ actors, base, id }) {
-  assert.match(base, /^(?:http:\/\/127\.0\.0\.1:\d+|https:\/\/pilot\.test)$/);
+  assert.match(base, /^(?:http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)|https:\/\/pilot\.test)$/);
   assert.equal(base, new URL(base).origin);
   assert.match(String(id), /^\d+$/);
   const claims = a => JSON.parse(Buffer.from(a.token.split('.')[1], 'base64url'));

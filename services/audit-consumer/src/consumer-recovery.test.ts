@@ -63,6 +63,7 @@ it.each(['append', 'commit'])('retries the failed audit offset after a lost %s w
 
   try {
     await audit.start();
+    expect(broker.subscribe).toHaveBeenCalledWith({ topic, fromBeginning: true });
     const { eachMessage, autoCommit } = broker.run.mock.calls[0]![0];
     expect(autoCommit).toBe(false);
     await eachMessage(payload);

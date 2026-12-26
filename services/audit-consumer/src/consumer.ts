@@ -41,7 +41,10 @@ export class AuditConsumer {
    */
   async start(options: { connect?: boolean } = {}): Promise<void> {
     if (options.connect !== false) await this.consumer.connect();
-    await this.consumer.subscribe({ topic: TOPIC, fromBeginning: false });
+    // With no committed offset a recovering group must read retained records,
+    // including events published while the consumer was joining. Existing
+    // offsets still take precedence and AuditLog.id deduplicates redelivery.
+    await this.consumer.subscribe({ topic: TOPIC, fromBeginning: true });
     this.running = true;
 
     await this.consumer.run({

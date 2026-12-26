@@ -104,6 +104,9 @@ jobs:
           # the one value that differs from a host's env file, and it is here rather
           # than in the scripts because a real host always has a name.
           sed -i 's/^DOMAIN=.*/DOMAIN=/' "$NEXUS_ENV_FILE"
+          # Hosted runners may already own 443. Publish only on disposable
+          # loopback ports. Leave the production Compose defaults unchanged.
+          printf '\nNEXUS_EDGE_HTTP=127.0.0.1:18080\nNEXUS_EDGE_HTTPS=127.0.0.1:18443\n' >> "$NEXUS_ENV_FILE"
           [ "$(grep -c '^DOMAIN=$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not blank DOMAIN in the drill env\n' >&2; exit 1; }
           # A host declares its posture and preflight refuses a host that does not.
           # The drill must declare what the launch requires rather than leave it
@@ -191,7 +194,7 @@ jobs:
       - name: Exercise eight roles against the running release
         timeout-minutes: 12
         env:
-          PILOT_URL: http://127.0.0.1:3100
+          PILOT_URL: http://localhost:3100
           NEXUS_EXTENDED_QA: '1'
           NEXUS_DRILL_FIXTURES: '1'
           DRILL_RUNNER: ${{ runner.environment }}

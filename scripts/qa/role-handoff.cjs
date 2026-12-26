@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 // Called after the synthetic first sale. No production host, credentials or external recipients.
 module.exports = async function roleHandoff({ actors, base, req, uid, id, ids }) {
-  assert.ok(base === 'https://pilot.test' || /^http:\/\/127\.0\.0\.1:\d+$/.test(base), 'Expected disposable host');
+  assert.ok(base === 'https://pilot.test' || /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/.test(base), 'Expected disposable host');
   assert.match(String(id), /^\d+$/);
   const { SUPER_ADMIN: admin, SALES_MANAGER: manager, SALES_REP: rep, FINANCE: finance } = actors;
   const claims = actor => JSON.parse(Buffer.from(actor.token.split('.')[1], 'base64url'));

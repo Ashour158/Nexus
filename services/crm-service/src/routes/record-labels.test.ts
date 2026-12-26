@@ -52,7 +52,7 @@ it('limits the projection to readable tenant/team records and unmasked name fiel
 it('removes former reports immediately after the hierarchy changes', async () => {
   team.delete('rep');
   try {
-    const {res,findMany} = await query(['contacts:read:team']);
+    const {res} = await query(['contacts:read:team']);
     expect(res.statusCode, res.payload).toBe(200);
     expect(res.json()).toEqual({success:true,data:[]});
   } finally { team.add('rep'); }

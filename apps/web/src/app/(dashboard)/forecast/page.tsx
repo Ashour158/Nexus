@@ -47,6 +47,7 @@ interface ForecastSummary {
   own: { commitTotal: number; bestCaseTotal: number; pipelineTotal: number };
   baseCurrency?: string | null;
   fxAsOf?: string | null;
+  fxEvidence?: Record<string, { rate: string; source: string | null; effectiveFrom: string | null; effectiveTo: string | null }>;
   unresolved?: Record<string, number>;
   pipeline: number;
   weighted: number;
@@ -217,7 +218,6 @@ function AuthorizedForecastPage() {
     !currency || n == null || !Number.isFinite(Number(n)) ? 'Unavailable' : new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency,
-      maximumFractionDigits: 2,
     }).format(Number(n));
 
   // The upstream payload is only partially trusted: `/api/crm/forecast` can
@@ -330,7 +330,7 @@ function AuthorizedForecastPage() {
       <CRMPageHeader
         icon={Gauge}
         title="Sales Forecast"
-        description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates as of ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
+        description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates checked ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
         actions={<select
           aria-label="Forecast period"
           value={period}
@@ -350,6 +350,21 @@ function AuthorizedForecastPage() {
         ) : undefined}
       />
 
+      {data?.baseCurrency && data.fxEvidence && Object.keys(data.fxEvidence).length > 0 && (
+        <details className="mb-4 text-sm">
+          <summary className="cursor-pointer text-primary">Exchange rates used in this forecast</summary>
+          <ul className="mt-2 space-y-1">
+            {Object.entries(data.fxEvidence).map(([currency, fx]) => (
+              <li key={currency}>
+                <bdi>1 {currency} = {fx.rate} {data.baseCurrency}</bdi>
+                {' · '}{fx.source || 'Source unspecified'}
+                {' · '}{fx.effectiveFrom ? 'Effective from ' + fx.effectiveFrom.slice(0, 10) : 'Start date unavailable'}
+                {fx.effectiveTo && ' until ' + fx.effectiveTo.slice(0, 10)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {tenantId && userId && <PipelineInspection key={tenantId + '/' + userId} tenant={tenantId} user={userId} />}
       {data && (!data.baseCurrency || missing.length > 0) && (
         <p role="alert" className="mb-4 rounded-lg border border-warning px-4 py-3 text-sm">

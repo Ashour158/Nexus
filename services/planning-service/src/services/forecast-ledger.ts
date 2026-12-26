@@ -15,6 +15,7 @@ type CrmRow = {
 };
 type CrmSummary = {
   data: CrmRow[]; baseCurrency: string | null; fxAsOf: string | null; fxRates?: Record<string,string>;
+  fxEvidence?: Record<string, { rate: string; source: string | null; effectiveFrom: string | null; effectiveTo: string | null }>;
   asOf: string; unresolved?: Record<string, number>; scopedOwners?: string[];
 };
 
@@ -170,6 +171,7 @@ async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roo
   if (rows.some(row => row.reason && row.quota != null)) degradedReasons.push('Some attainment values are unavailable');
   return {
     freezeExceptions: [] as FreezeException[], period, chart, baseCurrency: currency, fxAsOf: crm?.fxAsOf ?? null, fxRates: crm?.fxRates ?? {},
+    fxEvidence: crm?.fxEvidence ?? {},
     asOf: crm?.asOf ?? null, readAt: new Date().toISOString(), degradedReasons, crmAvailable: Boolean(crm),
     reps: rows.filter(row => allocated(row.repId)), unassigned: rows.filter(row => !allocated(row.repId)),
   };

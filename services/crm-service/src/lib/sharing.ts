@@ -1,6 +1,6 @@
 import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
-import { isTenantScopedClient, NexusError } from '@nexus/service-utils';
+import { isTenantScopedClient, NexusError, resolveRecordScope } from '@nexus/service-utils';
 
 /**
  * Record-level access control — Org-Wide Defaults + Sharing Rules + Manual
@@ -233,6 +233,29 @@ function sourceMatchesRecord(sourceType: string, sourceValue: string, record: Ac
   }
 }
 
+function hasManualGrant(
+  context: SharingContext, jwt: JwtPayload, recordId: string, mode: AccessMode
+): boolean {
+  return (context.shares.get(recordId) ?? []).some(share =>
+    ((share.granteeType === 'USER' && share.granteeId === jwt.sub) ||
+      (share.granteeType === 'ROLE' && (jwt.roles ?? []).includes(share.granteeId))) &&
+    levelGrants(share.accessLevel, mode));
+}
+
+/** Match the account list's ownership predicate. Only explicit shares extend
+ * own/team scope. Apply normal sharing rules within scope using the same lookup. */
+export async function canReadAccountDetail(
+  prisma: CrmPrisma, jwt: JwtPayload, record: AccessibleRecord, subordinateIds?: ReadonlySet<string>
+): Promise<boolean> {
+  const scope = resolveRecordScope(jwt.permissions ?? [], 'accounts:read');
+  if (!scope || !record.id) return false;
+  const context = await loadSharingContext(prisma, jwt.tenantId, 'account', [record.id]);
+  const inScope = scope === 'all' || record.ownerId === jwt.sub ||
+    (scope === 'team' && !!record.ownerId && subordinateIds?.has(record.ownerId));
+  if (!inScope) return hasManualGrant(context, jwt, record.id, 'read');
+  return decideAccess(context, jwt, record, 'read', subordinateIds);
+}
+
 /**
  * The decision, with no I/O: given a loaded context, can `jwt` access `record`
  * at `mode`? Order:
@@ -268,14 +291,7 @@ export function decideAccess(
     return true;
   }
 
-  if (record.id) {
-    for (const share of context.shares.get(record.id) ?? []) {
-      const matchesCaller =
-        (share.granteeType === 'USER' && share.granteeId === jwt.sub) ||
-        (share.granteeType === 'ROLE' && roles.includes(share.granteeId));
-      if (matchesCaller && levelGrants(share.accessLevel, mode)) return true;
-    }
-  }
+  if (record.id && hasManualGrant(context, jwt, record.id, mode)) return true;
 
   // Sharing rules are additive grants: they apply whether or not the module has
   // an OrgWideDefault row, which is how a tenant that configured only a rule

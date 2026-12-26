@@ -21,7 +21,7 @@ vi.mock('@/hooks/use-pipelines', () => ({
 vi.mock('@/hooks/use-deals', () => ({
   useDeal: () => ({ data: { ...source.deal } }), useUpdateDeal: () => ({ mutate: source.mutate }),
 }));
-vi.mock('@/stores/auth.store', () => ({ useAuthStore: (select: (s:unknown)=>unknown) => select({tenantId:'tenant',hasPermission:()=>true}) }));
+vi.mock('@/stores/auth.store', () => ({ useAuthStore: (select: (s:unknown)=>unknown) => select({tenantId:'tenant',userId:'rep',hasPermission:()=>true}) }));
 
 afterEach(cleanup);
 
@@ -57,4 +57,23 @@ it('reviews a full-page owner change before saving the deal', async () => {
   expect(source.mutate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Transfer deal only' }));
   expect(source.mutate.mock.calls[0]?.[0].data.ownerId).toBe('new');
+});
+
+it('checks the renamed deal against other records while excluding itself', async () => {
+  const client = new QueryClient({defaultOptions:{queries:{staleTime: Infinity}}});
+  client.setQueryData(['effective-fields','tenant','deal','en'],[]);
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    Response.json({data:{matches:[{recordId:'other',display:{name:'Extension'}}]}}));
+  try {
+    render(<QueryClientProvider client={client}><DealEditPage /></QueryClientProvider>);
+    fireEvent.change(await screen.findByDisplayValue('Renewal'), {target:{value:'Extension'}});
+    const link = await screen.findByRole('link', {name:'Extension'}, {timeout:3000});
+    expect(link.getAttribute('href')).toBe('/deals/other');
+    const check = request.mock.calls.find(([url]) => url === '/api/crm/duplicates/check');
+    expect(JSON.parse(String(check?.[1]?.body))).toMatchObject({
+      module:'deal', recordData:{id:'deal', name:'Extension', currency:'KWD', stageId:'start'},
+    });
+  } finally {
+    request.mockRestore();
+  }
 });

@@ -18,6 +18,41 @@ async function fixture(permissions: string[]) {
 }
 
 describe('schedule authorization and validation', () => {
+  it('rechecks owner scope after locking the document before initial schedule creation', async () => {
+    const { app, db } = await fixture(['quotes:read', 'quotes:update', 'deals:read:own']);
+    const tx = { $queryRaw: vi.fn(), quote: { findFirst: vi.fn() }, salesOrder: { findFirst: vi.fn() } };
+    db.$transaction.mockImplementation(fn => fn(tx));
+    try {
+      for (const source of ['quotes', 'orders']) {
+        const res = await app.inject({ method: 'POST', url: '/api/v1/' + source + '/q/payment-schedule',
+          payload: { milestones: [{ label: 'Final', trigger: 'ON_DELIVERY', percentage: '100' }] } });
+        expect(res.statusCode).toBe(404);
+        const read = source === 'quotes' ? tx.quote.findFirst : tx.salesOrder.findFirst;
+        expect(read).toHaveBeenCalledWith({ where: { tenantId: 'workspace', id: 'q', ownerId: { in: ['rep'] } } });
+      }
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
+  it('does not add payment terms to quotes under review or no longer active', async () => {
+    const { app, db } = await fixture(['quotes:read', 'quotes:update']);
+    const tx = { $queryRaw: vi.fn(), quote: { findFirst: vi.fn() }, paymentSchedule: { create: vi.fn() } };
+    db.$transaction.mockImplementation(fn => fn(tx));
+    try {
+      for (const overrides of [
+        { status: 'PENDING_APPROVAL' }, { status: 'APPROVED' }, { archivedAt: new Date() },
+        { sentAt: new Date() }, { supersededById: 'new' }, { acceptedAt: new Date() },
+        { pricingBreakdown: { approvalRequestId: 'review' } }, { approvalStatus: 'APPROVED' },
+      ]) {
+        tx.quote.findFirst.mockResolvedValue({ status: 'DRAFT', pricingBreakdown: {}, ...overrides });
+        const res = await app.inject({ method: 'POST', url: '/api/v1/quotes/q/payment-schedule',
+          payload: { milestones: [{ label: 'Balance', percentage: '100', trigger: 'ON_DELIVERY' }] } });
+        expect(res.statusCode).toBe(422);
+      }
+      expect(tx.paymentSchedule.create).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it('scopes reads to the caller and denies every operation that requires write access', async () => {
     const { app, db } = await fixture(['quotes:read', 'contracts:read', 'invoices:read']);
     try {

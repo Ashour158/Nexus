@@ -429,14 +429,18 @@ export async function registerAccountsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
+          // Detail sharing below loads grants for this record. Building the list
+          // predicate would retrieve every grant for the caller a second time.
+          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization);
           const account = await accounts.getAccountById(jwt.tenantId, id, access);
           // Record-level sharing (fail-closed): deny read if not accessible.
           if (account) {
             const allowed = await canAccessRecord(
               prisma, jwt.tenantId, jwt, 'account',
               account as unknown as Record<string, unknown>, 'read',
-              await resolveSubordinateIds(jwt, request.headers.authorization)
+              account.ownerId && account.ownerId !== jwt.sub
+                ? access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
+                : undefined
             );
             if (!allowed) {
               return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });

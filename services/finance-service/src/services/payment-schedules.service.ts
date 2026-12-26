@@ -27,7 +27,8 @@ export async function readSchedule(db: FinancePrisma, tenantId: string, source: 
 }
 
 export async function createSchedule(
-  db: FinancePrisma, tenantId: string, actorId: string, source: Origin, id: string, input: z.infer<typeof scheduleBody>
+  db: FinancePrisma, tenantId: string, actorId: string, source: Origin, id: string, input: z.infer<typeof scheduleBody>,
+  owners?: string[],
 ) {
   return db.$transaction(async tx => {
     const order = source === 'order';
@@ -36,10 +37,20 @@ export async function createSchedule(
     } else {
       await tx.$queryRaw`SELECT id FROM "Quote" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
     }
-    const where = { id, tenantId };
+    // The owner can change while waiting for the document lock.
+    const where = { id, tenantId, ...(owners && { ownerId: { in: owners } }) };
     const document = order ? await tx.salesOrder.findFirst({ where }) : await tx.quote.findFirst({ where });
     if (!document) throw new NotFoundError(source, id);
-    check(['DRAFT', 'PENDING_APPROVAL'].includes(document.status), 'Define milestones before the document is approved.');
+    // A pending approver must decide on the same terms they reviewed. Adding
+    // the first schedule is a terms change just like replacing one.
+    check(document.status === 'DRAFT', 'Define milestones on a draft before requesting approval.');
+    if ('pricingBreakdown' in document) {
+      const pricing = fields(document.pricingBreakdown);
+      check(!document.archivedAt && !document.supersededById && !document.sentAt && !document.acceptedAt,
+        'Only an unsent, active draft can have a new payment schedule.');
+      check(!document.approvalStatus && !document.approvedAt && !pricing.approvalRequestId && !pricing.approvedDecision,
+        'Create a new draft revision before changing reviewed payment terms.');
+    }
     const orderId = order ? id : null;
     const quoteId = 'quoteId' in document ? document.quoteId : id;
     const existing = await tx.paymentSchedule.findFirst({

@@ -29,8 +29,9 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
     };
     const create = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id, actorId } = caller(req);
-      await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.UPDATE, source);
-      return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, parse(scheduleBody, req.body)) };
+      const input = parse(scheduleBody, req.body);
+      const owners = await orderOwners(req.user as JwtPayload, PERMISSIONS.QUOTES.UPDATE);
+      return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, input, owners) };
     };
     const read = { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) };
     const write = { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) };

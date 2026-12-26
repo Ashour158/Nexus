@@ -123,8 +123,11 @@ export async function registerDealsRoutes(
         }),
       },
     });
+    // Report projections can link a deal to another owner's account. Keep
+    // hierarchy resolution there even if the caller owns every deal.
+    const needsHierarchy = reportOnly || candidates.some(row => row.ownerId && row.ownerId !== jwt.sub);
     const [subordinates, blocked] = await Promise.all([
-      access.teamIds ?? resolveSubordinateIds(jwt, authorization),
+      access.teamIds ?? (needsHierarchy ? resolveSubordinateIds(jwt, authorization) : undefined),
       getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles),
     ]);
     const rows: Record<string, unknown>[] = [];

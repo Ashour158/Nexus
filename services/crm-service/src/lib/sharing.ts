@@ -1,6 +1,6 @@
 import type { CrmPrisma } from '../prisma.js';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NexusError } from '@nexus/service-utils';
+import { isTenantScopedClient, NexusError } from '@nexus/service-utils';
 
 /**
  * Record-level access control — Org-Wide Defaults + Sharing Rules + Manual
@@ -129,39 +129,55 @@ export async function loadSharingContext(
   module: SharingModule,
   recordIds: readonly string[]
 ): Promise<SharingContext> {
+  // A tenant-scoped delegate normally opens a transaction for each query.
+  // Bind the tenant once for the complete policy lookup. An existing
+  // transaction client already has its binding and must never open another.
   try {
-    const [owd, rules, shares] = await Promise.all([
-      prisma.orgWideDefault.findFirst({
-        where: { tenantId, module },
-        select: { accessLevel: true, grantHierarchyAccess: true },
-      }),
-      prisma.sharingRule.findMany({
-        where: { tenantId, module, isActive: true },
-        select: {
-          sourceType: true,
-          sourceValue: true,
-          targetType: true,
-          targetValue: true,
-          accessLevel: true,
-        },
-      }),
-      recordIds.length === 0
-        ? Promise.resolve([])
-        : prisma.manualShare.findMany({
-            where: { tenantId, module, recordId: { in: [...recordIds] } },
-            select: { recordId: true, granteeType: true, granteeId: true, accessLevel: true },
-          }),
-    ]);
-    const byRecord = new Map<string, ManualShareRow[]>();
-    for (const share of shares as ManualShareRow[]) {
-      const bucket = byRecord.get(share.recordId);
-      if (bucket) bucket.push(share);
-      else byRecord.set(share.recordId, [share]);
+    if (isTenantScopedClient(prisma)) {
+      return await prisma.$transaction(tx =>
+        readSharingContext(tx as unknown as CrmPrisma, tenantId, module, recordIds));
     }
-    return { owd: owd ?? null, rules: rules as SharingRuleRow[], shares: byRecord };
+    return await readSharingContext(prisma, tenantId, module, recordIds);
   } catch (err) {
     throw new SharingCheckUnavailableError(module, err);
   }
+}
+
+async function readSharingContext(
+  prisma: CrmPrisma,
+  tenantId: string,
+  module: SharingModule,
+  recordIds: readonly string[]
+): Promise<SharingContext> {
+  const [owd, rules, shares] = await Promise.all([
+    prisma.orgWideDefault.findFirst({
+      where: { tenantId, module },
+      select: { accessLevel: true, grantHierarchyAccess: true },
+    }),
+    prisma.sharingRule.findMany({
+      where: { tenantId, module, isActive: true },
+      select: {
+        sourceType: true,
+        sourceValue: true,
+        targetType: true,
+        targetValue: true,
+        accessLevel: true,
+      },
+    }),
+    recordIds.length === 0
+      ? Promise.resolve([])
+      : prisma.manualShare.findMany({
+          where: { tenantId, module, recordId: { in: [...recordIds] } },
+          select: { recordId: true, granteeType: true, granteeId: true, accessLevel: true },
+        }),
+  ]);
+  const byRecord = new Map<string, ManualShareRow[]>();
+  for (const share of shares as ManualShareRow[]) {
+    const bucket = byRecord.get(share.recordId);
+    if (bucket) bucket.push(share);
+    else byRecord.set(share.recordId, [share]);
+  }
+  return { owd: owd ?? null, rules: rules as SharingRuleRow[], shares: byRecord };
 }
 
 /** accessLevel string ⇒ does it satisfy the requested mode? */

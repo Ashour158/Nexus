@@ -156,7 +156,7 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
   const schedule = query.isError ? null : query.data;
   const canWrite = useAuthStore(s => s.hasPermission('quotes:update'));
   const canInvoice = useAuthStore(s => s.hasPermission('invoices:create'));
-  const canCreate = canWrite && ['DRAFT', 'PENDING_APPROVAL'].includes(document.status);
+  const canCreate = canWrite && document.status === 'DRAFT';
   const canRead = useAuthStore(s => s.hasPermission('quotes:read'));
   const canRevise = source === 'quotes' && canRead && canWrite && document.version != null &&
     ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'].includes(document.status) && schedule &&

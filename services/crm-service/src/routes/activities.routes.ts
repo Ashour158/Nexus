@@ -322,7 +322,9 @@ export async function registerActivitiesRoutes(
           // Record-level sharing (fail-closed): deny read if not accessible.
           const allowed = await canAccessRecord(
             prisma, jwt.tenantId, jwt, 'activity', row as unknown as Record<string, unknown>, 'read',
-            await resolveSubordinateIds(jwt, request.headers.authorization)
+            row.ownerId && row.ownerId !== jwt.sub
+              ? await resolveSubordinateIds(jwt, request.headers.authorization)
+              : undefined
           );
           if (!allowed) {
             return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });

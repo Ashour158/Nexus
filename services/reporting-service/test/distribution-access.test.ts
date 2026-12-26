@@ -28,6 +28,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     $queryRaw: async () => [{ tenant_id: tenantId }],
     savedReport: { findFirst: async () => report }, reportAuditLog: { create: vi.fn().mockResolvedValue({}) },
     reportSchedule: { findMany: async () => [schedule], findFirst: async () => schedule, update: async ({data}: {data:{lastRunAt:Date}}) => Object.assign(schedule,data) },
+    biDashboard: { findMany: async () => [] },
     definitionReportSchedule: { findMany: async () => [] }, biReportSchedule: { findMany: async () => [] },
   };
   for (const api of [crm, reporting]) api.addHook('onRequest', async req => { Object.assign(req, { user: actor }); });

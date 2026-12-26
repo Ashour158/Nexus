@@ -33,6 +33,7 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
   } : {
     data: [{ ...deal, excludedFx: { open: 0, won: missing ? 1 : 0 } }, { ...deal, ownerId: 'other' }, { ...deal, ownerId: '' }],
     baseCurrency: 'EGP', asOf: new Date().toISOString(), fxAsOf: new Date().toISOString(), fxRates: { EUR: moved ? '65' : '55' },
+    fxEvidence: { EUR: { rate: moved ? '65' : '55', source: 'treasury', effectiveFrom: '2026-01-01', effectiveTo: null } },
   }));
   app.addHook('onRequest', async req => { Object.assign(req, { user: { tenantId, sub: 'mgr', permissions, roles: ['ADMIN'] } }); });
   await registerQuotaRoutes(app, createQuotaService(db));
@@ -96,7 +97,9 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     deal.closed = 250;
     expect((await read()).reps[0]).toMatchObject({ repCommit: 600, finalForecast: 710, actual: 145 });
     expect((await hierarchy()).tree[0]).toMatchObject({ userId: 'mgr', rolledUp: { commit: '710.00', quota: '220.03' } });
-    expect((await db.forecastFreeze.findFirst({ where: { tenantId } }))?.ledger).toMatchObject({ fxRates: { EUR: '55' } });
+    expect((await db.forecastFreeze.findFirst({ where: { tenantId } }))?.ledger).toMatchObject({
+      fxRates: { EUR: '55' }, fxEvidence: { EUR: { rate: '55', source: 'treasury', effectiveFrom: '2026-01-01' } },
+    });
     expect((await patch()).statusCode).toBe(409);
     permissions = ['deals:read:team','reports:read:team'];
     expect((await read()).reps).toEqual([]);

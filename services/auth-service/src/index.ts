@@ -10,9 +10,7 @@ import {
   requireEnv,
   startService,
 } from '@nexus/service-utils';
-import rateLimit from '@fastify/rate-limit';
-import { rateLimitResponse } from './rate-limit-response.js';
-import type { RouteOptions } from 'fastify';
+import { registerAuthLimits } from './auth-limits.js';
 import { NexusProducer } from '@nexus/kafka';
 import { UnifiedAuditLogger } from './lib/unified-audit.js';
 import { PrismaClient } from '../../../node_modules/.prisma/auth-client/index.js';
@@ -122,35 +120,7 @@ registerHealthRoutes(app, 'auth-service', [() => checkDatabase(prismaHealth)]);
 
 app.setErrorHandler(globalErrorHandler);
 
-await app.register(rateLimit, {
-  global: true,
-  max: 300,
-  timeWindow: '1 minute',
-  errorResponseBuilder: (_req, context) => rateLimitResponse(context.after),
-});
-
-app.addHook('onRoute', (routeOptions: RouteOptions) => {
-  if (
-    routeOptions.url.includes('/login') ||
-    routeOptions.url.includes('/forgot-password') ||
-    routeOptions.url.includes('/reset-password') ||
-    routeOptions.url.includes('/mfa/verify') ||
-    // Accepting an invitation creates a user and issues a session, so it gets
-    // the same tight budget as login rather than the global 300/min.
-    routeOptions.url.includes('/auth/invite/accept')
-  ) {
-    routeOptions.config = {
-      ...routeOptions.config,
-      rateLimit: { max: 10, timeWindow: '1 minute' },
-    };
-  }
-  if (routeOptions.url.includes('/users/:slug/availability')) {
-    routeOptions.config = {
-      ...routeOptions.config,
-      rateLimit: { max: 20, timeWindow: '1 minute' },
-    };
-  }
-});
+await registerAuthLimits(app);
 
 try {
   await producer.connect();

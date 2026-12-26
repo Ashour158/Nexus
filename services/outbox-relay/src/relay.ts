@@ -5,6 +5,7 @@ import {
 } from '../../../node_modules/.prisma/outbox-relay-client/index.js';
 import type { Producer } from 'kafkajs';
 import type { EffectProbeRegistry } from '@nexus/service-utils';
+import { crmBatch, crmIndexReady } from './crm-dispatch.js';
 
 export interface OutboxMessage {
   id: string;
@@ -72,6 +73,9 @@ export class OutboxRelay {
   private intervals: NodeJS.Timeout[] = [];
   private running = false;
   private inFlight = new Map<string, Promise<void>>();
+  private crmCursor = '';
+  private crmFair = false;
+  private crmNextCheck = 0;
   /**
    * Services whose outbox table does not exist. Postgres says so with 42P01
    * (undefined_table), which retrying cannot fix - a database without an
@@ -154,17 +158,30 @@ export class OutboxRelay {
       { status: 'PENDING' },
       { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 300_000) } },
     ] };
-    let messages: OutboxMessage[] = [];
+    let messages: (OutboxMessage & { dispatchTenant?: string })[] = [];
     let lastErr: unknown;
 
     // Retry DB fetch with exponential backoff
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        messages = (await svc.prisma.outboxMessage.findMany({
-          where: eligible,
-          orderBy: { createdAt: 'asc' },
-          take: this.batchSize,
-        })) as OutboxMessage[];
+        if (svc.name === 'crm' && Date.now() >= this.crmNextCheck) {
+          this.crmFair = await crmIndexReady(svc.prisma);
+          this.crmNextCheck = Date.now() + 60_000;
+          if (!this.crmFair) {
+            this.log.warn({ service: svc.name }, 'CRM tenant dispatch index unavailable, retaining FIFO');
+          }
+        }
+        if (svc.name === 'crm' && this.crmFair) {
+          const batch = await crmBatch(svc.prisma, this.crmCursor, this.batchSize);
+          this.crmCursor = batch.cursor;
+          messages = batch.rows;
+        } else {
+          messages = (await svc.prisma.outboxMessage.findMany({
+            where: eligible,
+            orderBy: { createdAt: 'asc' },
+            take: this.batchSize,
+          })) as OutboxMessage[];
+        }
         lastErr = undefined;
         break;
       } catch (err) {
@@ -207,13 +224,21 @@ export class OutboxRelay {
     );
 
     let completed = 0;
+    const blocked = new Set<string>();
     for (const message of messages) {
+      const tenant = message.dispatchTenant;
+      if (tenant !== undefined && blocked.has(tenant)) continue;
       const claimedAt = new Date();
       const claimed = await svc.prisma.outboxMessage.updateMany({
         where: { id: message.id, updatedAt: message.updatedAt, ...eligible },
         data: { status: 'PROCESSING', updatedAt: claimedAt },
       });
-      if (claimed.count !== 1) continue;
+      if (claimed.count !== 1) {
+        // Live leases and lost compare-and-set races both mean another
+        // sender may still be working on this tenant's earlier message.
+        if (tenant !== undefined) blocked.add(tenant);
+        continue;
+      }
       const owner = { id: message.id, status: 'PROCESSING', updatedAt: claimedAt };
       const updates: Array<Prisma.PrismaPromise<OutboxMessage>> = [];
       let published = false;

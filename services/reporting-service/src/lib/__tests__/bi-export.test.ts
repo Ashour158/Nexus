@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as XLSX from 'xlsx';
-import { isExportFormat, toCsv, toPrintableHtml, toXlsx, type ExportColumn } from '../bi-export.js';
+import { dashboardWorkbook, isExportFormat, toCsv, toPrintableHtml, toXlsx, type ExportColumn } from '../bi-export.js';
 
 const COLUMNS: ExportColumn[] = [
   { key: 'industry', label: 'Industry', type: 'string' },
@@ -12,6 +12,18 @@ const ROWS = [
   { industry: 'Retail', pipeline: 1342000, deals: 4 },
   { industry: 'Technology', pipeline: 780000, deals: 2 },
 ];
+
+it('preserves calculated columns and unknown growth in a widget workbook', () => {
+  const buffer = dashboardWorkbook([{ title: 'Totals', columns: COLUMNS, rows: ROWS, measures: [
+    { alias: 'pipeline', quickCalc: 'growth' }, { alias: 'deals', quickCalc: 'running_total' },
+  ] }]);
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const sheet = workbook.Sheets['1 Totals']!;
+  expect(sheet.B1.v).toContain('growth %');
+  expect(sheet.B2.v).toBe('');
+  expect(sheet.B3.v).toBeCloseTo((780000 - 1342000) * 100 / 1342000);
+  expect(sheet.C3.v).toBe(6);
+});
 
 describe('isExportFormat', () => {
   it('accepts the supported formats and rejects anything else', () => {

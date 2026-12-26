@@ -5,8 +5,8 @@ import { recordUnavailable } from '@/lib/finance-read';
 import { FinanceAccess } from '@/components/finance/finance-access';
 
 import { useReadableId } from '@/hooks/use-record-visibility';
-import { useAccount } from '@/hooks/use-accounts';
-import { useContact } from '@/hooks/use-contacts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { CustomerLabel } from '@/components/finance/customer-label';
 import { useDeal } from '@/hooks/use-deals';
 import { useProduct } from '@/hooks/use-products';
 import { useQuote } from '@/hooks/use-quotes';
@@ -132,8 +132,8 @@ function AuthorizedOrderDetailPage(): JSX.Element {
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
 
   const order = orderQuery.data;
-  const account = useAccount(useReadableId('accounts', order?.accountId));
-  const contact = useContact(useReadableId('contacts', order?.contactId));
+  const accounts = useCustomerLabels('accounts', [order?.accountId]);
+  const contacts = useCustomerLabels('contacts', [order?.contactId]);
   const deal = useDeal(useReadableId('deals', order?.dealId));
   const quote = useQuote(useReadableId('quotes', order?.quoteId));
   const unavailable = 'Unavailable in your scope';
@@ -212,11 +212,17 @@ function AuthorizedOrderDetailPage(): JSX.Element {
 
           {/* Links */}
           <section className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div className="rounded-lg border border-outline-variant p-3 text-sm">
+              <p className="text-xs uppercase tracking-wide text-on-surface-variant">Account</p>
+              <CustomerLabel collection="accounts" labels={accounts} id={order.accountId} />
+            </div>
+            {order.contactId && <div className="rounded-lg border border-outline-variant p-3 text-sm">
+              <p className="text-xs uppercase tracking-wide text-on-surface-variant">Contact</p>
+              <CustomerLabel collection="contacts" labels={contacts} id={order.contactId} />
+            </div>}
             {[
-              { label: 'Account', value: account.data?.name || unavailable, href: `/accounts/${order.accountId}` },
               order.dealId ? { label: 'Deal', value: deal.data?.name || unavailable, href: `/deals/${order.dealId}` } : null,
               order.quoteId ? { label: 'Quote', value: quote.data?.quoteNumber || unavailable, href: `/quotes/${order.quoteId}` } : null,
-              order.contactId ? { label: 'Contact', value: [contact.data?.firstName, contact.data?.lastName].filter(Boolean).join(' ') || unavailable, href: `/contacts/${order.contactId}` } : null,
             ]
               .filter((x): x is { label: string; value: string; href: string } => Boolean(x))
               .map((link) => (

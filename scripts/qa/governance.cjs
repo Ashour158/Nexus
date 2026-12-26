@@ -1,0 +1,138 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+
+// Isolated QA tenant only. Needs one free custom_modules plan slot.
+// req(actor, path, data?) returns envelope.data using the actor's authenticated BFF session.
+module.exports = async function governance({ actors, base, req, uid, id }) {
+  assert.ok(base === 'https://pilot.test' || /^http:\/\/127\.0\.0\.1:\d+$/.test(base), 'Expected disposable host');
+  assert.match(String(id), /^\d+$/);
+  const { SUPER_ADMIN: admin, SALES_REP: rep, READ_ONLY: reader } = actors;
+  const claims = actor => JSON.parse(Buffer.from(actor.token.split('.')[1], 'base64url'));
+  const tenant = claims(admin).tenantId;
+  assert.ok(tenant);
+  for (const [actor, role, prefix] of [[admin,'SUPER_ADMIN','qa'], [rep,'SALES_REP','sales_rep'], [reader,'READ_ONLY','read_only']]) {
+    const jwt = claims(actor);
+    assert.ok(uid(actor) && jwt.tenantId === tenant && jwt.roles.includes(role) &&
+      jwt.email === prefix + id + '@example.test', 'Expected a synthetic actor');
+  }
+
+  async function call(actor, path, method, expected, data) {
+    const cookies = await actor.p.context().cookies(base);
+    const res = await actor.p.request.fetch(base + '/bff/' + path, {
+      method, data, maxRedirects: 0,
+      headers: { Authorization: 'Bearer ' + actor.token, Origin: base,
+        'x-csrf-token': cookies.find(c => c.name === 'csrf_token_client')?.value || '' },
+    });
+    assert.equal(res.status(), expected, method + ' ' + path.split('/').slice(3,4).join('') +
+      ' returned ' + res.status() + ', expected ' + expected);
+    return res.json();
+  }
+  const root = 'metadata/custom-modules';
+  const capacity = await req(admin, root + '/capacity');
+  assert.ok(capacity.allowed, 'QA plan requires a free custom_modules slot');
+  const apiName = 'Governance' + id;
+  const mod = await req(admin, root, {
+    label: 'Equipment review ' + id, pluralLabel: 'Equipment reviews ' + id, apiName, isActive: true,
+  });
+  const route = root + '/' + mod.id;
+  const fields = route + '/fields';
+  const views = route + '/column-views';
+  const records = route + '/records';
+  const address = base + '/modules/' + apiName;
+  const catalog = actor => req(actor, views);
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  const message = response => response.error?.message ?? response.message;
+  try {
+    const data = [];
+    for (let i = 1; i <= 40; i++) {
+      const type = i === 1 ? {apiName:'amount', type:'NUMBER', required:true} :
+        i === 2 ? {apiName:'doubled', type:'FORMULA', formula:'amount * 2'} :
+          {apiName:'field' + i, type:'TEXT'};
+      data.push(await req(admin, fields, { ...type, label: 'Review field ' + i, sortOrder: i }));
+    }
+    const identities = data.map(row => row.id);
+    assert.equal(new Set(identities).size, 40);
+    assert.deepEqual((await req(admin, fields)).map(row => row.id), identities);
+    const ordered = [...identities].reverse();
+    const reorder = list => ({ order: list.map((fieldId, sortOrder) => ({ id: fieldId, sortOrder })) });
+    await call(reader, fields + '/' + identities[0], 'PATCH', 403, {label:'Unauthorized'});
+    await call(reader, fields + '/reorder', 'PATCH', 403, reorder(ordered));
+    await call(reader, views, 'GET', 403);
+    await call(reader, records, 'POST', 403, {values:{amount:4}});
+    await call(admin, fields + '/reorder', 'PATCH', 200, reorder(ordered));
+    assert.deepEqual((await req(rep, fields)).map(row => row.id), ordered);
+    await call(admin, fields + '/reorder', 'PATCH', 200, reorder(identities));
+    assert.deepEqual((await req(admin, fields)).map(row => row.id), identities);
+    const formulaGuard = await call(admin, fields + '/' + identities[0], 'DELETE', 422);
+    assert.match(message(formulaGuard), /formula doubled/i);
+
+    const privateView = await req(admin, views, {name:'Private review', fieldIds:identities, shared:false});
+    const shared = await req(admin, views, {name:'Team review', fieldIds:ordered, shared:true});
+    const readTeam = async actor => (await catalog(actor)).views.find(v => v.id === shared.id);
+    const repCatalog = await catalog(rep);
+    assert.equal(repCatalog.canShare, false);
+    assert.ok(!repCatalog.views.some(v => v.id === privateView.id));
+    const team = await readTeam(rep);
+    assert.deepEqual(team.fieldIds, ordered);
+    const compact = [identities[39], identities[0], identities[1]];
+    const update = {version:team.version, fieldIds:compact};
+    await call(rep, views, 'POST', 403, {name:'Unauthorized',fieldIds:compact,shared:true});
+    await call(rep, views + '/' + shared.id, 'PATCH', 409, update);
+    await call(admin, views + '/' + shared.id, 'PATCH', 200, update);
+    await call(admin, views + '/' + shared.id, 'PATCH', 409, { ...update, fieldIds:identities });
+    assert.deepEqual((await readTeam(rep)).fieldIds, compact);
+    const sharedGuard = await call(admin, fields + '/' + identities[39], 'DELETE', 422);
+    assert.match(message(sharedGuard), /shared view/i);
+    const version = (await readTeam(admin)).version;
+    await call(admin, views + '/' + shared.id, 'PATCH', 200, {version, fieldIds:ordered});
+    assert.deepEqual((await readTeam(rep)).fieldIds, ordered);
+    console.log('Verified 40-field catalog, schema reorder, private and shared views, stale writes and reader denials');
+
+    await call(admin, records, 'POST', 422, {values:{field3:'Missing mandatory amount'}});
+    const saved = await req(admin, records, {values:{amount:7, field3:'Synthetic review'}});
+    assert.equal(saved.data.doubled, 14);
+    const recordPath = records + '/' + saved.id;
+    await call(rep, recordPath, 'GET', 404);
+    await call(admin, recordPath, 'PATCH', 200, {values:{amount:11}});
+    assert.equal((await req(admin, recordPath)).data.doubled, 22);
+
+    // Select the last catalog field, hide one, move another and persist through navigation.
+    const page = admin.p;
+    await page.goto(address, {waitUntil:'domcontentloaded'});
+    await button(page,'Columns').click();
+    await button(page,'Select all columns').click();
+    await page.getByRole('checkbox',{name:'Review field 3',exact:true}).uncheck();
+    await button(page,'Move Review field 2 up').click();
+    await button(page,'Apply columns').click();
+    const verifySelection = async () => {
+      await page.getByRole('columnheader',{name:'Review field 40',exact:true}).waitFor();
+      const headings = (await page.getByRole('columnheader').allTextContents())
+        .map(text => text.trim()).filter(text => /^Review field /.test(text));
+      assert.equal(headings.length,39);
+      assert.deepEqual(headings.slice(0,3),['Review field 2','Review field 1','Review field 4']);
+      assert.ok(!headings.includes('Review field 3'));
+    };
+    await verifySelection();
+    await page.reload({waitUntil:'domcontentloaded'});
+    await verifySelection();
+    await button(page,'Columns').click();
+    await button(page,'Reset to default').click();
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByRole('columnheader',{name:'Review field 3',exact:true}).waitFor();
+    assert.equal(await page.getByRole('columnheader',{name:'Review field 40',exact:true}).count(),0);
+
+    await req(admin, recordPath + '/archive', {archived:true});
+    const archivedGuard = await call(admin, fields + '/' + identities[2], 'DELETE', 422);
+    assert.match(message(archivedGuard), /saved values/i);
+    await req(admin, recordPath + '/archive', {archived:false});
+    const restored = await req(admin, recordPath);
+    assert.equal(restored.data.field3, 'Synthetic review');
+    assert.equal(restored.data.doubled, 22);
+    console.log('Verified mandatory fields, scoped record reads, column edits across reload, formula updates and archived values');
+  } finally {
+    // Preserve the synthetic audit trail but return the active module slot.
+    await call(admin, route, 'PATCH', 200, {isActive:false});
+    await call(rep, views, 'GET', 404);
+  }
+};

@@ -1,3 +1,4 @@
+import { assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
 import { usageGuard } from '@nexus/service-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
@@ -87,8 +88,8 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
     if (!row) throw new NotFoundError('CustomModule', id);
     return row;
   }
-  async function loadField(tenantId: string, moduleId: string, id: string): Promise<CustomModuleField> {
-    const row = await prisma.customModuleField.findFirst({ where: { id, tenantId, moduleId } });
+  async function loadField(tx: Prisma.TransactionClient, tenantId: string, moduleId: string, id: string): Promise<CustomModuleField> {
+    const row = await tx.customModuleField.findFirst({ where: { id, tenantId, moduleId } });
     if (!row) throw new NotFoundError('CustomModuleField', id);
     return row;
   }
@@ -147,12 +148,12 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
       return row;
     },
     async deleteModule(tenantId: string, id: string): Promise<void> {
-      const previous = await loadModule(tenantId, id);
-      // Cascade delete children (no DB-level FK cascade defined; do it explicitly).
-      await prisma.customModuleField.deleteMany({ where: { tenantId, moduleId: id } });
-      await prisma.customModuleLayout.deleteMany({ where: { tenantId, moduleId: id } });
-      await prisma.customRecord.deleteMany({ where: { tenantId, moduleId: id } });
-      await prisma.customModule.delete({ where: { id } });
+      const previous = await prisma.$transaction(async tx => {
+        await assertSchemaChangeSafe(tx, tenantId, id);
+        await tx.customModuleField.deleteMany({ where: { tenantId, moduleId: id } });
+        await tx.customModuleLayout.deleteMany({ where: { tenantId, moduleId: id } });
+        return tx.customModule.delete({ where: { tenantId, id } });
+      }, { isolationLevel: 'Serializable' });
       if (previous.isActive) await usageGuard.check(tenantId, 'custom_modules', previous.apiName, 'release');
     },
 
@@ -190,32 +191,38 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
       }
     },
     async updateField(tenantId: string, moduleId: string, id: string, data: UpdateFieldInput): Promise<CustomModuleField> {
-      const existing = await loadField(tenantId, moduleId, id);
-      const issues = validateFieldShape({ ...data, type: data.type ?? existing.type, options: data.options ?? existing.options }, true);
-      if (issues.length) throw new ValidationError('Invalid field', { issues });
-      const update: Prisma.CustomModuleFieldUpdateInput = {};
-      if (data.apiName !== undefined) update.apiName = data.apiName;
-      if (data.label !== undefined) update.label = data.label;
-      if (data.type !== undefined) update.type = String(data.type).toUpperCase();
-      if (data.required !== undefined) update.required = data.required;
-      if (data.unique !== undefined) update.unique = data.unique;
-      if (data.options !== undefined) update.options = data.options as Prisma.InputJsonValue;
-      if (data.formula !== undefined) update.formula = data.formula;
-      if (data.lookupModule !== undefined) update.lookupModule = data.lookupModule;
-      if (data.defaultValue !== undefined) update.defaultValue = data.defaultValue as Prisma.InputJsonValue;
-      if (data.sortOrder !== undefined) update.sortOrder = data.sortOrder;
-      try {
-        return await prisma.customModuleField.update({ where: { id }, data: update });
-      } catch (err) {
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === P2002) {
-          throw new ConflictError('CustomModuleField', 'apiName');
+      return prisma.$transaction(async tx => {
+        const existing = await loadField(tx, tenantId, moduleId, id);
+        const issues = validateFieldShape({ ...data, type: data.type ?? existing.type, options: data.options === undefined ? existing.options : data.options }, true);
+        if (issues.length) throw new ValidationError('Invalid field', { issues });
+        const update: Prisma.CustomModuleFieldUpdateInput = {};
+        if (data.apiName !== undefined) update.apiName = data.apiName;
+        if (data.label !== undefined) update.label = data.label;
+        if (data.type !== undefined) update.type = String(data.type).toUpperCase();
+        if (data.required !== undefined) update.required = data.required;
+        if (data.unique !== undefined) update.unique = data.unique;
+        if (data.options !== undefined) update.options = data.options as Prisma.InputJsonValue;
+        if (data.formula !== undefined) update.formula = data.formula;
+        if (data.lookupModule !== undefined) update.lookupModule = data.lookupModule;
+        if (data.defaultValue !== undefined) update.defaultValue = data.defaultValue as Prisma.InputJsonValue;
+        if (data.sortOrder !== undefined) update.sortOrder = data.sortOrder;
+        try {
+          if (changesFieldIdentity(existing, data)) await assertSchemaChangeSafe(tx, tenantId, moduleId, existing);
+          return await tx.customModuleField.update({ where: { tenantId, moduleId, id }, data: update });
+        } catch (err) {
+          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === P2002) {
+            throw new ConflictError('CustomModuleField', 'apiName');
+          }
+          throw err;
         }
-        throw err;
-      }
+      }, { isolationLevel: 'Serializable' });
     },
     async removeField(tenantId: string, moduleId: string, id: string): Promise<void> {
-      await loadField(tenantId, moduleId, id);
-      await prisma.customModuleField.delete({ where: { id } });
+      await prisma.$transaction(async tx => {
+        const existing = await loadField(tx, tenantId, moduleId, id);
+        await assertSchemaChangeSafe(tx, tenantId, moduleId, existing);
+        await tx.customModuleField.delete({ where: { tenantId, moduleId, id } });
+      }, { isolationLevel: 'Serializable' });
     },
     /** Reorder fields: apply the given [{ id, sortOrder }] within one module. */
     async reorderFields(tenantId: string, moduleId: string, order: { id: string; sortOrder: number }[]): Promise<CustomModuleField[]> {

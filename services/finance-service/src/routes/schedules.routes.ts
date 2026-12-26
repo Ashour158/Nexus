@@ -5,7 +5,7 @@ import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-
 import { z } from 'zod';
 import type { FinancePrisma } from '../prisma.js';
 import { scheduleBody } from '../lib/settlement-engine.js';
-import { createSchedule, readSchedule, runDueMilestones } from '../services/payment-schedules.service.js';
+import { createSchedule, readSchedule, reviseQuoteSchedule, runDueMilestones } from '../services/payment-schedules.service.js';
 import { amendmentBody, coTermSubscription, generateRenewal, saveRenewalTerms, termsBody } from '../services/renewal-quotes.service.js';
 
 function parse<T extends z.ZodTypeAny>(schema: T, value: unknown): z.output<T> {
@@ -29,14 +29,25 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
     };
     const create = (source: 'quote' | 'order') => async (req: FastifyRequest) => {
       const { tenantId, id, actorId } = caller(req);
-      await guardOrderRecord(db, req.user as JwtPayload, id, PERMISSIONS.QUOTES.UPDATE, source);
-      return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, parse(scheduleBody, req.body)) };
+      const input = parse(scheduleBody, req.body);
+      const owners = await orderOwners(req.user as JwtPayload, PERMISSIONS.QUOTES.UPDATE);
+      return { success: true, data: await createSchedule(db, tenantId, actorId, source, id, input, owners) };
     };
     const read = { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) };
     const write = { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) };
     r.get('/quotes/:id/payment-schedule', read, get('quote'));
     r.get('/orders/:id/payment-schedule', read, get('order'));
     r.post('/quotes/:id/payment-schedule', write, create('quote'));
+    r.patch('/quotes/:id/payment-schedule', {
+      preHandler: [read.preHandler, write.preHandler],
+    }, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      const input = parse(scheduleBody.extend({
+        scheduleId: z.string().min(1).max(128), expectedVersion: z.number().int().positive(),
+      }).strict(), req.body);
+      const owners = await orderOwners(req.user as JwtPayload, PERMISSIONS.QUOTES.UPDATE);
+      return { success: true, data: await reviseQuoteSchedule(db, tenantId, actorId, id, owners, input) };
+    });
     r.post('/orders/:id/payment-schedule', write, create('order'));
     r.post('/orders/:id/payment-schedule/run', { preHandler: requirePermission(PERMISSIONS.INVOICES.CREATE) }, async req => {
       const { tenantId, id, actorId } = caller(req);

@@ -9,16 +9,15 @@
  * ─── Leak prevention ─────────────────────────────────────────────────────────
  * Every key is built from a fully-qualifying signature so a cached result can
  * NEVER be served to the wrong tenant or the wrong user:
- *   crm:list:<entity>:<tenantId>:<hash(scope)>
+ *   crm:list:<entity>:<tenantId>:<generation>:<hash(scope)>
  * where `scope` includes the tenantId, the full filter + pagination signature,
  * AND the caller's ownership scope + roles (both drive which rows are visible
  * and which fields are masked). Two callers only share a cache entry when all of
  * those match, so RBAC-scoped / field-masked results are never cross-served.
  *
  * ─── Invalidation ────────────────────────────────────────────────────────────
- * Entity keys are invalidated by prefix on the same create/update/delete
- * mutation hook crm already publishes events from (see prisma.ts), so a write
- * never serves a stale list beyond the mutation itself.
+ * Rotate one tenant/entity generation per mutation. In-flight fills can only
+ * populate an old generation. List entries expire without scanning Redis.
  *
  * ─── Safety ──────────────────────────────────────────────────────────────────
  * The cache is strictly best-effort. If `@nexus/cache` is unavailable (e.g.
@@ -26,6 +25,7 @@
  * behaves exactly as before caching was added.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { getSharedCache } from '@nexus/cache';
 
 /** Cached entities. Also the invalidation key-prefix segment. */
@@ -34,19 +34,10 @@ export type CachedEntity = 'deal' | 'account' | 'contact' | 'lead' | 'data-quali
 /** Short TTL — long enough to absorb bursts, short enough to bound staleness. */
 const DEFAULT_TTL_MS = 45_000;
 
-/** Deterministic, collision-resistant-enough short hash (djb2) for key building. */
-function hashScope(scope: unknown): string {
-  const raw = JSON.stringify(scope ?? null);
-  let h = 5381;
-  for (let i = 0; i < raw.length; i += 1) {
-    h = ((h << 5) + h + raw.charCodeAt(i)) | 0;
-  }
-  // Unsigned hex keeps the key compact and stable.
-  return (h >>> 0).toString(16);
-}
+const GENERATION_TTL_MS = 5 * 60_000;
 
-function keyPrefix(entity: CachedEntity, tenantId: string): string {
-  return `crm:list:${entity}:${tenantId}:`;
+function generationKey(entity: CachedEntity, tenantId: string): string {
+  return `crm:list-generation:${entity}:${tenantId}`;
 }
 
 function cacheAvailable(): boolean {
@@ -67,13 +58,32 @@ export async function cachedListRead<T>(
   ttlMs: number = DEFAULT_TTL_MS
 ): Promise<T> {
   if (!cacheAvailable()) return factory();
-  const key = `${keyPrefix(entity, tenantId)}${hashScope({ tenantId, ...(scope as object) })}`;
+  let key: string;
   try {
-    return await getSharedCache().cacheAside<T>(key, factory, ttlMs);
+    const cache = getSharedCache();
+    const pointer = generationKey(entity, tenantId);
+    let generation = await cache.get<string>(pointer);
+    if (!generation) {
+      // Never reuse an initial generation, even after eviction. Concurrent
+      // cold reads can cause an extra miss but cannot resurrect an old list.
+      generation = randomUUID();
+      await cache.set(pointer, generation, GENERATION_TTL_MS);
+    }
+    const signature = createHash('sha256').update(JSON.stringify([tenantId, scope])).digest('hex');
+    key = `crm:list:${entity}:${tenantId}:${generation}:${signature}`;
+    const hit = await cache.get<T>(key);
+    if (hit !== null && hit !== undefined) return hit;
   } catch {
-    // Any cache error (connection, serialization) degrades to a direct read.
     return factory();
   }
+  // A failed cache fill must not execute a database read a second time.
+  const value = await factory();
+  try {
+    await getSharedCache().set(key, value, ttlMs);
+  } catch {
+    // Redis is optional.
+  }
+  return value;
 }
 
 /**
@@ -83,7 +93,7 @@ export async function cachedListRead<T>(
 export async function invalidateListCache(entity: CachedEntity, tenantId: string): Promise<void> {
   if (!cacheAvailable() || !tenantId) return;
   try {
-    await getSharedCache().invalidatePattern(`${keyPrefix(entity, tenantId)}*`);
+    await getSharedCache().set(generationKey(entity, tenantId), randomUUID(), GENERATION_TTL_MS);
   } catch {
     // ignore — stale entries expire on their own via the short TTL
   }

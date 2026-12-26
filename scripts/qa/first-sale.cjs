@@ -10,9 +10,13 @@ module.exports = async function walk({ actors, b, base, id }) {
     READ_ONLY: reader,
   } = actors;
   const call = async (actor, path, body, method = body ? 'POST' : 'GET', expected) => {
+    const cookies = await actor.p.context().cookies(base);
     const response = await actor.p.request.fetch(base + '/bff/' + path, {
       method,
-      headers: { Authorization: 'Bearer ' + actor.token, Origin: base },
+      headers: {
+        Authorization: 'Bearer ' + actor.token, Origin: base,
+        'x-csrf-token': cookies.find(cookie => cookie.name === 'csrf_token_client')?.value ?? '',
+      },
       data: body,
     });
     const result = await response.json().catch(() => ({}));
@@ -47,6 +51,10 @@ module.exports = async function walk({ actors, b, base, id }) {
     symbol: '$',
     isBase: true,
     initialBaseOnly: true,
+  });
+  await call(admin, 'finance/tax-rates/legal-entities', {
+    code: 'PILOT', legalName: 'Pilot Seller', taxRegistrationNo: 'TEST-001',
+    countryCode: 'US', baseCurrency: 'USD', complianceDriver: 'NONE', isDefault: true,
   });
   await call(
     admin,
@@ -132,7 +140,9 @@ module.exports = async function walk({ actors, b, base, id }) {
       .innerText();
   assert.equal(await metric('Quote number'), quote.quoteNumber);
   assert.equal(await metric('Currency'), 'USD');
-  assert.equal(Number(await metric('Amount')), 7500);
+  const netLabel = await dialog.getByText('Requested net before tax', { exact: true }).count()
+    ? 'Requested net before tax' : 'Amount';
+  assert.equal(Number(await metric(netLabel)), 7500);
   assert.equal(Number(await metric('Discount')), 2500);
   assert.equal(Number(await metric('Discount (%)')), 25);
   assert.equal(Number(await metric('Revision')), 2);
@@ -215,6 +225,29 @@ module.exports = async function walk({ actors, b, base, id }) {
   await won.waitFor();
   assert.match(await won.innerText(), /\$7,500(?:\.00)?\b/);
   console.log('Verified original deal, approved net, tax, order, invoice and disabled providers');
+  // Only synthetic in-app ledger entries. No external gateway or buyer email.
+  const invoicePath = 'finance/invoices/' + invoice.id;
+  const paymentPath = invoicePath + '/payments';
+  await call(finance, invoicePath + '/send', {});
+  const deposit = { amount: 2500, currency: 'USD', method: 'BANK_TRANSFER', reference: 'pilot-deposit-' + id };
+  await call(reader, paymentPath, deposit, 'POST', 403);
+  const receipt = await call(finance, paymentPath, deposit, 'POST', 201);
+  const replay = await call(finance, paymentPath, deposit, 'POST', 200);
+  assert.equal(replay.data.id, receipt.data.id);
+  assert.equal(replay.data.replayed, true);
+  const partial = await read(finance, invoicePath);
+  assert.equal(partial.status, 'PARTIAL');
+  assert.equal(Number(partial.outstandingAmount), 5000);
+  await call(finance, paymentPath, { ...deposit, amount: 5001, reference: 'pilot-over-' + id }, 'POST', 422);
+  await call(finance, paymentPath, { ...deposit, amount: 5000, reference: 'pilot-balance-' + id }, 'POST', 201);
+  const paid = await read(finance, invoicePath);
+  assert.equal(paid.status, 'PAID');
+  assert.equal(Number(paid.paidAmount), 7500);
+  assert.equal(Number(paid.outstandingAmount), 0);
+  const payments = await read(finance, paymentPath);
+  assert.equal(payments.length, 2);
+  assert.equal(payments.reduce((sum, p) => sum + Number(p.amount), 0), Number(paid.paidAmount));
+  console.log('Verified partial collection, replay, refused overpayment and reconciled balance');
   await reader.p.goto(base + '/accounts');
   await reader.p.locator('main h1').first().waitFor();
   assert.equal(await reader.p.getByRole('button', { name: 'Import', exact: true }).count(), 0);
@@ -224,7 +257,7 @@ module.exports = async function walk({ actors, b, base, id }) {
   await consent.waitFor();
   assert.equal(await consent.isChecked(), false);
   console.log('Verified consent starts unselected and viewer cannot start import');
-  await call(admin, 'crm/custom-fields', {
+  const { data: region } = await call(admin, 'crm/custom-fields', {
     name: 'Pilot region',
     fieldType: 'text',
     required: true,
@@ -242,9 +275,35 @@ module.exports = async function walk({ actors, b, base, id }) {
   assert.equal(await rep.p.getByText('Custom fields (JSON)').count(), 0);
   assert.equal(await rep.p.locator('option[value="EGP"]').count(), 1);
   console.log('Verified automatic pipeline, required stage date, EGP and tenant field');
+  // Keep the same workspace so the required field applies to the next deal.
+  assert(region.apiKey);
+  const nextDeal = {
+    ownerId: self, accountId: converted.account.id, pipelineId: pipeline.id, stageId: stages[0].id,
+    name: 'Clinic annual subscription ' + id, amount: 1000, currency: 'USD',
+    expectedCloseDate: new Date(Date.now() + 10 * 86400000).toISOString(),
+  };
+  const missing = await call(rep, 'crm/deals', nextDeal, 'POST', 422);
+  assert.equal(missing.error?.code ?? missing.code, 'VALIDATION_ERROR');
+  const { data: governed } = await call(rep, 'crm/deals', {
+    ...nextDeal, customFields: { [region.apiKey]: 'Cairo' },
+  });
+  assert.equal((await read(rep, 'crm/deals/' + governed.id)).customFields[region.apiKey], 'Cairo');
+  const { data: rfq } = await call(rep, 'finance/rfqs', {
+    title: 'Annual support request', dealId: governed.id, accountId: nextDeal.accountId, currency: 'USD',
+    lineItems: [{ productId: product.id, quantity: 1, unitPrice: 1000, listPrice: 1000 }],
+  });
+  assert(rfq.id);
+  const saved = await read(rep, 'finance/rfqs/' + rfq.id);
+  assert.equal(saved.dealId, governed.id);
+  assert.equal(saved.accountId, nextDeal.accountId);
+  console.log('Verified required custom field enforcement and RFQ after the first sale');
   await admin.p.goto(base + '/settings/setup');
   await admin.p.getByRole('button', { name: 'Preview rules' }).click();
   await admin.p.getByText(/No eligible owner matched/).waitFor();
   await admin.p.getByText(/Matching quote policies/).waitFor();
   console.log('Verified setup policy preview');
+  return {
+    'products/[id]': product.id, 'invoices/[id]': invoice.id, 'orders/[id]': order.id,
+    'quotes/[id]': quote.id, 'rfqs/[id]': rfq.id,
+  };
 };

@@ -36,8 +36,8 @@ import {
   useVoidQuote,
   type Quote,
 } from '@/hooks/use-quotes';
-import { useAccounts } from '@/hooks/use-accounts';
-import { useContacts } from '@/hooks/use-contacts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { CustomerLabel } from '@/components/finance/customer-label';
 import { useUsers } from '@/hooks/use-users';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
@@ -84,19 +84,9 @@ function AuthorizedQuotesPage(): JSX.Element {
 
   // Resolve linked account / contact / owner names so the table reads clearly
   // instead of showing truncated ids (finance quotes only carry ids).
-  const accountsQuery = useAccounts({ limit: 100 });
-  const contactsQuery = useContacts({ limit: 100 });
+  const accounts = useCustomerLabels('accounts', rows.map(q => q.accountId));
+  const contacts = useCustomerLabels('contacts', rows.map(q => q.contactId));
   const usersQuery = useUsers({ limit: 100 });
-  const accountName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const a of accountsQuery.data?.data ?? []) m.set(a.id, a.name);
-    return m;
-  }, [accountsQuery.data]);
-  const contactName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const c of contactsQuery.data?.data ?? []) m.set(c.id, `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim());
-    return m;
-  }, [contactsQuery.data]);
   const ownerName = useMemo(() => {
     const m = new Map<string, string>();
     for (const u of usersQuery.data?.data ?? []) {
@@ -273,18 +263,10 @@ function AuthorizedQuotesPage(): JSX.Element {
                     </Link>
                   </td>
                   <td className="px-3 py-2">
-                    {q.accountId ? (
-                      <Link href={`/accounts/${q.accountId}`} className="font-semibold text-primary hover:underline">
-                        {accountName.get(q.accountId) || 'Unavailable'}
-                      </Link>
-                    ) : '—'}
+                    <CustomerLabel collection="accounts" labels={accounts} id={q.accountId} />
                   </td>
                   <td className="px-3 py-2">
-                    {(q as { contactId?: string }).contactId ? (
-                      <Link href={`/contacts/${(q as { contactId?: string }).contactId}`} className="font-semibold text-primary hover:underline">
-                        {contactName.get((q as { contactId: string }).contactId) || 'Unavailable'}
-                      </Link>
-                    ) : <span className="text-on-surface-variant">—</span>}
+                    <CustomerLabel collection="contacts" labels={contacts} id={q.contactId} />
                   </td>
                   <td className="px-3 py-2">
                     <StatusPill status={q.status} />

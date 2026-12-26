@@ -62,15 +62,16 @@ function SalesDashboard() {
   const users = useUsers({ limit: 100 });
   const accounts = useAccounts({ limit: 100 });
   const pipelines = usePipelines();
-  const names = new Map((accounts.data?.data ?? []).map((a) => [a.id, a.name]));
-  const loaded: SalesDeal[] = (deals.data?.data ?? []).map((d: SalesDeal) => ({
+  const names = new Map((accounts.isError || accounts.isPlaceholderData ? [] : accounts.data?.data ?? []).map((a) => [a.id, a.name]));
+  const dealsUnavailable = deals.isError || deals.isPlaceholderData;
+  const loaded: SalesDeal[] = (dealsUnavailable ? [] : deals.data?.data ?? []).map((d: SalesDeal) => ({
     ...d, accountName: d.accountName || d.account?.name || names.get(d.accountId),
   }));
   const base = useBaseCurrency();
   const currencies = [...new Set(loaded.map((d) => d.currency))].sort();
   if (base.data && !currencies.includes(base.data)) currencies.push(base.data);
   const currency = currencies.includes(selected) ? selected : base.data || currencies[0] || '';
-  const activities = canReadActivities ? recent.data?.data ?? [] : [];
+  const activities = canReadActivities && !recent.isError && !recent.isPlaceholderData ? recent.data?.data ?? [] : [];
   const stages = stageInfo(loaded, pipelines.data ?? []);
   const owners = new Map((users.data?.data ?? []).map((u) => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
   for (const deal of loaded) {
@@ -109,7 +110,7 @@ function SalesDashboard() {
         </p>
       )}
       <div hidden={myDay}>
-        {deals.isLoading ? <Skeleton className="h-72 w-full" /> : (!deals.isError || deals.data) && (
+        {deals.isLoading ? <Skeleton className="h-72 w-full" /> : !dealsUnavailable && (
           <TeamOverview key={currency} openTotal={deals.data?.openTotals?.[currency]} records={loaded.filter((d) => d.currency === currency)}
             activities={activities} stages={stages} owners={owners} currency={currency} today={today} />
         )}
@@ -130,7 +131,7 @@ function SalesDashboard() {
       {canReadActivities && visited && (
         <div hidden={!myDay}>
           {userId ? (
-            <MyDay key={userId} userId={userId} now={now} today={today} stages={stages} deals={loaded} currency={currency} />
+            <MyDay key={preference} userId={userId} now={now} today={today} stages={stages} deals={loaded} currency={currency} dealsUnavailable={dealsUnavailable} />
           ) : <p className="p-5">{uiLabel("Sign in to see your follow-ups.")}</p>}
         </div>
       )}

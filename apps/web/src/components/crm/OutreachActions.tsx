@@ -31,7 +31,10 @@ export function OutreachActions({ target }: { target: OutreachTarget }) {
   const contact = useContact(target.contactId || '');
   const lead = useLead(target.leadId || '');
   const deal = useDeal(target.dealId || '');
-  const account = useAccount(target.contactId || target.leadId ? '' : target.accountId || deal.data?.accountId || '');
+  const unavailableDeal = deal.isError || deal.isPlaceholderData;
+  const account = useAccount(target.contactId || target.leadId || unavailableDeal ? '' : target.accountId || deal.data?.accountId || '');
+  if (unavailableDeal || contact.isError || contact.isPlaceholderData || lead.isError || lead.isPlaceholderData ||
+    account.isError || account.isPlaceholderData) return null;
   const recipient = contact.data ?? lead.data;
   const waiting = Boolean((target.contactId || target.leadId) && !recipient);
   const blocked = waiting || Boolean(recipient && 'doNotContact' in recipient && recipient.doNotContact);

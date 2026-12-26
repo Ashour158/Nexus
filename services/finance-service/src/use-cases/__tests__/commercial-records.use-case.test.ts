@@ -81,6 +81,7 @@ function makeUseCase(overrides: Record<string, unknown> = {}) {
   const prisma = {
     product: { findMany: vi.fn(async () => []) },
     vendorProduct: { findMany: vi.fn(async () => []) },
+    paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: { findMany: vi.fn(async () => []) },
     approvalMatrixRule: { findMany: vi.fn(async () => []) },
     quoteLine: { deleteMany: vi.fn(), createMany: vi.fn() },

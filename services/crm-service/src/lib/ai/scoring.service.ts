@@ -565,7 +565,11 @@ export interface RetrainResult {
   kind: ModelKind;
   version: number | null;
   sampleSize: number;
-  metrics: { auc: number; logloss: number; accuracy: number; positiveRate: number } | null;
+  metrics: {
+    auc: number; logloss: number; accuracy: number; positiveRate: number;
+    mode: 'manual' | 'candidate'; cohort: string; holdout: number; holdoutAccuracy: number;
+    holdoutBrier: number; baselineBrier: number; holdoutPositiveRate: number;
+  } | null;
 }
 
 /**
@@ -667,44 +671,61 @@ export async function retrainModel(
     }
 
     if (rows.length < MIN_TRAIN_SAMPLES) {
-      return fail(
-        `Only ${rows.length} labelled records (need ${MIN_TRAIN_SAMPLES}). Keeping prior-initialized model.`
-      );
+      return fail(`Only ${rows.length} labelled records. Need ${MIN_TRAIN_SAMPLES} training examples after withholding the newest fifth. No change.`);
     }
     const positives = labels.filter((l) => l === 1).length;
     if (positives === 0 || positives === labels.length) {
-      return fail('Historical data is single-class (all won or all lost). Keeping priors.');
+      return fail('Historical data contains only one outcome. No change.');
     }
 
     const featureNames = kind === 'deal_win' ? [...DEAL_FEATURES] : [...LEAD_FEATURES];
     const priors = priorsFor(kind);
     // Newest creation cohort is withheld. Closed-stage probabilities expose
-    // the label, so candidates must not learn from them. Retrospective
+    // the label, so neither manual nor scheduled fits may learn from them.
+    // Age at retraining and terminal stage history are also unavailable as
+    // they would have been seen at the time of the prediction. Retrospective
     // metrics are diagnostics only; point-in-time evidence is needed to ship.
-    const holdout = mode === 'candidate' ? Math.floor(rows.length / 5) : 0;
+    const holdout = Math.floor(rows.length / 5);
     const trainingLabels = labels.slice(holdout);
     if (trainingLabels.length < MIN_TRAIN_SAMPLES || new Set(trainingLabels).size < 2) {
       return fail('Insufficient mixed training outcomes after holdout.');
     }
-    const columns = holdout ? featureNames.filter(name => name !== 'stageProbability') : featureNames;
+    // Historical activity was not captured at decision time. Serving live
+    // activity on constant training columns would apply unevaluated priors.
+    const excluded = new Set(['stageProbability', 'stageProgress', 'closeDateHealth', 'dealAgeDays', 'leadAgeDays',
+      'activityRecency', 'activityFrequency', 'activityCount']);
+    const columns = featureNames.filter(name => !excluded.has(name));
     const result = train(rows.slice(holdout), trainingLabels, columns, { priors });
     let correct = 0;
     let squaredError = 0;
+    let baselineError = 0;
+    let holdoutPositives = 0;
     for (let i = 0; i < holdout; i++) {
       const prediction = predict(rows[i]!, result.coefficients, result.standardizer);
       if (Number(prediction.probability >= 0.5) === labels[i]) correct++;
       squaredError += (prediction.probability - labels[i]!) ** 2;
+      baselineError += (result.metrics.positiveRate - labels[i]!) ** 2;
+      holdoutPositives += labels[i]!;
     }
-    const metrics = holdout ? {
+    const metrics = {
       ...result.metrics, mode, holdout, holdoutAccuracy: correct / holdout,
       holdoutBrier: squaredError / holdout, cohort: 'latest_created',
-    } : result.metrics;
+      baselineBrier: baselineError / holdout, holdoutPositiveRate: holdoutPositives / holdout,
+    };
     const version = (last?.version ?? 0) + 1;
     await prisma.$transaction(async tx => {
-      if (mode === 'manual') await tx.aiModel.updateMany({
-        where: { tenantId, kind, isActive: true },
-        data: { isActive: false },
-      });
+      let previousActiveId: string | null = null;
+      if (mode === 'manual') {
+        const previous = await tx.aiModel.findFirst({
+          where: { tenantId, kind, isActive: true }, orderBy: { version: 'desc' }, select: { id: true },
+        });
+        previousActiveId = previous?.id ?? null;
+        const retired = await tx.aiModel.updateMany({
+          where: { tenantId, kind, isActive: true },
+          data: { isActive: false },
+        });
+        if (retired.count !== (previous ? 1 : 0)) throw new Error('Active model changed during training.');
+      }
       await tx.aiModel.create({
         data: {
           tenantId,
@@ -714,12 +735,12 @@ export async function retrainModel(
           featureMeans: result.standardizer.means as unknown as object,
           featureStds: result.standardizer.stds as unknown as object,
           sampleSize: result.sampleSize,
-          metrics: metrics as unknown as object,
+          metrics: mode === 'manual' ? { ...metrics, previousActiveId } : metrics,
           isActive: mode === 'manual',
           trainedAt: new Date(),
         },
       });
-    });
+    }, { isolationLevel: 'Serializable' });
 
     return {
       trained: true,
@@ -727,10 +748,39 @@ export async function retrainModel(
       kind,
       version,
       sampleSize: result.sampleSize,
-      metrics: result.metrics,
+      metrics,
     };
   } catch (err) {
     console.warn('[ai-scoring] retrainModel failed', { kind, err });
     return fail('Training failed unexpectedly; kept existing model.');
   }
+}
+
+/** Restore only the predecessor recorded by this activation. Candidates never qualify. */
+export async function rollbackModel(prisma: CrmPrisma, tenantId: string, activeId: string, actor: string) {
+  return prisma.$transaction(async tx => {
+    const current = await tx.aiModel.findFirst({ where: { tenantId, id: activeId, isActive: true } });
+    const metrics = current?.metrics as Record<string, unknown> | null;
+    if (!current || metrics?.mode !== 'manual' || !('previousActiveId' in metrics)) return null;
+    const activeCount = await tx.aiModel.count({ where: { tenantId, kind: current.kind, isActive: true } });
+    if (activeCount !== 1) return null;
+    const previousId = metrics.previousActiveId;
+    if (previousId !== null && (typeof previousId !== 'string' || !previousId)) return null;
+    const previous = previousId ? await tx.aiModel.findFirst({
+      where: { tenantId, kind: current.kind, id: previousId, isActive: false, version: { lt: current.version } },
+    }) : null;
+    if (previousId && (!previous || (previous.metrics as Record<string, unknown> | null)?.mode === 'candidate')) return null;
+    const retired = await tx.aiModel.updateMany({
+      where: { tenantId, id: activeId, isActive: true },
+      data: { isActive: false, metrics: { ...metrics, rolledBackAt: new Date().toISOString(), rolledBackBy: actor } as object },
+    });
+    if (retired.count !== 1) return null;
+    if (previous) {
+      const restored = await tx.aiModel.updateMany({
+        where: { tenantId, kind: current.kind, id: previous.id, isActive: false }, data: { isActive: true },
+      });
+      if (restored.count !== 1) throw new Error('Previous model changed during rollback.');
+    }
+    return { kind: current.kind, restoredVersion: previous?.version ?? null };
+  }, { isolationLevel: 'Serializable' });
 }

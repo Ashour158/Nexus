@@ -131,12 +131,20 @@ export interface BiWidget {
   title: string;
   chartType: ChartType;
   spec: ReportSpec;
-  position: number;
+  position: number | { x?: number; y?: number; w?: number; h?: number };
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface BiDashboard {
+  ownerId?: string;
+  _count?: { widgets: number };
+  scheduleCron?: string | null;
+  nextRunAt?: string | null;
+  lastRunAt?: string | null;
+  lastRunError?: string | null;
+  lastRunWidgets?: number | null;
   id: string;
   name: string;
   description?: string;

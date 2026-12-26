@@ -275,7 +275,9 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // This is an abuse ceiling, not a pacing mechanism; it must sit well above
   // what an engaged human generates. Per-IP login flooding is handled
   // separately by the per-email login-throttle (see allowList below).
-  const rateLimitMax = parseInt(process.env.RATE_LIMIT_MAX ?? '600', 10);
+  const configuredMax = parseInt(process.env.RATE_LIMIT_MAX ?? '600', 10);
+  // Keep the stricter auth budget on the shared identity-aware limiter.
+  const rateLimitMax = config.name === 'auth-service' ? Math.min(300, configuredMax) : configuredMax;
   const rateLimitWindow = process.env.RATE_LIMIT_WINDOW ?? '1 minute';
   // The store's client disables the offline queue on purpose, and that is a
   // different fix from the bounded defaults in createRedisClient(). `skipOnError`
@@ -295,6 +297,9 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
       max: rateLimitMax,
       timeWindow: rateLimitWindow,
       redis: rateLimitRedis,
+      // Authentication has its own tighter budget. Keep replicas on a common
+      // counter without charging unrelated CRM reads against session checks.
+      ...(config.name === 'auth-service' ? { nameSpace: 'fastify-rate-limit-auth:' } : {}),
       skipOnError: true,
       // Never rate-limit infra probes: liveness/readiness health checks and
       // Prometheus /metrics scrapes all originate from a single IP with no JWT,

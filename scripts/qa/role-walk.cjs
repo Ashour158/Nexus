@@ -2,6 +2,9 @@ const { chromium } = require(require.resolve('playwright', { paths: ['./apps/web
 const assert = require('node:assert/strict');
 (async () => {
   const b = await chromium.launch({ channel: 'chrome' });
+  // The extended probes need a disposable tenant entitled to custom modules.
+  // PILOT_URL=http://127.0.0.1:<port> NEXUS_EXTENDED_QA=1 node scripts/qa/role-walk.cjs
+  const extended = process.env.NEXUS_EXTENDED_QA === '1';
   let token;
   let step = 'start',
     p;
@@ -51,10 +54,12 @@ const assert = require('node:assert/strict');
       .click({ timeout: 3500 })
       .catch(() => {});
 
+    const adminPage = p;
     const api = async (path, data, auth = token) => {
-      const r = await p.request.fetch(base + '/bff/auth' + path, {
+      const csrf = (await adminPage.context().cookies(base)).find(c => c.name === 'csrf_token_client');
+      const r = await adminPage.request.fetch(base + '/bff/auth' + path, {
         method: data ? 'POST' : 'GET',
-        headers: { Authorization: 'Bearer ' + auth, Origin: base },
+        headers: { Authorization: 'Bearer ' + auth, Origin: base, 'x-csrf-token': csrf?.value ?? '' },
         data,
       });
       assert(r.ok(), path + ' ' + r.status());
@@ -78,6 +83,9 @@ const assert = require('node:assert/strict');
     for (const [role, title] of Object.entries(views)) {
       step = role;
       if (role !== 'SUPER_ADMIN') {
+        // Invitations use two sign-ins per role. Keep the same-IP synthetic
+        // clients inside the real login limit without disabling throttling.
+        if (role === 'FINANCE') await p.waitForTimeout(61_000);
         const email = role.toLowerCase() + id + '@example.test';
         const user = await api('/users/invite', {
           email,
@@ -156,8 +164,19 @@ const assert = require('node:assert/strict');
       await go('/notifications');
       await p.locator('main h1,main h2').first().waitFor();
     }
+    if (extended) {
+      step = 'Sales day and access checks';
+      await require('./sales-day.cjs')({ actors, base, id });
+    }
     step = 'First sale';
-    await require('./first-sale.cjs')({ actors, b, base, id });
+    const ids = await require('./first-sale.cjs')({ actors, b, base, id });
+    if (extended) {
+      const context = require('./sales-day.cjs').syntheticContext({ actors, base, id });
+      step = 'Commercial handoff and reporting hierarchy';
+      await require('./role-handoff.cjs')({ ...context, ids });
+      step = 'Custom module governance';
+      await require('./governance.cjs')(context);
+    }
     step='Marketing and support';
     await require('./operations.cjs')({actors,base,id});
     // Each isolated browser context exercises the Arabic locale at phone width.
@@ -189,7 +208,7 @@ const assert = require('node:assert/strict');
     console.log('PASS');
   } catch (e) {
     // Raw Playwright errors can include a buyer's bearer link, PII or the entire DOM.
-    const source = e.stack?.match(/(role-walk|first-sale|operations)\.cjs:\d+/)?.[0];
+    const source = e.stack?.match(/(role-walk|sales-day|role-handoff|governance|first-sale|operations)\.cjs:\d+/)?.[0];
     console.log('failure', step, e.name, source ?? 'browser action');
     process.exitCode = 1;
   } finally {

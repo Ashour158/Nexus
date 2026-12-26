@@ -14,8 +14,9 @@ export function addAmounts(...values: number[]) {
 }
 
 // Match Reporting's half-up rounding only after a bucket has been summed.
-export function forecastMoney(value: number): number {
-  return new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+export function forecastMoney(value: number, currency?: string | null): number {
+  const scale = ['KWD','BHD','OMR','JOD','TND'].includes(currency ?? '') ? 3 : ['JPY','KRW'].includes(currency ?? '') ? 0 : 2;
+  return new Prisma.Decimal(value).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 }
 
 /** A single deal's fields needed for forecasting (subset of Prisma Deal). */
@@ -127,7 +128,7 @@ export function foldDeal(b: RepBuckets, deal: ForecastDeal, baseAmount: number):
 }
 
 /** Finalize a rep's containment view + back-compat fields. */
-export function finalizeRep(ownerId: string, ownerName: string, b: RepBuckets): RepForecastRow {
+export function finalizeRep(ownerId: string, ownerName: string, b: RepBuckets, currency?: string | null): RepForecastRow {
   const commitTotal = b.commit;
   const bestCaseTotal = addAmounts(b.commit, b.bestCase);
   const pipelineTotal = addAmounts(b.commit, b.bestCase, b.pipeline);
@@ -135,13 +136,13 @@ export function finalizeRep(ownerId: string, ownerName: string, b: RepBuckets): 
     ownerId,
     ownerName,
     ...b,
-    weighted: forecastMoney(b.weighted),
-    aiWeighted: forecastMoney(b.aiWeighted),
+    weighted: forecastMoney(b.weighted, currency),
+    aiWeighted: forecastMoney(b.aiWeighted, currency),
     commitTotal,
     bestCaseTotal,
     pipelineTotal,
     totalValue: pipelineTotal,
-    weightedValue: forecastMoney(b.weighted),
+    weightedValue: forecastMoney(b.weighted, currency),
   };
 }
 

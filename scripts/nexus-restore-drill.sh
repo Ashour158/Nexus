@@ -82,7 +82,7 @@ assert_json_equal() {
 
 pg_table_rows_scratch() {
   container=$1; db=$2
-  docker exec "$container" psql -U drill -d "$db" -Atc "
+  docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U drill -d "$db" -Atc "
 with tables as (
   select n.nspname as schema_name, c.relname as table_name
   from pg_class c
@@ -105,6 +105,13 @@ verify_postgres() {
     i=$((i + 1)); [ "$i" -lt 90 ] || die "scratch Postgres did not become ready"
     sleep 1
   done
+  # pg_dump includes policy role names even with --no-privileges. Create
+  # inert principals only in the fresh scratch cluster, never on the source.
+  docker exec -i "$pg_container" psql -X -U drill -d drill -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE nexus_app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_relay NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_sweeper NOLOGIN NOSUPERUSER NOBYPASSRLS;
+SQL
   expected="$SCRATCH/expected-postgres.json"
   actual="$SCRATCH/actual-postgres.json"
   jq -c '[.postgres.databases[] | {name,table_rows:(.table_rows|sort_by(.table))}] | sort_by(.name)' "$MANIFEST" > "$expected"
@@ -121,9 +128,10 @@ verify_postgres() {
     [ "$actual_sha" = "$sha" ] || die "Postgres dump sha mismatch for $db"
     scratch_db="${RUN_ID}_${db}"; guard_name "$scratch_db"
     docker exec "$pg_container" createdb -U drill "$scratch_db"
-    docker exec -i "$pg_container" pg_restore \
+    docker exec -i "$pg_container" pg_restore --exit-on-error \
       -U drill --no-owner --no-privileges -d "$scratch_db" < "$dump"
-    rows=$(pg_table_rows_scratch "$pg_container" "$scratch_db" | jq -c 'sort_by(.table)')
+    raw_rows=$(pg_table_rows_scratch "$pg_container" "$scratch_db") || die "cannot inspect restored tables for $db"
+    rows=$(printf '%s\n' "$raw_rows" | jq -ce 'select(type == "array") | sort_by(.table)') || die "invalid table counts for $db"
     [ "$first" = 1 ] || printf ',' >> "$actual"; first=0
     jq -nc --arg name "$db" --argjson rows "$rows" '{name:$name,table_rows:$rows}' >> "$actual"
   done
@@ -302,7 +310,15 @@ validate_archive "$SCRATCH/backup.tar"
 tar --no-same-owner --no-same-permissions -xf "$SCRATCH/backup.tar" -C "$SCRATCH"
 MANIFEST="$SCRATCH/manifest.json"
 [ -f "$MANIFEST" ] || die "manifest.json missing from artifact"
-jq -e '.complete == true' "$MANIFEST" >/dev/null || die "manifest.complete is not true"
+jq -e '
+  .complete == true and
+  (.postgres.databases | type == "array" and length > 0 and
+    all(.[]; (.name | type == "string" and length > 0) and (.table_rows | type == "array")) and
+    (map(.name) | unique | length) == length) and
+  (.clickhouse.tables | type == "array") and
+  (.meilisearch.indexes | type == "array") and
+  (.minio.buckets | type == "array")
+' "$MANIFEST" >/dev/null || die "incomplete backup manifest or invalid store inventory"
 captured=$(jq -r '.captured_at_utc' "$MANIFEST")
 backup_epoch=$(date -u -d "$captured" +%s 2>/dev/null) || die "invalid manifest captured_at_utc"
 [ "$backup_epoch" -le "$start_epoch" ] || die "manifest captured_at_utc is in the future"

@@ -29,11 +29,12 @@ vi.mock('@/hooks/use-pipelines', () => ({
 }));
 
 beforeEach(() => {
-  api.get.mockImplementation(async (path: string, options?: { params: { search?: string } }) => {
+  api.get.mockImplementation(async (path: string, options?: { params: { search?: string; ids?: string } }) => {
     switch (path) {
       case '/accounts': return { data: options?.params.search === 'South'
         ? [{ id: 'acct-s', name: 'South Ltd' }] : [{ id: 'acct-n', name: 'North Ltd' }] };
-      case '/accounts/acct-s': return { id: 'acct-s', name: 'South Ltd' };
+      case '/accounts/reference-labels': return options?.params.ids === 'acct-s'
+        ? [{ id: 'acct-s', name: 'South Ltd' }] : [];
       case '/users': return { data: [{ id: 'rep', firstName: 'Ann', lastName: 'Jain' }] };
       case '/users/old': return { id: 'old', firstName: 'James', lastName: 'Jones' };
       case '/contacts': return { data: options?.params.search === 'Jordan'
@@ -225,6 +226,7 @@ describe('Registers', () => {
   it('resolves contract names even off page and creates with selected account and owner', async () => {
     mount(<ContractsPage />);
     expect(await screen.findByText('South Ltd')).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith('/accounts/reference-labels', expect.objectContaining({ params: { ids: 'acct-s' } }));
     expect(await screen.findByText('James Jones')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Title'), { target: { value: 'New agreement' } });
     await choose('Account', 'North Ltd');

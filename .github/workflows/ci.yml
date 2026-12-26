@@ -1021,7 +1021,7 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
-            ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:latest
+            ${{ github.ref == 'refs/heads/main' && format('ghcr.io/{0}/nexus-{1}:latest', steps.ns.outputs.owner, matrix.image) || '' }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=min,scope=${{ matrix.image }}
       # TODO: Sign images with cosign for supply-chain security
@@ -1195,11 +1195,11 @@ jobs:
             built="$built $p"
           done < /tmp/web-legs.tsv
           [ -n "$legs" ] || { echo "no platform built, so there is nothing to publish" >&2; exit 1; }
+          # Candidate builds must never replace the default release tag.
+          tags=(--tag "$repo:${{ github.sha }}")
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then tags+=(--tag "$repo:latest"); fi
           # shellcheck disable=SC2086
-          docker buildx imagetools create \
-            --tag "$repo:${{ github.sha }}" \
-            --tag "$repo:latest" \
-            $legs
+          docker buildx imagetools create "${tags[@]}" $legs
           # The gate pulls :<sha> and starts it on one architecture, and the smoke
           # test below only asks whether that tag exists. Neither asks what is
           # inside it, so this does: the published tag must list every platform

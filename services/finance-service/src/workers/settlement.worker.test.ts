@@ -31,3 +31,34 @@ describe('AR downtime recovery', () => {
       payload: expect.objectContaining({ invoiceId: 'a', outstandingAmount: '10.00' }) }) });
   });
 });
+
+it('continues past a page covered by pending cheques and preserves a single fils due', async () => {
+  const first = Array.from({ length: 100 }, (_, i) => ({ id: String(i).padStart(3, '0') }));
+  const findMany = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce([{ id: '100' }]);
+  const create = vi.fn();
+  const update = vi.fn();
+  const tx = {
+    $queryRaw: vi.fn(),
+    invoice: {
+      findFirst: ({ where }: { where: { id: string } }) => ({
+        id: where.id, accountId: 'buyer', status: 'PARTIAL', dueDate: new Date('2026-01-01'),
+        total: '12', paidAmount: '2', pendingChequeAmount: where.id === '100' ? '9.999' : '10',
+        currency: where.id === '000' ? 'JPY' : 'KWD',
+      }),
+      update,
+    },
+    outboxMessage: { create },
+  };
+  const db = { invoice: { findMany }, $transaction: (fn: (client: typeof tx) => Promise<void>) => fn(tx) };
+  const log = { warn: vi.fn() };
+  await sweepOverdue(db as never, 't', log, new Date('2026-02-01'));
+  expect(log.warn).not.toHaveBeenCalled();
+  expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    where: expect.objectContaining({ tenantId: 't', id: { gt: '099' } }), orderBy: { id: 'asc' },
+  }));
+  expect(update).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    payload: expect.objectContaining({ invoiceId: '100', currency: 'KWD', outstandingAmount: '0.001' }),
+  }) });
+});

@@ -65,11 +65,12 @@ async function forecastCurrency(tenantId: string, deals: Array<{currency?: strin
   const convert = async (amount: unknown, currency: unknown, exclude?: () => void) => {
     const code = String(currency || 'unknown');
     if (single && code.toUpperCase() === single) return Number(amount);
-    const result = await ratesService.convertToBase(tenantId, Number(amount), code);
+    const result = await ratesService.convertToBase(tenantId, Number(amount), code, rates);
     if (!result.resolved) { unresolved[code] = (unresolved[code] ?? 0) + 1; exclude?.(); }
     return result.baseAmount;
   };
   return { convert, info: { unresolved, fxRates: single ? { [single]: '1' } : rates.toBase, baseCurrency: rates.baseCurrency || single || null,
+    fxEvidence: Object.fromEntries(Object.entries(rates.evidence ?? {}).filter(([code]) => codes.has(code))),
     fxAsOf: rates.fetchedAt ? new Date(rates.fetchedAt).toISOString() : null } };
 }
 
@@ -166,7 +167,7 @@ async function computeRepRows(
       profile && `${profile.firstName}${profile.lastName}`.trim()
         ? `${profile.firstName ?? ''} ${profile.lastName ?? ''}`.trim()
         : ownerId.slice(0, 8);
-    return { ...finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!),
+    return { ...finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!, fx.info.baseCurrency),
       excludedFx: exclusions.get(ownerId) ?? { open: 0, won: 0 } };
   });
   rows.sort((a, b) => a.ownerName.localeCompare(b.ownerName));
@@ -186,8 +187,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rows, unresolved, baseCurrency, fxAsOf, fxRates } = await computeRepRows(prisma, tenantId, start, end, access);
-      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, scopedOwners: access.owners, asOf: new Date().toISOString() });
+      const { rows, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence } = await computeRepRows(prisma, tenantId, start, end, access);
+      return reply.send({ success: true, data: rows, unresolved, baseCurrency, fxAsOf, fxRates, fxEvidence, scopedOwners: access.owners, asOf: new Date().toISOString() });
     });
 
     // Tenant-wide forecast summary: category buckets + weighted + AI-weighted +
@@ -251,7 +252,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
           stageId, stageName, probability,
           dealCount: buckets.openDealCount,
           totalAmount: addAmounts(buckets.commit, buckets.bestCase, buckets.pipeline),
-          weightedAmount: forecastMoney(buckets.weighted),
+          weightedAmount: forecastMoney(buckets.weighted, fx.info.baseCurrency),
         }))
         .sort((a, b) => a.probability - b.probability);
 
@@ -265,14 +266,14 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const committed = agg.commit;
       const bestCase = addAmounts(agg.commit, agg.bestCase);
       const pipeline = addAmounts(agg.commit, agg.bestCase, agg.pipeline);
-      const weighted = forecastMoney(agg.weighted);
-      const aiWeighted = forecastMoney(agg.aiWeighted);
+      const weighted = forecastMoney(agg.weighted, fx.info.baseCurrency);
+      const aiWeighted = forecastMoney(agg.aiWeighted, fx.info.baseCurrency);
 
       return reply.send({
         success: true,
         data: {
           ...fx.info,
-          own: finalizeRep(ownerId, ownerId, own),
+          own: finalizeRep(ownerId, ownerId, own, fx.info.baseCurrency),
           pipeline,
           weighted,
           aiWeighted,
@@ -282,7 +283,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
           unscheduled: {
             openDealCount: unscheduled.openDealCount,
             pipeline: addAmounts(unscheduled.commit, unscheduled.bestCase, unscheduled.pipeline),
-            weighted: forecastMoney(unscheduled.weighted),
+            weighted: forecastMoney(unscheduled.weighted, fx.info.baseCurrency),
           },
           closed,
           openDealCount: agg.openDealCount,
@@ -302,7 +303,7 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       const access = await forecastAccess(prisma, jwt, req.headers.authorization);
       const { periodKey = 'this_quarter' } = req.query as { periodKey?: string };
       const { start, end } = resolveForecastWindow(periodKey);
-      const { rowsById, bucketsByOwner } = await computeRepRows(prisma, tenantId, start, end, access);
+      const { rowsById, bucketsByOwner, baseCurrency } = await computeRepRows(prisma, tenantId, start, end, access);
 
       const owners = access.owners ? new Set([...access.owners, ...rowsById.keys()]) : undefined;
       const roots = await fetchOrgChart(req.headers.authorization, tenantId);
@@ -381,8 +382,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
       };
       const tree = rootIds.filter((id) => !seen.has(id)).map(build);
       const roundNode = (node: Node) => {
-        node.rolledUp.weighted = forecastMoney(node.rolledUp.weighted);
-        node.rolledUp.aiWeighted = forecastMoney(node.rolledUp.aiWeighted);
+        node.rolledUp.weighted = forecastMoney(node.rolledUp.weighted, baseCurrency);
+        node.rolledUp.aiWeighted = forecastMoney(node.rolledUp.aiWeighted, baseCurrency);
         node.directReports.forEach(roundNode);
       };
       tree.forEach(roundNode);
@@ -445,8 +446,8 @@ export async function registerForecastRoutes(app: FastifyInstance, prisma: CrmPr
         commit: b.commit,
         bestCase: addAmounts(b.commit, b.bestCase),
         pipeline: addAmounts(b.commit, b.bestCase, b.pipeline),
-        weighted: forecastMoney(b.weighted),
-        aiWeighted: forecastMoney(b.aiWeighted),
+        weighted: forecastMoney(b.weighted, fx.info.baseCurrency),
+        aiWeighted: forecastMoney(b.aiWeighted, fx.info.baseCurrency),
         closed: b.closed,
       });
       const baseView = view(base);

@@ -26,6 +26,13 @@ const base = {
   expectedCloseDate: new Date('2027-01-01'), aiWinProbability: null,
 };
 
+it('rounds weighted rollups to the reporting currency precision', async () => {
+  const { forecastMoney } = await import('../lib/forecast-rollup.service.js');
+  expect(forecastMoney(1.2345, 'KWD')).toBe(1.235);
+  expect(forecastMoney(1.5, 'JPY')).toBe(2);
+  expect(forecastMoney(1.2345, 'USD')).toBe(1.23);
+});
+
 it('reconciles the headline, rep, stage, what-if and separate unscheduled group after edits', async () => {
   const app = Fastify();
   const big = { ...base, id: 'big', amount: 5000, forecastCategory: 'OMITTED' };

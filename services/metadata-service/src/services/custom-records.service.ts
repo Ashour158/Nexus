@@ -1,7 +1,7 @@
 import type { JwtPayload } from '@nexus/shared-types';
 import { customOwner, searchCustomRecords } from './custom-visibility.js';
 import { hydrateRollups } from './live-rollups.js';
-import { NotFoundError, ValidationError } from '@nexus/service-utils';
+import { NexusError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { CustomModuleField, CustomRecord } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { MetadataPrisma } from '../prisma.js';
@@ -51,49 +51,59 @@ export function validateComplianceReview(moduleName:string, data:Record<string,u
 }
 
 export function createCustomRecordsService(prisma: MetadataPrisma) {
-  async function loadModuleOrThrow(tenantId: string, moduleId: string) {
-    const mod = await prisma.customModule.findFirst({ where: { id: moduleId, tenantId } });
+  // Pair with the serializable dependency scan on schema changes. The catalog
+  // read and JSON write must belong to the same transaction for PostgreSQL
+  // to reject a concurrent schema deletion or a conflicting unique value.
+  async function writeRecords<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
+    try {
+      return await prisma.$transaction(work, { isolationLevel: 'Serializable' });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw new NexusError('CONFLICT', 'The record or schema changed. Reload and retry.', 409);
+      }
+      throw error;
+    }
+  }
+
+  async function loadModuleOrThrow(tenantId: string, moduleId: string, db: Prisma.TransactionClient = prisma) {
+    const mod = await db.customModule.findFirst({ where: { id: moduleId, tenantId } });
     if (!mod) throw new NotFoundError('CustomModule', moduleId);
     return mod;
   }
-  async function loadRecordOrThrow(tenantId: string, moduleId: string, id: string, ownerId?: string): Promise<CustomRecord> {
-    const rec = await prisma.customRecord.findFirst({ where: { id, tenantId, moduleId, ownerId, archivedAt: null } });
+  async function loadRecordOrThrow(tenantId: string, moduleId: string, id: string, ownerId?: string, db: Prisma.TransactionClient = prisma): Promise<CustomRecord> {
+    const rec = await db.customRecord.findFirst({ where: { id, tenantId, moduleId, ownerId, archivedAt: null } });
     if (!rec) throw new NotFoundError('CustomRecord', id);
     return rec;
   }
-  function getFields(tenantId: string, moduleId: string): Promise<CustomModuleField[]> {
-    return prisma.customModuleField.findMany({ where: { tenantId, moduleId }, orderBy: { sortOrder: 'asc' } });
+  function getFields(tenantId: string, moduleId: string, db: Prisma.TransactionClient = prisma): Promise<CustomModuleField[]> {
+    return db.customModuleField.findMany({ where: { tenantId, moduleId }, orderBy: { sortOrder: 'asc' } });
   }
 
   /**
    * DB-level uniqueness probe for `unique` fields. Uses a JSON path equality
-   * filter; excludes the record being updated. Fail-open on query error.
+   * filter and excludes the record being updated.
    */
   async function assertUnique(
+    tx: Prisma.TransactionClient,
     tenantId: string,
     moduleId: string,
     checks: { apiName: string; value: unknown }[],
     excludeId?: string
   ): Promise<void> {
     for (const { apiName, value } of checks) {
-      try {
-        const clash = await prisma.customRecord.findFirst({
-          where: {
-            tenantId,
-            moduleId,
-            ...(excludeId ? { NOT: { id: excludeId } } : {}),
-            data: { path: [apiName], equals: value as Prisma.InputJsonValue },
-          },
-          select: { id: true },
+      const clash = await tx.customRecord.findFirst({
+        where: {
+          tenantId,
+          moduleId,
+          ...(excludeId ? { NOT: { id: excludeId } } : {}),
+          data: { path: [apiName], equals: value as Prisma.InputJsonValue },
+        },
+        select: { id: true },
+      });
+      if (clash) {
+        throw new ValidationError('Record failed validation', {
+          issues: [{ field: apiName, message: `${apiName} must be unique; value already exists.` }],
         });
-        if (clash) {
-          throw new ValidationError('Record failed validation', {
-            issues: [{ field: apiName, message: `${apiName} must be unique; value already exists.` }],
-          });
-        }
-      } catch (err) {
-        if (err instanceof ValidationError) throw err;
-        // Query problem (e.g. JSON path unsupported) => skip this uniqueness check (fail-open).
       }
     }
   }
@@ -150,59 +160,69 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
     },
 
     async createRecord(tenantId: string, moduleId: string, data: Record<string, unknown>, ownerId?: string) {
-      const mod = await loadModuleOrThrow(tenantId, moduleId);
-      const fields = await getFields(tenantId, moduleId);
-      const fieldDefs = fields.map(toFieldDef);
+      return writeRecords(async tx => {
+        const mod = await loadModuleOrThrow(tenantId, moduleId, tx);
+        const fields = await getFields(tenantId, moduleId, tx);
+        const fieldDefs = fields.map(toFieldDef);
+        if (Object.keys(data ?? {}).some(key => !fields.some(field => field.apiName === key))) {
+          throw new ValidationError('Unknown field. Reload the module before saving.');
+        }
 
-      const result = validateCustomRecord(fieldDefs, data ?? {}, { partial: false });
-      if (!result.valid) throw new ValidationError('Record failed validation', { issues: result.issues });
-      await assertUnique(tenantId, moduleId, result.uniqueChecks);
+        const result = validateCustomRecord(fieldDefs, data ?? {}, { partial: false });
+        if (!result.valid) throw new ValidationError('Record failed validation', { issues: result.issues });
+        await assertUnique(tx, tenantId, moduleId, result.uniqueChecks);
 
-      const stored = withFormulas(result.coerced, fields);
-      validateComplianceReview(mod.apiName, stored);
-      const rec = await prisma.customRecord.create({
-        data: { tenantId, moduleId, data: stored as Prisma.InputJsonValue, ownerId: ownerId ?? null },
+        const stored = withFormulas(result.coerced, fields);
+        validateComplianceReview(mod.apiName, stored);
+        const rec = await tx.customRecord.create({
+          data: { tenantId, moduleId, data: stored as Prisma.InputJsonValue, ownerId: ownerId ?? null },
+        });
+        return { ...rec, data: stored };
       });
-      return { ...rec, data: stored };
     },
 
     async updateRecord(tenantId: string, moduleId: string, id: string, data: Record<string, unknown>, ownerId?: string) {
-      const mod = await loadModuleOrThrow(tenantId, moduleId);
-      const fields = await getFields(tenantId, moduleId);
-      const fieldDefs = fields.map(toFieldDef);
-      const existing = await loadRecordOrThrow(tenantId, moduleId, id, ownerId);
+      return writeRecords(async tx => {
+        const mod = await loadModuleOrThrow(tenantId, moduleId, tx);
+        const fields = await getFields(tenantId, moduleId, tx);
+        const fieldDefs = fields.map(toFieldDef);
+        if (Object.keys(data ?? {}).some(key => !fields.some(field => field.apiName === key))) {
+          throw new ValidationError('Unknown field. Reload the module before saving.');
+        }
+        const existing = await loadRecordOrThrow(tenantId, moduleId, id, ownerId, tx);
 
-      const result = validateCustomRecord(fieldDefs, data ?? {}, { partial: true });
-      if (!result.valid) throw new ValidationError('Record failed validation', { issues: result.issues });
-      await assertUnique(tenantId, moduleId, result.uniqueChecks, id);
+        const result = validateCustomRecord(fieldDefs, data ?? {}, { partial: true });
+        if (!result.valid) throw new ValidationError('Record failed validation', { issues: result.issues });
+        await assertUnique(tx, tenantId, moduleId, result.uniqueChecks, id);
 
-      const merged = { ...((existing.data as Record<string, unknown>) ?? {}), ...result.coerced };
-      const stored = withFormulas(merged, fields);
-      validateComplianceReview(mod.apiName, stored);
-      const rec = await prisma.customRecord.update({ where: { id, tenantId, moduleId, ownerId, archivedAt: null, updatedAt: existing.updatedAt }, data: { data: stored as Prisma.InputJsonValue } });
-      return { ...rec, data: stored };
+        const merged = { ...((existing.data as Record<string, unknown>) ?? {}), ...result.coerced };
+        const stored = withFormulas(merged, fields);
+        validateComplianceReview(mod.apiName, stored);
+        const rec = await tx.customRecord.update({ where: { id, tenantId, moduleId, ownerId, archivedAt: null, updatedAt: existing.updatedAt }, data: { data: stored as Prisma.InputJsonValue } });
+        return { ...rec, data: stored };
+      });
     },
 
     // Validate one uniform scalar edit. Preview and apply share the same
     // field policy, viewer scope and revision check. No arbitrary JSON writes.
     async correctRecords(tenantId: string, moduleId: string, ownerId: string | undefined,
         change: { field: string; value: string | number | boolean; preview: boolean; rows: {id:string; updatedAt:string}[] }) {
-      const mod = await loadModuleOrThrow(tenantId, moduleId);
-      const fields = await getFields(tenantId, moduleId);
-      const field = fields.find(f => f.apiName === change.field);
-      if (!field || field.unique || !['TEXT','NUMBER','BOOLEAN','DATE','DATETIME','PICKLIST'].includes(field.type) ||
-          /^(?:currency|currencyCode|ownerId|status|consent|emailOptOut|doNotContact)$/i.test(field.apiName)) {
-        throw new ValidationError('Choose an editable non-unique field.');
-      }
-      const result = validateCustomRecord(fields.map(toFieldDef), { [field.apiName]: change.value }, {partial:true});
-      if (!result.valid || !Object.hasOwn(result.coerced, field.apiName)) {
-        throw new ValidationError('Invalid correction', { issues:result.issues });
-      }
-      const outcomes = [];
-      for (const item of change.rows) {
-        const where = { tenantId, moduleId, ownerId, id:item.id, archivedAt:null };
-        try {
-          const existing = await prisma.customRecord.findFirst({ where });
+      return writeRecords(async tx => {
+        const mod = await loadModuleOrThrow(tenantId, moduleId, tx);
+        const fields = await getFields(tenantId, moduleId, tx);
+        const field = fields.find(f => f.apiName === change.field);
+        if (!field || field.unique || !['TEXT','NUMBER','BOOLEAN','DATE','DATETIME','PICKLIST'].includes(field.type) ||
+            /^(?:currency|currencyCode|ownerId|status|consent|emailOptOut|doNotContact)$/i.test(field.apiName)) {
+          throw new ValidationError('Choose an editable non-unique field.');
+        }
+        const result = validateCustomRecord(fields.map(toFieldDef), { [field.apiName]: change.value }, {partial:true});
+        if (!result.valid || !Object.hasOwn(result.coerced, field.apiName)) {
+          throw new ValidationError('Invalid correction', { issues:result.issues });
+        }
+        const outcomes = [];
+        for (const item of change.rows) {
+          const where = { tenantId, moduleId, ownerId, id:item.id, archivedAt:null };
+          const existing = await tx.customRecord.findFirst({ where });
           if (!existing) { outcomes.push({ id:item.id, status:'unavailable' }); continue; }
           const updatedAt = existing.updatedAt.toISOString();
           const current = existing.data as Record<string,unknown>;
@@ -216,16 +236,14 @@ export function createCustomRecordsService(prisma: MetadataPrisma) {
           catch { outcomes.push({ ...detail, status:'invalid' }); continue; }
           if (change.preview) { outcomes.push({ ...detail, status:'ready' }); continue; }
           const stored = candidate;
-          const write = await prisma.customRecord.updateMany({
+          const write = await tx.customRecord.updateMany({
             where: { tenantId, moduleId, ownerId, id: item.id, archivedAt: null, updatedAt: existing.updatedAt },
             data:{ data:stored as Prisma.InputJsonValue },
           });
           outcomes.push({ ...detail, status:write.count === 1 ? 'saved' : 'conflict' });
-        } catch {
-          outcomes.push({ id:item.id, status:'unconfirmed' });
         }
-      }
-      return outcomes;
+        return outcomes;
+      });
     },
 
     async deleteRecord(tenantId: string, moduleId: string, id: string, ownerId?: string): Promise<void> {

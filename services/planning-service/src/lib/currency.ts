@@ -17,6 +17,8 @@ interface TenantRates {
   baseCurrency: string;
   /** rate map: fromCurrency (uppercased) -> multiplier to convert INTO base currency */
   toBase: Record<string, string>;
+  evidence: Record<string, { rate: string; source: string | null; effectiveFrom: string | null; effectiveTo: string | null }>;
+  refreshAt: number;
   fetchedAt: number;
 }
 
@@ -27,6 +29,7 @@ interface FinanceCurrencyRow {
 }
 
 interface FinanceExchangeRateRow {
+  source?: string;
   fromCurrency?: string;
   toCurrency?: string;
   rate?: number | string;
@@ -68,7 +71,9 @@ export class RatesService {
       warnOnce('unresolved:' + tenantId + ':' + from, 'Excluded amount pending conversion', { tenantId, from, baseCurrency });
       return { baseAmount: 0, baseCurrency, fxAsOf, resolved: false };
     }
-    return { baseAmount: new Decimal(String(amount)).mul(rate).toDecimalPlaces(2).toNumber(), baseCurrency, fxAsOf, resolved: true };
+    const digits = ['KWD', 'BHD', 'OMR', 'JOD', 'TND'].includes(baseCurrency) ? 3 :
+      ['JPY', 'KRW'].includes(baseCurrency) ? 0 : 2;
+    return { baseAmount: new Decimal(String(amount)).mul(rate).toDecimalPlaces(digits).toNumber(), baseCurrency, fxAsOf, resolved: true };
   }
 
   /** A new read refreshes rates, including newly repaired currency pairs. */
@@ -80,7 +85,7 @@ export class RatesService {
   /** Returns cached rates when fresh; otherwise fetches (de-duped) from finance. */
   private async getRates(tenantId: string): Promise<TenantRates> {
     const cached = this.cache.get(tenantId);
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    if (cached && Date.now() < cached.refreshAt) {
       return cached;
     }
 
@@ -101,7 +106,7 @@ export class RatesService {
   }
 
   private async fetchRates(tenantId: string): Promise<TenantRates> {
-    const fallback: TenantRates = { baseCurrency: '', toBase: {}, fetchedAt: 0 };
+    const fallback: TenantRates = { baseCurrency: '', toBase: {}, evidence: {}, fetchedAt: 0, refreshAt: 0 };
 
     try {
       const [currencies, exchangeRates] = await Promise.all([
@@ -113,26 +118,38 @@ export class RatesService {
         currencies.find((c) => c?.isBase && c.isActive !== false)?.code?.toUpperCase() ?? '';
 
       const toBase: Record<string, string> = {};
+      const evidence: TenantRates['evidence'] = {};
       const now = Date.now();
+      let refreshAt = now + CACHE_TTL_MS;
       const seenAt: Record<string, number> = {};
       for (const r of exchangeRates) {
         const to = (r?.toCurrency ?? '').toUpperCase();
         const fromC = (r?.fromCurrency ?? '').toUpperCase();
-        if (!fromC || to !== baseCurrency) continue;
+        if (!/^[A-Z]{3}$/.test(fromC) || to !== baseCurrency || fromC === baseCurrency) continue;
         const rate = Number(r?.rate);
         if (!Number.isFinite(rate) || rate <= 0) continue;
         const effFrom = r?.effectiveFrom ? Date.parse(r.effectiveFrom) : Number.NEGATIVE_INFINITY;
         const effTo = r?.effectiveTo ? Date.parse(r.effectiveTo) : Number.POSITIVE_INFINITY;
-        if (Number.isFinite(effFrom) && effFrom > now) continue;
-        if (Number.isFinite(effTo) && effTo < now) continue;
+        if (Number.isNaN(effFrom) || Number.isNaN(effTo) || effFrom >= effTo || effTo <= now) continue;
+        // A cache hit must never cross an exchange rate validity boundary.
+        if (effFrom > now) {
+          refreshAt = Math.min(refreshAt, effFrom);
+          continue;
+        }
+        refreshAt = Math.min(refreshAt, effTo);
         const effRank = Number.isFinite(effFrom) ? effFrom : 0;
         if (seenAt[fromC] === undefined || effRank >= seenAt[fromC]) {
           toBase[fromC] = String(r.rate);
+          evidence[fromC] = {
+            rate: String(r.rate), source: r.source ?? null,
+            effectiveFrom: Number.isFinite(effFrom) ? new Date(effFrom).toISOString() : null,
+            effectiveTo: Number.isFinite(effTo) ? new Date(effTo).toISOString() : null,
+          };
           seenAt[fromC] = effRank;
         }
       }
 
-      return { baseCurrency, toBase, fetchedAt: Date.now() };
+      return { baseCurrency, toBase, fetchedAt: now, refreshAt, evidence };
     } catch (err) {
       warnOnce(`fetch:${tenantId}`, 'finance-service rates fetch failed; using fallback', {
         tenantId,

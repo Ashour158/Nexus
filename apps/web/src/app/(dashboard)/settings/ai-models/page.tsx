@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
+import { PermissionDenied } from '@/components/ui/permission-denied';
 
 /**
  * AI Models settings — lists the trained explainable-AI models and exposes an
@@ -15,31 +16,60 @@ import { useAuthStore } from '@/stores/auth.store';
 interface AiModel {
   id: string;
   kind: string;
-  version: string;
+  version: string | number;
   trainedAt?: string;
   sampleSize?: number;
-  metrics?: Record<string, number>;
+  metrics?: Record<string, number | string | null>;
+  isActive?: boolean;
   active?: boolean;
 }
 
 interface RetrainResult {
   kind: string;
-  retrained: boolean;
+  trained: boolean;
   keptPriors?: boolean;
   reason?: string;
   sampleSize?: number;
   minSampleSize?: number;
-  metrics?: Record<string, number>;
+  metrics?: AiModel['metrics'];
 }
 
 const RETRAIN_KINDS = ['deal_win', 'lead_conversion'];
 
 export default function AiModelsPage() {
+  const canRead = useAuthStore(s => s.hasPermission('settings:read'));
+  const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
+  if (!canRead) return <PermissionDenied permission="settings:read" />;
+  return <ModelList key={JSON.stringify([tenant, viewer])} />;
+}
+
+function Metrics({ values }: { values?: AiModel['metrics'] }) {
+  if (!values) return <>—</>;
+  const metric = (name: string) => {
+    const value = values[name];
+    return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : '—';
+  };
+  return <>
+    <p>Training AUC {metric('auc')}</p>
+    {typeof values.holdout === 'number' && values.holdout > 0 ? <>
+      <p>Held out {values.holdout} · Accuracy {metric('holdoutAccuracy')}</p>
+      <p>Brier {metric('holdoutBrier')} · Baseline {metric('baselineBrier')}</p>
+      <p>Positive rate · Training {metric('positiveRate')} · Held out {metric('holdoutPositiveRate')}</p>
+      {(values.holdoutPositiveRate === 1 || values.holdoutPositiveRate === 0) &&
+        <p className="text-warning">Only one outcome in the held-out records.</p>}
+    </> : <p>No held-out evaluation recorded.</p>}
+  </>;
+}
+
+function ModelList() {
+  const canTrain = useAuthStore(s => s.hasPermission('settings:write'));
   const accessToken = useAuthStore((s) => s.accessToken);
   const [models, setModels] = useState<AiModel[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [retraining, setRetraining] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState('');
   const [lastResult, setLastResult] = useState<RetrainResult | null>(null);
 
   const authHeaders = useCallback(
@@ -54,9 +84,11 @@ export default function AiModelsPage() {
       const res = await fetch('/api/ai/models', { headers: authHeaders() });
       if (!res.ok) throw new Error(`Model list request failed (${res.status})`);
       const body = await res.json();
-      setModels(Array.isArray(body.data) ? body.data : []);
+      if (!Array.isArray(body.data)) throw new Error('Model list unavailable.');
+      setModels(body.data);
       setError(null);
     } catch (err) {
+      setModels([]);
       setError(err instanceof Error ? err.message : 'Unable to load AI models');
     } finally {
       setLoading(false);
@@ -68,6 +100,7 @@ export default function AiModelsPage() {
   }, [fetchModels]);
 
   const retrain = async (kind: string) => {
+    if (!canTrain || retraining) return;
     setRetraining(kind);
     setLastResult(null);
     try {
@@ -82,10 +115,8 @@ export default function AiModelsPage() {
       }
       const result = (body.data ?? body) as RetrainResult;
       setLastResult(result);
-      if (result.retrained) {
+      if (result.trained) {
         notify.success(`Retrained ${kind} model`);
-      } else {
-        notify.success(`${kind}: ${result.reason ?? 'kept existing priors'}`);
       }
       void fetchModels();
     } catch (err) {
@@ -95,14 +126,36 @@ export default function AiModelsPage() {
     }
   };
 
+  async function restore(activeId: string) {
+    if (!canTrain || retraining || confirm !== activeId) return;
+    setRetraining('rollback');
+    setLastResult(null);
+    try {
+      const res = await fetch('/api/ai/models/rollback', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ activeId }),
+      });
+      const body = await res.json();
+      if (!res.ok || !body.success || !body.data) throw new Error(body?.error?.message || 'Check the active version before retrying.');
+      notify.success(body.data.restoredVersion === null ? 'Restored default estimates' : 'Restored version ' + body.data.restoredVersion);
+    } catch (err) {
+      notify.error('Could not confirm rollback', err instanceof Error ? err.message : undefined);
+    } finally {
+      setConfirm('');
+      await fetchModels();
+      setRetraining(null);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-3xl p-6">
       <div className="mb-6">
         <h1 className="text-xl font-semibold text-on-surface">AI Models</h1>
         <p className="mt-0.5 text-sm text-on-surface-variant">
-          Explainable prediction models for deal win and lead conversion. Retraining
-          is honest — if there isn&apos;t enough labelled history yet, the model keeps
-          its priors and tells you why.
+          Manual retraining replaces the active model on success. Scheduled candidates stay inactive.
+          Evaluations use the newest fifth of labelled records by creation date.
+          Lower Brier scores indicate smaller probability errors. The baseline predicts the training set’s positive rate.
+          These retrospective checks use current record values and cannot establish live performance.
         </p>
       </div>
 
@@ -115,15 +168,15 @@ export default function AiModelsPage() {
       {lastResult ? (
         <div
           className={`mb-4 rounded-lg border px-4 py-3 text-sm ${
-            lastResult.retrained
+            lastResult.trained
               ? 'border-success/30 bg-success-container text-on-success-container'
               : 'border-warning/30 bg-warning-container text-on-warning-container'
           }`}
         >
           <p className="font-semibold">
-            {lastResult.retrained
+            {lastResult.trained
               ? `Retrained the ${lastResult.kind} model.`
-              : `Kept priors for the ${lastResult.kind} model.`}
+              : `No change to the ${lastResult.kind} model.`}
           </p>
           {lastResult.reason ? <p className="mt-0.5">{lastResult.reason}</p> : null}
           {typeof lastResult.sampleSize === 'number' ? (
@@ -134,22 +187,16 @@ export default function AiModelsPage() {
                 : ''}
             </p>
           ) : null}
-          {lastResult.metrics ? (
-            <p className="mt-0.5 text-xs">
-              {Object.entries(lastResult.metrics)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join(' · ')}
-            </p>
-          ) : null}
+          {lastResult.metrics && <Metrics values={lastResult.metrics} />}
         </div>
       ) : null}
 
       <div className="mb-4 flex flex-wrap gap-2">
-        {RETRAIN_KINDS.map((kind) => (
+        {canTrain && RETRAIN_KINDS.map((kind) => (
           <Button
             key={kind}
             variant="secondary"
-            disabled={retraining !== null}
+            disabled={retraining !== null || !!confirm}
             onClick={() => void retrain(kind)}
           >
             {retraining === kind ? `Retraining ${kind}…` : `Retrain ${kind}`}
@@ -157,7 +204,7 @@ export default function AiModelsPage() {
         ))}
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface">
+      <div className="overflow-x-auto rounded-xl border border-outline-variant bg-surface">
         <table className="w-full text-sm">
           <thead className="border-b border-outline-variant bg-surface-container-low">
             <tr>
@@ -175,40 +222,44 @@ export default function AiModelsPage() {
                   Loading models…
                 </td>
               </tr>
-            ) : models.length === 0 ? (
+            ) : error ? null : models.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-on-surface-variant">
                   No models trained yet.
                 </td>
               </tr>
             ) : (
-              models.map((model) => (
-                <tr key={model.id} className={model.active === false ? 'opacity-50' : undefined}>
+              models.map((model) => {
+                const active = model.isActive ?? model.active;
+                return <tr key={model.id}>
                   <td className="px-4 py-3 font-medium capitalize text-on-surface">
-                    {model.kind.replace(/-/g, ' ')}
+                    {model.kind.replace(/[-_]/g, ' ')}
+                    {model.trainedAt && <time className="block text-xs" dateTime={model.trainedAt}>{new Date(model.trainedAt).toLocaleString()}</time>}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">{model.version}</td>
                   <td className="px-4 py-3 text-end text-on-surface">{model.sampleSize ?? '-'}</td>
                   <td className="px-4 py-3 text-xs text-on-surface-variant">
-                    {model.metrics
-                      ? Object.entries(model.metrics)
-                          .map(([k, v]) => `${k}: ${v}`)
-                          .join(' · ')
-                      : '-'}
+                    <Metrics values={model.metrics} />
                   </td>
                   <td className="px-4 py-3 text-center">
                     <span
                       className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                        model.active === false
+                        !active
                           ? 'bg-surface-container-high text-on-surface-variant'
                           : 'bg-success-container text-success'
                       }`}
                     >
-                      {model.active === false ? 'Inactive' : 'Active'}
+                      {active ? 'Active' : active === undefined ? 'Unknown' : model.metrics?.mode === 'candidate' ? 'Candidate' : 'Inactive'}
                     </span>
+                    {canTrain && active && model.metrics?.mode === 'manual' && 'previousActiveId' in model.metrics &&
+                      (confirm === model.id ? <div className="space-y-1">
+                        <p>{model.metrics.previousActiveId ? 'Restore previous active model?' : 'Restore default estimates?'}</p>
+                        <button disabled={!!retraining} className="p-2 text-error" onClick={() => void restore(model.id)}>Confirm rollback</button>
+                        <button disabled={!!retraining} className="p-2" onClick={() => setConfirm('')}>Cancel</button>
+                      </div> : <button disabled={!!retraining || !!confirm} className="p-2 text-primary" onClick={() => setConfirm(model.id)}>Roll back</button>)}
                   </td>
-                </tr>
-              ))
+                </tr>;
+              })
             )}
           </tbody>
         </table>

@@ -35,7 +35,7 @@ import {
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { WhatsAppQuotePanel } from '@/components/finance/WhatsAppQuotePanel';
-import { PaymentSchedulePanel } from '@/components/finance/PaymentSchedulePanel';
+import { PaymentSchedulePanel, ScheduleHistory } from '@/components/finance/PaymentSchedulePanel';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
 
 export default function QuoteDetailPage(): JSX.Element {
@@ -699,7 +699,8 @@ export default function QuoteDetailPage(): JSX.Element {
                   <strong>v{revision.version}</strong>
                   <span className="text-xs text-on-surface-variant">{formatDate(revision.createdAt)}</span>
                 </div>
-                <p className="mt-1 text-xs text-on-surface-variant">{revision.reason} - {revision.status}</p>
+                <p className="mt-1 text-xs text-on-surface-variant">{revision.reason === 'quote.payment_schedule_revised' ? 'Payment schedule revised' : revision.reason} - {revision.status}</p>
+                {revision.reason === 'quote.payment_schedule_revised' && <ScheduleHistory snapshot={revision.snapshot} />}
               </div>
             ))}
             {!revisions.isLoading && (revisions.data ?? []).length === 0 ? (

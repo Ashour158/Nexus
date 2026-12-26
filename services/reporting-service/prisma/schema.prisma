@@ -234,6 +234,14 @@ model BiDashboard {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
   widgets     BiDashboardWidget[]
+  scheduleCron String?
+  scheduleEmail String?
+  nextRunAt DateTime?
+  lastRunAt DateTime?
+  lastRunError String?
+  lastRunWidgets Int?
+
+  @@index([tenantId, nextRunAt])
 
   @@index([tenantId, ownerId])
   @@index([tenantId, isShared])

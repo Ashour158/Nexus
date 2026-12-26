@@ -5,6 +5,7 @@ import { deliveredPackage } from '../quote-package.js';
 import { orderLines } from '../../use-cases/commercial-records.use-case.js';
 
 const db = {
+  paymentSchedule: { findFirst: vi.fn(async () => null) },
   quoteApprovalTier: { findMany: async () => [{ id: 'tier', name: 'Amount', level: 1, minAmount: 100, approverRole: 'manager' }] },
   approvalMatrixRule: { findMany: async () => [{ id: 'matrix', name: 'Large order', level: 1, isActive: true,
     condition: { amountGt: 100 }, approverChain: ['director'], approverRole: null }] },
@@ -55,4 +56,18 @@ describe('quote approval preview and release', () => {
     quote.version = 2;
     await expect(read()).rejects.toThrow(/Render/);
   });
+});
+
+it('requires matching tenant schedule currency, total and milestone sum before release', async () => {
+  const result = await evaluateQuotePricing(db as never, 'tenant', 'USD', pricing(90) as never, []);
+  const quote = { ...result.totals, id: 'q', currency: 'USD', pricingBreakdown: result.policy, approvalRequired: false };
+  const schedule = { currency: 'USD', total: '90.000', milestones: [{ amount: '20' }, { amount: '70' }] };
+  const findFirst = vi.fn().mockResolvedValue(schedule);
+  const release = () => verifyQuoteRelease({ ...db, paymentSchedule: { findFirst } } as never, 'tenant', quote as never, new Date());
+  await release();
+  expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant', quoteId: 'q' } }));
+  for (const stale of [{ currency: 'EUR' }, { total: '80' }, { milestones: [{ amount: '89.99' }] }]) {
+    findFirst.mockResolvedValueOnce({ ...schedule, ...stale });
+    await expect(release()).rejects.toThrow(/Payment schedule/);
+  }
 });

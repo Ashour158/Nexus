@@ -1,11 +1,14 @@
-import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
+import { ApprovalDetailDrawer } from '@/components/approvals/ApprovalDetailDrawer';
+import { useUsers } from '@/hooks/use-users';
+import { memberLabel } from '@/lib/member-label';
+import { NavigationLocale, useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { OutreachActions } from '@/components/crm/OutreachActions';
 import { StepPane } from '@/components/cadences/DueStepsQueue';
-import { TaskSchedule, nextAction } from '../crm/TaskSchedule';
+import { TaskSchedule } from '../crm/TaskSchedule';
 import { TaskOutcome, completionPayload, type CompletionDraft } from '../crm/TaskOutcome';
-import { useDayAgenda, dueDay, localDay, timeZone } from './day-agenda';
+import { useDayAgenda, type AgendaItem, dueDay, localDay, timeZone } from './day-agenda';
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useState, useContext, type FormEvent } from 'react';
 import { ArrowUpRight, CalendarDays, Check } from 'lucide-react';
 import type { Activity } from '@nexus/shared-types';
 import { useAuthStore } from '@/stores/auth.store';
@@ -16,19 +19,50 @@ import { useContact } from '@/hooks/use-contacts';
 import { CompanyMark, OwnerMark } from '@/components/deals/record-marks';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  amount, closeDay, closeWarning, companyName, compareDates, dateLabel, dealCount,
+  amount, closeDay, closeWarning, companyName, dateLabel, dealCount,
   isComplete, offset, pending, registerUrl, total, type SalesDeal, type StageMap,
 } from './sales-model';
 
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' });
 
-function groupOf(task: Activity, today: string) {
-  const day = dueDay(task);
-  if (!day) return 'No due date';
-  if (day < today) return 'Overdue';
-  if (day === today) return 'Today';
-  if (day === offset(today, 1)) return 'Tomorrow';
-  return 'Later';
+type Work = AgendaItem | { kind: 'task'; id: string; title: string; at: string; priority: string; task: Activity };
+
+function orderDay(items: Work[], now: Date) {
+  const weight: Record<string, number> = { URGENT: 4, HIGH: 3, NORMAL: 2, LOW: 1 };
+  return items.map(item => {
+    // Date-only deadlines refer to the seller's local calendar day.
+    const time = Date.parse(item.at.length === 10 ? item.at + 'T00:00:00' : item.at);
+    const at = Number.isFinite(time) ? time : Infinity;
+    const delta = at - now.getTime();
+    const imminent = item.kind === 'meeting' && delta >= -15 * 60000 && delta <= 15 * 60000;
+    const bucket = imminent ? 0 : delta <= 0 || item.kind === 'lead' ? 1 : at < Infinity ? 2 : 3;
+    return { item, bucket, at, priority: weight[item.priority ?? 'NORMAL'] ?? 2 };
+  }).sort((a,b) => a.bucket - b.bucket || b.priority - a.priority || a.at - b.at || a.item.id.localeCompare(b.item.id))
+    .map(row => row.item);
+}
+
+function TaskHandoff({ task, disabled, assign }: {
+  task: Activity; disabled: boolean; assign: (owner: string) => void;
+}) {
+  const ar = useContext(NavigationLocale) === 'ar';
+  const [owner, setOwner] = useState('');
+  const directory = useUsers({ forTask: true });
+  const options = (directory.isError ? [] : directory.data?.data ?? []).filter(u => u.isActive && u.id !== task.ownerId);
+  if (directory.isError) return <button className="text-sm text-primary" onClick={() => void directory.refetch()}>
+    {ar ? 'إعادة تحميل أعضاء الفريق' : 'Retry loading assignees'}
+  </button>;
+  if (!options.length) return null;
+  return <fieldset disabled={disabled} className="flex flex-wrap items-end gap-2 text-sm">
+    <label className="min-w-0 flex-1">{ar ? 'المسؤول الجديد' : 'New owner'}
+      <select className="block w-full rounded border border-outline-variant bg-surface p-2"
+        value={owner} onChange={event => setOwner(event.target.value)}>
+        <option value="">{ar ? 'اختر عضوًا' : 'Choose a team member'}</option>
+        {options.map(user => <option key={user.id} value={user.id}>{memberLabel(user)}</option>)}
+      </select>
+    </label>
+    <button type="button" className="py-2 font-semibold text-primary" disabled={!options.some(u => u.id === owner)}
+      onClick={() => assign(owner)}>{ar ? 'إعادة الإسناد' : 'Reassign'}</button>
+  </fieldset>;
 }
 
 function Greeting({ date, name, summary }: { date: Date; name: string; summary: string }) {
@@ -69,6 +103,7 @@ interface DayProps {
   stages: StageMap;
   currency: string;
   deals: SalesDeal[];
+  dealsUnavailable?: boolean;
 }
 
 interface Draft extends CompletionDraft {
@@ -77,12 +112,13 @@ interface Draft extends CompletionDraft {
   version?: number;
 }
 
-export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
+export function MyDay({ userId, now, stages, currency, deals, dealsUnavailable }: DayProps) {
   const uiLabel = useWorkspaceLabel();
   const today = localDay(now);
   const name = useAuthStore((s) => s.displayName?.trim().split(/\s+/)[0] || '');
   const canCreateTask = useAuthStore((s) => s.hasPermission('activities:create'));
   const canEditTask = useAuthStore((s) => s.hasPermission('activities:update'));
+  const canAssignTask = useAuthStore((s) => s.hasPermission('activities:update:team'));
   const canEditDeal = useAuthStore((s) => s.hasPermission('deals:update'));
   const canAddNote = useAuthStore((s) => s.hasPermission('notes:create'));
   const [activeId, setActiveId] = useState('');
@@ -90,6 +126,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
   const [lastDone, setLastDone] = useState<Activity>();
   const [changes, setChanges] = useState<Record<string, Draft>>({});
   const [moved, setMoved] = useState('');
+  const [assigned, setAssigned] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -102,27 +139,39 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
   const updateDeal = useUpdateDeal();
   const createNote = useCreateNote();
 
-  const mine = deals.filter((d) => d.currency === currency && d.ownerId === userId && d.status === 'OPEN');
+  const myOpen = deals.filter((d) => d.ownerId === userId && d.status === 'OPEN');
+  const mine = myOpen.filter(d => d.currency === currency);
   const owned = (tasks.isError || tasks.isPlaceholderData ? [] : tasks.data?.data ?? []).filter((a) => a.ownerId === userId && a.type === 'TASK' && a.status !== 'CANCELLED');
   const agenda = useDayAgenda(userId, owned, now);
   const extraItems = agenda.flatMap(group => group.items);
   const cadenceTaskIds = new Set(extraItems.map(item => item.step?.activity?.id));
-  const open = owned.filter(t => pending(t) && !cadenceTaskIds.has(t.id)).sort((a, b) => compareDates(a.dueDate, b.dueDate));
-  const groups = ['Overdue', 'Today', 'Tomorrow', 'Later', 'No due date']
-    .map((name) => ({ name, items: open.filter((t) => groupOf(t, today) === name) }));
-  const late = groups[0]!.items.length;
-  const due = groups[1]!.items.length;
+  const open = owned.filter(t => pending(t) && !cadenceTaskIds.has(t.id));
+  const late = open.filter(t => t.dueDate && dueDay(t) < today).length;
+  const due = open.filter(t => t.dueDate && dueDay(t) === today).length;
+  const ar = useContext(NavigationLocale) === 'ar';
+  const [review, setReview] = useState('');
+  const kinds = ar
+    ? { task: 'مهمة', meeting: 'اجتماع', call: 'مكالمة', step: 'خطوة متابعة', reply: 'رد غير مقروء', approval: 'طلب موافقة', lead: 'تأخر التواصل الأول', deal: 'إغلاق الصفقة' }
+    : { task: 'Task', meeting: 'Meeting', call: 'Call', step: 'Cadence', reply: 'Unread reply', approval: 'Approval', lead: 'First touch overdue', deal: 'Deal close' };
+  const queue = orderDay([
+    ...extraItems,
+    ...myOpen.filter(d => closeDay(d) && closeDay(d) <= today).map((d): AgendaItem => ({
+      kind: 'deal', id: 'deal-' + d.id, title: d.name, detail: companyName(d) + ' · ' + d.currency, at: closeDay(d),
+      target: { dealId: d.id }, href: '/deals/' + d.id,
+    })),
+    ...open.map((task): Work => ({ kind: 'task', id: task.id, title: task.subject, at: task.dueDate || '', priority: task.priority, task })),
+  ], now);
+  const selected = queue.find(item => item.id === activeId) ?? queue[0];
+  const active = selected?.kind === 'task' ? selected.task : undefined;
+  const extra = selected?.kind === 'task' ? undefined : selected;
   function advance(id: string) {
-    const next = nextAction(open, id, now.getTime());
-    setActiveId(next?.id ?? extraItems[0]?.id ?? '');
+    setActiveId(queue.find(item => item.id !== id)?.id ?? '');
   }
-  const selectedTask = open.find(a => a.id === activeId);
-  const extra = extraItems.find(item => item.id === activeId) ?? (!selectedTask && !late && !due ? extraItems[0] : undefined);
-  const active = extra ? undefined : selectedTask || nextAction(open, '', now.getTime());
   const loadedDeal = deals.find((d) => d.id === active?.dealId);
-  const linkedDeal = useDeal(loadedDeal ? '' : active?.dealId || '');
-  const deal = loadedDeal ?? linkedDeal.data;
-  const { data: contact } = useContact(active?.contactId || '');
+  const linkedDeal = useDeal(loadedDeal || dealsUnavailable ? '' : active?.dealId || '');
+  const deal = dealsUnavailable || linkedDeal.isError || linkedDeal.isPlaceholderData ? undefined : loadedDeal ?? linkedDeal.data;
+  const linkedContact = useContact(active?.contactId || '');
+  const contact = linkedContact.isError || linkedContact.isPlaceholderData ? undefined : linkedContact.data;
   const draft: Draft = active ? changes[active.id] ?? {} : {};
   const followUp = draft.followUp;
   const date = draft.date ?? (deal ? closeDay(deal) : '');
@@ -137,6 +186,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
 
   function edit(value: Draft) {
     if (!active) return;
+    setActiveId(active.id);
     setNotice('Unsaved edits');
     setError('');
     setChanges((prev) => ({ ...prev, [active.id]: { ...prev[active.id], ...value } }));
@@ -190,8 +240,27 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
     }
   }
 
+  async function reassign(ownerId: string) {
+    if (!active || saving || !canEditTask || !canAssignTask || !active.updatedAt || Object.keys(draft).length) return;
+    setSaving(true);
+    setActiveId(active.id);
+    setError('');
+    setAssigned('');
+    try {
+      const changed = await updateTask.mutateAsync({id: active.id, data: { ownerId }, updatedAt: active.updatedAt});
+      if (changed.id !== active.id || changed.ownerId !== ownerId) throw new Error('Unconfirmed handoff');
+      setAssigned(active.subject);
+      setNotice('');
+      advance(active.id);
+    } catch {
+      setError(ar ? 'تعذر تأكيد الإسناد. تحقق من المسؤول وصلاحيات الفريق.' : 'Could not confirm reassignment. Check the current owner and team access before retrying.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function undo() {
-    if (!lastDone || saving) return;
+    if (!lastDone || saving || !canEditTask) return;
     setSaving(true);
     setError('');
     try {
@@ -219,60 +288,56 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
             : tasks.isError ? <button className="m-4 text-primary" onClick={() => void tasks.refetch()}>{uiLabel("Retry loading tasks")}</button>
             : !open.length && <p className="quiet">{owned.length ? 'All loaded follow-ups complete.' : 'No follow-ups scheduled.'}</p>}
           {moved && <p role="status" className="px-4 text-sm">{uiLabel("Rescheduled")} · {moved}</p>}
-          {lastDone && <div className="lastAction">
+          {assigned && <p role="status" className="px-4 text-sm">{ar ? 'تمت إعادة الإسناد' : 'Reassigned'} · {assigned}</p>}
+          {lastDone && canEditTask && <div className="lastAction">
             <span role="status">{uiLabel("Completed ·")} {lastDone.subject}{followUpScheduled && ' · Follow-up scheduled. Undo reopens the original task only.'}</span>
             <button className="undoTask" onClick={() => void undo()} disabled={saving}>{uiLabel("Undo")}</button>
           </div>}
           {error && <p role="alert" className="px-4 pt-2 text-error">{error}</p>}
-          {agenda.map(group => (
-            <div key={group.name}>
-              <h3 className="agendaHeading">{group.name} · {group.items.length}
-                {!!group.refreshed && <small className="ml-2 font-normal">{uiLabel("Updated")} {new Date(group.refreshed).toLocaleTimeString()}</small>}</h3>
-              {group.error && <p className="px-4 py-2 text-xs text-error">{uiLabel("Could not load all items.")} <button className="underline" onClick={group.retry}>{uiLabel("Retry")}</button></p>}
-              {!group.items.length && !group.error && <p className="px-4 py-2 text-xs text-on-surface-variant">
-                {group.loading ? 'Loading…' : group.empty}
-              </p>}
-              {group.items.map(item => (
-                <button key={item.id} className="taskLine" aria-pressed={item.id === extra?.id}
-                  disabled={saving} onClick={() => { setActiveId(item.id); setNotice(''); setError(''); }}>
-                  <CompanyMark name={item.title} size={26} className="mark" />
-                  <span><b>{item.title}</b><span className="small">{item.detail}</span></span>
-                  <time dateTime={item.at}>{localDay(new Date(item.at)) === today ? clock.format(new Date(item.at)) : dateLabel(localDay(new Date(item.at)))}</time>
-                </button>
-              ))}
-            </div>
-          ))}
-          {groups.map(({ name, items }) => items.length > 0 && (
-            <div key={name}>
-              <h3 className={'agendaHeading' + (name === 'Overdue' ? ' late' : '')}>{name}</h3>
-              {items.map((task) => {
-                const related = deals.find((d) => d.id === task.dealId);
-                const label = related ? companyName(related) : task.subject;
-                const showTime = name === 'Today' || name === 'Tomorrow';
-                return (
-                  <button key={task.id} className="taskLine" aria-pressed={task.id === active?.id}
-                    disabled={saving} onClick={() => { setActiveId(task.id); setNotice(''); setError(''); }}>
-                    <CompanyMark name={label} size={26} className="mark" />
-                    <span><b>{label}</b><span className="small">{related ? task.subject : task.priority}</span></span>
-                    {task.dueDate && <time dateTime={task.dueDate}>{showTime ? clock.format(new Date(task.dueDate)) : dateLabel(dueDay(task))}</time>}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
+          <div className="ln apart flex-wrap gap-2">
+            <h3 className="agendaHeading">{ar ? 'حسب الأولوية' : 'Priority order'} · {queue.length}</h3>
+            <button type="button" className="py-2 text-sm font-semibold text-primary" disabled={saving || queue.length < 2}
+              onClick={() => {
+                setActiveId(queue[(queue.indexOf(selected!) + 1) % queue.length]!.id);
+                setNotice(''); setError('');
+              }}>{ar ? 'العنصر التالي' : 'Next item'}</button>
+          </div>
+          {agenda.map(group => group.error ? (
+            <p key={group.name} className="px-4 py-2 text-xs text-error">{uiLabel(group.name)} · {uiLabel("Could not load all items.")} <button className="underline" onClick={group.retry}>{uiLabel("Retry")}</button></p>
+          ) : group.loading ? <p className="px-4 text-xs" key={group.name}>{uiLabel(group.name)}…</p> : null)}
+          {queue.map(item => {
+            const task = item.kind === 'task' ? item.task : undefined;
+            const related = task?.dealId ? deals.find(d => d.id === task.dealId) : undefined;
+            const label = related ? companyName(related) : item.title;
+            const day = !item.at || item.at.length === 10 ? item.at : localDay(new Date(item.at));
+            const when = day === today && item.at.length > 10 ? clock.format(new Date(item.at)) : dateLabel(day);
+            return (
+              <button key={item.id} className="taskLine" aria-pressed={item.id === selected?.id}
+                disabled={saving} onClick={() => { setActiveId(item.id); setNotice(''); setError(''); }}>
+                <CompanyMark name={label} size={26} className="mark" />
+                <span><b>{label}</b><span className="small">{[kinds[item.kind], item.priority && uiLabel(item.priority), related && item.title].filter(Boolean).join(' · ')}</span></span>
+                {day && <time dateTime={item.at}>{when}</time>}
+              </button>
+            );
+          })}
+          {agenda.map(group => 'empty' in group && !group.loading && !group.error && !group.items.length &&
+            <p key={group.name} className="px-4 py-2 text-xs text-on-surface-variant">{uiLabel(group.empty)}</p>)}
           <Link className="block px-4 pt-3 text-xs font-semibold text-primary hover:underline" href="/tasks">
             {uiLabel('View all tasks')}
           </Link>
         </section>
         {extra && <section key={extra.id} className="taskDetail">
-          {extra.step ? <StepPane step={extra.step} onDone={() => setActiveId(extraItems.find(i => i.step && i.id !== extra.id)?.id || '')} /> :
+          {extra.step ? <StepPane step={extra.step} onDone={() => advance(extra.id)} /> :
             <>
               <div className="ln who">
-                <div><h2>{extra.title}</h2><time dateTime={extra.at} className="small">{new Date(extra.at).toLocaleString()}</time></div>
+                <div><h2>{extra.title}</h2><span className="small">{kinds[extra.kind]}</span> {extra.at && <time dateTime={extra.at} className="small">{extra.at.length === 10 ? dateLabel(extra.at) : new Date(extra.at).toLocaleString()}</time>}</div>
                 <Link className="end p-2 text-primary" href={extra.href} aria-label={uiLabel("Open original")}><ArrowUpRight size={18} /></Link>
               </div>
               {extra.detail && <p className="message">{extra.detail}</p>}
-              <OutreachActions target={extra.target} />
+              {extra.approvalId ? <>
+                <button className="p-4 text-primary" onClick={() => setReview(extra.approvalId!)}>{ar ? 'مراجعة الطلب' : 'Review request'}</button>
+                {review === extra.approvalId && <ApprovalDetailDrawer requestId={review} currentUserId={userId} isAdmin={false} onClose={() => setReview('')} />}
+              </> : <OutreachActions target={extra.target} />}
             </>}
         </section>}
         {active && (
@@ -294,7 +359,10 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
                 {active.description && <p className="whitespace-pre-wrap">{active.description}</p>}
               </div>
             )}
-            <OutreachActions key={active.id} target={active} />
+            {(!active.dealId || !dealsUnavailable) && <OutreachActions key={active.id} target={active} />}
+            {canEditTask && canAssignTask && active.updatedAt && (active as Activity & {entityType?: string}).entityType !== 'COACHING' &&
+              <TaskHandoff key={active.id + active.updatedAt} task={active} disabled={saving || !!Object.keys(draft).length}
+                assign={owner => void reassign(owner)} />}
             {canEditTask && <TaskSchedule key={active.id} task={active} disabled={saving} now={now}
               setBusy={setSaving} onSaved={due => {
                 setNotice('');
@@ -327,9 +395,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
           </section>
         )}
       </div>
-      <Link className="mine ln" href={registerUrl(currency, userId)}>
+      {!dealsUnavailable && <Link className="mine ln" href={registerUrl(currency, userId)}>
         <span>{uiLabel("My open pipeline")}</span><b>{dealCount(mine.length)} · {mine.some(d => d.amount == null) ? '—' : currency + ' ' + amount(total(mine))}</b><ArrowUpRight size={16} />
-      </Link>
+      </Link>}
     </>
   );
 }

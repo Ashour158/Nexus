@@ -109,6 +109,15 @@ export function PipelineInspection({ tenant, user }: { tenant: string; user: str
           {book.kinds.some(k => !['transfer','unknown','closed','created'].includes(k)) &&
             <p className="font-semibold"><bdi dir="ltr">{code} {amount(book.opening)} → {amount(book.closing)}</bdi>
               {' · '}{t('Net change','صافي التغير')} <bdi dir="ltr">{amount(book.delta)}</bdi></p>}
+          {code && <details>
+            <summary className="cursor-pointer">{t('Visible open value','قيمة الصفقات المفتوحة الظاهرة')} <bdi>{code} {amount(book.visible.total)}</bdi>
+              {book.visible.unreadable > 0 && <> · {t('Excluded – missing data','مستبعدة لنقص البيانات')} {book.visible.unreadable}</>}
+            </summary>
+            <p>{t('Comparable','قابلة للمقارنة')} <bdi>{amount(book.visible.comparable)}</bdi>
+              {' · '}{t('New this week','جديدة هذا الأسبوع')} <bdi>{amount(book.visible.created)}</bdi>
+              {' · '}{t('Changed owner','تغير المالك')} <bdi>{amount(book.visible.transfer)}</bdi>
+              {' · '}{t('Insufficient history','سجل غير كافٍ')} <bdi>{amount(book.visible.unknown)}</bdi></p>
+          </details>}
           <div className="flex flex-wrap gap-2">{groups.map(([id,title,list]) =>
             <button key={id} type="button" aria-pressed={filter===id} onClick={() => { setFilter(id); setShown(10); }}
               className="rounded border border-outline-variant px-2 py-1 aria-pressed:bg-primary aria-pressed:text-on-primary">

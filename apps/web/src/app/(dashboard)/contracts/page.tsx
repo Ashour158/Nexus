@@ -14,7 +14,8 @@ import { apiClients } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
 import { RecordPicker } from '@/components/crm/record-picker';
 import { lookup } from '@/lib/lookup';
-import { useAccounts } from '@/hooks/use-accounts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { CustomerLabel } from '@/components/finance/customer-label';
 import { useUsers, type UserRef } from '@/hooks/use-users';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -67,23 +68,12 @@ function useContractNames(contracts: Contract[]) {
   const userId = useAuthStore((s) => s.userId);
   const tenantId = useAuthStore((s) => s.tenantId);
   const displayName = useAuthStore((s) => s.displayName);
-  const accounts = useAccounts({ limit: 100 });
+  const accounts = useCustomerLabels('accounts', contracts.map(row => row.accountId));
   const owners = useUsers();
-  const accountNames = new Map((accounts.data?.data ?? []).map((a) => [a.id, a.name]));
   const ownerNames = new Map((owners.data?.data ?? []).map((u) => [u.id, ownerName(u)]));
   if (userId && displayName) ownerNames.set(userId, displayName);
 
-  const accountIds = [...new Set(contracts.map((c) => c.accountId).filter((id) => id && !accountNames.has(id)))].sort();
   const ownerIds = [...new Set(contracts.map((c) => c.ownerId).filter((id) => id && !ownerNames.has(id)))].sort();
-  const extraAccounts = useQuery({
-    queryKey: ['accounts', 'list', 'contract-names', tenantId, userId, accountIds],
-    enabled: accounts.isSuccess && accountIds.length > 0,
-    staleTime: 60_000,
-    queryFn: ({ signal }) => lookup(accountIds, async (id) => {
-      const account = await apiClients.accounts.get<{ name: string }>(`/accounts/${encodeURIComponent(id)}`, { signal });
-      return account.name;
-    }, signal),
-  });
   const extraOwners = useQuery({
     queryKey: ['users', 'list', 'contract-names', tenantId, userId, ownerIds],
     enabled: owners.isSuccess && ownerIds.length > 0,
@@ -95,8 +85,7 @@ function useContractNames(contracts: Contract[]) {
   });
 
   return {
-    account: (id: string) => accountNames.get(id) ?? extraAccounts.data?.[id] ??
-      (accounts.isLoading || extraAccounts.isLoading ? '…' : 'Account unavailable'),
+    accounts,
     owner: (id: string) => ownerNames.get(id) ?? extraOwners.data?.[id] ??
       (owners.isLoading || extraOwners.isLoading ? '…' : 'Owner unavailable'),
   };
@@ -298,7 +287,7 @@ function ContractsRegister(): JSX.Element {
               {contracts.map((contract) => (
                 <tr key={contract.id}>
                   <td className="px-3 py-2 font-medium">{contract.name}</td>
-                  <td>{names.account(contract.accountId)}</td>
+                  <td><CustomerLabel collection="accounts" labels={names.accounts} id={contract.accountId} /></td>
                   <td>{names.owner(contract.ownerId)}
                     {canAssign && contract.status === 'ACTIVE' && (handoff?.id === contract.id ?
                       <div className="my-2 min-w-52 space-y-2">

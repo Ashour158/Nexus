@@ -87,7 +87,7 @@ safe_rm_tree() {
 
 pg_table_rows_from_dump() {
   db=$1
-  docker exec "$PG_VERIFY_CONTAINER" psql -U drill -d "$db" -Atc "
+  docker exec "$PG_VERIFY_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U drill -d "$db" -Atc "
 with tables as (
   select n.nspname as schema_name, c.relname as table_name
   from pg_class c
@@ -124,6 +124,13 @@ postgres_backup() {
     [ "$ready" -lt 90 ] || die "scratch Postgres did not become ready for dump verification"
     sleep 1
   done
+  # pg_dump includes policy role names even with --no-privileges. Create
+  # inert principals only in the fresh scratch cluster, never on the source.
+  docker exec -i "$PG_VERIFY_CONTAINER" psql -X -U drill -d drill -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE nexus_app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_relay NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_sweeper NOLOGIN NOSUPERUSER NOBYPASSRLS;
+SQL
   printf '[' > "$STAGE/evidence/postgres.json"
   first=1
   verify_index=0
@@ -137,9 +144,10 @@ postgres_backup() {
     verify_index=$((verify_index + 1))
     verify_db="verify_$verify_index"
     docker exec "$PG_VERIFY_CONTAINER" createdb -U drill "$verify_db"
-    docker exec -i "$PG_VERIFY_CONTAINER" pg_restore \
+    docker exec -i "$PG_VERIFY_CONTAINER" pg_restore --exit-on-error \
       -U drill --no-owner --no-privileges -d "$verify_db" < "$out"
-    rows=$(pg_table_rows_from_dump "$verify_db" | jq -c 'sort_by(.table)')
+    raw_rows=$(pg_table_rows_from_dump "$verify_db") || die "cannot inspect restored tables for $db"
+    rows=$(printf '%s\n' "$raw_rows" | jq -ce 'select(type == "array") | sort_by(.table)') || die "invalid table counts for $db"
     docker exec "$PG_VERIFY_CONTAINER" dropdb -U drill "$verify_db"
     sum=$(sha256sum "$out" | awk '{print $1}')
     [ "$first" = 1 ] || printf ',' >> "$STAGE/evidence/postgres.json"

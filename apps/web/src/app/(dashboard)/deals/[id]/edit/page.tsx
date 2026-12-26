@@ -1,5 +1,6 @@
 'use client';
 import { memberLabel } from '@/lib/member-label';
+import { DealDuplicateWarning } from '@/components/deals/deal-duplicate-warning';
 import { useDealHandoff } from '@/components/deals/deal-handoff';
 import {RecordFields} from '@/components/crm/record-fields';
 import {currencies} from '@/lib/profile-options';
@@ -165,6 +166,8 @@ export default function DealEditPage() {
         <div>
           <label htmlFor="evidence-name" className="block text-xs font-medium text-on-surface-variant">Name</label>
           <Input id="evidence-name" value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />
+          <DealDuplicateWarning id={dealId} name={name} accountId={deal.accountId ?? undefined}
+            amount={amount || null} currency={currency} stageId={stageId} />
         </div>
 
         <div className="grid grid-cols-2 gap-4">

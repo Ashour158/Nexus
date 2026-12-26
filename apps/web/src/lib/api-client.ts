@@ -131,7 +131,7 @@ function isApiError(body: unknown): body is ApiErrorEnvelope {
  */
 let refreshPromise: Promise<boolean> | null = null;
 
-function createApiClient(baseURL: string): AxiosInstance {
+function createApiClient(baseURL: string, customModules = false): AxiosInstance {
   const client = axios.create({ baseURL, timeout: 30_000 });
 
   client.interceptors.request.use((config) => {
@@ -211,7 +211,7 @@ function createApiClient(baseURL: string): AxiosInstance {
 
       const ref = error.response?.headers?.['x-request-id'] ??
         (body as { error?: { requestId?: unknown } } | undefined)?.error?.requestId;
-      const details = body as { code?: string; error?: { code?: string } } | undefined;
+      const details = body as { message?: unknown; code?: string; error?: { code?: string } } | undefined;
       if ((details?.code ?? details?.error?.code) === 'PROVIDER_DISABLED') {
         error.code = 'PROVIDER_DISABLED';
         error.message = 'External providers are disabled for this workspace.';
@@ -222,6 +222,9 @@ function createApiClient(baseURL: string): AxiosInstance {
         status === 401 ? 'Your session expired. Sign in again.' :
         !status || status >= 500 ? 'This service is temporarily unavailable. Check whether the change was saved before retrying.' :
         isApiError(body) ? body.error.message :
+        // Metadata dependency guards use Fastify's flat 422 response.
+        customModules && status === 422 && typeof details?.message === 'string' &&
+          details.message.startsWith('Cannot change ') ? details.message :
         status === 403 ? 'You do not have permission for this action.' :
         status === 422 ? 'Check the required fields and try again.' : 'The request could not be completed.';
       error.message = message + (typeof ref === 'string' && /^[a-zA-Z0-9._-]{1,96}$/.test(ref) ? ' Reference ' + ref : '');
@@ -315,7 +318,7 @@ export const apiClients = {
   knowledge: makeTypedClient(createApiClient(BASE_URLS.knowledge)),
   incentive: makeTypedClient(createApiClient(BASE_URLS.incentive)),
   data: makeTypedClient(createApiClient(BASE_URLS.data)),
-  customModules: makeTypedClient(createApiClient(BASE_URLS.customModules)),
+  customModules: makeTypedClient(createApiClient(BASE_URLS.customModules, true)),
   commandCenter: makeTypedClient(createApiClient(BASE_URLS.commandCenter)),
   telephony: makeTypedClient(createApiClient(BASE_URLS.telephony)),
 };

@@ -44,6 +44,8 @@ Baseline 06e68447. All six phases are open. A row describes a release condition,
 
 ## 6 — Certification · Technical lead and operations
 
+The Chromium job runs `pnpm exec tsx scripts/qa/enterprise-roles.mjs` on the production Next build using the role manifest and controlled API responses. It checks forecast access, replay after an uncertain task write, the mobile rep's task link and rescheduling, expense reversal and shared column selection. It isolates UI behavior. Authentication, service authorization, persistence and performance require separate evidence.
+
 - Repeat the 8-role matrix, negative authorization tests and lead-to-collection journey. Verify migrations, tenant isolation and financial reconciliation on the exact candidate.
 - On isolated infrastructure exercise 500 authenticated sessions, 100,000 accounts and one million activities. Record load mix, warmup and sustained duration. Require read p95 below 500 ms, write p95 below 1 second, common dashboards below 3 seconds, errors below 0.1%, zero lost writes and zero tenant leaks.
 - Restore independently encrypted backups with separate key recovery, verify all stores, jobs, event lag and application reads. Exercise failover and backlog recovery within agreed recovery targets.

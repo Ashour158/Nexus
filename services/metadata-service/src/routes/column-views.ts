@@ -82,17 +82,18 @@ export function registerColumnViews(app: FastifyInstance, db: MetadataPrisma) {
         ? existing.extend({ fieldIds: columns }).safeParse(req.body)
         : existing.extend({ version: z.coerce.number().int().positive() }).safeParse(req.query);
       if (!parsed.success || !viewId) return reply.code(400).send({ success: false, error: 'Invalid view' });
-      const where = { ...address, id: viewId, version: parsed.data.version,
+      const where = { moduleId: address.moduleId, id: viewId, version: parsed.data.version,
         scope: { in: canShare ? [personal, 'shared'] : [personal] } };
       if (method === 'DELETE') {
-        const result = await db.customColumnView.deleteMany({ where });
+        const result = await db.customColumnView.deleteMany({ where: { ...where, tenantId: address.tenantId } });
         if (!result.count) return conflict(reply);
       } else {
         const fields = await catalog(address);
         const { fieldIds } = parsed.data as { version: number; fieldIds: string[] };
         if (fieldIds.some(id => !fields.has(id))) return conflict(reply);
         const result = await db.customColumnView.updateMany({
-          where, data: { fieldIds, updatedBy: sub, version: { increment: 1 } },
+          where: { ...where, tenantId: address.tenantId },
+          data: { fieldIds, updatedBy: sub, version: { increment: 1 } },
         });
         if (!result.count) return conflict(reply);
       }

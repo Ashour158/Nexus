@@ -202,6 +202,8 @@ jobs:
           NEXT_TELEMETRY_DISABLED: 1
           # Serve the production build we just made instead of `pnpm dev`.
           PLAYWRIGHT_WEB_SERVER_CMD: pnpm start
+      - name: Exercise eight role workspaces on the production web build with API fixtures
+        run: pnpm exec tsx scripts/qa/enterprise-roles.mjs
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v4

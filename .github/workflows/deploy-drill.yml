@@ -92,6 +92,10 @@ jobs:
           mkdir -p "$DRILL_DIR" /tmp/drill
           export NEXUS_ENV_FILE="$DRILL_ENV"
           bash scripts/prod/secrets-init.sh --domain drill.invalid
+          # Loopback fixtures use the pilot registration path. Do not claim
+          # published legal documents for an unreachable disposable domain.
+          sed -i '/^NEXUS_REGISTRATION_MODE=/d' "$NEXUS_ENV_FILE"
+          echo 'NEXUS_REGISTRATION_MODE=pilot' >> "$NEXUS_ENV_FILE"
           # The drill has no public edge, so DOMAIN is blanked: with a name set, the
           # health gate and the tenant smoke test both build an https:// URL for it,
           # drill.invalid cannot resolve, and the drill would fail for a reason the

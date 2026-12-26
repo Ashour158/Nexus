@@ -18,10 +18,10 @@ const triggers = {
 };
 type Trigger = keyof typeof triggers;
 type Source = 'quotes' | 'orders';
-type Milestone = { id: string; label: string; trigger: Trigger; amount: string; dueAt: string | null; invoiceId: string | null };
-type Schedule = { id: string; acceptedAt: string | null; currency: string; total: string; milestones: Milestone[] };
-type Document = { id: string; status: string; currency: string; total: string };
-type Draft = { label: string; trigger: Trigger; value: string; date: string };
+type Milestone = { percentage?: string | null; id: string; label: string; trigger: Trigger; amount: string; dueAt: string | null; invoiceId: string | null };
+type Schedule = { orderId?: string | null; deliveredAt?: string | null; id: string; acceptedAt: string | null; currency: string; total: string; milestones: Milestone[] };
+type Document = { version?: number; approvalRequired?: boolean; id: string; status: string; currency: string; total: string };
+type Draft = { originalDate?: string | null; label: string; trigger: Trigger; value: string; date: string };
 const initialRows: Draft[] = [
   { label: 'Deposit', trigger: 'ON_ACCEPTANCE', value: '50', date: '' },
   { label: 'Delivery', trigger: 'ON_DELIVERY', value: '50', date: '' },
@@ -34,9 +34,10 @@ function schedulePath(source: Source, id: string) {
 
 export function usePaymentSchedule(source: Source, id: string) {
   const tenantId = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
   const path = schedulePath(source, id);
   return useQuery({
-    queryKey: ['payment-schedule', tenantId, path], enabled: !!id, retry: false,
+    queryKey: ['payment-schedule', tenantId, path, viewer], enabled: !!id, retry: false,
     queryFn: async () => {
       const schedule = await apiClients.finance.get<Schedule | null>(path);
       if (schedule != null && !Array.isArray(schedule.milestones)) {
@@ -47,16 +48,22 @@ export function usePaymentSchedule(source: Source, id: string) {
   });
 }
 
-function ScheduleForm({ document, onSave, saving }: {
-  document: Document; onSave: (body: unknown) => void; saving: boolean;
+function ScheduleForm({ document, plan, onSave, saving }: {
+  document: Document; plan?: Schedule; onSave: (body: object) => void; saving: boolean;
 }) {
-  const [rows, setRows] = useState(initialRows);
-  const [mode, setMode] = useState<'percentage' | 'amount'>('percentage');
+  const percent = !plan || plan.milestones.every(m => m.percentage != null);
+  const [rows, setRows] = useState<Draft[]>(() => plan?.milestones.length ? plan.milestones.map(m => ({
+    label: m.label, trigger: m.trigger, value: String(percent ? m.percentage : m.amount),
+    date: m.dueAt?.slice(0, 10) ?? '', originalDate: m.dueAt,
+  })) : initialRows);
+  const [mode, setMode] = useState<'percentage' | 'amount'>(percent ? 'percentage' : 'amount');
+  const decimals = ['KWD', 'BHD', 'OMR'].includes(document.currency) ? 3
+    : ['JPY', 'KRW'].includes(document.currency) ? 0 : 2;
   const byPercent = mode === 'percentage';
   const unit = byPercent ? '%' : document.currency;
   const target = new Decimal(byPercent ? '100' : document.total);
   const valid = rows.every(row => /^\d+(?:\.\d+)?$/.test(row.value) && new Decimal(row.value).gt(0) &&
-    new Decimal(row.value).dp() <= (byPercent ? 4 : 2));
+    new Decimal(row.value).dp() <= (byPercent ? 4 : decimals));
   const sum = valid ? rows.reduce((acc, row) => acc.plus(row.value), new Decimal(0)) : null;
   function change(index: number, delta: Partial<Draft>) {
     setRows(rows.map((row, i) => i === index ? { ...row, ...delta } : row));
@@ -67,7 +74,7 @@ function ScheduleForm({ document, onSave, saving }: {
       if (!sum?.eq(target) || saving) return;
       onSave({ milestones: rows.map(row => ({
         label: row.label.trim(), trigger: row.trigger, [mode]: row.value,
-        ...(row.trigger === 'FIXED_DATE' ? { dueAt: new Date(row.date).toISOString() } : {}),
+        ...(row.trigger === 'FIXED_DATE' ? { dueAt: row.originalDate?.slice(0, 10) === row.date ? row.originalDate : new Date(row.date).toISOString() } : {}),
       })) });
     }}>
       <fieldset className="space-y-2" disabled={saving}>
@@ -111,32 +118,64 @@ function ScheduleForm({ document, onSave, saving }: {
       <p className="text-xs text-on-surface-variant" role="status">
         {!valid ? 'Enter a positive share for each milestone.' : !sum?.eq(target) ?
           'Shares must add up to ' + target.toString() + ' ' + unit + '.' :
-          'Saving locks the schedule. Each milestone creates a draft invoice when due. Dates use UTC.'}
+          plan ? 'Saving creates a new draft quote. Recheck approval requirements and render the new version before sending.' :
+          'Each milestone creates a draft invoice when due. Dates use UTC.'}
       </p>
       <Button type="submit" size="sm" disabled={!sum?.eq(target) || rows.some(row => !row.label.trim())} isLoading={saving}>
-        Save schedule
+        {plan ? 'Save schedule revision' : 'Save schedule'}
       </Button>
     </form>
   );
 }
 
+export function ScheduleHistory({ snapshot }: { snapshot: Record<string, unknown> }) {
+  function details(value: unknown, label: string) {
+    const plan = value as Partial<Schedule> | null;
+    if (!Array.isArray(plan?.milestones) || typeof plan.currency !== 'string' || typeof plan.total !== 'string') return null;
+    return <div className="mt-2">
+      <strong>{label} · {plan.currency} {plan.total}</strong>
+      <ol>{plan.milestones.map(m => <li key={m.id} className="break-words">
+        {m.label} · {triggers[m.trigger]} · {plan.currency} {m.amount}
+        {m.percentage != null && ' (' + m.percentage + '%)'}{m.dueAt && ' · ' + m.dueAt}
+      </li>)}</ol>
+    </div>;
+  }
+  if (!snapshot?.previousSchedule || !snapshot.paymentSchedule) return null;
+  return <details className="mt-2 text-xs">
+    <summary className="cursor-pointer text-primary">Payment schedule changes</summary>
+    {details(snapshot.previousSchedule, 'Before')}
+    {details(snapshot.paymentSchedule, 'After')}
+  </details>;
+}
+
 export function PaymentSchedulePanel({ source, document }: { source: Source; document: Document }) {
   const [editing, setEditing] = useState(false);
+  const [revision, setRevision] = useState<{ plan: Schedule; version: number }>();
   const qc = useQueryClient();
   const query = usePaymentSchedule(source, document.id);
-  const schedule = query.data;
+  const schedule = query.isError ? null : query.data;
   const canWrite = useAuthStore(s => s.hasPermission('quotes:update'));
   const canInvoice = useAuthStore(s => s.hasPermission('invoices:create'));
   const canCreate = canWrite && ['DRAFT', 'PENDING_APPROVAL'].includes(document.status);
+  const canRead = useAuthStore(s => s.hasPermission('quotes:read'));
+  const canRevise = source === 'quotes' && canRead && canWrite && document.version != null &&
+    ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'].includes(document.status) && schedule &&
+    !schedule.orderId && !schedule.acceptedAt && !schedule.deliveredAt && !schedule.milestones.some(m => m.invoiceId);
+  const mismatch = schedule && schedule.total != null && (schedule.currency !== document.currency || !new Decimal(schedule.total).eq(document.total));
   const path = schedulePath(source, document.id);
   const mutation = useMutation({
-    mutationFn: ({ run, body }: { run: boolean; body?: unknown }) =>
-      apiClients.finance.post<Schedule>(run ? path + '/run' : path, body ?? {}),
+    mutationFn: ({ run, body, patch }: { run: boolean; body?: object; patch?: boolean }) =>
+      patch ? apiClients.finance.patch<Schedule>(path, body) :
+        apiClients.finance.post<Schedule>(run ? path + '/run' : path, body ?? {}),
     onSuccess: async () => {
       setEditing(false);
-      await Promise.all(['payment-schedule', 'invoices'].map(key => qc.invalidateQueries({ queryKey: [key] })));
+      setRevision(undefined);
+      await Promise.all(['payment-schedule', 'invoices', 'quotes'].map(key => qc.invalidateQueries({ queryKey: [key] })));
     },
-    onError: () => { void query.refetch(); },
+    onError: () => {
+      void query.refetch();
+      if (revision) void qc.invalidateQueries({ queryKey: ['quotes'] });
+    },
   });
   if (query.isLoading || (!query.isError && !schedule && !canCreate)) return null;
   const canRun = canInvoice && source === 'orders' && schedule?.acceptedAt &&
@@ -152,6 +191,11 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
           <Button variant="secondary" size="sm" onClick={() => { mutation.reset(); setEditing(!editing); }} disabled={mutation.isPending}>
             {editing ? 'Cancel' : 'Split into milestones'}
           </Button>
+        ) : canRevise && schedule ? (
+          <Button variant="secondary" size="sm" disabled={mutation.isPending} onClick={() => {
+            mutation.reset();
+            setRevision(revision ? undefined : { plan: schedule, version: document.version! });
+          }}>{revision ? 'Cancel revision' : 'Revise milestones'}</Button>
         ) : canRun && (
           <Button size="sm" isLoading={mutation.isPending} onClick={() => mutation.mutate({ run: true })}>
             Invoice due milestones
@@ -159,6 +203,15 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
         )}
       </div>
       {query.isError && <p role="alert" className="text-error">Could not load the payment schedule.</p>}
+      {mismatch && schedule && <p role="alert" className="mt-2 text-error">
+        Schedule total {schedule.currency} {schedule.total} differs from {document.currency} {document.total}.
+        {canRevise && ' Revise milestones before release.'}
+      </p>}
+      {revision && canRevise && (revision.version !== document.version || revision.plan.id !== schedule?.id
+        ? <p role="alert">The quote changed. Cancel this revision and review the latest terms.</p>
+        : <ScheduleForm document={document} plan={revision.plan} saving={mutation.isPending}
+            onSave={body => mutation.mutate({ run: false, patch: true,
+              body: { ...body, scheduleId: revision.plan.id, expectedVersion: revision.version } })} />)}
       {schedule ? (
         <ul className="mt-2 divide-y divide-outline-variant">
           {schedule.milestones.map(m => (
@@ -171,7 +224,7 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
             </li>
           ))}
         </ul>
-      ) : editing && <ScheduleForm document={document} saving={mutation.isPending}
+      ) : editing && canCreate && !query.isError && <ScheduleForm document={document} saving={mutation.isPending}
         onSave={body => mutation.mutate({ run: false, body })} />}
       {mutation.error && <p role="alert" className="mt-2 text-error">{mutation.error.message}</p>}
     </section>

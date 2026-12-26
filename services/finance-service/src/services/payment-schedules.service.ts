@@ -1,6 +1,9 @@
 import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import type { z } from 'zod';
-import { NotFoundError } from '@nexus/service-utils';
+import { quoteSnapshot } from './quotes.service.js';
+import { fields } from './quote-pricing.js';
+import type { Prisma, PaymentSchedule, PaymentMilestone } from '../../../../node_modules/.prisma/finance-client/index.js';
+import { ConflictError, NotFoundError } from '@nexus/service-utils';
 import type { SalesOrder } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 import { allocateSchedule, check, Money, milestoneTotals, type scheduleBody } from '../lib/settlement-engine.js';
@@ -58,6 +61,79 @@ export async function createSchedule(
       { orderId, quoteId, paymentScheduleId: schedule.id });
     return schedule;
   });
+}
+
+type Plan = PaymentSchedule & { milestones: PaymentMilestone[] };
+
+function planSnapshot(plan: Plan) {
+  return {
+    id: plan.id, currency: plan.currency, total: plan.total.toString(),
+    milestones: plan.milestones.map(m => ({
+      id: m.id, position: m.position, label: m.label, trigger: m.trigger,
+      amount: m.amount.toString(), percentage: m.percentage?.toString() ?? null,
+      dueAt: m.dueAt?.toISOString() ?? null,
+    })),
+  };
+}
+
+export async function reviseQuoteSchedule(
+  db: FinancePrisma, tenantId: string, actorId: string, quoteId: string, owners: string[] | undefined,
+  input: z.infer<typeof scheduleBody> & { scheduleId: string; expectedVersion: number },
+) {
+  return db.$transaction(async tx => {
+    const key = { tenantId, id: quoteId };
+    const quote = await tx.quote.findFirst({ where: { ...key, ...(owners && { ownerId: { in: owners } }) } });
+    if (!quote) throw new NotFoundError('Quote', quoteId);
+    if (quote.version !== input.expectedVersion) throw new ConflictError('Quote', 'version');
+    check(['DRAFT', 'PENDING_APPROVAL', 'APPROVED'].includes(quote.status) &&
+      !quote.archivedAt && !quote.supersededById && !quote.sentAt && !quote.acceptedAt,
+      'Only an unsent, active quote can have a revised payment schedule.');
+    const pricing = fields(quote.pricingBreakdown);
+    check(!pricing.discountRequestId || quote.status !== 'PENDING_APPROVAL',
+      'Finish the pending discount review before revising milestones.');
+    const plan = await tx.paymentSchedule.findFirst({
+      where: { tenantId, quoteId, id: input.scheduleId }, include,
+    });
+    if (!plan) throw new NotFoundError('PaymentSchedule', input.scheduleId);
+    check(!plan.orderId && !plan.acceptedAt && !plan.deliveredAt && !plan.milestones.some(m => m.invoiceId),
+      'This schedule is already in use. Its milestones cannot be replaced.');
+    const linked = { where: { tenantId, quoteId }, select: { id: true } };
+    check(!await tx.salesOrder.findFirst(linked) && !await tx.invoice.findFirst(linked),
+      'An order or invoice already references this quote.');
+    check(!await tx.quoteESignEnvelope.findFirst({
+      where: { tenantId, quoteId, status: { in: ['DRAFT', 'SENT', 'VIEWED'] } }, select: { id: true },
+    }), 'Void the signature request before revising milestones.');
+    checkDocumentCurrency(quote.currency);
+    const parts = allocateSchedule(input, quote.total.toString(), quote.currency);
+    // The quote version binds rendered packages and approval callbacks. Advance
+    // it in the same transaction so no old decision applies to the new terms.
+    const changed = await tx.quote.updateMany({
+      where: { ...key, ownerId: quote.ownerId, version: input.expectedVersion, status: quote.status },
+      data: {
+        version: { increment: 1 }, status: 'DRAFT',
+        approvalRequired: quote.approvalRequired || quote.status !== 'DRAFT',
+        approvalLevel: 0, approvalStatus: null, approvedById: null, approvedAt: null,
+        pricingBreakdown: { ...pricing, approvalRequestId: null, approvalVersion: null,
+          approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
+      },
+    });
+    if (changed.count !== 1) throw new ConflictError('Quote', 'version');
+    const revised = await tx.quote.findFirstOrThrow({ where: key });
+    await tx.paymentMilestone.deleteMany({ where: { tenantId, scheduleId: plan.id, invoiceId: null } });
+    const next = await tx.paymentSchedule.update({
+      where: { tenantId, id: plan.id, quoteId, orderId: null, acceptedAt: null, deliveredAt: null },
+      data: { currency: quote.currency, total: quote.total, milestones: { create: parts } }, include,
+    });
+    await tx.quoteRevision.create({ data: {
+      tenantId, quoteId, version: revised.version, status: revised.status, createdById: actorId,
+      reason: 'quote.payment_schedule_revised',
+      snapshot: { ...fields(quoteSnapshot(revised)), previousSchedule: planSnapshot(plan),
+        paymentSchedule: planSnapshot(next) } as Prisma.InputJsonObject,
+    } });
+    await recordSettlement(tx, tenantId, actorId, 'quote.updated', quoteId,
+      { quoteId, paymentScheduleId: plan.id, version: revised.version, reason: 'payment_schedule_revised' });
+    return next;
+  }, { isolationLevel: 'Serializable' });
 }
 
 async function lockedSchedule(tx: SettlementTx, tenantId: string, orderId: string) {

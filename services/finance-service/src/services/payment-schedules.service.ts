@@ -108,7 +108,7 @@ export async function reviseQuoteSchedule(
     // The quote version binds rendered packages and approval callbacks. Advance
     // it in the same transaction so no old decision applies to the new terms.
     const changed = await tx.quote.updateMany({
-      where: { ...key, ownerId: quote.ownerId, version: input.expectedVersion, status: quote.status },
+      where: { tenantId, id: quoteId, ownerId: quote.ownerId, version: input.expectedVersion, status: quote.status },
       data: {
         version: { increment: 1 }, status: 'DRAFT',
         approvalRequired: quote.approvalRequired || quote.status !== 'DRAFT',

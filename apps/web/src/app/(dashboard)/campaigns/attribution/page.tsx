@@ -1,5 +1,6 @@
 'use client';
 import { ModuleGate } from '@/components/layout/module-gate';
+import { CampaignExpenses, ReturnRates } from './campaign-expenses';
 import { accessDenied } from '@/lib/access-denied';
 import { PermissionDenied } from '@/components/ui/permission-denied';
 
@@ -32,14 +33,14 @@ function AttributionPageContent() {
   const money = (value: number | null, currency: string) =>
     value === null || currency === 'MIXED' ? tr('Multiple currencies') : new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value);
   const amounts = (values: Record<string, string>) =>
-    Object.entries(values).map(([code, value]) => money(Number(value), code)).join(' · ') || '—';
+    Object.entries(values).map(([code, value]) => code + ' ' + value).join(' · ') || '—';
 
   const [model, setModel] = useState<AttributionModel>('last');
   const summary = useAttributionSummary(model);
   const [selected, setSelected] = useState<string | null>(null);
   const detail = useCampaignAttribution(selected, model);
-  const rows = summary.data?.rows ?? [];
-  const totals = summary.data?.portfolio;
+  const rows = summary.error ? [] : summary.data?.rows ?? [];
+  const totals = summary.error ? undefined : summary.data?.portfolio;
   const earning = rows.filter(row => row.deals > 0).length;
   const ar = locale === 'ar';
 
@@ -91,6 +92,8 @@ function AttributionPageContent() {
                   <th className="py-2">{tr('Campaign')}</th>
                   <th className="py-2">{tr('Deals')}</th>
                   <th className="py-2">{tr('Revenue')}</th>
+                  <th className="py-2">{ar ? 'المصروفات' : 'Actual spend'}</th>
+                  <th className="py-2">{ar ? 'العائد' : 'ROI'}</th>
                   <th className="py-2" />
                 </tr>
               </thead>
@@ -100,6 +103,8 @@ function AttributionPageContent() {
                     <td className="py-2">{row.campaignName}</td>
                     <td className="py-2">{row.deals}</td>
                     <td className="py-2 font-medium">{amounts(row.byCurrency)}</td>
+                    <td className="py-2">{row.returns?.map(item => item.currency + ' ' + item.cost).join(' · ') || '—'}</td>
+                    <td className="py-2"><ReturnRates rows={row.returns ?? []} /></td>
                     <td className="py-2 text-end">
                       <button className="underline text-xs" onClick={() => setSelected(row.campaignId)}>
                         {tr('Details')}
@@ -114,10 +119,10 @@ function AttributionPageContent() {
       </CRMCard>
 
       <div>
-        <CRMCard title={tr('Campaign detail')} description={detail.data ? detail.data.campaignName : tr('Pick a campaign')}>
+        <CRMCard title={tr('Campaign detail')} description={!summary.error && !detail.error && detail.data ? detail.data.campaignName : tr('Pick a campaign')}>
           {detail.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
           {accessDenied(detail.error) ? <PermissionDenied /> : detail.error && <CRMErrorState description={explain(detail.error)} />}
-          {detail.data && (
+          {!summary.error && !detail.error && detail.data && (
             <div className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -137,6 +142,7 @@ function AttributionPageContent() {
                   <p className="text-lg font-semibold">{detail.data.conversionRate}%</p>
                 </div>
               </div>
+              {detail.data.expenses && <CampaignExpenses key={detail.data.campaignId} data={detail.data} />}
               <div>
                 <p className="text-xs uppercase text-slate-500">{tr('Deals behind the number')}</p>
                 {detail.data.deals > detail.data.attributedDeals.length && <p className="text-xs">
@@ -146,7 +152,7 @@ function AttributionPageContent() {
                   {detail.data.attributedDeals.map((deal) => (
                     <li key={deal.dealId} className="flex justify-between border-t border-slate-100 py-1">
                       <span className="font-mono text-xs">{deal.dealId}</span>
-                      <span>{money(deal.amount, deal.currency)}</span>
+                      <bdi>{deal.currency} {deal.amountExact ?? deal.amount}</bdi>
                     </li>
                   ))}
                   {detail.data.attributedDeals.length === 0 && (

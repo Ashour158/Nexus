@@ -18,6 +18,14 @@ it('reconciles open value without attributing transfers or gaps to sales growth'
   expect(result.closing).toBe(321375n);
   expect(result.kinds).toEqual(['increase','decrease','won','lost','transfer','unknown','unknown','unknown','unknown','reopened']);
   expect(result.delta).toBe(-79125n);
+  expect(result.impacts.reduce<bigint>((sum, value) => sum + (value ?? 0n), 0n)).toBe(result.delta);
+});
+
+it('requires creation evidence and keeps new records out of the same-owner comparison', () => {
+  const recent = scenario({baseline:null,createdAt:'2026-12-18',createdAfterWeek:true});
+  const result = bridge([recent, {...recent,createdAt:undefined}, {...recent,createdAfterWeek:undefined}], 'KWD');
+  expect(result.kinds).toEqual(['created','unknown','unknown']);
+  expect(result.impacts).toEqual([null,null,null]);
 });
 
 it('preserves large decimals and rejects masked fields', () => {

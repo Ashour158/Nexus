@@ -1,17 +1,16 @@
 import { movement, type InspectedDeal } from './movement';
-
-function mills(value: InspectedDeal['amount']) {
-  if (value == null || !/^-?\d{1,16}(?:\.\d{1,3})?$/.test(String(value))) return null;
-  const [whole, fraction = ''] = String(value).split('.');
-  return BigInt(whole + fraction.padEnd(3, '0'));
-}
+import { mills } from './money';
 
 // Changes in open pipeline, not invoiced value. Only currently visible deals
 // with two observations under the same owner and currency are comparable.
 export function bridge(rows: InspectedDeal[], currency: string) {
   let opening = 0n, closing = 0n;
-  const kinds = rows.map<'unknown' | 'transfer' | 'reopened' | 'closed' | 'won' | 'lost' | 'increase' | 'decrease' | 'flat'>(row => {
+  const impacts: (bigint | null)[] = rows.map(() => null);
+  const kinds = rows.map<'created' | 'unknown' | 'transfer' | 'reopened' | 'closed' | 'won' | 'lost' | 'increase' | 'decrease' | 'flat'>((row, i) => {
     const prior = row.baseline;
+    // Show verifiable creations separately. There is no historical owner
+    // to support adding them to the same-owner reconciliation.
+    if (!prior && row.createdAfterWeek && row.createdAt) return 'created';
     if (!prior || row.ownerChanged == null) return 'unknown';
     if (row.ownerChanged) return 'transfer';
     const before = mills(prior.amount), after = mills(row.amount);
@@ -20,11 +19,12 @@ export function bridge(rows: InspectedDeal[], currency: string) {
         ![row.status, prior.status].every(s => s && ['WON','LOST','OPEN'].includes(s))) return 'unknown';
     if (prior.status === 'OPEN') opening += before;
     if (row.status === 'OPEN') closing += after;
+    impacts[i] = (row.status === 'OPEN' ? after : 0n) - (prior.status === 'OPEN' ? before : 0n);
     if (prior.status !== 'OPEN') return row.status === 'OPEN' ? 'reopened' : 'closed';
     if (row.status !== 'OPEN') return row.status === 'WON' ? 'won' : 'lost';
     return after > before ? 'increase' : after < before ? 'decrease' : 'flat';
   });
-  return { opening, closing, delta: closing - opening, kinds };
+  return { opening, closing, delta: closing - opening, kinds, impacts };
 }
 
 export function explain(row: InspectedDeal, today: string) {

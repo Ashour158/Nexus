@@ -93,6 +93,10 @@ function makeTable(prefix = 'id', uniqueCompoundKeys: string[][] = []) {
 
 function createFakePrisma() {
   return {
+    async $transaction<T>(callback: (tx: unknown) => Promise<T>) { return callback(this); },
+    async $queryRaw(_strings: TemplateStringsArray, tenantId: string, id: string) {
+      return this.campaign.findMany({where:{tenantId,id,deletedAt:null}});
+    },
     campaign: makeTable('camp'),
     campaignMember: makeTable('cm', [['tenantId', 'campaignId', 'entityType', 'entityId']]),
     campaignEvent: makeTable('ce'),
@@ -331,6 +335,35 @@ describe('attribution: a campaign carries a revenue number', () => {
     expect(await get('attribution/summary?model=linear')).toEqual([]);
     currentUser = { ...currentUser!, tenantId: TENANT, permissions: [] };
     expect((await app.inject({ method: 'GET', url: '/api/v1/attribution/summary?model=first' })).statusCode).toBe(403);
+  });
+
+  it('records actual costs under update grants and refuses duplicate references with different amounts', async () => {
+    const url = '/api/v1/campaigns/camp_1/expenses';
+    const payload = { amount:'3.000',currency:'KWD',reference:'Invoice 1',incurredOn:'2025-01-01' };
+    const post = (data: Record<string,string>) => app.inject({ method:'POST', url, payload:data });
+    for (const invalid of [{amount:'0'}, {amount:'123.4567'}, {currency:'ZZZ'}, {incurredOn:'2025-02-30'}, {amount:'1e3'}]) {
+      expect((await post({...payload,...invalid})).statusCode).toBeGreaterThanOrEqual(400);
+    }
+    const saved = await post(payload);
+    expect(saved.statusCode).toBe(201);
+    expect((await post(payload)).statusCode).toBe(200);
+    expect((await post({...payload, amount:'2'})).statusCode).toBeGreaterThanOrEqual(400);
+    expect(prisma.campaignEvent.rows).toHaveLength(1);
+    await credit('camp_1','usd-win',7);
+    const summary = async () => (await app.inject({ method:'GET',url:'/api/v1/campaigns/camp_1/attribution/summary' })).json().data;
+    expect((await summary()).returns).toMatchObject([{currency:'KWD',cost:'3.000',roiPercent:null}]);
+    expect((await post({...payload,reference:'Invoice 2',currency:'USD',amount:'3'})).statusCode).toBe(201);
+    expect((await summary()).returns[1]).toEqual({currency:'USD',cost:'3',credited:'7',net:'4',roiPercent:'133.33'});
+    const first = await app.inject({ method:'GET', url:'/api/v1/campaigns/camp_1/attribution/summary?model=first' });
+    expect(first.json().data.returns[1].roiPercent).toBeNull();
+    const reverse = { reverse:saved.json().data.id, reason:'Duplicate vendor line' };
+    expect((await post(reverse)).statusCode).toBe(201);
+    expect((await summary()).returns).toHaveLength(1);
+    currentUser = {...currentUser!,tenantId:OTHER};
+    expect((await post(payload)).statusCode).toBe(404);
+    currentUser = {...currentUser!,tenantId:TENANT,permissions:['campaigns:read']};
+    expect((await post(payload)).statusCode).toBe(403);
+    expect((await post(reverse)).statusCode).toBe(403);
   });
 
   it('sums only verified won deals', async () => {

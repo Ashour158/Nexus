@@ -1,6 +1,7 @@
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { OutreachActions } from '@/components/crm/OutreachActions';
 import { StepPane } from '@/components/cadences/DueStepsQueue';
+import { TaskSchedule, nextAction } from '../crm/TaskSchedule';
 import { TaskOutcome, completionPayload, type CompletionDraft } from '../crm/TaskOutcome';
 import { useDayAgenda, dueDay, localDay, timeZone } from './day-agenda';
 import Link from 'next/link';
@@ -88,6 +89,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
   const [followUpScheduled, setFollowUpScheduled] = useState(false);
   const [lastDone, setLastDone] = useState<Activity>();
   const [changes, setChanges] = useState<Record<string, Draft>>({});
+  const [moved, setMoved] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -101,7 +103,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
   const createNote = useCreateNote();
 
   const mine = deals.filter((d) => d.currency === currency && d.ownerId === userId && d.status === 'OPEN');
-  const owned = (tasks.data?.data ?? []).filter((a) => a.ownerId === userId && a.type === 'TASK' && a.status !== 'CANCELLED');
+  const owned = (tasks.isError || tasks.isPlaceholderData ? [] : tasks.data?.data ?? []).filter((a) => a.ownerId === userId && a.type === 'TASK' && a.status !== 'CANCELLED');
   const agenda = useDayAgenda(userId, owned, now);
   const extraItems = agenda.flatMap(group => group.items);
   const cadenceTaskIds = new Set(extraItems.map(item => item.step?.activity?.id));
@@ -110,9 +112,13 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
     .map((name) => ({ name, items: open.filter((t) => groupOf(t, today) === name) }));
   const late = groups[0]!.items.length;
   const due = groups[1]!.items.length;
+  function advance(id: string) {
+    const next = nextAction(open, id, now.getTime());
+    setActiveId(next?.id ?? extraItems[0]?.id ?? '');
+  }
   const selectedTask = open.find(a => a.id === activeId);
   const extra = extraItems.find(item => item.id === activeId) ?? (!selectedTask && !late && !due ? extraItems[0] : undefined);
-  const active = extra ? undefined : selectedTask || groups[1]!.items[0] || open[0];
+  const active = extra ? undefined : selectedTask || nextAction(open, '', now.getTime());
   const loadedDeal = deals.find((d) => d.id === active?.dealId);
   const linkedDeal = useDeal(loadedDeal ? '' : active?.dealId || '');
   const deal = loadedDeal ?? linkedDeal.data;
@@ -167,10 +173,10 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
       if (payload) {
         failedAction = 'complete the task';
         await complete.mutateAsync(payload);
+        setMoved('');
         setLastDone(active);
         setFollowUpScheduled(!!followUp);
-        const next = open[(open.indexOf(active) + 1) % open.length];
-        setActiveId(next?.id || '');
+        advance(active.id);
       }
       setChanges((prev) => ({ ...prev, [active.id]: {} }));
       if (!finish) setNotice('Saved');
@@ -212,6 +218,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
           {tasks.isLoading ? <Skeleton className="m-4 h-24" />
             : tasks.isError ? <button className="m-4 text-primary" onClick={() => void tasks.refetch()}>{uiLabel("Retry loading tasks")}</button>
             : !open.length && <p className="quiet">{owned.length ? 'All loaded follow-ups complete.' : 'No follow-ups scheduled.'}</p>}
+          {moved && <p role="status" className="px-4 text-sm">{uiLabel("Rescheduled")} · {moved}</p>}
           {lastDone && <div className="lastAction">
             <span role="status">{uiLabel("Completed ·")} {lastDone.subject}{followUpScheduled && ' · Follow-up scheduled. Undo reopens the original task only.'}</span>
             <button className="undoTask" onClick={() => void undo()} disabled={saving}>{uiLabel("Undo")}</button>
@@ -254,7 +261,7 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
             </div>
           ))}
           <Link className="block px-4 pt-3 text-xs font-semibold text-primary hover:underline" href="/tasks">
-            {(tasks.data?.total ?? 0) > 100 ? 'Latest 100 shown · View all tasks' : 'View all tasks'}
+            {uiLabel('View all tasks')}
           </Link>
         </section>
         {extra && <section key={extra.id} className="taskDetail">
@@ -288,6 +295,13 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
               </div>
             )}
             <OutreachActions key={active.id} target={active} />
+            {canEditTask && <TaskSchedule key={active.id} task={active} disabled={saving} now={now}
+              setBusy={setSaving} onSaved={due => {
+                setNotice('');
+                setError('');
+                setMoved(active.subject + ' · ' + new Date(due).toLocaleString());
+                advance(active.id);
+              }} />}
             <form onSubmit={(e) => void save(e)} className="taskForm">
               {deal?.status === 'OPEN' && <div className="ln dueEdit">
                 <label><CalendarDays size={15} />{uiLabel("Close date")}

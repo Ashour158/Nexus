@@ -489,7 +489,8 @@ export function createActivitiesService(
     async rescheduleActivity(
       tenantId: string,
       id: string,
-      newDueDate: string
+      newDueDate: string,
+      ifMatch?: string,
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
@@ -497,9 +498,20 @@ export function createActivitiesService(
           `Cannot reschedule an activity in status ${existing.status}`
         );
       }
-      return prisma.activity.update({
-        where: { id },
-        data: { dueDate: new Date(newDueDate) },
+      const dueDate = new Date(newDueDate);
+      // A lost response can be replayed after the requested time or version changed.
+      if (existing.dueDate?.getTime() === dueDate.getTime()) return existing;
+      if (ifMatch !== undefined && ifMatch !== '"' + existing.updatedAt.toISOString() + '"') {
+        throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
+      }
+      if (!(dueDate.getTime() > Date.now())) throw new BusinessRuleError('Choose a future due date.');
+      return prisma.$transaction(async tx => {
+        const saved = await tx.activity.updateMany({
+          where: { tenantId, id, updatedAt: existing.updatedAt, status: existing.status, deletedAt: null },
+          data: { dueDate },
+        });
+        if (saved.count !== 1) throw new NexusError('STALE_ACTIVITY', 'Refresh before rescheduling.', 412);
+        return tx.activity.findFirstOrThrow({ where: { tenantId, id } });
       });
     },
 

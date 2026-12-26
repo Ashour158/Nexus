@@ -53,6 +53,14 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     expect(producer.publish).not.toHaveBeenCalled();
 
     const source = await db.activity.findFirstOrThrow({ where: { tenantId, type: 'TASK' } });
+    const previous = '"' + source.updatedAt.toISOString() + '"';
+    const later = new Date(Date.now() + 86_400_000 * 2).toISOString();
+    const shift = () => service.rescheduleActivity(tenantId, source.id, later, previous);
+    const moved = await shift();
+    expect(moved.dueDate?.toISOString()).toBe(later);
+    expect((await shift()).updatedAt).toEqual(moved.updatedAt);
+    await expect(service.rescheduleActivity(tenantId, source.id, follow.dueDate, previous))
+      .rejects.toMatchObject({code:'STALE_ACTIVITY'});
     const callback = { ...follow, requestId: randomUUID(), subject: 'Call buyer', timeZone: 'Asia/Riyadh' };
     const finish = () => service.completeActivity(tenantId, source.id, 'CALLBACK_REQUESTED', callback);
     await Promise.all([finish(), finish()]);
@@ -62,6 +70,7 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     expect(await db.activity.findMany({ where: { tenantId, subject: callback.subject } })).toMatchObject([{
       ownerId, leadId: lead.id, type: 'TASK', customFields: { followUpOf: source.id, callbackZone: callback.timeZone },
     }]);
+    await expect(shift()).rejects.toThrow('Cannot reschedule');
     await expect(service.completeActivity(tenantId, source.id, 'NO_ANSWER', callback))
       .rejects.toThrow('Check the existing follow-up');
     const pipeline = await db.pipeline.create({ data: { tenantId, name: 'Test', stages: { create: [

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
 import type { CampaignPrisma } from '../prisma.js';
 import { allocate, totals, type AttributionModel } from './attribution-allocation.js';
+import { expenses, performance, postExpense } from './spend.js';
 
 export interface AttributionInput {
   campaignId: string;
@@ -50,6 +51,8 @@ export function createAttributionService(prisma: CampaignPrisma) {
     return { credits, excluded };
   }
   return {
+    postExpense: (tenantId:string, campaignId:string, actor:string, input:Parameters<typeof postExpense>[4]) =>
+      postExpense(prisma, tenantId, campaignId, actor, input),
     async record(tenantId: string, input: AttributionInput) {
       const amount = Number(input.amount);
       if (!Number.isFinite(amount) || amount < 0) {
@@ -74,10 +77,11 @@ export function createAttributionService(prisma: CampaignPrisma) {
       const campaign = await prisma.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
       if (!campaign) throw new NotFoundError('Campaign');
 
-      const [{ credits: rows }, memberCount, convertedCount] = await Promise.all([
+      const [{ credits: rows, excluded }, memberCount, convertedCount, ledger] = await Promise.all([
         verified(tenantId, model, campaignId),
         prisma.campaignMember.count({ where: { tenantId, campaignId } }),
         prisma.campaignMember.count({ where: { tenantId, campaignId, status: 'CONVERTED' } }),
+        expenses(prisma, tenantId, campaignId),
       ]);
 
       const money = totals(rows);
@@ -88,6 +92,8 @@ export function createAttributionService(prisma: CampaignPrisma) {
         deals,
         model,
         ...money,
+        expenses: ledger.get(campaignId) ?? [],
+        returns: performance(money.byCurrency, ledger.get(campaignId) ?? [], excluded > 0),
         averageDeal: money.revenue === null ? null : deals === 0 ? 0 : Math.round((money.revenue / deals) * 1000000) / 1000000,
         members: memberCount,
         convertedMembers: convertedCount,
@@ -95,6 +101,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
         attributedDeals: rows.slice(0, 50).map((row) => ({
           dealId: row.dealId,
           amount: Number(row.amount),
+          amountExact: row.amount,
           currency: row.currency,
           contactId: row.contactId,
           at: row.attributedAt,
@@ -108,7 +115,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
         where: { tenantId, deletedAt: null },
         orderBy: { createdAt: 'desc' },
       });
-      const { credits, excluded } = await verified(tenantId, model);
+      const [{ credits, excluded }, ledger] = await Promise.all([verified(tenantId, model), expenses(prisma, tenantId)]);
       const grouped = new Map<string, typeof credits>();
       for (const row of credits) {
         const group = grouped.get(row.campaignId) ?? [];
@@ -125,13 +132,15 @@ export function createAttributionService(prisma: CampaignPrisma) {
       const out = [];
       for (const campaign of campaigns) {
         const rows = grouped.get(campaign.id) ?? [];
+        const money = totals(rows);
         out.push({
           campaignId: campaign.id,
           campaignName: campaign.name,
           status: campaign.status,
           deals: rows.length,
           model,
-          ...totals(rows),
+          ...money,
+          returns: performance(money.byCurrency, ledger.get(campaign.id) ?? [], excluded > 0),
         });
       }
       out.sort((a, b) => a.currency.localeCompare(b.currency) || (b.revenue ?? 0) - (a.revenue ?? 0));

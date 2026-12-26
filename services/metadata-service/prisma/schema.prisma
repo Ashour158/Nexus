@@ -229,6 +229,7 @@ model CodingSequence {
 // (no-IO, no-eval) formula engine in src/services/formula-engine.ts.
 
 model CustomModule {
+  columnViews CustomColumnView[]
   id          String   @id @default(cuid())
   tenantId    String
   apiName     String
@@ -242,6 +243,23 @@ model CustomModule {
 
   @@unique([tenantId, apiName])
   @@index([tenantId])
+  @@unique([id, tenantId])
+}
+
+// Field identities only. Read authorization and the catalog are resolved live.
+model CustomColumnView {
+  id        String   @id @default(cuid())
+  tenantId  String
+  moduleId  String
+  module    CustomModule @relation(fields: [moduleId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  scope     String
+  name      String
+  fieldIds  String[]
+  version   Int      @default(1)
+  updatedBy String
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, moduleId, scope, name])
   @@unique([id, tenantId])
 }
 

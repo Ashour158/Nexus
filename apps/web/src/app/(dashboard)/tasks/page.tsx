@@ -1,12 +1,14 @@
 'use client';
 
-import { TaskOutcome, completionPayload, outcomeLabel, type CompletionDraft } from '@/components/crm/TaskOutcome';
+import { CompleteActivityDialog } from '@/components/crm/CompleteActivityDialog';
+import { TaskSchedule, nextAction } from '@/components/crm/TaskSchedule';
+import { outcomeLabel } from '@/components/crm/TaskOutcome';
 import { useProfile } from '@/hooks/use-profile';
 import { useI18n } from '@/i18n/provider';
 import { memberLabel } from '@/lib/member-label';
 import { RecordReference } from '@/components/crm/record-reference';
 
-import { useCallback, useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -20,7 +22,7 @@ import {
 } from 'lucide-react';
 import { toDateInput, taskDueChange } from './task-time';
 import { cn } from '@/lib/cn';
-import { useActivities, useCompleteActivity, useCreateActivity, useUpdateActivity } from '@/hooks/use-activities';
+import { useActivities, useCreateActivity, useUpdateActivity } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { RelatedRecordPicker, type RelatedToField } from '@/components/crm/record-picker';
 import { useAuthStore } from '@/stores/auth.store';
@@ -83,9 +85,22 @@ interface TaskItem {
   leadId: string | null;
   accountId: string | null;
   createdAt: string;
+  updatedAt: string;
   description: string | null;
   outcome: string | null;
 }
+
+function editable(task?: TaskItem | null) {
+  return {
+    subject: task?.subject ?? '',
+    description: task?.description ?? '',
+    dueDate: toDateInput(task?.dueDate ?? null),
+    priority: task?.priority ?? 'NORMAL',
+    ownerId: task?.ownerId ?? '',
+    status: task?.status ?? 'PLANNED',
+  };
+}
+type Edit = ReturnType<typeof editable>;
 
 type StatusFilter = 'all' | 'open' | 'in-progress' | 'completed';
 type PriorityFilter = 'all' | 'URGENT' | 'HIGH' | 'NORMAL' | 'LOW';
@@ -94,6 +109,7 @@ type DueFilter = 'all' | 'overdue' | 'today' | 'week';
 type BadgeTone = 'blue' | 'emerald' | 'amber' | 'orange' | 'rose' | 'slate';
 
 const PRIORITY_TONES: Record<string, BadgeTone> = {
+  URGENT: 'rose',
   HIGH: 'rose',
   NORMAL: 'amber',
   LOW: 'emerald',
@@ -145,23 +161,11 @@ export default function TasksPage(): ReactElement {
   const [coaching, setCoaching] = useState<{ repId: string; period: string; requestId: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createDraft, setCreateDraft] = useState(EMPTY_CREATE_DRAFT);
-  const [draft, setDraft] = useState({
-    subject: '',
-    description: '',
-    dueDate: '',
-    priority: 'NORMAL',
-    ownerId: '',
-    status: 'PLANNED',
-  });
+  const [edits, setEdits] = useState<Record<string, { version: string; draft: Edit }>>({});
 
   const toast = useUiStore((s) => s.pushToast);
-  const finishingRequest = useRef(false);
+  const [rescheduling, setRescheduling] = useState(false);
   const [finishing, setFinishing] = useState<TaskItem | null>(null);
-  const changeFinishDialog = useCallback((open: boolean) => {
-    if (!open && !finishingRequest.current) setFinishing(null);
-  }, []);
-  const [result, setResult] = useState<CompletionDraft>({});
-  const [finishError, setFinishError] = useState('');
   const canEdit = useAuthStore(s => s.hasPermission('activities:update'));
   const canCreate = useAuthStore(s => s.hasPermission('activities:create'));
   const userId = useAuthStore((s) => s.userId);
@@ -207,7 +211,6 @@ export default function TasksPage(): ReactElement {
   const [newOwner, setNewOwner] = useState('');
   const submission = useRef<{ body: string; key: string } | null>(null);
   const creating = useRef(false);
-  const completeActivity = useCompleteActivity();
   const updateActivity = useUpdateActivity();
   const createActivity = useCreateActivity();
 
@@ -221,9 +224,9 @@ export default function TasksPage(): ReactElement {
 
   const tasks = useMemo(() => {
     // A changed filter can temporarily retain the previous team page.
-    if (tasksQuery.isPlaceholderData || (!allTeam && !userId)) return [];
+    if (tasksQuery.isError || tasksQuery.isPlaceholderData || (!allTeam && !userId)) return [];
     return (tasksQuery.data?.data ?? []) as TaskItem[];
-  }, [tasksQuery.data, tasksQuery.isPlaceholderData, allTeam, userId]);
+  }, [tasksQuery.data, tasksQuery.isError, tasksQuery.isPlaceholderData, allTeam, userId]);
 
   const filteredTasks = tasks;
 
@@ -233,47 +236,44 @@ export default function TasksPage(): ReactElement {
   );
 
   useEffect(() => {
-    if (!selectedTask) return;
-    setSelectedId(selectedTask.id);
-    setDraft({
-      subject: selectedTask.subject,
-      description: selectedTask.description ?? '',
-      dueDate: toDateInput(selectedTask.dueDate),
-      priority: selectedTask.priority,
-      ownerId: selectedTask.ownerId ?? '',
-      status: selectedTask.status,
-    });
+    if (selectedTask) setSelectedId(selectedTask.id);
   }, [selectedTask]);
+
+  // Keep pending edits bound to the version the seller actually read. Refetches
+  // must never erase text or silently rebase it onto another user's update.
+  const tenant = useAuthStore(s => s.tenantId);
+  const editKey = (id: string) => JSON.stringify([tenant,userId,id]);
+  const key = editKey(selectedTask?.id ?? '');
+  const editing = edits[key];
+  const stale = !!editing && editing.version !== selectedTask?.updatedAt;
+  const draft = editing?.draft ?? editable(selectedTask);
+  function setDraft(update: (value: Edit) => Edit) {
+    if (!selectedTask) return;
+    setEdits(previous => ({
+      ...previous, [key]: {
+        version: previous[key]?.version ?? selectedTask.updatedAt,
+        draft: update(previous[key]?.draft ?? editable(selectedTask)),
+      },
+    }));
+  }
+  function discard() {
+    setEdits(previous => {
+      const next = {...previous};
+      delete next[key];
+      return next;
+    });
+  }
 
   const stats = useMemo(() => {
     const completed = tasks.filter(isCompleted).length;
     const overdue = tasks.filter(isOverdue).length;
-    const high = tasks.filter((task) => task.priority === 'HIGH' && !isCompleted(task)).length;
+    const high = tasks.filter((task) => ['HIGH', 'URGENT'].includes(task.priority) && !isCompleted(task) && task.status !== 'CANCELLED').length;
     return { total: tasks.length, completed, overdue, high };
   }, [tasks]);
 
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-
-  async function handleComplete(task: TaskItem): Promise<void> {
-    if (finishingRequest.current || !canEdit) return;
-    const payload = completionPayload(task.id, result, new Date(), canCreate);
-    if (!payload) {
-      setFinishError(locale === 'ar' ? 'اختر نتيجة وحدد موعد متابعة صالحًا عند الحاجة.' :
-        'Choose an outcome and check the follow-up subject and future callback time.');
-      return;
-    }
-    try {
-      finishingRequest.current = true;
-      await completeActivity.mutateAsync(payload);
-      setFinishing(null);
-      toast({ variant: 'success', title: task.subject + ' · ' + outcomeLabel(payload.outcome, locale === 'ar') });
-    } catch {
-      setFinishError(locale === 'ar' ? 'تعذر تأكيد الحفظ. أعد المحاولة بنفس التفاصيل.' :
-        'Could not confirm completion. Retry with the same details or refresh to check the task.');
-    } finally {
-      finishingRequest.current = false;
-    }
+  function advance(task: TaskItem) {
+    const next = nextAction(filteredTasks, task.id, Date.now());
+    if (next) setSelectedId(next.id);
   }
 
   function openCreate(): void {
@@ -330,10 +330,11 @@ export default function TasksPage(): ReactElement {
   }
 
   async function handleSave(): Promise<void> {
-    if (!selectedTask || !canEdit) return;
+    if (!selectedTask || !canEdit || stale || !editing || updateActivity.isPending) return;
     try {
       await updateActivity.mutateAsync({
         id: selectedTask.id,
+        updatedAt: editing.version,
         data: {
           subject: draft.subject,
           description: draft.description || undefined,
@@ -343,8 +344,10 @@ export default function TasksPage(): ReactElement {
           ...(draft.ownerId && draft.ownerId !== selectedTask.ownerId ? { ownerId: draft.ownerId } : {}),
         },
       });
+      discard();
       toast({ variant: 'success', title: t('dailySales.Taskupdated', undefined, 'Task updated') });
     } catch {
+      void tasksQuery.refetch();
       toast({ variant: 'error', title: t('dailySales.Failedtosavetask', undefined, 'Failed to save task') });
     }
   }
@@ -446,14 +449,15 @@ export default function TasksPage(): ReactElement {
                   {filteredTasks.map((task) => (
                     <tr
                       key={task.id}
-                      onClick={() => setSelectedId(task.id)}
+                      onClick={() => !rescheduling && setSelectedId(task.id)}
                       className={cn(
                         'cursor-pointer transition hover:bg-surface-container-low',
                         selectedTask?.id === task.id && 'bg-primary-container/70'
                       )}
                     >
                       <td className={cn('p-4 font-semibold', selectedTask?.id === task.id ? 'text-primary' : 'text-on-surface')}>
-                        {task.subject}
+                        <button type="button" className="text-start" disabled={rescheduling} aria-pressed={task.id === selectedId}
+                          onClick={() => setSelectedId(task.id)}>{task.subject}</button>
                         {isOverdue(task) ? (
                           <CRMStatusBadge tone="rose" className="ml-2 uppercase">
                             {t('dailySales.Overdue', undefined, 'Overdue')}
@@ -480,10 +484,9 @@ export default function TasksPage(): ReactElement {
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation();
-                              setResult({});
-                              setFinishError('');
                               setFinishing(task);
                             }}
+                            disabled={rescheduling || updateActivity.isPending || !!edits[editKey(task.id)]}
                             className="font-semibold text-primary hover:underline"
                           >
                             {t('dailySales.Complete', undefined, 'Complete')}
@@ -504,7 +507,18 @@ export default function TasksPage(): ReactElement {
           className="xl:sticky xl:top-4 xl:self-start"
         >
           {selectedTask ? (
-            <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
+            <>
+            {canEdit && <TaskSchedule key={selectedTask.id} task={selectedTask}
+              disabled={rescheduling || updateActivity.isPending || !!editing}
+              setBusy={setRescheduling} onSaved={due => {
+                advance(selectedTask);
+                toast({variant: 'success', title: selectedTask.subject + ' · ' + formatDate(due)});
+              }} />}
+            {editing && <p className="mt-2 text-sm" role="status">{stale
+              ? (locale === 'ar' ? 'تغيرت المهمة. انسخ تعديلاتك ثم ألغها لعرض أحدث نسخة.' : 'Task changed. Copy your edits and cancel to load the latest version.')
+              : (locale === 'ar' ? 'احفظ التعديلات أو ألغها قبل التأجيل أو الإنهاء.' : 'Save or cancel edits before snoozing or completing.')}</p>}
+            <form className="mt-4" onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
+              <fieldset className="space-y-4" disabled={!canEdit || rescheduling || updateActivity.isPending}>
               <Field label={t('dailySales.TaskName', undefined, 'Task Name')}>
                 <input className="form-input h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.subject} onChange={(event) => setDraft((prev) => ({ ...prev, subject: event.target.value }))} />
               </Field>
@@ -519,6 +533,7 @@ export default function TasksPage(): ReactElement {
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.priority} onChange={(event) => setDraft((prev) => ({ ...prev, priority: event.target.value }))}>
                     <option value="LOW">{t('dailySales.Low', undefined, 'Low')}</option>
                     <option value="NORMAL">{t('dailySales.Medium', undefined, 'Medium')}</option>
+                    <option value="URGENT">{translatedStatus("URGENT")}</option>
                     <option value="HIGH">{t('dailySales.High', undefined, 'High')}</option>
                   </select>
                 </Field>
@@ -554,20 +569,22 @@ export default function TasksPage(): ReactElement {
 
               <div className="grid gap-3 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-sm text-on-surface-variant">
                 <span className="inline-flex items-center gap-2"><CalendarDays className="h-4 w-4 text-primary" /> {t('dailySales.Created', undefined, 'Created')} {formatDate(selectedTask.createdAt)}</span>
-                <span className="inline-flex items-center gap-2"><UserRound className="h-4 w-4 text-primary" /> {t('dailySales.Owner', undefined, 'Owner')} {selectedTask.ownerId ? ownerMap.get(selectedTask.ownerId) ?? selectedTask.ownerId : t('dailySales.Unassigned', undefined, 'Unassigned')}</span>
+                <span className="inline-flex items-center gap-2"><UserRound className="h-4 w-4 text-primary" /> {t('dailySales.Owner', undefined, 'Owner')} {selectedTask.ownerId ? ownerMap.get(selectedTask.ownerId) ?? (locale === 'ar' ? 'عضو الفريق' : 'Team member') : t('dailySales.Unassigned', undefined, 'Unassigned')}</span>
                 {isOverdue(selectedTask) ? <span className="inline-flex items-center gap-2 text-error"><AlertCircle className="h-4 w-4" /> This task is overdue</span> : null}
               </div>
 
               <div className="flex justify-end gap-3 border-t border-outline-variant pt-4">
-                <button type="button" className="h-10 rounded-lg bg-surface-container-high px-4 text-sm font-bold text-on-surface" onClick={() => setSelectedId(filteredTasks[0]?.id ?? null)}>
+                <button type="button" className="h-10 rounded-lg bg-surface-container-high px-4 text-sm font-bold text-on-surface" onClick={discard}>
                   {t('dailySales.Cancel', undefined, 'Cancel')}
                 </button>
-                <Button type="submit" className="h-10 px-4 text-sm font-bold" disabled={!canEdit} isLoading={updateActivity.isPending}>
+                <Button type="submit" className="h-10 px-4 text-sm font-bold" disabled={!canEdit || stale || !editing} isLoading={updateActivity.isPending}>
                   <CheckCircle2 className="mr-2 h-4 w-4" />
                   {t('dailySales.SaveChanges', undefined, 'Save Changes')}
                 </Button>
               </div>
+              </fieldset>
             </form>
+            </>
           ) : (
             <CRMEmptyState
               icon={Clock}
@@ -579,27 +596,14 @@ export default function TasksPage(): ReactElement {
         </CRMSidePanel>
       </div>
 
-      <Dialog open={!!finishing} onOpenChange={changeFinishDialog}>
-        {finishing && <DialogContent className="max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{locale === 'ar' ? 'إنهاء المهمة' : 'Complete task'}</DialogTitle>
-            <DialogDescription>{finishing.subject}</DialogDescription>
-          </DialogHeader>
-          <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void handleComplete(finishing); }}>
-            <TaskOutcome draft={result} disabled={completeActivity.isPending} canCreate={canCreate}
-              edit={change => { setResult(prev => ({ ...prev, ...change })); setFinishError(''); }}
-              tomorrow={toDateInput(tomorrow.toISOString()).slice(0, 10)} subject={finishing.subject} />
-            {finishError && <p role="alert" className="text-sm text-error">{finishError}</p>}
-            <DialogFooter>
-              <Button type="button" variant="secondary" disabled={completeActivity.isPending}
-                onClick={() => setFinishing(null)}>{t('dailySales.Cancel', undefined, 'Cancel')}</Button>
-              <Button type="submit" isLoading={completeActivity.isPending}>
-                {result.followUp ? (locale === 'ar' ? 'إنهاء وجدولة' : 'Complete and schedule') : t('dailySales.Complete', undefined, 'Complete')}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>}
-      </Dialog>
+      {finishing && canEdit && filteredTasks.some(task => task.id === finishing.id) &&
+        <CompleteActivityDialog activity={finishing} canCreate={canCreate} onClose={outcome => {
+          if (outcome) {
+            advance(finishing);
+            toast({variant: 'success', title: finishing.subject + ' · ' + outcomeLabel(outcome, locale === 'ar')});
+          }
+          setFinishing(null);
+        }} />}
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>

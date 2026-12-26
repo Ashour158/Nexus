@@ -9,6 +9,7 @@ import type { MetadataPrisma } from '../prisma.js';
 import { createCustomModulesService } from '../services/custom-modules.service.js';
 import { createCustomRecordsService } from '../services/custom-records.service.js';
 import { evaluateFormula } from '../services/formula-engine.js';
+import { registerColumnViews } from './column-views.js';
 
 // ── Body schemas ──────────────────────────────────────────────────────────────
 const CreateModuleBody = z.object({
@@ -66,6 +67,7 @@ export async function registerCustomModulesRoutes(app: FastifyInstance, prisma: 
 
   await app.register(
     async (r) => {
+      registerColumnViews(r, prisma);
       const READ = { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) };
       const WRITE = { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) };
       const visible = async (request: FastifyRequest, reply: FastifyReply) => {

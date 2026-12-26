@@ -469,7 +469,8 @@ export async function registerActivitiesRoutes(
           const row = await activities.rescheduleActivity(
             jwt.tenantId,
             id,
-            parsed.data.dueDate
+            parsed.data.dueDate,
+            request.headers['if-match']
           );
           return reply.send({ success: true, data: row });
         }

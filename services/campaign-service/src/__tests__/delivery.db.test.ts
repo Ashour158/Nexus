@@ -64,6 +64,25 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     expect(await db.campaignAttribution.findMany({ where: { tenantId } })).toMatchObject([{ dealId: 'win', currency: 'EGP' }]);
     expect(await db.campaignEvent.count({ where: { tenantId, type: 'converted' } })).toBe(1);
     const attribution = createAttributionService(db);
+    const cost = { amount:'40.00', currency:'EGP', reference:'Partner / 001', incurredOn:'2025-01-01' };
+    const writes = await Promise.all([1,2].map(() => attribution.postExpense(tenantId, first.id, 'marketing', cost)));
+    expect(writes.map(result => result.repeated).sort()).toEqual([false,true]);
+    expect(writes[0].id).toBe(writes[1].id);
+    await expect(attribution.postExpense(tenantId, first.id, 'marketing', {...cost, amount:'1'})).rejects.toThrow();
+    await expect(attribution.postExpense('other', first.id, 'marketing', cost)).rejects.toThrow();
+    const expectedReturn = { cost:'40.00', currency:'EGP', net:'10.03', roiPercent:'25.08' };
+    expect(await attribution.summary(tenantId, first.id, 'linear')).toMatchObject({returns:[expectedReturn]});
+    expect((await attribution.summaryAll(tenantId,'linear')).rows.find(r => r.campaignId === first.id)?.returns)
+      .toMatchObject([expectedReturn]);
+    expect(await attribution.summary(tenantId, first.id, 'last')).toMatchObject({returns:[{ roiPercent:'-100.00' }]});
+    const reversal = { reverse:writes[0].id, reason:'Supplier credit' };
+    await expect(attribution.postExpense(tenantId, second.id, 'marketing', reversal)).rejects.toThrow();
+    await attribution.postExpense(tenantId, first.id, 'marketing', reversal);
+    expect((await attribution.postExpense(tenantId, first.id, 'marketing', reversal)).repeated).toBe(true);
+    expect(await attribution.summary(tenantId, first.id, 'linear')).toMatchObject({
+      expenses:[{reference:cost.reference, reversalReason:reversal.reason}], returns:[],
+    });
+    expect(await db.campaignEvent.count({where:{tenantId,type:'expense.recorded'}})).toBe(1);
     expect(await attribution.summary(tenantId, first.id, 'first')).toMatchObject({ deals: 1, revenue: 100.05 });
     expect(await attribution.summary(tenantId, first.id, 'linear')).toMatchObject({ deals: 1, revenue: 50.03 });
     expect(await attribution.summary(tenantId, second.id, 'linear')).toMatchObject({ deals: 1, revenue: 50.02 });

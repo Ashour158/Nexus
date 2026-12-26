@@ -1,7 +1,10 @@
 'use client';
 import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
-import { useMemo, useState } from 'react';
+import { CompleteActivityDialog } from '@/components/crm/CompleteActivityDialog';
+import { outcomeLabel } from '@/components/crm/TaskOutcome';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext, useMemo, useState } from 'react';
 import { Calendar, CalendarDays, CheckCircle2, FileText, List, Mail, MessageSquare, Phone, Clock, AlertCircle, Plus } from 'lucide-react';
 import { ActivityCalendar } from '@/components/activities/ActivityCalendar';
 import {
@@ -32,7 +35,7 @@ import {
 } from '@/components/ui/dialog';
 import { RelatedRecordPicker, type RelatedToField } from '@/components/crm/record-picker';
 import { useAuthStore } from '@/stores/auth.store';
-import { useActivities, useCompleteActivity, useCreateActivity } from '@/hooks/use-activities';
+import { useActivities, useCreateActivity } from '@/hooks/use-activities';
 import { useUiStore } from '@/stores/ui.store';
 import Link from 'next/link';
 
@@ -135,7 +138,8 @@ export default function ActivitiesPage() {
     dueAfter: new Date(month.getFullYear(), month.getMonth(), 1).toISOString(),
     dueBefore: new Date(month.getFullYear(), month.getMonth() + 1, 1, 0, 0, 0, -1).toISOString(),
   }, { enabled: view === 'calendar', allPages: true });
-  const completeActivity = useCompleteActivity();
+  const ar = useContext(NavigationLocale) === 'ar';
+  const [finishing, setFinishing] = useState<ActivityItem | null>(null);
   const createActivity = useCreateActivity();
 
   const activities = useMemo(() => (activitiesQuery.data?.data ?? []) as ActivityItem[], [activitiesQuery.data]);
@@ -189,15 +193,6 @@ export default function ActivitiesPage() {
       setDraft(EMPTY_DRAFT);
     } catch (err) {
       toast({ variant: 'error', title: 'Failed to create activity' });
-    }
-  };
-
-  const handleComplete = async (id: string, subject: string) => {
-    try {
-      await completeActivity.mutateAsync({ id, outcome: 'Completed from activities page' });
-      toast({ variant: 'success', title: `"${subject}" marked as done` });
-    } catch (e) {
-      toast({ variant: 'error', title: 'Failed to complete activity' });
     }
   };
 
@@ -315,6 +310,7 @@ export default function ActivitiesPage() {
                       <> · <Link href={`/leads/${act.leadId}`} className="text-primary hover:underline">Lead</Link></>
                     )}
                   </p>
+                  {act.status === 'COMPLETED' && act.outcome && <p className="text-sm">{outcomeLabel(act.outcome, ar)}</p>}
                   {act.dueDate && (
                     <p className={`mt-0.5 text-xs ${overdue ? 'text-error font-medium' : 'text-on-surface-variant'}`}>
                       Due: {display(act.dueDate)}
@@ -327,8 +323,7 @@ export default function ActivitiesPage() {
                     <Button
                       variant="secondary"
                       className="h-7 px-2 text-xs"
-                      onClick={() => handleComplete(act.id, act.subject)}
-                      isLoading={completeActivity.isPending}
+                      onClick={() => setFinishing(act)}
                     >
                       <CheckCircle2 className="mr-1 h-3 w-3" />
                       Complete
@@ -358,6 +353,11 @@ export default function ActivitiesPage() {
         </>
       )}
 
+      {finishing && canComplete && !activitiesQuery.isError && activities.some(a => a.id === finishing.id) &&
+        <CompleteActivityDialog activity={finishing} canCreate={canCreate} onClose={outcome => {
+          if (outcome) toast({variant: 'success', title: finishing.subject + ' · ' + outcomeLabel(outcome, ar)});
+          setFinishing(null);
+        }} />}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>

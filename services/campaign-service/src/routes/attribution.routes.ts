@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { createAttributionService } from '../services/attribution.service.js';
+import { Expense, Reversal } from '../services/spend.js';
 
 const Id = z.object({ id: z.string().min(1) });
 const RecordBody = z.object({
@@ -24,6 +25,16 @@ export async function registerAttributionRoutes(
   app: FastifyInstance,
   attribution: ReturnType<typeof createAttributionService>
 ) {
+  app.post('/api/v1/campaigns/:id/expenses', {
+    preHandler: [requirePermission(PERMISSIONS.CAMPAIGNS.READ), requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE)],
+  }, async (request, reply) => {
+    const { id } = Id.parse(request.params);
+    const { sub } = (request as unknown as {user:{ sub:string }}).user;
+    const body = z.union([Expense, Reversal]).parse(request.body);
+    const data = await attribution.postExpense(tenantOf(request), id, sub, body);
+    return reply.code(data.repeated ? 200 : 201).send({ success:true, data });
+  });
+
   app.post('/api/v1/campaigns/:id/attribution', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
     const { id } = Id.parse(request.params);
     const body = RecordBody.parse(request.body);

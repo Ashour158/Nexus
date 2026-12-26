@@ -21,12 +21,13 @@ const deals = [
     amount: '200000', stageId: 's2', stage: { name: 'Discovery' }, expectedCloseDate: null },
 ] as SalesDeal[];
 const stages = stageInfo(deals, []);
-const mock = vi.hoisted(() => ({ complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
+const mock = vi.hoisted(() => ({ reschedule: vi.fn(), complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
   integration: { get: mock.calendar }, cadence: { get: mock.steps },
   telephony: { get: async () => [] },
 } }));
 vi.mock('@/hooks/use-activities', () => ({
+  useRescheduleActivity: () => ({ mutateAsync: mock.reschedule }),
   useActivities: () => ({ data: { data: mock.tasks } }),
   useCompleteActivity: () => ({ mutateAsync: mock.complete }),
   useUpdateActivity: () => ({ mutateAsync: mock.change }),
@@ -136,6 +137,28 @@ describe('sales dashboard', () => {
     }));
     expect(mock.change).not.toHaveBeenCalled();
     mock.complete.mockClear();
+  });
+
+  it('snoozes without completing and advances to an urgent open item only after success', async () => {
+    const due = new Date(today + 'T08:00:00').toISOString();
+    mock.tasks = [
+      { id: 'a', ownerId: 'owner', type: 'TASK', status: 'PLANNED', priority: 'NORMAL', subject: 'First', dueDate: due },
+      { id: 'b', ownerId: 'owner', type: 'TASK', status: 'PLANNED', priority: 'URGENT', subject: 'Second', dueDate: due },
+      { id: 'c', ownerId: 'owner', type: 'TASK', status: 'COMPLETED', priority: 'URGENT', subject: 'Closed', dueDate: due },
+    ] as Activity[];
+    mock.reschedule.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
+    renderDay();
+    fireEvent.click(screen.getByRole('button', {name: /First/}));
+    fireEvent.click(screen.getByRole('button', {name: '+30 min'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm');
+    expect(screen.getByRole('heading', {name:'First'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'Reschedule'}));
+    await screen.findByRole('heading', {name: 'Second'});
+    expect(mock.reschedule.mock.calls[0]).toEqual(mock.reschedule.mock.calls[1]);
+    expect(mock.reschedule).toHaveBeenCalledWith(expect.objectContaining({
+      id:'a', dueDate: new Date(today + 'T09:30:00').toISOString(),
+    }));
+    expect(screen.queryByRole('button', {name:'Undo'})).toBeNull();
   });
 
   it('limits My day to my tasks and avoids posting a note twice if completion fails', async () => {

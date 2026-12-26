@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { useAuthStore } from '@/stores/auth.store';
 import type { CustomField } from '@/hooks/use-custom-modules';
+import { ColumnViews } from './column-views';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 
 // A preference can only select field identities from this request's catalog.
 // Never use a cached API name, label or value when rendering a record.
@@ -53,10 +55,15 @@ export function useRecordColumns(moduleId: string | undefined, fields: CustomFie
       setTemporary(true);
     }
   }
-  const picker = key && fields.length > 0 ? (
+  const [openKey, setOpenKey] = useState<string>();
+  const label = useWorkspaceLabel();
+  const picker = key && moduleId && fields.length > 0 ? (
     <>
       <ColumnPicker key={JSON.stringify([key, fields.map(f => f.id)])}
         columns={columns} fields={fields} apply={apply} />
+      <Button variant="secondary" onClick={() => setOpenKey(key)}>{label('Saved views')}</Button>
+      {openKey === key && <ColumnViews key={key} moduleId={moduleId} fields={fields}
+        columns={columns} apply={apply} close={() => setOpenKey(undefined)} />}
       {temporary && <span role="status" className="text-xs">Column changes apply to this page only. Browser storage is unavailable.</span>}
     </>
   ) : null;

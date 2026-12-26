@@ -1,6 +1,8 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { outcomeLabel } from './TaskOutcome';
 import { useQuery } from '@tanstack/react-query';
 import { GitCommitVertical } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
@@ -26,6 +28,7 @@ export interface TimelineActivity {
   at: string;
   description?: string;
   status?: string;
+  outcome?: string | null;
 }
 
 interface HistoryEntry {
@@ -155,6 +158,7 @@ export function RecordTimeline({
 }
 
 function ActivityRow({ data }: { data: TimelineActivity }) {
+  const ar = useContext(NavigationLocale) === 'ar';
   const meta = timelineMeta(data as unknown as Record<string, unknown>);
   return (
     <>
@@ -169,6 +173,8 @@ function ActivityRow({ data }: { data: TimelineActivity }) {
           </span>
         ) : null}
       </div>
+      {data.status === 'COMPLETED' && data.outcome &&
+        <p className="mt-1 text-sm">{outcomeLabel(data.outcome, ar)}</p>}
       {data.description ? (
         <p className="mt-1 line-clamp-2 text-xs text-on-surface-variant">{data.description}</p>
       ) : null}

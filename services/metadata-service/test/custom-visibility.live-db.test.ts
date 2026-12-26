@@ -11,6 +11,64 @@ import { executeReport } from '../../reporting-service/src/lib/report-engine.js'
 const suite = process.env.NEXUS_TEST_METADATA_DATABASE_URL;
 const url = suite ?? process.env.QA_FORECAST_METADATA_DATABASE_URL;
 const fixturePath = suite ? '/nexus_suite_metadata_service' : '/qa_forecast_metadata';
+it.skipIf(!url)('persists a forty-column view across sessions without crossing owners or tenants', async () => {
+  const target = new URL(url!);
+  if (target.hostname !== '127.0.0.1' || target.pathname !== fixturePath || target.search) throw Error('Expected an isolated metadata test database');
+  const prisma = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID();
+  const actor = { tenantId, sub: 'rep', permissions: ['data:read'], roles: ['rep'] };
+  const app = Fastify();
+  app.addHook('onRequest', async req => { Object.assign(req, { user: actor }); });
+  try {
+    await registerCustomModulesRoutes(app, prisma as never);
+    const { id: moduleId } = await prisma.customModule.create({ data: { tenantId, apiName: 'Claims', label: 'Claim', pluralLabel: 'Claims' } });
+    const fieldIds = Array.from({ length: 40 }, () => randomUUID());
+    await prisma.customModuleField.createMany({ data: fieldIds.map((id, i) => ({
+      id, tenantId, moduleId, label: 'Field ' + i, apiName: 'field' + i, type: 'TEXT',
+    })) });
+    const path = '/api/v1/custom-modules/' + moduleId + '/column-views';
+    const save = (shared: boolean) => app.inject({ method: 'POST', url: path, payload: { name: 'Claims', shared, fieldIds } });
+    const read = () => app.inject(path);
+    const saved = await save(false);
+    expect(saved.statusCode).toBe(201);
+    const privateId = saved.json().data.id;
+    expect((await save(false)).statusCode).toBe(409);
+    expect((await save(true)).statusCode).toBe(403);
+    actor.sub = 'admin';
+    actor.permissions.push('settings:update');
+    expect((await read()).json().data.views).toEqual([]);
+    expect((await app.inject({ method: 'DELETE', url: path + '/' + privateId + '?version=1' })).statusCode).toBe(409);
+    const sharedId = (await save(true)).json().data.id;
+    const replace = () => app.inject({ method: 'PATCH', url: path + '/' + sharedId,
+      payload: { fieldIds: [...fieldIds].reverse(), version: 1 } });
+    expect((await replace()).statusCode).toBe(200);
+    expect((await replace()).statusCode).toBe(409);
+    actor.sub = 'rep';
+    actor.permissions = ['data:read'];
+    const list = (await read()).json().data.views;
+    expect(list).toHaveLength(2);
+    expect(list).toContainEqual(expect.objectContaining({ shared: false, fieldIds }));
+    expect(list).toContainEqual(expect.objectContaining({ shared: true, fieldIds: [...fieldIds].reverse() }));
+    expect((await app.inject({ method: 'DELETE', url: path + '/' + sharedId + '?version=2' })).statusCode).toBe(409);
+    actor.tenantId = randomUUID();
+    expect((await read()).statusCode).toBe(404);
+    actor.tenantId = tenantId;
+    await prisma.customModuleField.delete({ where: { id: fieldIds[0]! } });
+    const refreshed = (await read()).json().data.views;
+    expect(refreshed[0].changed).toBe(true);
+    expect(JSON.stringify(refreshed)).not.toContain(fieldIds[0]);
+    await prisma.customModule.update({ where: { id: moduleId }, data: { isActive: false } });
+    expect((await read()).statusCode).toBe(404);
+    await prisma.customModule.delete({ where: { id: moduleId } });
+    expect(await prisma.customColumnView.count({ where: { tenantId } })).toBe(0);
+  } finally {
+    await app.close();
+    await prisma.customModuleField.deleteMany({ where: { tenantId } });
+    await prisma.customModule.deleteMany({ where: { tenantId } });
+    await prisma.$disconnect();
+  }
+}, 30000);
+
 it.skipIf(!url)('tracks custom record access, edits, module renames and archive across search and reports', async () => {
   const target = new URL(url!);
   if (target.hostname !== '127.0.0.1' || target.pathname !== fixturePath || target.search) throw Error('Expected an isolated metadata test database');

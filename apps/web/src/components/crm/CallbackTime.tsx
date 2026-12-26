@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+
 export type CallbackTime = { time: string; zone: string };
 export const defaultTime = () => ({ time: '10:00', zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 
@@ -27,18 +30,20 @@ export function callbackInstant(day: string, { time, zone }: CallbackTime): stri
 export function CallbackFields({ day, value, change, disabled }: {
   day: string; value: CallbackTime; change: (value: CallbackTime) => void; disabled: boolean;
 }) {
+  const ar = useContext(NavigationLocale) === 'ar';
   const due = callbackInstant(day, value);
   const zones = (Intl as typeof Intl & { supportedValuesOf?: (key: 'timeZone') => string[] }).supportedValuesOf?.('timeZone');
   return <>
-    <label>Callback time
+    <label>{ar ? 'موعد معاودة الاتصال' : 'Callback time'}
       <input className="block w-full rounded border p-2" type="time" disabled={disabled} required value={value.time}
         onChange={event => change({ time: event.target.value, zone: value.zone })} />
     </label>
-    <label>Customer time zone
+    <label>{ar ? 'المنطقة الزمنية للعميل' : 'Customer time zone'}
       <input className="block w-full rounded border p-2" required disabled={disabled} list="callback-zones"
         value={value.zone} onChange={event => change({ time: value.time, zone: event.target.value })} />
     </label>
     <datalist id="callback-zones">{['UTC', ...(zones ?? [])].map(z => <option value={z} key={z} />)}</datalist>
-    <small>{due ? 'Your local time · ' + new Date(due).toLocaleString() : 'Choose a valid time zone and an unambiguous local time.'}</small>
+    <small>{due ? (ar ? 'وقتُك المحلي · ' : 'Your local time · ') + new Date(due).toLocaleString() :
+      (ar ? 'اختر منطقة زمنية صالحة ووقتًا محليًا غير ملتبس.' : 'Choose a valid time zone and an unambiguous local time.')}</small>
   </>;
 }

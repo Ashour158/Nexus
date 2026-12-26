@@ -9,7 +9,7 @@ import { useCampaigns } from '@/hooks/use-campaigns';
 import { useDeals, useDealScoringInsights } from '@/hooks/use-deals';
 import { useInvoices } from '@/hooks/use-invoices';
 import { useTickets } from '@/hooks/use-tickets';
-import { useActivities, useCreateActivity } from '@/hooks/use-activities';
+import { DealFollowUp } from './deal-follow-up';
 import { useUsers } from '@/hooks/use-users';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -66,36 +66,14 @@ function Queue({ title, query, items, scope, explain }: {
   </section>;
 }
 
-function SuggestedTask({deal}: {deal: Priority}) {
-  const ownerId = useAuthStore(s => s.userId);
-  const allowed = useAuthStore(s => s.hasPermission('activities:create') && s.hasPermission('activities:read'));
-  const dealId = deal.href.slice('/deals/'.length);
-  const prior = useActivities({type:'TASK',dealId,ownerId:ownerId ?? undefined,limit:100},
-    {enabled:allowed && !!ownerId});
-  const create = useCreateActivity();
-  if (!allowed || !ownerId || !prior.data || prior.isError) return null;
-  const source = deal.action.slice(0,200);
-  const tasks = prior.data.data.filter(t=>t.customFields?.priorityAction === source && t.status !== 'CANCELLED');
-  const active = tasks.find(t=>t.status !== 'COMPLETED');
-  return <div className="mb-3 text-sm" aria-live="polite">
-    {active || create.data ? <Link className="text-primary underline" href="/tasks">Follow-up scheduled · View tasks</Link> :
-      tasks.length ? <p>Follow-up completed. <Link href={deal.href} className="underline">Update the next step or close date</Link> to reassess this priority.</p> :
-      <button type="button" disabled={create.isPending} className="rounded-md border border-primary px-3 py-2 text-primary"
-        onClick={() => create.mutate({ownerId,dealId,type:'TASK',subject:source,priority:deal.rank >= 3 ? 'HIGH' : 'NORMAL',
-          dueDate:new Date(Date.now()+86400000).toISOString(),customFields:{priorityAction:source},attendees:[]})}>
-        {create.isPending ? 'Scheduling…' : 'Create a task for tomorrow · '+source}
-      </button>}
-    {create.isError && <p role="alert">Could not schedule this follow-up. Check your access and try again.</p>}
-  </div>;
-}
-
 function Prediction({ deal }: { deal: Priority }) {
   const uiLabel = useWorkspaceLabel();
   const query = useDealScoringInsights(deal.href.slice('/deals/'.length));
   const ai = query.data?.ai;
   return <div className="border-t border-outline-variant py-5" aria-live="polite">
     <h3 className="mb-2 font-medium">{deal.title} {uiLabel("· Deal health")}</h3>
-    <SuggestedTask deal={deal} />
+    <DealFollowUp dealId={deal.href.slice('/deals/'.length)} action={deal.action}
+      source={deal.action.slice(0,200)} urgent={deal.rank >= 3} expanded />
     {query.isLoading ? <Skeleton className="h-20" /> : query.isError ?
       <button className="text-sm underline" onClick={() => void query.refetch()}>{uiLabel("Retry prediction")}</button> :
       <>

@@ -149,6 +149,15 @@ describe('completeActivity', () => {
     expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
   });
 
+  it('rejects snoozing closed work or moving deadlines into the past', async () => {
+    for (const id of ['done', 'cancelled']) {
+      await expect(svc.rescheduleActivity(TENANT, id, new Date(Date.now() + 10000).toISOString()))
+        .rejects.toThrow('Cannot reschedule');
+    }
+    await expect(svc.rescheduleActivity(TENANT, 'act_1', new Date(0).toISOString()))
+      .rejects.toThrow('Choose a future due date');
+  });
+
   it('sets completedAt to now and stores outcome', async () => {
     const res = await svc.completeActivity(TENANT, 'act_1', 'Completed successfully');
     expect((res as { completedAt?: Date | null }).completedAt).toBeTruthy();

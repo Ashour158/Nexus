@@ -1,0 +1,731 @@
+role,area,page,result,rationale,HTTP codes seen,visible actions (first 14)
+SUPER_ADMIN,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Resume setup; Dismiss checklist; Set up your company profile N; Create your first pipeline Mo; Invite a teammate Collaborate; Add or import customers Creat; Skip for now; Refresh work list
+SUPER_ADMIN,Module,/inbox,OPENS,Opened without errors. Opening is not a functional pass,,Connect Gmail; Connect Outlook
+SUPER_ADMIN,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Import; Bulk edit; Export; Add Task
+SUPER_ADMIN,Module,/leads,OPENS,Opened without errors. Opening is not a functional pass,,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Import; Export; Table; Kanban; Show first-touch SLA
+SUPER_ADMIN,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; New deal; Value; Close date
+SUPER_ADMIN,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools; New deal
+SUPER_ADMIN,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Duplicates; Views; Create New Contact; Compact rows; Karim Import; Omar Consent; Prev
+SUPER_ADMIN,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,New account; Import; Export; Views; Duplicates; List; Map; Choose columns; Prev; Next
+SUPER_ADMIN,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Quote templates; Start from RFQ; New quote; Active; Archived; Previous; Next
+SUPER_ADMIN,Module,/modules/compliance_review,OPENS,Opened without errors. Opening is not a functional pass,,Configure; Export; New compliance review; Archived records
+SUPER_ADMIN,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,Export; Previous; Next
+SUPER_ADMIN,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+SUPER_ADMIN,Module,/analytics/reports/builder,OPENS,Opened without errors. Opening is not a functional pass,,Dashboards; Pipeline by Stage Open deals g; Monthly Invoices Issued Net am; Quotes by Latest Event Origina; Lead Source Breakdown One lead; Support Tickets by Priority On; Commission Amounts by Latest E; Add; Metric; Formula; Run Report; Save; Table; Bar
+SUPER_ADMIN,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Dismiss setup checklist; Invite your first user; Define a role; Set up a pipeline; Add a custom field; Create a workflow; Guided Setup; Personal Settings; Account & Security; Company Settings; Currencies; Taxes; Legal Entities & E-Invoicing N; CPQ Margin Guardrails NEW
+SUPER_ADMIN,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+SUPER_ADMIN,Module,/settings/integrations,OPENS,Opened without errors. Opening is not a functional pass,,Docs
+SUPER_ADMIN,Module,/integrations,PARTIAL,Opens; a provider or endpoint is unavailable,503,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+SUPER_ADMIN,Module,/settings/integrations/webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Integration Hub; New webhook
+SUPER_ADMIN,Module,/settings/company,OPENS,Opened without errors. Opening is not a functional pass,,Sales pipelines and stages; Save changes
+SUPER_ADMIN,Module,/settings/org-structure,OPENS,Opened without errors. Opening is not a functional pass,,Departments; Levels; New department
+SUPER_ADMIN,Module,/org-chart,OPENS,Opened without errors. Opening is not a functional pass,,Collapse reports
+SUPER_ADMIN,Module,/settings/users,OPENS,Opened without errors. Opening is not a functional pass,,+ Invite User; Transfer CRM ownership; Assign roles; Deactivate; Reset password
+SUPER_ADMIN,Module,/settings/roles,OPENS,Opened without errors. Opening is not a functional pass,,Create custom role; ADMINsystem; CUSTOMER_SUCCESSsystem; FINANCEsystem; MARKETINGsystem; READ_ONLYsystem; SALES_MANAGERsystem; SALES_REPsystem; SUPER_ADMINsystem; Save permissions
+SUPER_ADMIN,Module,/status,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+SUPER_ADMIN,Module,/settings/custom-fields,OPENS,Opened without errors. Opening is not a functional pass,,Add Field; Contacts; Deals; Leads; Accounts
+SUPER_ADMIN,Module,/settings/modules,OPENS,Opened without errors. Opening is not a functional pass,,New module; 📦 Compliance reviews; View records; Configure; Delete Compliance review
+SUPER_ADMIN,Module,/settings/scoring-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+SUPER_ADMIN,Module,/settings/company/pipelines,OPENS,Opened without errors. Opening is not a functional pass,,Company settings; + New Pipeline; Edit stages; Unset default; Archive; Set default
+SUPER_ADMIN,Module,/settings/tax,OPENS,Opened without errors. Opening is not a functional pass,,Add Zone; Add Rate
+SUPER_ADMIN,Module,/settings/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Save numbering; Add tier
+SUPER_ADMIN,Module,/settings/sso,PARTIAL,Opens; a provider or endpoint is unavailable,404,🔷 Microsoft Azure AD; 🔑 Okta; 🟢 Google Workspace; 🔐 Generic SAML 2.0; Save Configuration
+SUPER_ADMIN,Module,/settings/data-privacy,OPENS,Opened without errors. Opening is not a functional pass,,Transfer selected records; Prepare JSON export; Submit erasure request
+SUPER_ADMIN,Module,/settings/gdpr,OPENS,Opened without errors. Opening is not a functional pass,,Submit Erasure Request
+SUPER_ADMIN,Module,/settings/duplicates,OPENS,Opened without errors. Opening is not a functional pass,,Scan Now; All; contact; account
+SUPER_ADMIN,Module,/recycle-bin,OPENS,Opened without errors. Opening is not a functional pass,,All; Leads; Contacts; Accounts; Deals
+SUPER_ADMIN,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Freeze period; Collapse Salma Owner; Submit Forecast
+SUPER_ADMIN,Module,/planning,OPENS,Opened without errors. Opening is not a functional pass,,Set Quota
+SUPER_ADMIN,Module,/rfqs,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create RFQ; + New RFQ
+SUPER_ADMIN,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Inbox; Policies; My Pending; All; Pending; Escalated; Approved; Rejected; Refresh
+SUPER_ADMIN,Module,/settings/quote-automation,OPENS,Opened without errors. Opening is not a functional pass,,Save milestones; Validate & add rule; Preview; Move up 1; Move down 1; Remove section 1; Move up 2; Move down 2; Remove section 2; Move up 3; Move down 3; Remove section 3; Move up 4; Move down 4
+SUPER_ADMIN,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Import; Bulk edit; Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d); Deal
+SUPER_ADMIN,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; Integrations; + Add Event
+SUPER_ADMIN,Module,/notes,OPENS,Opened without errors. Opening is not a functional pass,,New Note; All Notes; Pinned; Create; Prev; Next
+SUPER_ADMIN,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh; Upload document
+SUPER_ADMIN,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,Export; New Product; Products; Kits; Vendors
+SUPER_ADMIN,Module,/invoices,OPENS,Opened without errors. Opening is not a functional pass,,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+SUPER_ADMIN,Module,/billing,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+SUPER_ADMIN,Module,/contracts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED
+SUPER_ADMIN,Module,/incentives,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/commission,OPENS,Opened without errors. Opening is not a functional pass,,Statements; Plans & Rules; Export; Download payroll reconciliatio
+SUPER_ADMIN,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+SUPER_ADMIN,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,My dashboard; Dashboard builder; Report builder; Deals; Leads; Quotes; Invoices; Tickets; Commissions; Customize report; Share; Export; Previous
+SUPER_ADMIN,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+SUPER_ADMIN,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+SUPER_ADMIN,Module,/reporting,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/workflows,OPENS,Opened without errors. Opening is not a functional pass,,+ New Workflow; Workflows; Executions
+SUPER_ADMIN,Module,/command-center,OPENS,Opened without errors. Opening is not a functional pass,,New journey
+SUPER_ADMIN,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Quick enroll; Create; All cadences; Contacts; Leads
+SUPER_ADMIN,Module,/territories,OPENS,Opened without errors. Opening is not a functional pass,,+ New Territory; Territories; Routing Logs; Test Assignment; + Add Territory
+SUPER_ADMIN,Module,/settings/migration,OPENS,Opened without errors. Opening is not a functional pass,,Salesforce Export as CSV from; HubSpot Export from contacts o; CSV or Excel Plain text or XLS; Leads; Contacts; Accounts / Companies; Deals; Tasks; Activities; Next: Upload File
+SUPER_ADMIN,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,K Karim Import +201000000002
+SUPER_ADMIN,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,New article; Export; Search; Clear search
+SUPER_ADMIN,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Views; SLA policies; New ticket; Refresh; TKT-000002; TKT-000001
+SUPER_ADMIN,Module,/campaigns,OPENS,Opened without errors. Opening is not a functional pass,,Segments; Journeys; Attribution; Export; Refresh; New campaign
+SUPER_ADMIN,Module,/campaigns/segments,OPENS,Opened without errors. Opening is not a functional pass,,Require email consent and excl; Remove condition; Add condition; Preview; Save segment; Evaluate; View members
+SUPER_ADMIN,Module,/campaigns/journeys,OPENS,Opened without errors. Opening is not a functional pass,,Create campaign; Create and activate workflow j; Create journey
+SUPER_ADMIN,Module,/campaigns/attribution,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Module,/chatbot,OPENS,Opened without errors. Opening is not a functional pass,,Conversations; Configuration; Analytics
+SUPER_ADMIN,Module,/portal/settings,OPENS,Opened without errors. Opening is not a functional pass,,Save settings
+SUPER_ADMIN,Module,/dashboard/executive,OPENS,Opened without errors. Opening is not a functional pass,,"Resume setup; Dismiss checklist; Set up your company profile N; Create your first pipeline Mo; Invite a teammate Collaborate; Add or import customers Creat; Skip for now; New Deal; WON DEAL VALUE $12,000 0.0% v; WIN RATE 100.0% 0.0% vs last; ACTIVE DEALS 5 0.0% vs last m; AVG DEAL SIZE $12,000 0.0% vs; View all"
+SUPER_ADMIN,Module,/dashboard/sales,OPENS,Opened without errors. Opening is not a functional pass,,"Executive summary; Team overview; My day; New deal; View open pipeline; 5 open deals; Qualification · 4 deals · USD; Proposal · 1 deal · USD 5,100; Value; Count; Overdue · 0 deals · USD 0; This week · 0 deals · USD 0; Next week · 5 deals · USD 20,1; Later · 0 deals · USD 0"
+SUPER_ADMIN,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+SUPER_ADMIN,Module,/onboarding,OPENS,Opened without errors. Opening is not a functional pass,,Company; Pipeline; Invite team; Import data; Done; Save & continue; Skip setup — go to dashboard
+SUPER_ADMIN,Module,/deals/cmy0azyuc0bswaoymi60uuoyv,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Preview stage requirements; Journey; Health; Notes; Qualification · MEDDPICC
+SUPER_ADMIN,Module,/deals/cmy0axl9v0aupaoymnmuucgi4,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Preview stage requirements; Journey; Health; Notes; Qualification · MEDDPICC
+SUPER_ADMIN,Module,/deals/cmy0ay3v10b30aoymzgpflhuo,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Preview stage requirements; Journey; Health; Notes; Qualification · MEDDPICC
+SUPER_ADMIN,Module,/deals/cmy0azst00bokaoymhl5i2g80,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Approve this revision; Preview stage requirements; Journey; Health; Notes
+SUPER_ADMIN,Module,/deals/cmy0bqsoz0hpcaoymv0mc30y0,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Preview stage requirements; Journey; Health; Notes; Qualification · MEDDPICC
+SUPER_ADMIN,Module,/deals/cmy0bqx2x0htxaoym6j859x4f,OPENS,Opened without errors. Opening is not a functional pass,,Back; Follow; Call; Log Call; Add Note; Email; Convert to Renewal; Edit deal or change stage; Delete deal; Preview stage requirements; Journey; Health; Notes; Qualification · MEDDPICC
+SUPER_ADMIN,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Dismiss setup checklist; Invite your first user; Define a role; Set up a pipeline; Add a custom field; Create a workflow; Guided Setup; Personal Settings; Account & Security; Company Settings; Currencies; Taxes; Legal Entities & E-Invoicing N; CPQ Margin Guardrails NEW
+SUPER_ADMIN,Settings,/settings/setup,OPENS,Opened without errors. Opening is not a functional pass,,Preview rules; Routing; Approvals; Currencies; Team structure; Services business شركة خدمات C; Product business شركة منتجات D; Regulated business شركة خاضعة
+SUPER_ADMIN,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+SUPER_ADMIN,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+SUPER_ADMIN,Settings,/settings/company,OPENS,Opened without errors. Opening is not a functional pass,,Sales pipelines and stages; Save changes
+SUPER_ADMIN,Settings,/settings/currencies,OPENS,Opened without errors. Opening is not a functional pass,,Add Currency; Set base; Record rate
+SUPER_ADMIN,Settings,/settings/tax,OPENS,Opened without errors. Opening is not a functional pass,,Add Zone; Add Rate
+SUPER_ADMIN,Settings,/settings/legal-entities,OPENS,Opened without errors. Opening is not a functional pass,,Add Subsidiary
+SUPER_ADMIN,Settings,/settings/margin-rules,OPENS,Opened without errors. Opening is not a functional pass,,Add Rule
+SUPER_ADMIN,Settings,/settings/modules,OPENS,Opened without errors. Opening is not a functional pass,,New module; 📦 Compliance reviews; View records; Configure; Delete Compliance review
+SUPER_ADMIN,Settings,/settings/coding-rules,OPENS,Opened without errors. Opening is not a functional pass,,Create rule; Active; Archived; ACCOUNT-000006; Archive; ACCOUNT-000005; ACCOUNT-000004; ACCOUNT-000003; ACCOUNT-000002; ACCOUNT-000001; Previous; Next
+SUPER_ADMIN,Settings,/settings/company/pipelines,OPENS,Opened without errors. Opening is not a functional pass,,Company settings; + New Pipeline; Edit stages; Unset default; Archive; Set default
+SUPER_ADMIN,Settings,/settings/customization,OPENS,Opened without errors. Opening is not a functional pass,,Minimal Sales Preset; Enable All (16); Modules & Features (15/16); Branding & Terminology; Platform Studios; Toggle Multi-Pipeline & Deal R; Toggle Sales Forecasting & Quo; Toggle Product Catalog & Price; Toggle Commission & Incentives; Toggle Multi-Entity & E-Invoic; Toggle CPQ Margin Guardrails &; Toggle Regional Payment Links; Toggle Email Sequences & Caden; Toggle WhatsApp Business Messa
+SUPER_ADMIN,Settings,/settings/flags,OPENS,Opened without errors. Opening is not a functional pass,,Create flag
+SUPER_ADMIN,Settings,/settings/health,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Review base currency and rates
+SUPER_ADMIN,Settings,/settings/tenants,OPENS,Opened without errors. Opening is not a functional pass,,
+SUPER_ADMIN,Settings,/settings/territories,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add territory
+SUPER_ADMIN,Settings,/settings/system,OPENS,Opened without errors. Opening is not a functional pass,,Save settings
+SUPER_ADMIN,Settings,/settings/users,OPENS,Opened without errors. Opening is not a functional pass,,+ Invite User; Transfer CRM ownership; Assign roles; Deactivate; Reset password
+SUPER_ADMIN,Settings,/settings/roles,OPENS,Opened without errors. Opening is not a functional pass,,Create custom role; ADMINsystem; CUSTOMER_SUCCESSsystem; FINANCEsystem; MARKETINGsystem; READ_ONLYsystem; SALES_MANAGERsystem; SALES_REPsystem; SUPER_ADMINsystem; Save permissions
+SUPER_ADMIN,Settings,/settings/field-permissions,EXPECTED DENIAL,Says access is restricted,,Accounts; Contacts; Deals; Leads; Save rule
+SUPER_ADMIN,Settings,/settings/org-structure,OPENS,Opened without errors. Opening is not a functional pass,,Departments; Levels; New department
+SUPER_ADMIN,Settings,/settings/data-sharing,EXPECTED DENIAL,Says access is restricted,,Refresh; Save default; Open account to everyone in th; Open contact to everyone in th; Open deal to everyone in the c; Open lead to everyone in the c; Add rule; Delete Finance account directo
+SUPER_ADMIN,Settings,/settings/sso,PARTIAL,Opens; a provider or endpoint is unavailable,404,🔷 Microsoft Azure AD; 🔑 Okta; 🟢 Google Workspace; 🔐 Generic SAML 2.0; Save Configuration
+SUPER_ADMIN,Settings,/settings/audit,OPENS,Opened without errors. Opening is not a functional pass,,View administrator changes and; Failed operations; Blocked operations; Completed with warnings; Backfill executions; Replay operations; Reconciliation operations; Last 24 hours; Last 7 days; Export CSV
+SUPER_ADMIN,Settings,/settings/operations,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; leads import; Assign to me; Review
+SUPER_ADMIN,Settings,/settings/data-privacy,OPENS,Opened without errors. Opening is not a functional pass,,Transfer selected records; Prepare JSON export; Submit erasure request
+SUPER_ADMIN,Settings,/settings/gdpr,OPENS,Opened without errors. Opening is not a functional pass,,Submit Erasure Request
+SUPER_ADMIN,Settings,/settings/custom-fields,OPENS,Opened without errors. Opening is not a functional pass,,Add Field; Contacts; Deals; Leads; Accounts
+SUPER_ADMIN,Settings,/settings/validation-rules,OPENS,Opened without errors. Opening is not a functional pass,,Create and activate
+SUPER_ADMIN,Settings,/settings/schema-builder,OPENS,Opened without errors. Opening is not a functional pass,,Copy JSON; Refresh; Zoom out; Zoom in; Reset zoom
+SUPER_ADMIN,Settings,/settings/global-picklist-sets,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Create set
+SUPER_ADMIN,Settings,/settings/layouts,OPENS,Opened without errors. Opening is not a functional pass,,New layout; Refresh
+SUPER_ADMIN,Settings,/settings/review-process,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Configuration; Pending changes; Save config
+SUPER_ADMIN,Settings,/settings/config-export-import,OPENS,Opened without errors. Opening is not a functional pass,,Export configuration; Dry run (preview); Apply import
+SUPER_ADMIN,Settings,/settings/label-translations,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add translation
+SUPER_ADMIN,Settings,/settings/workflow-builder,OPENS,Opened without errors. Opening is not a functional pass,,New rule; Refresh
+SUPER_ADMIN,Settings,/settings/workflows,OPENS,Opened without errors. Opening is not a functional pass,,+ New Workflow
+SUPER_ADMIN,Settings,/settings/automation-rules,OPENS,Opened without errors. Opening is not a functional pass,,New rule; Create your first rule
+SUPER_ADMIN,Settings,/settings/scoring-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+SUPER_ADMIN,Settings,/settings/threshold-alerts,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add alert
+SUPER_ADMIN,Settings,/settings/quote-automation,OPENS,Opened without errors. Opening is not a functional pass,,Save milestones; Validate & add rule; Preview; Move up 1; Move down 1; Remove section 1; Move up 2; Move down 2; Remove section 2; Move up 3; Move down 3; Remove section 3; Move up 4; Move down 4
+SUPER_ADMIN,Settings,/settings/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Save numbering; Add tier
+SUPER_ADMIN,Settings,/settings/assignment-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+SUPER_ADMIN,Settings,/settings/escalation-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+SUPER_ADMIN,Settings,/settings/blueprint-transitions,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+SUPER_ADMIN,Settings,/settings/approval-processes,OPENS,Opened without errors. Opening is not a functional pass,,New process; Refresh
+SUPER_ADMIN,Settings,/settings/migration,OPENS,Opened without errors. Opening is not a functional pass,,Salesforce Export as CSV from; HubSpot Export from contacts o; CSV or Excel Plain text or XLS; Leads; Contacts; Accounts / Companies; Deals; Tasks; Activities; Next: Upload File
+SUPER_ADMIN,Settings,/settings/data-quality,OPENS,Opened without errors. Opening is not a functional pass,,Accounts; Contacts
+SUPER_ADMIN,Settings,/settings/duplicates,OPENS,Opened without errors. Opening is not a functional pass,,Scan Now; All; contact; account
+SUPER_ADMIN,Settings,/settings/duplicate-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule; Scan now
+SUPER_ADMIN,Settings,/settings/scheduled-jobs,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add job
+SUPER_ADMIN,Settings,/settings/mapping-templates,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Create template
+SUPER_ADMIN,Settings,/settings/sandbox-promotions,OPENS,Opened without errors. Opening is not a functional pass,,Request Promotion
+SUPER_ADMIN,Settings,/settings/setup-audit,OPENS,Opened without errors. Opening is not a functional pass,,Previous; Next
+SUPER_ADMIN,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+SUPER_ADMIN,Settings,/settings/templates,OPENS,Opened without errors. Opening is not a functional pass,,New template; Refresh; Quote Proposal Sent; Quote Expiring Reminder; Invoice Payment Reminder; Deal Follow-Up Check-In; Upcoming Meeting SMS Reminder; Invoice Overdue SMS Alert
+SUPER_ADMIN,Settings,/settings/integrations,OPENS,Opened without errors. Opening is not a functional pass,,Docs
+SUPER_ADMIN,Settings,/settings/integrations/slack,PARTIAL,Opens; a provider or endpoint is unavailable,503,Connect with OAuth; Save rules
+SUPER_ADMIN,Settings,/settings/integrations/teams,PARTIAL,Opens; a provider or endpoint is unavailable,503,Connect with OAuth; Save rules
+SUPER_ADMIN,Settings,/settings/integrations/zatca,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+SUPER_ADMIN,Settings,/settings/integrations/webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Integration Hub; New webhook
+SUPER_ADMIN,Settings,/settings/outbound-webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add subscription
+SUPER_ADMIN,Settings,/settings/mail-accounts,OPENS,Opened without errors. Opening is not a functional pass,,Add account; Add your first account
+SUPER_ADMIN,Settings,/settings/api-keys,PARTIAL,Opens; a provider or endpoint is unavailable,404,New token
+SUPER_ADMIN,Settings,/settings/ai-models,OPENS,Opened without errors. Opening is not a functional pass,,Retrain deal-win; Retrain lead-convert
+SUPER_ADMIN,Settings,/settings/ai-agents,OPENS,Opened without errors. Opening is not a functional pass,,Test Redaction
+ADMIN,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list; Amina Admin ADMIN Review permi; Fady Finance FINANCE Review pe; Mira Market MARKETING Review p; Omar Reader READ_ONLY Review p; Show all 12
+ADMIN,Module,/inbox,OPENS,Opened without errors. Opening is not a functional pass,,Connect Gmail; Connect Outlook
+ADMIN,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Import; Bulk edit; Export; Add Task
+ADMIN,Module,/settings/users,OPENS,Opened without errors. Opening is not a functional pass,,+ Invite User; Transfer CRM ownership; Assign roles; Deactivate; Reset password
+ADMIN,Module,/settings/roles,OPENS,Opened without errors. Opening is not a functional pass,,Create custom role; ADMINsystem; CUSTOMER_SUCCESSsystem; FINANCEsystem; MARKETINGsystem; READ_ONLYsystem; SALES_MANAGERsystem; SALES_REPsystem; SUPER_ADMINsystem; Save permissions
+ADMIN,Module,/settings/data-quality,OPENS,Opened without errors. Opening is not a functional pass,,Accounts; Contacts
+ADMIN,Module,/settings/audit,OPENS,Opened without errors. Opening is not a functional pass,,View administrator changes and; Failed operations; Blocked operations; Completed with warnings; Backfill executions; Replay operations; Reconciliation operations; Last 24 hours; Last 7 days; Export CSV
+ADMIN,Module,/dashboard/sales,OPENS,Opened without errors. Opening is not a functional pass,,"Executive summary; Team overview; My day; New deal; View open pipeline; 5 open deals; Qualification · 4 deals · USD; Proposal · 1 deal · USD 5,000; Value; Count; Overdue · 0 deals · USD 0; This week · 0 deals · USD 0; Next week · 5 deals · USD 20,0; Later · 0 deals · USD 0"
+ADMIN,Module,/modules/compliance_review,OPENS,Opened without errors. Opening is not a functional pass,,Configure; Export; New compliance review; Archived records
+ADMIN,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,Export; Previous; Next
+ADMIN,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+ADMIN,Module,/analytics/reports/builder,OPENS,Opened without errors. Opening is not a functional pass,,Dashboards; Pipeline by Stage Open deals g; Monthly Invoices Issued Net am; Quotes by Latest Event Origina; Lead Source Breakdown One lead; Support Tickets by Priority On; Commission Amounts by Latest E; Add; Metric; Formula; Run Report; Save; Table; Bar
+ADMIN,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Dismiss setup checklist; Invite your first user; Define a role; Set up a pipeline; Add a custom field; Create a workflow; Guided Setup; Personal Settings; Account & Security; Company Settings; Currencies; Taxes; Legal Entities & E-Invoicing N; CPQ Margin Guardrails NEW
+ADMIN,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+ADMIN,Module,/settings/integrations,OPENS,Opened without errors. Opening is not a functional pass,,Docs
+ADMIN,Module,/integrations,PARTIAL,Opens; a provider or endpoint is unavailable,503,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+ADMIN,Module,/settings/integrations/webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Integration Hub; New webhook
+ADMIN,Module,/settings/company,OPENS,Opened without errors. Opening is not a functional pass,,Sales pipelines and stages; Save changes
+ADMIN,Module,/settings/org-structure,OPENS,Opened without errors. Opening is not a functional pass,,Departments; Levels; New department
+ADMIN,Module,/org-chart,OPENS,Opened without errors. Opening is not a functional pass,,Collapse reports
+ADMIN,Module,/status,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+ADMIN,Module,/settings/custom-fields,OPENS,Opened without errors. Opening is not a functional pass,,Add Field; Contacts; Deals; Leads; Accounts
+ADMIN,Module,/settings/modules,OPENS,Opened without errors. Opening is not a functional pass,,New module; 📦 Compliance reviews; View records; Configure; Delete Compliance review
+ADMIN,Module,/settings/scoring-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+ADMIN,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+ADMIN,Module,/settings/tax,OPENS,Opened without errors. Opening is not a functional pass,,Add Zone; Add Rate
+ADMIN,Module,/settings/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Save numbering; Add tier
+ADMIN,Module,/settings/sso,PARTIAL,Opens; a provider or endpoint is unavailable,404,🔷 Microsoft Azure AD; 🔑 Okta; 🟢 Google Workspace; 🔐 Generic SAML 2.0; Save Configuration
+ADMIN,Module,/settings/data-privacy,OPENS,Opened without errors. Opening is not a functional pass,,Transfer selected records; Prepare JSON export; Submit erasure request
+ADMIN,Module,/settings/gdpr,OPENS,Opened without errors. Opening is not a functional pass,,Submit Erasure Request
+ADMIN,Module,/settings/duplicates,OPENS,Opened without errors. Opening is not a functional pass,,Scan Now; All; contact; account
+ADMIN,Module,/recycle-bin,OPENS,Opened without errors. Opening is not a functional pass,,All; Leads; Contacts; Accounts; Deals
+ADMIN,Module,/leads,OPENS,Opened without errors. Opening is not a functional pass,,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Import; Export; Table; Kanban; Show first-touch SLA
+ADMIN,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; New deal; Value; Close date
+ADMIN,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools; New deal
+ADMIN,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Quote templates; Start from RFQ; New quote; Active; Archived; Previous; Next
+ADMIN,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Freeze period; Collapse Salma Owner; Submit Forecast
+ADMIN,Module,/planning,OPENS,Opened without errors. Opening is not a functional pass,,Set Quota
+ADMIN,Module,/rfqs,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create RFQ; + New RFQ
+ADMIN,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Inbox; Policies; My Pending; All; Pending; Escalated; Approved; Rejected; Refresh
+ADMIN,Module,/settings/quote-automation,OPENS,Opened without errors. Opening is not a functional pass,,Save milestones; Validate & add rule; Preview; Move up 1; Move down 1; Remove section 1; Move up 2; Move down 2; Remove section 2; Move up 3; Move down 3; Remove section 3; Move up 4; Move down 4
+ADMIN,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Duplicates; Views; Create New Contact; Compact rows; Hana Prospect; Karim Import; Omar Consent
+ADMIN,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,New account; Import; Export; Views; Duplicates; List; Map; Choose columns; Prev; Next
+ADMIN,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Import; Bulk edit; Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d); Deal
+ADMIN,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; Integrations; + Add Event
+ADMIN,Module,/notes,OPENS,Opened without errors. Opening is not a functional pass,,New Note; All Notes; Pinned; Create; Prev; Next
+ADMIN,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh; Upload document
+ADMIN,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,Export; New Product; Products; Kits; Vendors
+ADMIN,Module,/invoices,OPENS,Opened without errors. Opening is not a functional pass,,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+ADMIN,Module,/billing,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+ADMIN,Module,/contracts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED
+ADMIN,Module,/incentives,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/commission,OPENS,Opened without errors. Opening is not a functional pass,,Statements; Plans & Rules; Export; Download payroll reconciliatio
+ADMIN,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+ADMIN,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,My dashboard; Dashboard builder; Report builder; Deals; Leads; Quotes; Invoices; Tickets; Commissions; Customize report; Share; Export; Previous
+ADMIN,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+ADMIN,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+ADMIN,Module,/reporting,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/workflows,OPENS,Opened without errors. Opening is not a functional pass,,+ New Workflow; Workflows; Executions
+ADMIN,Module,/command-center,OPENS,Opened without errors. Opening is not a functional pass,,New journey
+ADMIN,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Quick enroll; Create; All cadences; Contacts; Leads
+ADMIN,Module,/territories,OPENS,Opened without errors. Opening is not a functional pass,,+ New Territory; Territories; Routing Logs; Test Assignment; + Add Territory
+ADMIN,Module,/settings/migration,OPENS,Opened without errors. Opening is not a functional pass,,Salesforce Export as CSV from; HubSpot Export from contacts o; CSV or Excel Plain text or XLS; Leads; Contacts; Accounts / Companies; Deals; Tasks; Activities; Next: Upload File
+ADMIN,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,K Karim Import +201000000002
+ADMIN,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,New article; Export; Search; Clear search
+ADMIN,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Views; SLA policies; New ticket; Refresh; TKT-000002; TKT-000001
+ADMIN,Module,/campaigns,OPENS,Opened without errors. Opening is not a functional pass,,Segments; Journeys; Attribution; Export; Refresh; New campaign
+ADMIN,Module,/campaigns/segments,OPENS,Opened without errors. Opening is not a functional pass,,Require email consent and excl; Remove condition; Add condition; Preview; Save segment; Evaluate; View members
+ADMIN,Module,/campaigns/journeys,OPENS,Opened without errors. Opening is not a functional pass,,Create campaign; Create and activate workflow j; Create journey
+ADMIN,Module,/campaigns/attribution,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Module,/chatbot,OPENS,Opened without errors. Opening is not a functional pass,,Conversations; Configuration; Analytics
+ADMIN,Module,/portal/settings,OPENS,Opened without errors. Opening is not a functional pass,,Save settings
+ADMIN,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+ADMIN,Settings,/settings/users,OPENS,Opened without errors. Opening is not a functional pass,,+ Invite User; Transfer CRM ownership; Assign roles; Deactivate; Reset password
+ADMIN,Settings,/settings/roles,OPENS,Opened without errors. Opening is not a functional pass,,Create custom role; ADMINsystem; CUSTOMER_SUCCESSsystem; FINANCEsystem; MARKETINGsystem; READ_ONLYsystem; SALES_MANAGERsystem; SALES_REPsystem; SUPER_ADMINsystem; Save permissions
+ADMIN,Settings,/settings/data-quality,OPENS,Opened without errors. Opening is not a functional pass,,Accounts; Contacts
+ADMIN,Settings,/settings/audit,OPENS,Opened without errors. Opening is not a functional pass,,View administrator changes and; Failed operations; Blocked operations; Completed with warnings; Backfill executions; Replay operations; Reconciliation operations; Last 24 hours; Last 7 days; Export CSV
+ADMIN,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Dismiss setup checklist; Invite your first user; Define a role; Set up a pipeline; Add a custom field; Create a workflow; Guided Setup; Personal Settings; Account & Security; Company Settings; Currencies; Taxes; Legal Entities & E-Invoicing N; CPQ Margin Guardrails NEW
+ADMIN,Settings,/settings/setup,OPENS,Opened without errors. Opening is not a functional pass,,Preview rules; Routing; Approvals; Currencies; Team structure; Services business شركة خدمات C; Product business شركة منتجات D; Regulated business شركة خاضعة
+ADMIN,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+ADMIN,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+ADMIN,Settings,/settings/company,OPENS,Opened without errors. Opening is not a functional pass,,Sales pipelines and stages; Save changes
+ADMIN,Settings,/settings/currencies,OPENS,Opened without errors. Opening is not a functional pass,,Add Currency; Set base; Record rate
+ADMIN,Settings,/settings/tax,OPENS,Opened without errors. Opening is not a functional pass,,Add Zone; Add Rate
+ADMIN,Settings,/settings/legal-entities,OPENS,Opened without errors. Opening is not a functional pass,,Add Subsidiary
+ADMIN,Settings,/settings/margin-rules,OPENS,Opened without errors. Opening is not a functional pass,,Add Rule
+ADMIN,Settings,/settings/modules,OPENS,Opened without errors. Opening is not a functional pass,,New module; 📦 Compliance reviews; View records; Configure; Delete Compliance review
+ADMIN,Settings,/settings/coding-rules,OPENS,Opened without errors. Opening is not a functional pass,,Create rule; Active; Archived; ACCOUNT-000006; Archive; ACCOUNT-000005; ACCOUNT-000004; ACCOUNT-000003; ACCOUNT-000002; ACCOUNT-000001; Previous; Next
+ADMIN,Settings,/settings/customization,OPENS,Opened without errors. Opening is not a functional pass,,Minimal Sales Preset; Enable All (16); Modules & Features (15/16); Branding & Terminology; Platform Studios; Toggle Multi-Pipeline & Deal R; Toggle Sales Forecasting & Quo; Toggle Product Catalog & Price; Toggle Commission & Incentives; Toggle Multi-Entity & E-Invoic; Toggle CPQ Margin Guardrails &; Toggle Regional Payment Links; Toggle Email Sequences & Caden; Toggle WhatsApp Business Messa
+ADMIN,Settings,/settings/flags,OPENS,Opened without errors. Opening is not a functional pass,,Create flag
+ADMIN,Settings,/settings/health,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Review base currency and rates
+ADMIN,Settings,/settings/tenants,OPENS,Opened without errors. Opening is not a functional pass,,
+ADMIN,Settings,/settings/territories,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add territory
+ADMIN,Settings,/settings/system,OPENS,Opened without errors. Opening is not a functional pass,,Save settings
+ADMIN,Settings,/settings/field-permissions,EXPECTED DENIAL,Says access is restricted,,Accounts; Contacts; Deals; Leads; Save rule
+ADMIN,Settings,/settings/org-structure,OPENS,Opened without errors. Opening is not a functional pass,,Departments; Levels; New department
+ADMIN,Settings,/settings/data-sharing,EXPECTED DENIAL,Says access is restricted,,Refresh; Save default; Open account to everyone in th; Open contact to everyone in th; Open deal to everyone in the c; Open lead to everyone in the c; Add rule; Delete Finance account directo
+ADMIN,Settings,/settings/sso,PARTIAL,Opens; a provider or endpoint is unavailable,404,🔷 Microsoft Azure AD; 🔑 Okta; 🟢 Google Workspace; 🔐 Generic SAML 2.0; Save Configuration
+ADMIN,Settings,/settings/operations,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; leads import; Assign to me; Review
+ADMIN,Settings,/settings/data-privacy,OPENS,Opened without errors. Opening is not a functional pass,,Transfer selected records; Prepare JSON export; Submit erasure request
+ADMIN,Settings,/settings/gdpr,OPENS,Opened without errors. Opening is not a functional pass,,Submit Erasure Request
+ADMIN,Settings,/settings/custom-fields,OPENS,Opened without errors. Opening is not a functional pass,,Add Field; Contacts; Deals; Leads; Accounts
+ADMIN,Settings,/settings/validation-rules,OPENS,Opened without errors. Opening is not a functional pass,,Create and activate
+ADMIN,Settings,/settings/schema-builder,OPENS,Opened without errors. Opening is not a functional pass,,Copy JSON; Refresh; Zoom out; Zoom in; Reset zoom
+ADMIN,Settings,/settings/global-picklist-sets,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Create set
+ADMIN,Settings,/settings/layouts,OPENS,Opened without errors. Opening is not a functional pass,,New layout; Refresh
+ADMIN,Settings,/settings/review-process,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Configuration; Pending changes; Save config
+ADMIN,Settings,/settings/config-export-import,OPENS,Opened without errors. Opening is not a functional pass,,Export configuration; Dry run (preview); Apply import
+ADMIN,Settings,/settings/label-translations,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add translation
+ADMIN,Settings,/settings/workflow-builder,OPENS,Opened without errors. Opening is not a functional pass,,New rule; Refresh
+ADMIN,Settings,/settings/workflows,OPENS,Opened without errors. Opening is not a functional pass,,+ New Workflow
+ADMIN,Settings,/settings/automation-rules,OPENS,Opened without errors. Opening is not a functional pass,,New rule; Create your first rule
+ADMIN,Settings,/settings/scoring-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+ADMIN,Settings,/settings/threshold-alerts,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add alert
+ADMIN,Settings,/settings/quote-automation,OPENS,Opened without errors. Opening is not a functional pass,,Save milestones; Validate & add rule; Preview; Move up 1; Move down 1; Remove section 1; Move up 2; Move down 2; Remove section 2; Move up 3; Move down 3; Remove section 3; Move up 4; Move down 4
+ADMIN,Settings,/settings/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Save numbering; Add tier
+ADMIN,Settings,/settings/assignment-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+ADMIN,Settings,/settings/escalation-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule
+ADMIN,Settings,/settings/blueprint-transitions,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+ADMIN,Settings,/settings/approval-processes,OPENS,Opened without errors. Opening is not a functional pass,,New process; Refresh
+ADMIN,Settings,/settings/migration,OPENS,Opened without errors. Opening is not a functional pass,,Salesforce Export as CSV from; HubSpot Export from contacts o; CSV or Excel Plain text or XLS; Leads; Contacts; Accounts / Companies; Deals; Tasks; Activities; Next: Upload File
+ADMIN,Settings,/settings/duplicates,OPENS,Opened without errors. Opening is not a functional pass,,Scan Now; All; contact; account
+ADMIN,Settings,/settings/duplicate-rules,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add rule; Scan now
+ADMIN,Settings,/settings/scheduled-jobs,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add job
+ADMIN,Settings,/settings/mapping-templates,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Create template
+ADMIN,Settings,/settings/sandbox-promotions,OPENS,Opened without errors. Opening is not a functional pass,,Request Promotion
+ADMIN,Settings,/settings/setup-audit,OPENS,Opened without errors. Opening is not a functional pass,,Previous; Next
+ADMIN,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+ADMIN,Settings,/settings/templates,OPENS,Opened without errors. Opening is not a functional pass,,New template; Refresh; Quote Proposal Sent; Quote Expiring Reminder; Invoice Payment Reminder; Deal Follow-Up Check-In; Upcoming Meeting SMS Reminder; Invoice Overdue SMS Alert
+ADMIN,Settings,/settings/integrations,OPENS,Opened without errors. Opening is not a functional pass,,Docs
+ADMIN,Settings,/settings/integrations/slack,PARTIAL,Opens; a provider or endpoint is unavailable,503,Connect with OAuth; Save rules
+ADMIN,Settings,/settings/integrations/teams,PARTIAL,Opens; a provider or endpoint is unavailable,503,Connect with OAuth; Save rules
+ADMIN,Settings,/settings/integrations/zatca,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+ADMIN,Settings,/settings/integrations/webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Integration Hub; New webhook
+ADMIN,Settings,/settings/outbound-webhooks,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Add subscription
+ADMIN,Settings,/settings/mail-accounts,OPENS,Opened without errors. Opening is not a functional pass,,Add account; Add your first account
+ADMIN,Settings,/settings/api-keys,PARTIAL,Opens; a provider or endpoint is unavailable,404,New token
+ADMIN,Settings,/settings/ai-models,OPENS,Opened without errors. Opening is not a functional pass,,Retrain deal-win; Retrain lead-convert
+ADMIN,Settings,/settings/ai-agents,OPENS,Opened without errors. Opening is not a functional pass,,Test Redaction
+ADMIN,Settings,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+SALES_MANAGER,Module,/inbox,OPENS,Opened without errors. Opening is not a functional pass,,Connect Gmail; Connect Outlook
+SALES_MANAGER,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Add Task
+SALES_MANAGER,Module,/leads,OPENS,Opened without errors. Opening is not a functional pass,,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Import; Export; Table; Kanban; Show first-touch SLA
+SALES_MANAGER,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; New deal; Show all deals
+SALES_MANAGER,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools; New deal
+SALES_MANAGER,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Create New Contact; Prev; Next
+SALES_MANAGER,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,New account; Import; Export; Views; Duplicates; List; Map; Choose columns; Prev; Next
+SALES_MANAGER,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Quote templates; Start from RFQ; New quote; Active; Archived; Previous; Next
+SALES_MANAGER,Module,/modules/compliance_review,OPENS,Opened without errors. Opening is not a functional pass,,Configure; Export; New compliance review; Archived records
+SALES_MANAGER,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,Export; Previous; Next
+SALES_MANAGER,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+SALES_MANAGER,Module,/analytics/reports/builder,PARTIAL,Opens; some parts refused in the background,403,
+SALES_MANAGER,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+SALES_MANAGER,Module,/analytics,PARTIAL,Opens; some parts refused in the background,403,My dashboard; Dashboard builder; Report builder; Deals; Leads; Quotes; Invoices; Tickets; Commissions; Customize report; Share; Export; Previous; Next
+SALES_MANAGER,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_MANAGER,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+SALES_MANAGER,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_MANAGER,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+SALES_MANAGER,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+SALES_MANAGER,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Submit Forecast
+SALES_MANAGER,Module,/planning,OPENS,Opened without errors. Opening is not a functional pass,,Set Quota
+SALES_MANAGER,Module,/rfqs,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create RFQ; + New RFQ
+SALES_MANAGER,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Inbox; My Pending; All; Pending; Escalated; Approved; Rejected; Refresh
+SALES_MANAGER,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_MANAGER,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Import; Bulk edit; Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d); Deal
+SALES_MANAGER,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; + Add Event
+SALES_MANAGER,Module,/notes,OPENS,Opened without errors. Opening is not a functional pass,,New Note; All Notes; Pinned; Create; Prev; Next
+SALES_MANAGER,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+SALES_MANAGER,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,Export; Products; Kits; Vendors
+SALES_MANAGER,Module,/invoices,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+SALES_MANAGER,Module,/billing,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+SALES_MANAGER,Module,/contracts,PARTIAL,Opens; some parts refused in the background,403,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED; Could not load contracts. Retr
+SALES_MANAGER,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+SALES_MANAGER,Module,/commission,OPENS,Opened without errors. Opening is not a functional pass,,Statements; Export
+SALES_MANAGER,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+SALES_MANAGER,Module,/workflows,OPENS,Opened without errors. Opening is not a functional pass,,+ New Workflow; Workflows; Executions
+SALES_MANAGER,Module,/command-center,OPENS,Opened without errors. Opening is not a functional pass,,New journey
+SALES_MANAGER,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Quick enroll
+SALES_MANAGER,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+SALES_MANAGER,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_MANAGER,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+SALES_MANAGER,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Refresh; TKT-000002; TKT-000001
+SALES_MANAGER,Module,/campaigns,PARTIAL,Opens; some parts refused in the background,403,
+SALES_MANAGER,Module,/campaigns/segments,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+SALES_MANAGER,Module,/campaigns/journeys,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+SALES_MANAGER,Module,/campaigns/attribution,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+SALES_MANAGER,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+SALES_MANAGER,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+SALES_MANAGER,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+SALES_MANAGER,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+SALES_MANAGER,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/org-chart,OPENS,Opened without errors. Opening is not a functional pass,,Collapse reports
+SALES_MANAGER,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_MANAGER,Module,/recycle-bin,OPENS,Opened without errors. Opening is not a functional pass,,All; Leads; Contacts; Accounts; Deals
+SALES_MANAGER,Module,/dashboard/sales,PARTIAL,Opens; some parts refused in the background,403,"Executive summary; Team overview; My day; New deal; View open pipeline; 2 open deals; Qualification · 2 deals · USD; Value; Count; Overdue · 0 deals · USD 0; This week · 0 deals · USD 0; Next week · 2 deals · USD 9,00; Later · 0 deals · USD 0; Open in Deals"
+SALES_MANAGER,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,Mark all read; All; Unread; Deal assigned to you You are
+SALES_MANAGER,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+SALES_MANAGER,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+SALES_MANAGER,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+SALES_MANAGER,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+SALES_MANAGER,Settings,/settings/mail-accounts,OPENS,Opened without errors. Opening is not a functional pass,,Add account; Add your first account
+SALES_REP,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+SALES_REP,Module,/inbox,OPENS,Opened without errors. Opening is not a functional pass,,Connect Gmail; Connect Outlook
+SALES_REP,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Add Task
+SALES_REP,Module,/leads,OPENS,Opened without errors. Opening is not a functional pass,,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Export; Table; Kanban; Show first-touch SLA; Karim Import
+SALES_REP,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; New deal; Show all deals
+SALES_REP,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools; New deal
+SALES_REP,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Create New Contact; Prev; Next
+SALES_REP,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,New account; Export; Views; Duplicates; List; Map; Choose columns; Prev; Next
+SALES_REP,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Quote templates; Start from RFQ; New quote; Active; Archived; Previous; Next
+SALES_REP,Module,/modules/compliance_review,OPENS,Opened without errors. Opening is not a functional pass,,Configure; Export; New compliance review; Archived records
+SALES_REP,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,Previous; Next
+SALES_REP,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+SALES_REP,Module,/analytics/reports/builder,PARTIAL,Opens; some parts refused in the background,403,
+SALES_REP,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+SALES_REP,Module,/forecast,PARTIAL,Opens; some parts refused in the background,403,Submit Forecast
+SALES_REP,Module,/planning,EXPECTED DENIAL,Says access is restricted,403,Set Quota; Retry
+SALES_REP,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_REP,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d); Deal
+SALES_REP,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; + Add Event
+SALES_REP,Module,/notes,OPENS,Opened without errors. Opening is not a functional pass,,New Note; All Notes; Pinned; Create; Prev; Next
+SALES_REP,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+SALES_REP,Module,/rfqs,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create RFQ; + New RFQ
+SALES_REP,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Inbox; My Pending; All; Pending; Escalated; Approved; Rejected; Refresh
+SALES_REP,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,Export; Products; Kits; Vendors
+SALES_REP,Module,/invoices,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+SALES_REP,Module,/billing,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+SALES_REP,Module,/contracts,PARTIAL,Opens; some parts refused in the background,403,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED; Could not load contracts. Retr
+SALES_REP,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+SALES_REP,Module,/commission,OPENS,Opened without errors. Opening is not a functional pass,,Statements; Export
+SALES_REP,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+SALES_REP,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,View dashboards; Share; Export; Previous; Next; View territories; View Audit Log
+SALES_REP,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_REP,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+SALES_REP,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_REP,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+SALES_REP,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+SALES_REP,Module,/workflows,PARTIAL,Opens; some parts refused in the background,403,Workflows; Executions; retry
+SALES_REP,Module,/command-center,PARTIAL,Opens; some parts refused in the background,403,Retry
+SALES_REP,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Quick enroll
+SALES_REP,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+SALES_REP,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_REP,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+SALES_REP,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+SALES_REP,Module,/campaigns,PARTIAL,Opens; some parts refused in the background,403,
+SALES_REP,Module,/campaigns/segments,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+SALES_REP,Module,/campaigns/journeys,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+SALES_REP,Module,/campaigns/attribution,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+SALES_REP,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+SALES_REP,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+SALES_REP,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+SALES_REP,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+SALES_REP,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/org-chart,EXPECTED DENIAL,Says access is restricted,403,
+SALES_REP,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+SALES_REP,Module,/recycle-bin,OPENS,Opened without errors. Opening is not a functional pass,,All; Leads; Contacts; Accounts; Deals
+SALES_REP,Module,/dashboard/sales,PARTIAL,Opens; some parts refused in the background,403,Executive summary; Team overview; My day; New deal; View all tasks; My open pipeline 1 deal · USD
+SALES_REP,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,Mark all read; All; Unread; New deal created A new deal w; 🎉 Deal won Congratulations!
+SALES_REP,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,
+SALES_REP,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+SALES_REP,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+SALES_REP,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+SALES_REP,Settings,/settings/mail-accounts,OPENS,Opened without errors. Opening is not a functional pass,,Add account; Add your first account
+FINANCE,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+FINANCE,Module,/inbox,OPENS,Opened without errors. Opening is not a functional pass,,Connect Gmail; Connect Outlook
+FINANCE,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Inbox; My Pending; All; Pending; Escalated; Approved; Rejected; Refresh
+FINANCE,Module,/invoices,OPENS,Opened without errors. Opening is not a functional pass,,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+FINANCE,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Quote templates; Start from RFQ; Active; Archived; Previous; Next
+FINANCE,Module,/contracts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED
+FINANCE,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,Export; New Product; Products; Kits; Vendors
+FINANCE,Module,/commission,OPENS,Opened without errors. Opening is not a functional pass,,Statements; Export; Download payroll reconciliatio
+FINANCE,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+FINANCE,Module,/analytics/reports/builder,OPENS,Opened without errors. Opening is not a functional pass,,Dashboards; Pipeline by Stage Open deals g; Monthly Invoices Issued Net am; Quotes by Latest Event Origina; Lead Source Breakdown One lead; Support Tickets by Priority On; Commission Amounts by Latest E; Add; Metric; Formula; Run Report; Save; Table; Bar
+FINANCE,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+FINANCE,Module,/billing,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+FINANCE,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+FINANCE,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+FINANCE,Module,/rfqs,OPENS,Opened without errors. Opening is not a functional pass,,Export; Create RFQ; + New RFQ
+FINANCE,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/leads,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Table; Kanban; Show first-touch SLA; Try again
+FINANCE,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; Show all deals
+FINANCE,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools
+FINANCE,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Submit Forecast
+FINANCE,Module,/planning,EXPECTED DENIAL,Says access is restricted,403,Set Quota; Retry
+FINANCE,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Prev; Next
+FINANCE,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Duplicates; List; Map; Choose columns; Prev; Next
+FINANCE,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/activities,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d)
+FINANCE,Module,/tasks,PARTIAL,Opens; some parts refused in the background,403,Export; Add Task; Tasks unavailable. Retry
+FINANCE,Module,/calendar,PARTIAL,Opens; some parts refused in the background,403,Create event; Sync; + Add Event
+FINANCE,Module,/notes,EXPECTED DENIAL,Says access is restricted,403,
+FINANCE,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+FINANCE,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,My dashboard; Dashboard builder; Report builder; Deals; Leads; Quotes; Invoices; Tickets; Commissions; Customize report; Share; Export; Previous; Next
+FINANCE,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+FINANCE,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+FINANCE,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+FINANCE,Module,/workflows,PARTIAL,Opens; some parts refused in the background,403,Workflows; Executions; retry
+FINANCE,Module,/command-center,PARTIAL,Opens; some parts refused in the background,403,Retry
+FINANCE,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+FINANCE,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+FINANCE,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+FINANCE,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+FINANCE,Module,/campaigns,PARTIAL,Opens; some parts refused in the background,403,
+FINANCE,Module,/campaigns/segments,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+FINANCE,Module,/campaigns/journeys,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+FINANCE,Module,/campaigns/attribution,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+FINANCE,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+FINANCE,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+FINANCE,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+FINANCE,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+FINANCE,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/org-chart,EXPECTED DENIAL,Says access is restricted,403,
+FINANCE,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+FINANCE,Module,/recycle-bin,PARTIAL,Opens; some parts refused in the background,403,All; Leads; Contacts; Accounts; Deals
+FINANCE,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+FINANCE,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+FINANCE,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+FINANCE,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+FINANCE,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+FINANCE,Settings,/settings/mail-accounts,OPENS,Opened without errors. Opening is not a functional pass,,Add account; Add your first account
+MARKETING,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+MARKETING,Module,/inbox,PARTIAL,Opens; some parts refused in the background,403,Connect Gmail; Connect Outlook
+MARKETING,Module,/campaigns,OPENS,Opened without errors. Opening is not a functional pass,,Segments; Journeys; Attribution; Refresh; New campaign
+MARKETING,Module,/campaigns/segments,OPENS,Opened without errors. Opening is not a functional pass,,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+MARKETING,Module,/campaigns/journeys,OPENS,Opened without errors. Opening is not a functional pass,,Create campaign; Create contact segment; Create journey
+MARKETING,Module,/campaigns/attribution,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/leads,PARTIAL,Opens; some parts refused in the background,403,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Export; Table; Kanban; Show first-touch SLA; Add Lead
+MARKETING,Module,/reports,PARTIAL,Opens; some parts refused in the background,403,
+MARKETING,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+MARKETING,Module,/analytics/reports/builder,PARTIAL,Opens; some parts refused in the background,403,
+MARKETING,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+MARKETING,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+MARKETING,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+MARKETING,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+MARKETING,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+MARKETING,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Prev; Next
+MARKETING,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Duplicates; List; Map; Choose columns
+MARKETING,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/activities,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d)
+MARKETING,Module,/tasks,PARTIAL,Opens; some parts refused in the background,403,Export; Add Task; Tasks unavailable. Retry
+MARKETING,Module,/calendar,PARTIAL,Opens; some parts refused in the background,403,Create event; Sync; + Add Event
+MARKETING,Module,/notes,EXPECTED DENIAL,Says access is restricted,403,
+MARKETING,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+MARKETING,Module,/deals,PARTIAL,Opens; some parts refused in the background,403,Filter deals; Sort by highest value; More deal tools
+MARKETING,Module,/pipeline,PARTIAL,Opens; some parts refused in the background,403,List; Filter deals; More deal tools
+MARKETING,Module,/quotes,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; Views; Start from RFQ; Active; Archived; Previous; Next
+MARKETING,Module,/forecast,EXPECTED DENIAL,Says access is restricted,403,Submit Forecast
+MARKETING,Module,/planning,EXPECTED DENIAL,Says access is restricted,403,Set Quota; Retry
+MARKETING,Module,/rfqs,PARTIAL,Opens; some parts refused in the background,403,Export; Create RFQ; + New RFQ
+MARKETING,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+MARKETING,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/invoices,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Credit & settlement; Export; Retry loading views; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+MARKETING,Module,/billing,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+MARKETING,Module,/contracts,PARTIAL,Opens; some parts refused in the background,403,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED; Could not load contracts. Retr
+MARKETING,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+MARKETING,Module,/commission,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Statements
+MARKETING,Module,/orders,PARTIAL,Opens; some parts refused in the background,403,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+MARKETING,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,View dashboards
+MARKETING,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+MARKETING,Module,/workflows,PARTIAL,Opens; some parts refused in the background,403,Workflows; Executions; retry
+MARKETING,Module,/command-center,PARTIAL,Opens; some parts refused in the background,403,Retry
+MARKETING,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,
+MARKETING,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+MARKETING,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+MARKETING,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+MARKETING,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/org-chart,EXPECTED DENIAL,Says access is restricted,403,
+MARKETING,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+MARKETING,Module,/recycle-bin,PARTIAL,Opens; some parts refused in the background,403,All; Leads; Contacts; Accounts; Deals
+MARKETING,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+MARKETING,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+MARKETING,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+MARKETING,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+MARKETING,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+MARKETING,Settings,/settings/mail-accounts,PARTIAL,Opens; some parts refused in the background,403,Add account
+CUSTOMER_SUCCESS,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+CUSTOMER_SUCCESS,Module,/inbox,PARTIAL,Opens; some parts refused in the background,403,Connect Gmail; Connect Outlook
+CUSTOMER_SUCCESS,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Add Task
+CUSTOMER_SUCCESS,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Views; New ticket; Refresh; TKT-000002; TKT-000001
+CUSTOMER_SUCCESS,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Duplicates; List; Map; Choose columns
+CUSTOMER_SUCCESS,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Prev; Next
+CUSTOMER_SUCCESS,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+CUSTOMER_SUCCESS,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+CUSTOMER_SUCCESS,Module,/analytics/reports/builder,OPENS,Opened without errors. Opening is not a functional pass,,Dashboards; Pipeline by Stage Open deals g; Monthly Invoices Issued Net am; Quotes by Latest Event Origina; Lead Source Breakdown One lead; Support Tickets by Priority On; Commission Amounts by Latest E; Add; Metric; Formula; Run Report; Save; Table; Bar
+CUSTOMER_SUCCESS,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+CUSTOMER_SUCCESS,Module,/leads,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Table; Kanban; Show first-touch SLA; Try again
+CUSTOMER_SUCCESS,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; New deal; Show all deals
+CUSTOMER_SUCCESS,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools; New deal
+CUSTOMER_SUCCESS,Module,/quotes,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; Views; Start from RFQ; Active; Archived; Previous; Next
+CUSTOMER_SUCCESS,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Submit Forecast
+CUSTOMER_SUCCESS,Module,/planning,EXPECTED DENIAL,Says access is restricted,403,Set Quota; Retry
+CUSTOMER_SUCCESS,Module,/rfqs,PARTIAL,Opens; some parts refused in the background,403,Export; Create RFQ; + New RFQ
+CUSTOMER_SUCCESS,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+CUSTOMER_SUCCESS,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Bulk edit; Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d)
+CUSTOMER_SUCCESS,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; + Add Event
+CUSTOMER_SUCCESS,Module,/notes,EXPECTED DENIAL,Says access is restricted,403,
+CUSTOMER_SUCCESS,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+CUSTOMER_SUCCESS,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/invoices,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+CUSTOMER_SUCCESS,Module,/billing,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+CUSTOMER_SUCCESS,Module,/contracts,PARTIAL,Opens; some parts refused in the background,403,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED; Could not load contracts. Retr
+CUSTOMER_SUCCESS,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+CUSTOMER_SUCCESS,Module,/commission,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Statements
+CUSTOMER_SUCCESS,Module,/orders,PARTIAL,Opens; some parts refused in the background,403,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+CUSTOMER_SUCCESS,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,View dashboards; Share; Export; Previous; Next; View territories; View Audit Log
+CUSTOMER_SUCCESS,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+CUSTOMER_SUCCESS,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+CUSTOMER_SUCCESS,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+CUSTOMER_SUCCESS,Module,/workflows,PARTIAL,Opens; some parts refused in the background,403,Workflows; Executions; retry
+CUSTOMER_SUCCESS,Module,/command-center,PARTIAL,Opens; some parts refused in the background,403,Retry
+CUSTOMER_SUCCESS,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh; Quick enroll
+CUSTOMER_SUCCESS,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+CUSTOMER_SUCCESS,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Module,/campaigns,PARTIAL,Opens; some parts refused in the background,403,
+CUSTOMER_SUCCESS,Module,/campaigns/segments,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+CUSTOMER_SUCCESS,Module,/campaigns/journeys,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+CUSTOMER_SUCCESS,Module,/campaigns/attribution,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,
+CUSTOMER_SUCCESS,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+CUSTOMER_SUCCESS,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+CUSTOMER_SUCCESS,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+CUSTOMER_SUCCESS,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+CUSTOMER_SUCCESS,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/org-chart,EXPECTED DENIAL,Says access is restricted,403,
+CUSTOMER_SUCCESS,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+CUSTOMER_SUCCESS,Module,/recycle-bin,PARTIAL,Opens; some parts refused in the background,403,All; Leads; Contacts; Accounts; Deals
+CUSTOMER_SUCCESS,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+CUSTOMER_SUCCESS,Module,/tickets/cmy0b8uyi00lqmzxe1l6ox0t8,OPENS,Opened without errors. Opening is not a functional pass,,Tickets; Comments; History; Post public reply
+CUSTOMER_SUCCESS,Module,/tickets/cmy0b985w00mcmzxe260mqrzu,OPENS,Opened without errors. Opening is not a functional pass,,Tickets; Comments; History; Post public reply
+CUSTOMER_SUCCESS,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,
+CUSTOMER_SUCCESS,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+CUSTOMER_SUCCESS,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+CUSTOMER_SUCCESS,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+CUSTOMER_SUCCESS,Settings,/settings/mail-accounts,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Add account
+READ_ONLY,Module,/dashboard,OPENS,Opened without errors. Opening is not a functional pass,,Refresh work list
+READ_ONLY,Module,/inbox,PARTIAL,Opens; some parts refused in the background,403,Connect Gmail; Connect Outlook
+READ_ONLY,Module,/tasks,OPENS,Opened without errors. Opening is not a functional pass,,Export; Add Task
+READ_ONLY,Module,/leads,PARTIAL,Opens; some parts refused in the background,403,New Lead; All; New; Assigned; Working; Qualified; Converted; Disqualified; Choose columns; Export; Table; Kanban; Show first-touch SLA; Add Lead
+READ_ONLY,Module,/deals,OPENS,Opened without errors. Opening is not a functional pass,,Filter deals; Sort by highest value; More deal tools; Show all deals
+READ_ONLY,Module,/pipeline,OPENS,Opened without errors. Opening is not a functional pass,,List; Filter deals; More deal tools
+READ_ONLY,Module,/contacts,OPENS,Opened without errors. Opening is not a functional pass,,Import; Export; Views; Prev; Next
+READ_ONLY,Module,/accounts,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Duplicates; List; Map; Choose columns
+READ_ONLY,Module,/quotes,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; Start from RFQ; Active; Archived; Previous; Next
+READ_ONLY,Module,/reports,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/analytics/dashboards,OPENS,Opened without errors. Opening is not a functional pass,,Report builder; New dashboard
+READ_ONLY,Module,/analytics/reports/builder,PARTIAL,Opens; some parts refused in the background,403,
+READ_ONLY,Module,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+READ_ONLY,Module,/forecast,OPENS,Opened without errors. Opening is not a functional pass,,Submit Forecast
+READ_ONLY,Module,/planning,EXPECTED DENIAL,Says access is restricted,403,Set Quota; Retry
+READ_ONLY,Module,/rfqs,PARTIAL,Opens; some parts refused in the background,403,Export; Create RFQ; + New RFQ
+READ_ONLY,Module,/approvals,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+READ_ONLY,Module,/settings/quote-automation,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/feed,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/activities,OPENS,Opened without errors. Opening is not a functional pass,,Export; Views; New activity; List; Calendar; All; My Activities; Overdue; Upcoming (7d)
+READ_ONLY,Module,/calendar,OPENS,Opened without errors. Opening is not a functional pass,,Create event; Sync; + Add Event
+READ_ONLY,Module,/notes,EXPECTED DENIAL,Says access is restricted,403,
+READ_ONLY,Module,/documents,OPENS,Opened without errors. Opening is not a functional pass,,Grid; List; Refresh
+READ_ONLY,Module,/products,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/invoices,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Credit & settlement; Export; Views; ALL; DRAFT; SENT; PARTIAL; PAID; OVERDUE; UNCOLLECTIBLE; VOID
+READ_ONLY,Module,/billing,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Export; ALL; ACTIVE; TRIALING; PAST_DUE; PAUSED; CANCELLED
+READ_ONLY,Module,/contracts,PARTIAL,Opens; some parts refused in the background,403,Export; Create; ALL; Renewal action due; DRAFT; PENDING_SIGNATURE; ACTIVE; EXPIRED; TERMINATED; RENEWED; Could not load contracts. Retr
+READ_ONLY,Module,/incentives,PARTIAL,Opens; some parts refused in the background,403,
+READ_ONLY,Module,/commission,FAIL,"Refused, but worded as an outage (CLAUDE-003, 019)",403,Statements
+READ_ONLY,Module,/orders,OPENS,Opened without errors. Opening is not a functional pass,,Export; ALL; DRAFT; PENDING APPROVAL; CONFIRMED; FULFILLING; FULFILLED; CANCELLED; CLOSED
+READ_ONLY,Module,/analytics,OPENS,Opened without errors. Opening is not a functional pass,,View dashboards; Share; Export; Previous; Next; View territories; View Audit Log
+READ_ONLY,Module,/analytics/funnel,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/analytics/win-loss,OPENS,Opened without errors. Opening is not a functional pass,,30 days; 90 days; 180 days; 1 year
+READ_ONLY,Module,/analytics/competitors,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/analytics/leaderboard,OPENS,Opened without errors. Opening is not a functional pass,,Last 7 days; Last 30 days; Last 90 days; This year
+READ_ONLY,Module,/reporting,PARTIAL,Opens; some parts refused in the background,403,
+READ_ONLY,Module,/workflows,PARTIAL,Opens; some parts refused in the background,403,Workflows; Executions; retry
+READ_ONLY,Module,/command-center,PARTIAL,Opens; some parts refused in the background,403,Retry
+READ_ONLY,Module,/cadences,OPENS,Opened without errors. Opening is not a functional pass,,Refresh
+READ_ONLY,Module,/territories,PARTIAL,Opens; some parts refused in the background,403,Territories; Routing Logs; Test Assignment; Retry
+READ_ONLY,Module,/settings/migration,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/messages/whatsapp,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/knowledge,OPENS,Opened without errors. Opening is not a functional pass,,Export; Search; Clear search
+READ_ONLY,Module,/tickets,OPENS,Opened without errors. Opening is not a functional pass,,Request access
+READ_ONLY,Module,/campaigns,OPENS,Opened without errors. Opening is not a functional pass,,Segments; Journeys; Attribution; Refresh
+READ_ONLY,Module,/campaigns/segments,OPENS,Opened without errors. Opening is not a functional pass,,Require email consent and excl; Remove condition; Add condition; Preview; Save segment
+READ_ONLY,Module,/campaigns/journeys,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/campaigns/attribution,OPENS,Opened without errors. Opening is not a functional pass,,
+READ_ONLY,Module,/chatbot,PARTIAL,Opens; some parts refused in the background,403,Conversations; Configuration; Analytics
+READ_ONLY,Module,/portal/settings,EXPECTED DENIAL,Says access is restricted,,
+READ_ONLY,Module,/system-map,OPENS,Opened without errors. Opening is not a functional pass,,Dashboard; Leads; Deals; Pipeline; Quotes; Forecast; Planning; RFQs; Discount Requests; Quote Templates; Contacts; Accounts; Following; Activities
+READ_ONLY,Module,/settings/integrations,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/integrations,PARTIAL,Opens; some parts refused in the background,403,Browse connectors; Retry; Trigger sync; Connect or reconnect Google or
+READ_ONLY,Module,/settings/integrations/webhooks,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/org-chart,EXPECTED DENIAL,Says access is restricted,403,
+READ_ONLY,Module,/settings/roles,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/custom-fields,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/modules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/scoring-rules,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/company/pipelines,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/tax,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/sso,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/data-privacy,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/gdpr,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/settings/duplicates,EXPECTED DENIAL,Says access is restricted,,Open my settings
+READ_ONLY,Module,/recycle-bin,PARTIAL,Opens; some parts refused in the background,403,All; Leads; Contacts; Accounts; Deals
+READ_ONLY,Module,/notifications,OPENS,Opened without errors. Opening is not a functional pass,,All; Unread
+READ_ONLY,Settings,/settings,OPENS,Opened without errors. Opening is not a functional pass,,Personal Settings; Account & Security; Approval Queues; Notifications; Email & Mail Accounts
+READ_ONLY,Settings,/settings/profile,OPENS,Opened without errors. Opening is not a functional pass,,Personal Info; Professional; Account & Security; Save Personal Info
+READ_ONLY,Settings,/settings/account,OPENS,Opened without errors. Opening is not a functional pass,,Profile; Team; Notifications; Security; Integrations; Localization; API Keys; Save changes; Upload photo; Update password
+READ_ONLY,Settings,/settings/notifications,OPENS,Opened without errors. Opening is not a functional pass,,"Enable All (12); Turn All Off; System Reminders (12/12); Global Channels; My Event Matrix; All Modules; Sales & Pipeline; Quotes, Invoices & Renewals; Tasks & Meetings; Approvals & Governance; Support & SLA; In-App; Email; WhatsApp"
+READ_ONLY,Settings,/settings/mail-accounts,PARTIAL,Opens; some parts refused in the background,403,Add account

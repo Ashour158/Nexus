@@ -1,0 +1,40 @@
+# Audit progress (resume from here)
+- 2026-12-22: Meridian workspace registered on the pilot, onboarding and currency (USD) via UI. 26 users across 8 system roles + hierarchy (API-assisted). Seed: 40 accounts, 80 contacts, 100 leads, 40 products, 50 deals, 50 tasks (API-assisted).
+- Harness, brief and raw findings: scratchpad `qap/` (BRIEF.md, findings/).
+- Nine specialist agents launched (front, deals, finance, mktcs, biexec, admin, dataops, ux, competitors).
+- Lead added for marketing/CS tests: 2 SLA policies and 2 knowledge articles (UI), 4 accounts, 10 contacts, 1 lead (API-assisted). Contact email duplicate in different case was refused (409). Sharing defaults unchanged.
+- Observed: Marketing and Customer Success see no sales-owned accounts/contacts/leads under default private sharing (reported by mktcs; to be reproduced).
+- Competitor research: first pass complete (180 scores, 108 with some source, 72 judgement only). Returned for a second pass on uncited cells. Only Microsoft's pricing page was fetched directly; the rest rely on search-result content.
+- HARNESS LIMITATION: the assessment container's proxy returned 404 for Next.js `[id]` route chunks in Chromium (curl 200 for the same URL). Reproduced and worked around in lib.js. "Loading chunk failed" is NOT a Nexus finding. All testers told to retest earlier detail-page conclusions.
+- Competitor research complete: 164 of 180 scores cite a source; 16 remain unsourced judgement (navigation for all six, scalability for four, most Twenty usability). Evidence is mainly search-result summaries; only Microsoft pricing pages were fetched.
+- SETUP ERROR (ours): the initial user seed did not store managers, although the calls returned 200. Found by the deals tester. Fixed through /users/:id/org and confirmed on the org chart. Earlier hierarchy, team-visibility and manager-approval results are invalid and are being rerun.
+- Finance reconciliation quotes QUO-2026-00004 and -00010 (8,250 USD) await a VP decision through the normal Approvals page.
+- mktcs finished: 19 issues (1 P0, 6 P1, 10 or more P2/P3, 1 ENH), 21 coverage rows. Lead verified MCS-001 (kept as P1, not P0: limited to marketing attribution), MCS-002, MCS-003. Verdicts in findings/verification.json. MCS-004 to 007 still to verify.
+- MCS-001 final severity P1: live leak test showed fake attribution revenue on Marketing's page only, not on five executive pages. Reset to 0.
+- LEAD-001 (P1) added: executive dashboard defaults to KWD (1 deal) instead of base USD (60 deals), and forgets the user's choice on refresh.
+- front finished: 21 issues (8 P1, 10 P2, 3 P3), 20 coverage rows. Lead confirmed FRT-001, 002, 004, 007, 009 and partly 003. FRT-007 cause corrected: any custom quote policy silently disables the built-in one, which still displays as active. FRT-005, 006, 008 not yet rechecked. FRT-021 unconfirmed (possibly our proxy).
+- ux finished: 34 issues (1 P0, 9 P1, 15 P2, 8 P3, 1 ENH); about 195 routes opened by each of 3 roles (most ADMIN rows opened only). Lead confirmed UXD-001 as P0 (KWD summed as USD with no rate configured), 002, 004, 007, 008; UXD-003 merges with LEAD-001; UXD-006 duplicates FRT-009. UXD-005, 009, 010 not yet confirmed.
+- dataops finished: 28 issues (3 P0, 15 P1, 10 P2), 31 coverage rows. Lead confirmed DAT-001 (merge orphans quote, invoice, ticket), DAT-002 (silent overwrite, account), DAT-003 (uploaded file content never sent, lead) as P0, and DAT-004, 005, 006 as P1. Other DAT P1s not yet rechecked.
+- Still running: deals, finance, biexec, admin.
+- biexec finished: 18 issues (2 P0, 2 P1, 13 P2, 1 P3). Lead confirmed BIX-001 (dashboard total 12.39M against 5.64M raw) and BIX-002 (default pipeline cannot lose deals; works in a Guided Setup pipeline).
+- deals finished: 26 issues (1 P0, 11 P1, 11 P2, 3 P3). Lead confirmed DEA-001 (moved to P1: workaround exists) and DEA-002 (password hash field in the user save response). DEA-003 (approved-quote case), 008 and 010 need a second-session repeat.
+- LEAD-002 (P1) added: Guided Setup fails partway for 2 of 2 templates and cannot be retried.
+- Confirmed P0s so far: UXD-001, DAT-001, DAT-002, DAT-003, BIX-001, BIX-002.
+- Severity follows section "severity model" in the user's brief. Judgement calls to disclose: MCS-001 and DEA-001 at P1.
+- Still running: finance, admin. To verify: BIX-003, 004, 017; DEA-003 to 010; FRT-005, 006, 008; MCS-004 to 007; UXD-005, 010; DAT-007 to 015, 019 to 021.
+- BUILD UNDER TEST: all findings up to 19:15 UTC were made on commit f810dcda (static files dated 2026-12-22 16:38:34 GMT; marker md5 248a1a4d). PR #428 (07280b37, 120 files) merged 22:22 UTC and may auto-deploy to staging. After a redeploy, re-test every P0/P1 and record "fixed in" or "still present"; do not mix builds.
+- finance saved 30 issues (4 P0) and a reconciliation CSV before hitting the usage limit; no notes file. admin was cut off with NO findings file: only scripts and shots exist.
+- finance complete: 30 issues (4 P0, 10 P1, 15 P2, 1 P3), notes, coverage, recon CSV. Lead reproduced FIN-001 to 004 on build f810dcda at 22:44 UTC. BIX-017 withdrawn (duplicate of FIN-018). FIN-014, 015, 025 seen once only. Check approval window for a "Level 2" mislabel on the new build.
+- Settings left in Meridian by finance: KW 5% and SA 10% tax rates, 1 KWD = 3.25 USD, "FIN Test 5%" commission plan, gulfrep approval policy, two credit policies, credit override to 2026-12-24 12:00 UTC.
+- PR #419 branch updated from main (d0f4c187).
+- admin findings written up (32: 1 P0, 13 P1, 16 P2, 2 P3), all on build f810dcda. Admin live testing NOT complete: resume after the redeploy (list in admin.notes.md). Needs second runs: ADM-002, 005, 006, 008, 009, 010, 012.
+- REDEPLOYED 22:53 UTC: pilot now runs 07280b37 (marker md5 e7baece2, static files 22:43:00 GMT). DEA-002 FIXED (password hash no longer returned).
+- Lead retests on 07280b37 are in findings/newbuild.json (48 entries). Fixed: DEA-002, MCS-001, MCS-003, FRT-005. BIX-002 fixed for new workspaces only; BIX-001 and DAT-014 partly. Still present: FIN-001 to 004, UXD-001, DAT-001, 002, 003 and most P1s retested.
+- Raw count before de-duplication: 13 P0, 76 P1, 100 P2, 19 P3, 2 ENH as reported; final severities follow verification.json.
+- DEA-007 retest inconclusive (no request seen on the second try). To write up: LEAD-003, a library file linked to an account is missing from its Documents tab.
+- DECISION: the user chose to publish the audit files to the public repository. Still waiting for admin live tests; final reports to follow.
+- PR #419: Tests job failed once on a chance match (timestamp .145Z against /Denied|145/ in services/reporting-service/test/distribution-access.test.ts). Re-run requested once.
+- admin finished: 44 issues. On 07280b37: ADM-001, 008, 029, 032 fixed; 002, 014, 015 changed; most other P1s still present. New P1: ADM-033, 036, 038, 043 (033 and 043 single trial). UXD-005 cause traced by admin to hydration-gate.tsx refusing the token-renewal redirect.
+- Codex report on PR #428 compared: 15 match, 6 partly, 15 new to us (M04, 07, 08, 10, 11, 12, 18, 23, 25, 26, 27, 28, 31, 34, 36). To add to the final report, credited.
+- NEXT: retest 27 P1s not yet checked on 07280b37, verify ADM-033, 036, 038, 043, then write deliverables A to L.
+- Final P1 retests logged. Fixed: MCS-002. Still present: UXD-002, UXD-007, FIN-007, FIN-009 to 013, DAT-013, DAT-015, DAT-020, FRT-004, DEA-006, MCS-007. DEA-007 and DEA-008 not reproduced. Deliverables A to L, score (46/100) and decision (LIMITED PILOT ONLY) written. The interim register was replaced by the final one.

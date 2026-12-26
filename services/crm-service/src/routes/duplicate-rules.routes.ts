@@ -163,14 +163,10 @@ export async function registerDuplicateRulesRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const module = (request.query as { module?: string }).module as DedupModule;
-          const { clusters, ruleCount } = await dedupService.scanByRules(jwt.tenantId, module);
-
-          // Enrich the cluster ids with a light display projection (one query).
-          const ids = clusters.flatMap((c) => c.recordIds);
-          const records = ids.length
-            ? await p[module].findMany({ where: { id: { in: ids } }, select: ENRICH_SELECT[module] })
-            : [];
-          const recMap = new Map(records.map((rec: { id: string }) => [rec.id, rec]));
+          const { clusters, ruleCount, records, truncated } = await dedupService.scanByRules(jwt, module, request.headers.authorization);
+          const recMap = new Map(records.map(row => [row.id, Object.fromEntries(
+            Object.keys(ENRICH_SELECT[module]).filter(field => Object.hasOwn(row, field)).map(field => [field,row[field]])
+          )]));
           const enriched = clusters.map((c) => ({
             module,
             score: c.score,
@@ -179,7 +175,7 @@ export async function registerDuplicateRulesRoutes(
             records: c.recordIds.map((id) => recMap.get(id) ?? { id }),
           }));
 
-          return reply.send({ success: true, data: { module, ruleCount, total: enriched.length, clusters: enriched } });
+          return reply.send({ success: true, data: { module, ruleCount, total: enriched.length, clusters: enriched, truncated } });
         }
       );
 
@@ -191,8 +187,8 @@ export async function registerDuplicateRulesRoutes(
           const parsed = CheckBody.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
-          const matches = await dedupService.checkRecord(jwt.tenantId, parsed.data.module, parsed.data.recordData);
-          return reply.send({ success: true, data: { module: parsed.data.module, isDuplicate: matches.length > 0, matches } });
+          const { matches, truncated } = await dedupService.checkRecord(jwt, parsed.data.module, parsed.data.recordData, request.headers.authorization);
+          return reply.send({ success: true, data: { module: parsed.data.module, isDuplicate: matches.length > 0, matches, truncated } });
         }
       );
 

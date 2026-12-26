@@ -19,6 +19,7 @@ import { useContacts } from '@/hooks/use-contacts';
 import { usePipelineStore } from '@/stores/pipeline.store';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
+import { DealDuplicateWarning } from './deal-duplicate-warning';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -406,6 +407,9 @@ export function DealForm({
             />
           )}
         </FormField>
+
+        {(mode === 'create' || dealId) && <DealDuplicateWarning id={mode === 'edit' ? dealId : undefined} name={watch('name') ?? ''} accountId={accountId}
+          amount={watch('amount')} currency={currency} stageId={selectedStageId} />}
 
         {/* Account combobox */}
         <FormField label="Account" required error={errors.accountId ? 'Choose an account.' : undefined}>

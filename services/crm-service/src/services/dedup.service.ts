@@ -1,3 +1,7 @@
+import type { JwtPayload } from '@nexus/shared-types';
+import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
+import { filterReadableRecords } from '../lib/sharing.js';
+import { getReadBlockedFields } from '../lib/write-guards.js';
 import { computeBlindIndex } from '@nexus/security';
 import { OutboxWriter } from '@nexus/outbox';
 import { createHash } from 'node:crypto';
@@ -1123,30 +1127,52 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
     return select;
   }
 
-  /**
-   * Rule-driven duplicate detector. Loads the module's active {@link DuplicateRule}s
-   * and its live records, then unions any two records a rule considers a match
-   * (bounded pairwise window to keep CPU predictable). Returns the resulting
-   * clusters (2+ ids) and, unless `persist` is false, replaces the module's OPEN
-   * {@link DuplicateCandidate} rows with the fresh findings.
-   */
-  async function scanByRules(tenantId: string, module: DedupModule, persist = true, limit = 2000) {
+  // Scope the records before matching. Filtering only the resulting ids would
+  // let a hidden record join two visible ones through a transitive match.
+  async function candidates(
+    jwt: JwtPayload, module: DedupModule, authorization?: string, excludeId?: string
+  ) {
+    const { tenantId } = jwt;
     const cfg = MODULE_CONFIG[module];
-    const rules = await p.duplicateRule.findMany({ where: { tenantId, module, isActive: true } }) as Array<{
-      id: string; matchFields: string[]; matchType: string; threshold: number | null;
-    }>;
-    if (rules.length === 0) {
-      if (persist) await p.duplicateCandidate.deleteMany({ where: { tenantId, module, status: 'OPEN' } });
-      return { module, clusters: [] as Array<{ recordIds: string[]; score: number; ruleId: string | null }>, ruleCount: 0 };
+    const allRules = await p.duplicateRule.findMany({
+      where: { tenantId, module, isActive: true, deletedAt: null },
+    }) as Array<{id: string; name: string; matchFields: string[]; matchType: string; threshold: number | null}>;
+    const blocked = await getReadBlockedFields(prisma, tenantId, module, jwt.roles ?? []);
+    const rules = allRules.filter(rule => rule.matchFields.length &&
+      rule.matchFields.every(field => cfg.fields.includes(field) && !blocked.has(field)));
+    type Candidate = Record<string, unknown> & { id: string };
+    if (!rules.length) return { rules, records: [] as Candidate[], truncated: false };
+    const access = await buildReadAccessContext(jwt, module, authorization, prisma);
+    const team = access.teamIds ?? await resolveSubordinateIds(jwt, authorization);
+    const records: Candidate[] = [];
+    let cursor: string | undefined;
+    // A hidden record must not affect whether we tell a caller that more
+    // candidates exist. Count only records authorized by both scopes.
+    while (records.length <= 2000) {
+      const rows = await p[cfg.model].findMany({
+        where: { tenantId, ...cfg.where, deletedAt: null, AND: [access.ownershipWhere],
+          ...(excludeId ? { id: { not: excludeId } } : {}) },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 500, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      }) as Candidate[];
+      if (!rows.length) break;
+      const visible = await filterReadableRecords(prisma, tenantId, jwt, module, rows, team);
+      for (const record of visible) {
+        if (blocked.has('id')) continue;
+        const row = { ...record };
+        for (const field of blocked) delete row[field];
+        records.push(row);
+      }
+      if (rows.length < 500) break;
+      cursor = rows[rows.length - 1]!.id;
     }
+    return { rules, records: records.slice(0, 2000), truncated: records.length > 2000 };
+  }
 
-    const records = await p[cfg.model].findMany({
-      where: { tenantId, ...cfg.where },
-      select: moduleSelect(module),
-      take: limit,
-      orderBy: { createdAt: 'desc' },
-    }) as Array<Record<string, unknown> & { id: string }>;
-
+  // A user's read of duplicate clusters must not replace the tenant's persisted
+  // candidates with a partial, permission-filtered subset.
+  async function scanByRules(jwt: JwtPayload, module: DedupModule, authorization?: string) {
+    const { rules, records, truncated } = await candidates(jwt, module, authorization);
     // Union-find over record ids.
     const parent = new Map<string, string>();
     for (const r of records) parent.set(r.id, r.id);
@@ -1204,43 +1230,15 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       clusters.push({ recordIds: ids, score: best, ruleId: bestRule });
     }
 
-    if (persist) {
-      await p.duplicateCandidate.deleteMany({ where: { tenantId, module, status: 'OPEN' } });
-      if (clusters.length > 0) {
-        await p.duplicateCandidate.createMany({
-          data: clusters.map((c) => ({ tenantId, module, recordIds: c.recordIds, ruleId: c.ruleId, score: c.score, status: 'OPEN' })),
-        });
-      }
-    }
-
-    return { module, clusters, ruleCount: rules.length };
+    return { module, clusters, ruleCount: rules.length, records, truncated };
   }
 
-  /**
-   * Create-time duplicate warn: returns the records that a module's active rules
-   * consider a potential match for `recordData` (best score per record). Does not
-   * persist — callers use it to warn before inserting a new record.
-   */
   async function checkRecord(
-    tenantId: string,
-    module: DedupModule,
-    recordData: Record<string, unknown>,
-    limit = 2000
+    jwt: JwtPayload, module: DedupModule, recordData: Record<string, unknown>, authorization?: string
   ) {
-    const cfg = MODULE_CONFIG[module];
-    const rules = await p.duplicateRule.findMany({ where: { tenantId, module, isActive: true } }) as Array<{
-      id: string; name: string; matchFields: string[]; matchType: string; threshold: number | null;
-    }>;
-    if (rules.length === 0) return [] as Array<{ recordId: string; score: number; ruleId: string; ruleName: string }>;
-
-    const excludeId = typeof recordData.id === 'string' ? recordData.id : undefined;
-    const records = await p[cfg.model].findMany({
-      where: { tenantId, ...cfg.where, ...(excludeId ? { id: { not: excludeId } } : {}) },
-      select: moduleSelect(module),
-      take: limit,
-      orderBy: { createdAt: 'desc' },
-    }) as Array<Record<string, unknown> & { id: string }>;
-
+    const { tenantId } = jwt;
+    const { rules, records, truncated } = await candidates(jwt, module, authorization,
+      typeof recordData.id === 'string' ? recordData.id : undefined);
     const best = new Map<string, { recordId: string; score: number; ruleId: string; ruleName: string }>();
     for (const rec of records) {
       for (const rule of rules) {
@@ -1253,8 +1251,31 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
         }
       }
     }
-    return [...best.values()].sort((x, y) => y.score - x.score);
+    const stages = new Map<string,string>();
+    if (module === 'deal') {
+      const ids = records.flatMap(row => best.has(row.id) && typeof row.stageId === 'string' ? [row.stageId] : []);
+      if (ids.length) {
+        for (const stage of await prisma.stage.findMany({
+          where: { tenantId, deletedAt: null, id: { in: ids } }, select: { id: true, name: true },
+        })) stages.set(stage.id, stage.name);
+      }
+    }
+    const byId = new Map(records.map(row => [row.id, row]));
+    const matches = [...best.values()].sort((x, y) => y.score - x.score).map(match => {
+      const row = byId.get(match.recordId)!;
+      const name = module === 'contact' || module === 'lead'
+        ? [row.firstName, row.lastName].filter(Boolean).join(' ') : row.name;
+      const fields = rules.find(rule => rule.id === match.ruleId)?.matchFields ?? [];
+      const point = fields.find(key => ['phone','email','mobile','website'].includes(key));
+      const display = module === 'deal'
+        ? { name, stage: stages.get(String(row.stageId)), ...(row.amount != null && row.currency
+          ? { amount: String(row.amount), currency: row.currency } : {}) }
+        : { name, detail: point ? row[point] : undefined };
+      return { ...match, display };
+    });
+    return { matches, truncated };
   }
+
 
   /**
    * Unified merge dispatcher for the `POST /api/v1/:module/merge` route. Resolves

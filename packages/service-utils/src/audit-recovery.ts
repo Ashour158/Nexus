@@ -20,7 +20,7 @@ export interface AuditRecovery {
 
 export function auditRecovery(redis: Pick<Redis, 'eval' | 'zrem'>, service: string, secret: string): AuditRecovery {
   const bucket = 'audit:retry:v1:' + service;
-  const key = hkdfSync('sha256', secret, 'nexus-audit-v1', bucket, 32);
+  const key = Buffer.from(hkdfSync('sha256', secret, 'nexus-audit-v1', bucket, 32));
   const context = Buffer.from(bucket);
   return {
     async save(event) {

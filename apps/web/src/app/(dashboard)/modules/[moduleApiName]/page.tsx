@@ -2,6 +2,7 @@
 import { useAuthStore } from '@/stores/auth.store';
 
 import { GroupReport } from './group-report';
+import { useRecordColumns } from './record-columns';
 import { RecordCorrections } from './record-corrections';
 import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
@@ -32,7 +33,8 @@ import {
 
 export default function ModuleRecordsPage() {
   const allowed = useAuthStore(s => s.hasPermission('data:read'));
-  const scope = useAuthStore(s => [s.tenantId, s.userId, ...s.permissions].join('/'));
+  const { moduleApiName } = useParams<{ moduleApiName: string }>();
+  const scope = useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions, moduleApiName]));
   if (!allowed) return <p className="p-6" role="alert">Ask your administrator for access to custom module records.</p>;
   return <ReadablePage key={scope} />;
 }
@@ -52,9 +54,9 @@ function ReadablePage() {
   const [archived, setArchived] = useState(false);
   const archive = useArchiveRecord(moduleId ?? '');
   const [page, setPage] = useState(1);
-  const { data: fields } = useModuleFields(moduleId);
-  const { data: layouts } = useModuleLayouts(moduleId);
-  const { data: records, isLoading: recordsLoading } = useModuleRecords(moduleId, { page, pageSize: 25, filter: search, archived });
+  const { data: fields, isLoading: fieldsLoading, isError: fieldsError, refetch: retryFields } = useModuleFields(moduleId);
+  const { data: layouts, isError: layoutsError, isLoading: layoutsLoading, refetch: retryLayouts } = useModuleLayouts(moduleId);
+  const { data: records, isLoading: recordsLoading, isError: recordsError, refetch: retryRecords } = useModuleRecords(moduleId, { page, pageSize: 25, filter: search, archived });
 
   const createRecord = useCreateRecord(moduleId ?? '');
   const updateRecord = useUpdateRecord(moduleId ?? '');
@@ -65,8 +67,8 @@ function ReadablePage() {
   const [editing, setEditing] = useState<CustomRecord | null>(null);
   const [issues, setIssues] = useState<FieldIssue[]>([]);
 
-  const layout = layouts?.[0];
-  const columns = (fields ?? []).slice(0, 4);
+  const layout = layouts?.find(item => item.isDefault) ?? layouts?.[0];
+  const { columns, picker } = useRecordColumns(moduleId, fields ?? []);
 
   const openCreate = () => {
     setEditing(null);
@@ -105,6 +107,8 @@ function ReadablePage() {
     if (!ok) return;
     try {
       await deleteRecord.mutateAsync(record.id);
+      setSelected([]);
+      if (records?.data.length === 1 && page > 1) setPage(page - 1);
       notify.success('Record deleted');
     } catch (err) {
       notify.error('Could not delete record', err instanceof Error ? err.message : undefined);
@@ -113,7 +117,7 @@ function ReadablePage() {
 
   if (catalogError) return <p className="p-6" role="alert">Could not load custom modules. Please try again.</p>;
 
-  if (modulesLoading) {
+  if (modulesLoading || fieldsLoading || layoutsLoading) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <Skeleton className="h-8 w-48" />
@@ -131,6 +135,23 @@ function ReadablePage() {
     );
   }
 
+  if (fieldsError || layoutsError) return (
+    <div className="p-6" role="alert">
+      Could not load this module’s fields or layout. <Button variant="secondary" onClick={() => {
+        if (fieldsError) void retryFields();
+        if (layoutsError) void retryLayouts();
+      }}>Retry</Button>
+    </div>
+  );
+
+  if (!fields?.length) return (
+    <div className="p-6" role="status">
+      No fields are available for {mod.pluralLabel}. {canConfigure
+        ? <Link className="text-primary underline" href={`/settings/modules/${mod.id}`}>Configure fields</Link>
+        : 'Ask your administrator for help.'}
+    </div>
+  );
+
   const rows = records?.data ?? [];
   const total = records?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / 25));
@@ -144,7 +165,7 @@ function ReadablePage() {
           </h1>
           {mod.description && <p className="mt-1 text-sm text-on-surface-variant">{mod.description}</p>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canConfigure && <Link href={`/settings/modules/${mod.id}`}>
             <Button variant="secondary"><Settings2 className="h-4 w-4" /> Configure</Button>
           </Link>}
@@ -153,25 +174,30 @@ function ReadablePage() {
         </div>
       </div>
 
-      <div className="mb-4 flex items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        {picker}
         <Button variant="secondary" onClick={() => { setSelected([]); setArchived(!archived); setPage(1); }}>
           {archived ? 'Active records' : 'Archived records'}
         </Button>
-        <div className="relative max-w-xs flex-1">
+        <div className="relative min-w-40 max-w-xs flex-1">
           <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
           <Input value={search} onChange={(e) => { setSelected([]); setSearch(e.target.value); setPage(1); }} aria-label="Search records" placeholder="Search records…" className="ps-8" />
         </div>
       </div>
 
       {!archived && <GroupReport moduleId={mod.id} fields={fields ?? []} />}
-      {canWrite && !archived && selected.length > 0 && <RecordCorrections key={selected.map(row => row.id).join(',')}
+      {canWrite && !recordsError && !archived && selected.length > 0 && <RecordCorrections key={selected.map(row => row.id).join(',')}
         moduleId={mod.id} rows={selected} fields={fields ?? []} clear={() => setSelected([])} />}
-      {recordsLoading ? (
+      {recordsError ? (
+        <div className="p-4" role="alert">
+          Could not load these records. <Button variant="secondary" onClick={() => void retryRecords()}>Retry</Button>
+        </div>
+      ) : recordsLoading ? (
         <TableSkeleton rows={5} cols={Math.max(2, columns.length)} />
       ) : rows.length === 0 ? (
         archived ? <p>No archived records</p> : !canWrite ? <p>No visible records</p> : <EmptyState icon="FileText" title="No records" description="Create the first record for this module." cta={{ label: `New ${mod.label.toLowerCase()}`, onClick: openCreate }} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-outline-variant bg-surface">
+        <div className="max-w-full overflow-x-auto rounded-xl border border-outline-variant bg-surface">
           <table className="w-full text-sm">
             <thead className="border-b border-outline-variant bg-surface-container-low text-left text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
@@ -179,7 +205,7 @@ function ReadablePage() {
                   checked={rows.every(row => selected.some(item => item.id === row.id))}
                   onChange={e => setSelected(e.target.checked ? rows : [])} /></th>}
                 {columns.map((f) => (
-                  <th key={f.id} className="px-4 py-3">{f.label}</th>
+                  <th key={f.id} className="whitespace-nowrap px-4 py-3" scope="col">{f.label}</th>
                 ))}
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
@@ -197,7 +223,7 @@ function ReadablePage() {
                           href={`/modules/${apiName}/${record.id}`}
                           className="font-medium text-primary hover:underline"
                         >
-                          {formatCell(record.values[f.apiName])}
+                          {formatCell(record.values[f.apiName], 'Open record')}
                         </Link>
                       ) : (
                         formatCell(record.values[f.apiName])
@@ -208,6 +234,10 @@ function ReadablePage() {
                     <div className="flex items-center justify-end gap-1">
                       <Button size="sm" variant="secondary" disabled={archive.isPending}
                         onClick={() => archive.mutate({ id: record.id, archived: !archived }, {
+                          onSuccess: () => {
+                            setSelected([]);
+                            if (rows.length === 1 && page > 1) setPage(page - 1);
+                          },
                           onError: () => notify.error('Could not change archive status'),
                         })}>
                         {archived ? 'Restore' : 'Archive'}
@@ -256,9 +286,9 @@ function ReadablePage() {
   );
 }
 
-function formatCell(value: unknown): string {
-  if (value === undefined || value === null || value === '') return '—';
+function formatCell(value: unknown, fallback = '—'): string {
+  if (value === undefined || value === null || value === '') return fallback;
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  if (Array.isArray(value)) return value.join(', ');
+  if (Array.isArray(value)) return value.join(', ') || fallback;
   return String(value);
 }

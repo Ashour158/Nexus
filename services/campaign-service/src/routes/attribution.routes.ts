@@ -12,7 +12,8 @@ const RecordBody = z.object({
   model: z.string().optional(),
   source: z.string().optional(),
 });
-const PageQuery = z.object({
+const ModelQuery = z.object({ model: z.enum(['last', 'first', 'linear']).default('last') });
+const PageQuery = ModelQuery.extend({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
@@ -33,18 +34,19 @@ export async function registerAttributionRoutes(
   app.get('/api/v1/campaigns/:id/attribution', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
     const { id } = Id.parse(request.params);
     const q = PageQuery.parse(request.query);
-    const data = await attribution.list(tenantOf(request), id, q.page, q.limit);
+    const data = await attribution.list(tenantOf(request), id, q.page, q.limit, q.model);
     return reply.send({ success: true, data: data.items, pagination: data.pagination });
   });
 
   app.get('/api/v1/campaigns/:id/attribution/summary', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
     const { id } = Id.parse(request.params);
-    const data = await attribution.summary(tenantOf(request), id);
+    const data = await attribution.summary(tenantOf(request), id, ModelQuery.parse(request.query).model);
     return reply.send({ success: true, data });
   });
 
   app.get('/api/v1/attribution/summary', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.READ) }, async (request, reply) => {
-    const data = await attribution.summaryAll(tenantOf(request));
-    return reply.send({ success: true, data });
+    const query = ModelQuery.extend({ view: z.enum(['rows', 'portfolio']).default('rows') }).parse(request.query);
+    const report = await attribution.summaryAll(tenantOf(request), query.model);
+    return reply.send({ success: true, data: query.view === 'portfolio' ? report : report.rows });
   });
 }

@@ -1,7 +1,7 @@
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { OutreachActions } from '@/components/crm/OutreachActions';
 import { StepPane } from '@/components/cadences/DueStepsQueue';
-import { CallbackFields, callbackInstant, defaultTime, type CallbackTime } from '../crm/CallbackTime';
+import { TaskOutcome, completionPayload, type CompletionDraft } from '../crm/TaskOutcome';
 import { useDayAgenda, dueDay, localDay, timeZone } from './day-agenda';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
@@ -70,8 +70,7 @@ interface DayProps {
   deals: SalesDeal[];
 }
 
-interface Draft {
-  followUp?: { requestId: string; subject: string; day: string } & CallbackTime;
+interface Draft extends CompletionDraft {
   note?: string;
   date?: string;
   version?: number;
@@ -141,9 +140,10 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
     e.preventDefault();
     if (!active || saving) return;
     const finish = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'complete';
-    const instant = followUp && callbackInstant(followUp.day, followUp);
-    if (followUp && (!finish || !followUp.subject.trim() || !instant || Date.parse(instant) <= now.getTime())) {
-      setError('Enter a subject and a valid future callback time in the customer’s time zone.');
+    const payload = finish && canEditTask && completionPayload(active.id, draft, now, canCreateTask);
+    if (!finish && (draft.outcome || followUp)) return;
+    if (finish && !payload) {
+      setError(!draft.outcome ? 'Choose a task outcome before completing.' : 'Enter a subject and a valid future callback time in the customer’s time zone.');
       return;
     }
     setSaving(true);
@@ -164,15 +164,9 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
         await createNote.mutateAsync({ ...entity, content: note.trim(), mentions: [], isPinned: false });
         delete remaining.note;
       }
-      if (finish && canEditTask) {
+      if (payload) {
         failedAction = 'complete the task';
-        await complete.mutateAsync({
-          id: active.id, outcome: active.outcome || 'Completed from My day',
-          followUp: followUp && {
-            requestId: followUp.requestId, subject: followUp.subject.trim(),
-            dueDate: instant!, timeZone: followUp.zone,
-          },
-        });
+        await complete.mutateAsync(payload);
         setLastDone(active);
         setFollowUpScheduled(!!followUp);
         const next = open[(open.indexOf(active) + 1) % open.length];
@@ -303,35 +297,14 @@ export function MyDay({ userId, now, stages, currency, deals }: DayProps) {
                 <span className="flag">{closeWarning(date, today)}</span>
               </div>}
               <div><span className="small">{uiLabel("Current task")}</span><p>{active.subject}</p></div>
-              {canEditTask && canCreateTask && (
-                followUp ? (
-                  <fieldset className="grid gap-2 border-t border-outline-variant pt-3">
-                    <label>{uiLabel("Follow-up task")}
-                      <input type="text" required maxLength={200} disabled={saving} value={followUp.subject}
-                        onChange={e => edit({ followUp: { ...followUp, subject: e.target.value } })} />
-                    </label>
-                    <label>{uiLabel("Due date")}
-                      <input type="date" required value={followUp.day} disabled={saving}
-                        onChange={e => edit({ followUp: { ...followUp, day: e.target.value } })} />
-                    </label>
-                    <CallbackFields day={followUp.day} value={followUp} disabled={saving}
-                      change={value => edit({ followUp: { ...followUp, ...value } })} />
-                    <button type="button" className="justify-self-start text-primary underline" disabled={saving}
-                      onClick={() => edit({ followUp: undefined })}>{uiLabel("Remove follow-up")}</button>
-                  </fieldset>
-                ) : (
-                  <button type="button" className="justify-self-start text-primary underline" disabled={saving}
-                    onClick={() => edit({ followUp: { requestId: crypto.randomUUID(), day: offset(today, 1), ...defaultTime(), subject: '' } })}>
-                    {uiLabel("Schedule a follow-up")}
-                  </button>
-                )
-              )}
+              {canEditTask && <TaskOutcome draft={draft} edit={edit} disabled={saving} canCreate={canCreateTask}
+                tomorrow={offset(today, 1)} subject={active.subject} />}
               {entity && canAddNote && <label>{uiLabel("Shared record note")}
                 <textarea rows={2} maxLength={10000} disabled={saving} placeholder={uiLabel("Add context for your team…")} value={note} onChange={(e) => edit({ note: e.target.value })} />
               </label>}
               <div className="ln taskTools">
                 <span role="status" className="small saved">{saving ? 'Saving…' : notice || (Object.keys(draft).length ? 'Unsaved edits' : '')}</span>
-                {!followUp && <button type="submit" className="saveTask" disabled={saving || !Object.keys(draft).length}>{uiLabel("Save")}</button>}
+                {!followUp && !draft.outcome && <button type="submit" className="saveTask" disabled={saving || !Object.keys(draft).length}>{uiLabel("Save")}</button>}
                 {canEditTask && <button className="ln rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary" type="submit" name="complete" disabled={saving}>
                   <Check size={16} />{followUp ? 'Complete and schedule' : 'Mark done'}
                 </button>}

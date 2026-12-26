@@ -83,12 +83,19 @@ export interface JourneyEnrollment {
   enrolledAt: string;
 }
 
+export type AttributionModel = 'first' | 'last' | 'linear';
+export interface AttributionPortfolio {
+  rows: AttributionSummaryRow[];
+  portfolio: { deals: number; excluded: number; byCurrency: Record<string, string> };
+}
+
 export interface AttributionSummaryRow {
   campaignId: string;
   campaignName: string;
   status?: string;
   deals: number;
-  revenue: number;
+  revenue: number | null;
+  byCurrency: Record<string, string>;
   currency: string;
 }
 
@@ -96,9 +103,10 @@ export interface CampaignAttribution {
   campaignId: string;
   campaignName: string;
   deals: number;
-  revenue: number;
+  revenue: number | null;
+  byCurrency: Record<string, string>;
   currency: string;
-  averageDeal: number;
+  averageDeal: number | null;
   members: number;
   convertedMembers: number;
   conversionRate: number;
@@ -243,18 +251,18 @@ export function useRefreshJourney() {
 
 // ─── Attribution ──────────────────────────────────────────────────────────
 
-export function useAttributionSummary() {
-  return useQuery<AttributionSummaryRow[]>({
-    queryKey: marketingKeys.attribution,
-    queryFn: () => apiClients.campaigns.get<AttributionSummaryRow[]>('/attribution/summary'),
+export function useAttributionSummary(model: AttributionModel) {
+  return useQuery<AttributionPortfolio>({
+    queryKey: [...marketingKeys.attribution, 'portfolio', model],
+    queryFn: () => apiClients.campaigns.get<AttributionPortfolio>('/attribution/summary?view=portfolio&model=' + model),
     staleTime: 15_000,
   });
 }
 
-export function useCampaignAttribution(id: string | null) {
+export function useCampaignAttribution(id: string | null, model: AttributionModel = 'last') {
   return useQuery<CampaignAttribution>({
-    queryKey: id ? marketingKeys.campaignAttribution(id) : ['marketing', 'attribution', 'none'],
-    queryFn: () => apiClients.campaigns.get<CampaignAttribution>(`/campaigns/${id}/attribution/summary`),
+    queryKey: [...marketingKeys.campaignAttribution(id ?? 'none'), model],
+    queryFn: () => apiClients.campaigns.get<CampaignAttribution>(`/campaigns/${id}/attribution/summary?model=${model}`),
     enabled: Boolean(id),
   });
 }

@@ -1,0 +1,50 @@
+# Enterprise release acceptance
+
+Baseline 06e68447. All six phases are open. A row describes a release condition, not a claim of delivery. The technical lead owns integration and acceptance and a reviewer independent of the implementer must reproduce the result.
+
+## Rules for every feature
+
+1. Identify the role, business outcome, allowed fields and receiving role. Trace the actual page, BFF, API, database, job or event, downstream effect and audit history. Record the release SHA and migration state.
+2. Show a permitted user completing the journey, reloading in a new session and observing the persisted result in the destination. Test a denied role and a second tenant. Check field masking, changed permissions and direct API behavior as well as navigation.
+3. Exercise invalid input, cancellation, timeout after write, replay and simultaneous edits. Require actionable errors and one durable effect. No false success, silent truncation, stale protected data or fabricated history.
+4. Attach named tests, browser evidence, relevant service logs without sensitive data and reconciliation figures. Record skips explicitly. Mocks and unit tests cannot replace database, event or browser evidence. Include keyboard, Arabic, narrow screen and desktop checks for changed interfaces.
+5. Require independent review, clean type checks, migrations on populated and clean databases, passing CI and a verified rollback path. Recheck affected paths on the deployed SHA. Reopen dependent checks after changes.
+6. A phase passes only when every item below has linked evidence, all critical and high findings are resolved and the receiving business role accepts the result. Missing evidence keeps the item open. No automatic provider sends.
+
+## 1 — Sales productivity · Sales engineering
+
+- Run a day across leads, calls, meetings, messages, cadence steps, approvals and deals. Verify unified priority, next item, snooze, reassignment and rescheduling. Measure steps and elapsed time against the same dataset on baseline.
+- Complete tasks through Tasks and My Day. Confirm outcomes on the customer timeline and exactly one dated follow-up after a lost response. Deny completion without the correct permissions. Confirm reminders and disposition-driven routing.
+- Exercise buying committees, qualification requirements, customer hierarchy, joint action plans, customer financial and support context, competition and close-date explanations. Verify customer-facing and internal access separately.
+- Verify role favorites, search, full-page editing and consistent lists. Measure response time, follow-up completion and coaching outcomes.
+
+## 2 — Governance · Metadata engineering
+
+- Use a 40-field custom module. Reorder, hide and restore columns. Change user, tenant, permissions and schema. Confirm personal and shared views across devices and fresh sessions.
+- Verify role layouts, conditional fields, formulas, rollups, related records, search, analytics, bulk operations, workflow and approval parity. Block unsafe dependency removal.
+- Enforce mandatory fields, documents, checklists, exception reasons, delegation, SLA escalation and audit history through forms, imports, API, bulk and automation. Simulate, approve, version, publish and revert a sandbox change.
+
+## 3 — Analytics · Platform engineering
+
+- Reconcile every opening-to-closing movement in original currency against identifiable records. Distinguish creation, reactivation, amount changes, slippage, losses, wins, transfers and access changes. Unknown history must remain unknown. Verify role changes and revocation.
+- Verify forecast scenarios and historical accuracy by seller, team and manager. Separate bookings, billed amounts, collections and recognized revenue. Test fiscal boundaries and FX provenance.
+- Build, resize, save, share, restore, drill through, export and schedule a filtered multi-source dashboard. Verify calculated metrics, comparisons, targets, alerts and departmental reports against source data.
+
+## 4 — Intelligence · Platform engineering
+
+- Check risk signals against exact sources, dates and permitted fields. Distinguish rules from trained output. Verify low-data behavior, feedback, evaluation, drift and rollback for each prediction.
+- Validate account briefs, approval guidance, lead prioritization, forecast anomalies, churn, expansion, summaries, coaching and reporting with held-out tenant examples. Reject unsupported claims. Confirm review, authorization and reversal of consequential actions.
+- Compare action adoption and outcomes against the pilot baseline. Do not claim uplift without a measured cohort.
+
+## 5 — Commercial lifecycle · Commercial engineering
+
+- Reconcile verified wins across first, last and linear attribution by currency, including missing historical evidence and repeat touches. Tie campaign expenses to ROI. Validate consent, suppression, frequency, lead handoff and recycling, experiments, forms and journey performance.
+- Verify catalog dependencies, costs, customer prices, quote revisions, approvals, terms, fulfilment, instalments, collections, disputes, exposure, margin, contracts and renewals through downstream records.
+- Confirm portal access, installed base, warranty, entitlement, business-hours SLA, reopen, escalation, satisfaction and service profitability. Ensure unresolved service risks reach sellers.
+
+## 6 — Certification · Technical lead and operations
+
+- Repeat the 8-role matrix, negative authorization tests and lead-to-collection journey. Verify migrations, tenant isolation and financial reconciliation on the exact candidate.
+- On isolated infrastructure exercise 500 authenticated sessions, 100,000 accounts and one million activities. Record load mix, warmup and sustained duration. Require read p95 below 500 ms, write p95 below 1 second, common dashboards below 3 seconds, errors below 0.1%, zero lost writes and zero tenant leaks.
+- Restore independently encrypted backups with separate key recovery, verify all stores, jobs, event lag and application reads. Exercise failover and backlog recovery within agreed recovery targets.
+- Obtain accessibility, mobile, Arabic and English, independent security and customer approvals. Track disabled vendor integrations separately until sandbox certification is authorized. Require evidence before enabling each integration.

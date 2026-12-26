@@ -1,11 +1,12 @@
 'use client';
 
+import { TaskOutcome, completionPayload, outcomeLabel, type CompletionDraft } from '@/components/crm/TaskOutcome';
 import { useProfile } from '@/hooks/use-profile';
 import { useI18n } from '@/i18n/provider';
 import { memberLabel } from '@/lib/member-label';
 import { RecordReference } from '@/components/crm/record-reference';
 
-import { useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useRef, useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -154,6 +155,14 @@ export default function TasksPage(): ReactElement {
   });
 
   const toast = useUiStore((s) => s.pushToast);
+  const finishingRequest = useRef(false);
+  const [finishing, setFinishing] = useState<TaskItem | null>(null);
+  const changeFinishDialog = useCallback((open: boolean) => {
+    if (!open && !finishingRequest.current) setFinishing(null);
+  }, []);
+  const [result, setResult] = useState<CompletionDraft>({});
+  const [finishError, setFinishError] = useState('');
+  const canEdit = useAuthStore(s => s.hasPermission('activities:update'));
   const canCreate = useAuthStore(s => s.hasPermission('activities:create'));
   const userId = useAuthStore((s) => s.userId);
   useEffect(() => {
@@ -243,12 +252,27 @@ export default function TasksPage(): ReactElement {
     return { total: tasks.length, completed, overdue, high };
   }, [tasks]);
 
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+
   async function handleComplete(task: TaskItem): Promise<void> {
+    if (finishingRequest.current || !canEdit) return;
+    const payload = completionPayload(task.id, result, new Date(), canCreate);
+    if (!payload) {
+      setFinishError(locale === 'ar' ? 'اختر نتيجة وحدد موعد متابعة صالحًا عند الحاجة.' :
+        'Choose an outcome and check the follow-up subject and future callback time.');
+      return;
+    }
     try {
-      await completeActivity.mutateAsync({ id: task.id, outcome: 'Completed from tasks workbench' });
-      toast({ variant: 'success', title: `"${task.subject}" completed` });
+      finishingRequest.current = true;
+      await completeActivity.mutateAsync(payload);
+      setFinishing(null);
+      toast({ variant: 'success', title: task.subject + ' · ' + outcomeLabel(payload.outcome, locale === 'ar') });
     } catch {
-      toast({ variant: 'error', title: t('dailySales.Failedtocompletetask', undefined, 'Failed to complete task') });
+      setFinishError(locale === 'ar' ? 'تعذر تأكيد الحفظ. أعد المحاولة بنفس التفاصيل.' :
+        'Could not confirm completion. Retry with the same details or refresh to check the task.');
+    } finally {
+      finishingRequest.current = false;
     }
   }
 
@@ -306,7 +330,7 @@ export default function TasksPage(): ReactElement {
   }
 
   async function handleSave(): Promise<void> {
-    if (!selectedTask) return;
+    if (!selectedTask || !canEdit) return;
     try {
       await updateActivity.mutateAsync({
         id: selectedTask.id,
@@ -450,13 +474,15 @@ export default function TasksPage(): ReactElement {
                       </td>
                       <td className="p-4">
                         {isCompleted(task) ? (
-                          <span className="text-xs font-semibold text-on-surface-variant">{t('dailySales.Completed', undefined, 'Completed')}</span>
-                        ) : (
+                          <span className="text-xs font-semibold text-on-surface-variant">{task.outcome ? outcomeLabel(task.outcome, locale === 'ar') : t('dailySales.Completed', undefined, 'Completed')}</span>
+                        ) : !canEdit || task.status === 'CANCELLED' ? null : (
                           <button
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation();
-                              void handleComplete(task);
+                              setResult({});
+                              setFinishError('');
+                              setFinishing(task);
                             }}
                             className="font-semibold text-primary hover:underline"
                           >
@@ -511,7 +537,7 @@ export default function TasksPage(): ReactElement {
                   <select className="form-select h-11 w-full rounded-lg border-outline-variant text-sm focus:border-primary focus:ring-primary/30" value={draft.status} onChange={(event) => setDraft((prev) => ({ ...prev, status: event.target.value }))}>
                     <option value="PLANNED">{t('dailySales.Planned', undefined, 'Planned')}</option>
                     <option value="IN_PROGRESS">{t('dailySales.InProgress', undefined, 'In Progress')}</option>
-                    <option value="COMPLETED">{t('dailySales.Completed', undefined, 'Completed')}</option>
+                    {isCompleted(selectedTask) && <option value="COMPLETED">{t('dailySales.Completed', undefined, 'Completed')}</option>}
                   </select>
                 </Field>
               </div>
@@ -536,7 +562,7 @@ export default function TasksPage(): ReactElement {
                 <button type="button" className="h-10 rounded-lg bg-surface-container-high px-4 text-sm font-bold text-on-surface" onClick={() => setSelectedId(filteredTasks[0]?.id ?? null)}>
                   {t('dailySales.Cancel', undefined, 'Cancel')}
                 </button>
-                <Button type="submit" className="h-10 px-4 text-sm font-bold" isLoading={updateActivity.isPending}>
+                <Button type="submit" className="h-10 px-4 text-sm font-bold" disabled={!canEdit} isLoading={updateActivity.isPending}>
                   <CheckCircle2 className="mr-2 h-4 w-4" />
                   {t('dailySales.SaveChanges', undefined, 'Save Changes')}
                 </Button>
@@ -552,6 +578,28 @@ export default function TasksPage(): ReactElement {
           )}
         </CRMSidePanel>
       </div>
+
+      <Dialog open={!!finishing} onOpenChange={changeFinishDialog}>
+        {finishing && <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{locale === 'ar' ? 'إنهاء المهمة' : 'Complete task'}</DialogTitle>
+            <DialogDescription>{finishing.subject}</DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void handleComplete(finishing); }}>
+            <TaskOutcome draft={result} disabled={completeActivity.isPending} canCreate={canCreate}
+              edit={change => { setResult(prev => ({ ...prev, ...change })); setFinishError(''); }}
+              tomorrow={toDateInput(tomorrow.toISOString()).slice(0, 10)} subject={finishing.subject} />
+            {finishError && <p role="alert" className="text-sm text-error">{finishError}</p>}
+            <DialogFooter>
+              <Button type="button" variant="secondary" disabled={completeActivity.isPending}
+                onClick={() => setFinishing(null)}>{t('dailySales.Cancel', undefined, 'Cancel')}</Button>
+              <Button type="submit" isLoading={completeActivity.isPending}>
+                {result.followUp ? (locale === 'ar' ? 'إنهاء وجدولة' : 'Complete and schedule') : t('dailySales.Complete', undefined, 'Complete')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>}
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>

@@ -12,6 +12,12 @@ Open Forecast and expand Inspect pipeline movement. The view uses the currently 
 
 The weighted estimate covers opportunities that were open at capture and due before today. Won value uses actual close dates through yesterday for that same cohort. Variance is won value minus the estimate. Compare one original currency at a time. Currency changes and missing inputs exclude a record from the comparison. Earlier two-decimal captures retain their original precision. The comparison measures sales bookings, not collected cash or recognized revenue.
 
+## Comparing open value
+
+The opening and closing figures use currently readable records with the same known owner at both observations, matching currency, valid amounts and known statuses. Closed opportunities contribute zero to the corresponding open balance. An opportunity won for a different amount removes its full opening value from open pipeline. The bookings comparison above separately uses the actual won value. Click the movement filters to inspect the deals.
+
+Weekly samples taken before ownership capture began have no ownership evidence. A transfer is reported only if the two known owners differ. This comparison cannot detect a transfer away and back between captures or reconstruct access that has since been revoked. An absent snapshot is never counted as newly created revenue. The 30-day stage reminder uses UTC dates and is a rule, not a model prediction.
+
 ## Repeatable isolation and capacity checks
 
 Use a disposable loopback PostgreSQL database named qa_ followed by a unique suffix. Apply the CRM schema and set QA_CRM_DATABASE_URL to that database. Set QA_INSPECTION_LOAD=1 and run the following from the repository root with the CRM Prisma client generated.

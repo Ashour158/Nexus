@@ -43,7 +43,7 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     expect(retry.statusCode, retry.body).toBe(201);
     const id = first.json().data.id;
     expect(retry.json().data).toMatchObject({ id, customFields: { durationSeconds: 45, outcome: 'CONNECTED' } });
-    const follow = { requestId: payload.requestId, subject: 'Tomorrow', dueDate: '2027-01-01T10:00:00.000Z' };
+    const follow = { requestId: payload.requestId, subject: 'Tomorrow', dueDate: new Date(Date.now() + 86_400_000).toISOString() };
     await Promise.all([1, 2].map(() => service.completeActivity(tenantId, id, payload.outcome, follow)));
     expect(await db.activity.count({ where: { tenantId } })).toBe(2);
     expect(await db.activity.findFirst({ where: { tenantId, type: 'TASK' } })).toMatchObject({ dueDate: new Date(follow.dueDate) });
@@ -51,6 +51,19 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     expect(await db.outboxMessage.findFirst({ where: { tenantId, eventType: 'activity.completed' } }))
       .toMatchObject({ payload: { leadId: lead.id, activityId: id, outcome: payload.outcome } });
     expect(producer.publish).not.toHaveBeenCalled();
+
+    const source = await db.activity.findFirstOrThrow({ where: { tenantId, type: 'TASK' } });
+    const callback = { ...follow, requestId: randomUUID(), subject: 'Call buyer', timeZone: 'Asia/Riyadh' };
+    const finish = () => service.completeActivity(tenantId, source.id, 'CALLBACK_REQUESTED', callback);
+    await Promise.all([finish(), finish()]);
+    expect(await db.activity.findFirstOrThrow({ where: { tenantId, id: source.id } })).toMatchObject({
+      status: 'COMPLETED', outcome: 'CALLBACK_REQUESTED', completedAt: expect.any(Date),
+    });
+    expect(await db.activity.findMany({ where: { tenantId, subject: callback.subject } })).toMatchObject([{
+      ownerId, leadId: lead.id, type: 'TASK', customFields: { followUpOf: source.id, callbackZone: callback.timeZone },
+    }]);
+    await expect(service.completeActivity(tenantId, source.id, 'NO_ANSWER', callback))
+      .rejects.toThrow('Check the existing follow-up');
     const pipeline = await db.pipeline.create({ data: { tenantId, name: 'Test', stages: { create: [
       { tenantId, name: 'First', order: 0, probability: 50 },
     ] } }, include: { stages: true } });

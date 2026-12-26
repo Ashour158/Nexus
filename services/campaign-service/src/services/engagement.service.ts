@@ -81,6 +81,9 @@ export function createEngagementService(prisma: CampaignPrisma) {
         const inserted = await tx.campaignEvent.createMany({ skipDuplicates: true,
           data: [{ id, tenantId, campaignId: member.campaignId, memberId: member.id, type: 'converted', data: {
             dealId: p.dealId, amount: p.amountExact ?? null, currency: p.currency ?? null,
+            // Freeze eligible touches in last-to-first order in the same idempotent receipt.
+            // Later bounces, clicks and opt-outs must not rewrite the original journey.
+            touchCampaigns: eligible.map(t => t.campaignId),
           } }],
         });
         if (!inserted.count) return;

@@ -11,6 +11,8 @@ export interface InspectedDeal extends Observation {
   id: string;
   name?: string;
   ownerId?: string;
+  ownerChanged?: boolean;
+  stageEnteredAt?: string | null;
   actualCloseDate?: string | null;
   baseline: (Observation & { observedAt: string }) | null;
 }

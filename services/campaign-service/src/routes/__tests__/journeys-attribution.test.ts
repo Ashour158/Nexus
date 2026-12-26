@@ -311,6 +311,28 @@ describe('attribution: a campaign carries a revenue number', () => {
     await prisma.campaignEvent.create({ data: { id, campaignId, tenantId: TENANT, type: 'converted', data: { dealId, amount: String(amount), currency: 'USD' } } });
     await prisma.campaignAttribution.create({ data: { campaignId, tenantId: TENANT, dealId, amount, currency: 'USD' } });
   }
+  it('uses the frozen path, counts each campaign once and reconciles fractional credits', async () => {
+    await credit('camp_2', 'd1', 10.001);
+    Object.assign(prisma.campaignEvent.rows[0].data, { currency: 'KWD', touchCampaigns: ['camp_2', 'camp_1', 'camp_1'] });
+    await credit('camp_2', 'old', 20);
+    const get = async (path: string) => (await app.inject({ method: 'GET', url: '/api/v1/' + path })).json().data;
+    const first = await get('attribution/summary?view=portfolio&model=first');
+    expect(first.portfolio).toEqual({ deals: 1, excluded: 1, byCurrency: { KWD: '10.001' } });
+    expect(first.rows.find((r: { campaignId: string }) => r.campaignId === 'camp_1').revenue).toBe(10.001);
+    const split = await get('attribution/summary?view=portfolio&model=linear');
+    expect(split.portfolio).toEqual(first.portfolio);
+    expect(split.rows.map((r: { revenue: number }) => r.revenue)).toEqual([5.001, 5]);
+    expect(await get('campaigns/camp_1/attribution/summary?model=linear')).toMatchObject({ deals: 1, revenue: 5.001 });
+    expect(await get('campaigns/camp_2/attribution?model=linear')).toMatchObject([{ amount: '5.000', currency: 'KWD' }]);
+    expect(await get('campaigns/camp_2/attribution/summary')).toMatchObject({
+      revenue: null, averageDeal: null, byCurrency: { KWD: '10.001', USD: '20' },
+    });
+    currentUser = { ...currentUser!, tenantId: OTHER };
+    expect(await get('attribution/summary?model=linear')).toEqual([]);
+    currentUser = { ...currentUser!, tenantId: TENANT, permissions: [] };
+    expect((await app.inject({ method: 'GET', url: '/api/v1/attribution/summary?model=first' })).statusCode).toBe(403);
+  });
+
   it('sums only verified won deals', async () => {
     await credit('camp_1', 'd1', 12000);
     await credit('camp_1', 'd2', 8000);

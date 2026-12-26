@@ -204,14 +204,17 @@ export async function registerDealsRoutes(
         const ids = batch.flatMap(row => typeof row.id === 'string' ? [row.id] : []);
         const previous = await prisma.dealWeeklySnapshot.findMany({
           where: { tenantId: jwt.tenantId, weekStart, dealId: { in: ids } },
-          select: { dealId: true, observedAt: true, stageId: true, amount: true,
+          select: { dealId: true, ownerAtCapture: true, observedAt: true, stageId: true, amount: true,
             currency: true, probability: true, expectedCloseDate: true, status: true },
         });
         const byDeal = new Map(previous.map(item => [item.dealId, item]));
         for (const row of batch) {
           const observation = byDeal.get(String(row.id));
+          if (observation?.ownerAtCapture && typeof row.ownerId === 'string') {
+            row.ownerChanged = observation.ownerAtCapture !== row.ownerId;
+          }
           row.baseline = observation ? Object.fromEntries(Object.entries(observation)
-            .filter(([key]) => key === 'observedAt' || Object.hasOwn(row, key))) : null;
+            .filter(([key]) => key !== 'ownerAtCapture' && (key === 'observedAt' || Object.hasOwn(row, key)))) : null;
         }
       }
     }

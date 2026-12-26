@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { useAuthStore } from '@/stores/auth.store';
 import { backtest, movement, type InspectedDeal } from './movement';
+import { bridge, explain } from './book';
 
 export function PipelineInspection({ tenant, user }: { tenant: string; user: string }) {
   const [open, setOpen] = useState(false);
@@ -37,8 +38,24 @@ export function PipelineInspection({ tenant, user }: { tenant: string; user: str
   const code = codes.includes(currency) ? currency : codes[0] ?? '';
   const today = new Date().toISOString().slice(0, 10);
   const totals = backtest(rows, code, today);
-  const items = rows.filter(row => (row.currency ?? '') === code).map(row => ({ row, ...movement(row, today) }));
-  const labels = {
+  const selected = rows.filter(row => (row.currency ?? '') === code || row.baseline?.currency === code);
+  const book = bridge(selected, code);
+  const items = selected.map((row,index) => ({
+    row, ...movement(row, today), kind: book.kinds[index], reasons: explain(row, today),
+  }));
+  const amount = (mills: bigint) => {
+    const digits = (mills < 0n ? -mills : mills).toString().padStart(4,'0');
+    return (mills < 0n ? '−' : '') + BigInt(digits.slice(0,-3)).toLocaleString('en') + '.' + digits.slice(-3);
+  };
+  const categories = {
+    increase: t('Value increased','ارتفاع القيمة'), decrease: t('Value reduced','انخفاض القيمة'),
+    won: t('Won','فوز'), lost: t('Lost','خسارة'), reopened: t('Reopened','أعيد فتحها'),
+    transfer: t('Owner changed','تغيّر المسؤول'), unknown: t('Not comparable','غير قابلة للمقارنة'),
+    flat: t('Unchanged value','قيمة ثابتة'), closed: t('Still closed','ما زالت مغلقة'),
+  };
+  const labels: Record<string,string> = {
+    stalled: t('30+ days in stage · Review blockers','٣٠ يوماً في المرحلة أو أكثر · راجع العوائق'),
+    reduced: t('Lower value · Confirm scope','انخفضت القيمة · راجع النطاق'),
     overdue: t('Reconfirm the overdue date', 'أكد تاريخ الإغلاق المتأخر'),
     slipped: t('Check what delayed the buyer', 'راجع سبب تأخر العميل'),
     undated: t('Agree a close date', 'حدد موعد الإغلاق'),
@@ -46,10 +63,12 @@ export function PipelineInspection({ tenant, user }: { tenant: string; user: str
   };
   const groups = [
     [ 'all', t('All deals','كل الصفقات'), items ],
-    [ 'action', t('Follow up','متابعة'), items.filter(i => i.action) ],
+    [ 'action', t('Follow up','متابعة'), items.filter(i => i.reasons.length) ],
     [ 'slipped', t('Date pushed','تأجيل الإغلاق'), items.filter(i => i.pushed) ],
     [ 'changed', t('Stage changed','تغيرت المرحلة'), items.filter(i => i.changed) ],
     [ 'missing', t('No snapshot','دون سجل سابق'), items.filter(i => !i.row.baseline) ],
+    ...Object.entries(categories).map(([key,label]) => [key,label,items.filter(i => i.kind === key)] as const)
+      .filter(([key, , list]) => list.length || key === filter),
   ] as const;
   const matches = groups.find(([id]) => id === filter)?.[2] ?? items;
   const fmt = (n: number) => n.toLocaleString(ar ? 'ar' : 'en', { maximumFractionDigits: 3 });
@@ -76,15 +95,21 @@ export function PipelineInspection({ tenant, user }: { tenant: string; user: str
             {' · '}{t('Variance','الفرق')} {fmt(totals.won - totals.predicted)} ({totals.count})
           </> : t('No comparable bookings yet. Weekly captures start on Monday.','لا توجد بيانات للمقارنة بعد. يبدأ الأسبوع يوم الاثنين.')}
           {!!totals.excluded && <> · {t('Incomplete or currency changed','بيانات ناقصة أو عملة مختلفة')} {totals.excluded}</>}</p>
+          <p>{t('Open pipeline · Same owner and currency at both dates. Transfers and incomplete history are excluded.',
+            'الصفقات المفتوحة لنفس المسؤول والعملة في التاريخين. تُستبعد التحويلات والسجلات غير المكتملة.')}</p>
+          {book.kinds.some(k => !['transfer','unknown','closed'].includes(k)) &&
+            <p className="font-semibold"><bdi dir="ltr">{code} {amount(book.opening)} → {amount(book.closing)}</bdi>
+              {' · '}{t('Net change','صافي التغير')} <bdi dir="ltr">{amount(book.delta)}</bdi></p>}
           <div className="flex flex-wrap gap-2">{groups.map(([id,title,list]) =>
             <button key={id} type="button" aria-pressed={filter===id} onClick={() => { setFilter(id); setShown(10); }}
               className="rounded border border-outline-variant px-2 py-1 aria-pressed:bg-primary aria-pressed:text-on-primary">
               {title} ({list.length})</button>)}</div>
           {!matches.length && <p>{t('No matching deals','لا توجد صفقات مطابقة')}</p>}
-          {matches.slice(0,shown).map(({row,action}) => <div key={row.id} className="flex flex-wrap justify-between gap-2 border-t border-outline-variant pt-2">
+          {matches.slice(0,shown).map(({row,kind,reasons}) => <div key={row.id} className="flex flex-wrap justify-between gap-2 border-t border-outline-variant pt-2">
             <Link className="font-medium text-primary underline" href={'/deals/' + encodeURIComponent(row.id)}>{row.name || t('Open deal','فتح الصفقة')}</Link>
             <span dir="ltr">{row.baseline?.expectedCloseDate?.slice(0,10) ?? '—'} → {row.expectedCloseDate?.slice(0,10) ?? '—'}</span>
-            <span>{action ? labels[action] : row.status === 'WON' ? t('Won','تم الفوز') : row.status === 'LOST' ? t('Lost','خسارة') : '—'}</span>
+            <span>{categories[kind]}</span>
+            {reasons.length > 0 && <span>{t('Rule-based','حسب القواعد')} · {reasons.map(reason => labels[reason]).join(' · ')}</span>}
           </div>)}
           {matches.length > shown && <button type="button" onClick={() => setShown(shown + 25)}>{t('Show more','عرض المزيد')}</button>}
         </>}

@@ -21,12 +21,13 @@ const deals = [
     amount: '200000', stageId: 's2', stage: { name: 'Discovery' }, expectedCloseDate: null },
 ] as SalesDeal[];
 const stages = stageInfo(deals, []);
-const mock = vi.hoisted(() => ({ complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
+const mock = vi.hoisted(() => ({ reschedule: vi.fn(), complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
   integration: { get: mock.calendar }, cadence: { get: mock.steps },
   telephony: { get: async () => [] },
 } }));
 vi.mock('@/hooks/use-activities', () => ({
+  useRescheduleActivity: () => ({ mutateAsync: mock.reschedule }),
   useActivities: () => ({ data: { data: mock.tasks } }),
   useCompleteActivity: () => ({ mutateAsync: mock.complete }),
   useUpdateActivity: () => ({ mutateAsync: mock.change }),
@@ -99,10 +100,28 @@ describe('sales dashboard', () => {
     expect(link).toHaveAttribute('href', '/deals?status=OPEN&currency=EGP&ownerId=owner&stageId=s1&closeFrom=2026-12-16&closeTo=2026-12-19');
   });
 
+  it('schedules a requested callback and keeps the outcome attached to the next action', async () => {
+    mock.tasks = [{ id: 'task1', ownerId: 'owner', type: 'TASK', status: 'PLANNED', subject: 'Discuss terms', dueDate: today }] as Activity[];
+    mock.complete.mockResolvedValueOnce({});
+    renderDay();
+    fireEvent.change(screen.getByLabelText('Task outcome'), { target: { value: 'CALLBACK_REQUESTED' } });
+    expect(screen.getByLabelText('Follow-up task')).toHaveValue('Call back · Discuss terms');
+    expect(screen.queryByRole('button', { name: 'Remove follow-up' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Customer time zone'), { target: { value: 'Asia/Riyadh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Complete and schedule' }));
+    await screen.findByRole('button', { name: 'Undo' });
+    expect(mock.complete).toHaveBeenCalledWith({
+      id: 'task1', outcome: 'CALLBACK_REQUESTED',
+      followUp: { requestId: expect.any(String), subject: 'Call back · Discuss terms', timeZone: 'Asia/Riyadh', dueDate: '2026-12-17T07:00:00.000Z' },
+    });
+    mock.complete.mockClear();
+  });
+
   it('retains a separate follow-up on retry and leaves the original subject intact', async () => {
     mock.tasks = [{ id: 'task1', ownerId: 'owner', type: 'TASK', status: 'PLANNED', dealId: 'd1', subject: 'Send terms', dueDate: today }] as Activity[];
     mock.complete.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({});
     renderDay();
+    fireEvent.change(screen.getByLabelText('Task outcome'), { target: { value: 'CONNECTED' } });
     fireEvent.click(screen.getByRole('button', { name: 'Schedule a follow-up' }));
     fireEvent.change(screen.getByLabelText('Follow-up task'), { target: { value: 'Check contract' } });
     fireEvent.change(screen.getByLabelText('Callback time'), { target: { value: '15:00' } });
@@ -114,10 +133,32 @@ describe('sales dashboard', () => {
     await screen.findByRole('button', { name: 'Undo' });
     expect(mock.complete.mock.calls[0]).toEqual(mock.complete.mock.calls[1]);
     expect(mock.complete).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'task1', followUp: { requestId: expect.any(String), subject: 'Check contract', timeZone: 'Asia/Riyadh', dueDate: '2026-12-17T12:00:00.000Z' },
+      id: 'task1', outcome: 'CONNECTED', followUp: { requestId: expect.any(String), subject: 'Check contract', timeZone: 'Asia/Riyadh', dueDate: '2026-12-17T12:00:00.000Z' },
     }));
     expect(mock.change).not.toHaveBeenCalled();
     mock.complete.mockClear();
+  });
+
+  it('snoozes without completing and advances to an urgent open item only after success', async () => {
+    const due = new Date(today + 'T08:00:00').toISOString();
+    mock.tasks = [
+      { id: 'a', ownerId: 'owner', type: 'TASK', status: 'PLANNED', priority: 'NORMAL', subject: 'First', dueDate: due },
+      { id: 'b', ownerId: 'owner', type: 'TASK', status: 'PLANNED', priority: 'URGENT', subject: 'Second', dueDate: due },
+      { id: 'c', ownerId: 'owner', type: 'TASK', status: 'COMPLETED', priority: 'URGENT', subject: 'Closed', dueDate: due },
+    ] as Activity[];
+    mock.reschedule.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
+    renderDay();
+    fireEvent.click(screen.getByRole('button', {name: /First/}));
+    fireEvent.click(screen.getByRole('button', {name: '+30 min'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm');
+    expect(screen.getByRole('heading', {name:'First'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'Reschedule'}));
+    await screen.findByRole('heading', {name: 'Second'});
+    expect(mock.reschedule.mock.calls[0]).toEqual(mock.reschedule.mock.calls[1]);
+    expect(mock.reschedule).toHaveBeenCalledWith(expect.objectContaining({
+      id:'a', dueDate: new Date(today + 'T09:30:00').toISOString(),
+    }));
+    expect(screen.queryByRole('button', {name:'Undo'})).toBeNull();
   });
 
   it('limits My day to my tasks and avoids posting a note twice if completion fails', async () => {
@@ -129,6 +170,10 @@ describe('sales dashboard', () => {
     renderDay();
     expect(screen.queryByText('Contact Finance')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Shared record note'), { target: { value: 'Revised quote delivered' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose a task outcome');
+    expect(mock.note).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Task outcome'), { target: { value: 'FULFILLED' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not complete the task');
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }));

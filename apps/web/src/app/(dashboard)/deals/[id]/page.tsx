@@ -350,7 +350,8 @@ function DealDetailPageContent() {
                 id: a.id,
                 type: a.type,
                 subject: a.subject,
-                at: a.dueDate ?? a.createdAt,
+                at: a.completedAt ?? a.dueDate ?? a.createdAt,
+                outcome: a.outcome,
                 description: a.description ?? undefined,
                 status: a.status,
               }))}

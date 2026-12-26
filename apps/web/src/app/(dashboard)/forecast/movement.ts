@@ -1,3 +1,5 @@
+import { mills } from './money';
+
 interface Observation {
   stageId?: string;
   status?: string;
@@ -11,6 +13,10 @@ export interface InspectedDeal extends Observation {
   id: string;
   name?: string;
   ownerId?: string;
+  ownerChanged?: boolean;
+  createdAfterWeek?: boolean;
+  createdAt?: string;
+  stageEnteredAt?: string | null;
   actualCloseDate?: string | null;
   baseline: (Observation & { observedAt: string }) | null;
 }
@@ -33,22 +39,41 @@ export function movement(row: InspectedDeal, today: string) {
 // Backtest only deals that were open at capture and due before today.
 // Measure bookings through yesterday, excluding any later wins.
 export function backtest(rows: InspectedDeal[], currency: string, today: string) {
-  let predicted = 0, won = 0, count = 0, excluded = 0;
+  let predicted = 0n, won = 0n, absoluteError = 0n, count = 0, excluded = 0;
+  let probabilitySum = 0, wins = 0;
+  const included = new Set<string>();
   for (const deal of rows) {
     const prev = deal.baseline;
     if (!currency || prev?.status !== 'OPEN' || prev.currency !== currency ||
         !prev.expectedCloseDate || prev.expectedCloseDate.slice(0, 10) >= today) continue;
+    const prior = mills(prev.amount);
+    const actual = mills(deal.amount);
+    const probability = prev.probability;
     if (deal.currency !== currency || !['OPEN','WON','LOST'].includes(deal.status ?? '') ||
-        prev.amount == null || !Number.isFinite(Number(prev.amount)) ||
-        prev.probability == null || !(prev.probability >= 0 && prev.probability <= 100) ||
-        (deal.status === 'WON' && (!deal.actualCloseDate || deal.amount == null || !Number.isFinite(Number(deal.amount))))) {
+        prior === null || probability == null || !Number.isInteger(probability) ||
+        probability < 0 || probability > 100 ||
+        (deal.status === 'WON' && (!deal.actualCloseDate || actual === null))) {
       excluded++;
       continue;
     }
+    const booked = deal.status === 'WON' && deal.actualCloseDate!.slice(0, 10) < today;
+    const estimate = prior * BigInt(probability);
+    const realized = booked ? actual! * 100n : 0n;
+    included.add(deal.id);
     count++;
-    predicted += Math.round(Number(prev.amount) * 1000) * prev.probability;
-    if (deal.status === 'WON' && deal.actualCloseDate!.slice(0, 10) < today)
-      won += Math.round(Number(deal.amount) * 1000);
+    if (booked) wins++;
+    probabilitySum += probability;
+    predicted += estimate;
+    won += realized;
+    absoluteError += realized > estimate ? realized - estimate : estimate - realized;
   }
-  return { count, excluded, predicted: predicted / 100000, won: won / 1000 };
+  // Sum at five decimals before rounding to a thousandth for display.
+  const rounded = (value: bigint) => value < 0n ? -((-value + 50n) / 100n) : (value + 50n) / 100n;
+  return {
+    count, excluded, included, predicted: rounded(predicted), won: rounded(won),
+    variance: rounded(won - predicted),
+    meanError: count ? rounded(absoluteError / BigInt(count)) : null,
+    expectedRate: count ? probabilitySum / count : null,
+    actualRate: count ? 100 * wins / count : null,
+  };
 }

@@ -324,6 +324,9 @@ export function createActivitiesService(
       if (data.leadId) await assertLeadExists(tenantId, data.leadId);
       if (data.accountId) await assertAccountExists(tenantId, data.accountId);
 
+      if (data.outcome === 'CALLBACK_REQUESTED' && data.outcome !== existing.outcome) {
+        throw new BusinessRuleError('Use task completion to schedule the requested callback.');
+      }
       const updateData: Prisma.ActivityUpdateInput = {};
       if (data.type !== undefined) updateData.type = data.type;
       if (data.subject !== undefined) updateData.subject = data.subject;
@@ -412,6 +415,9 @@ export function createActivitiesService(
       followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string }
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
+      if (outcome === 'CALLBACK_REQUESTED' && !followUp) {
+        throw new BusinessRuleError('Schedule the requested callback when completing the task.');
+      }
       const key = 'task-completion/' + id + '/' + followUp?.requestId;
       const fingerprint = followUp ? createHash('sha256').update(JSON.stringify([
         followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome,
@@ -425,6 +431,10 @@ export function createActivitiesService(
         return true;
       }
       if (followUp && replay(await prisma.idempotencyKey.findFirst({ where: { tenantId, key } }))) return existing;
+      // A committed retry may arrive after the callback time has passed.
+      if (followUp && !(Date.parse(followUp.dueDate) > Date.now())) {
+        throw new BusinessRuleError('Schedule the follow-up in the future.');
+      }
       if (existing.status === 'COMPLETED') {
         throw new BusinessRuleError('Activity is already completed');
       }
@@ -479,7 +489,8 @@ export function createActivitiesService(
     async rescheduleActivity(
       tenantId: string,
       id: string,
-      newDueDate: string
+      newDueDate: string,
+      ifMatch?: string,
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
@@ -487,9 +498,20 @@ export function createActivitiesService(
           `Cannot reschedule an activity in status ${existing.status}`
         );
       }
-      return prisma.activity.update({
-        where: { id },
-        data: { dueDate: new Date(newDueDate) },
+      const dueDate = new Date(newDueDate);
+      // A lost response can be replayed after the requested time or version changed.
+      if (existing.dueDate?.getTime() === dueDate.getTime()) return existing;
+      if (ifMatch !== undefined && ifMatch !== '"' + existing.updatedAt.toISOString() + '"') {
+        throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
+      }
+      if (!(dueDate.getTime() > Date.now())) throw new BusinessRuleError('Choose a future due date.');
+      return prisma.$transaction(async tx => {
+        const saved = await tx.activity.updateMany({
+          where: { tenantId, id, updatedAt: existing.updatedAt, status: existing.status, deletedAt: null },
+          data: { dueDate },
+        });
+        if (saved.count !== 1) throw new NexusError('STALE_ACTIVITY', 'Refresh before rescheduling.', 412);
+        return tx.activity.findFirstOrThrow({ where: { tenantId, id } });
       });
     },
 

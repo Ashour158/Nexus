@@ -6,6 +6,7 @@ const TENANT = 'tenant_1';
 
 function makePrisma() {
   return {
+    idempotencyKey: { findFirst: vi.fn() },
     outboxMessage: { create: vi.fn() },
     $transaction(run: (tx: unknown) => Promise<unknown>) { return run(this); },
     deal: { findFirst: vi.fn(async () => ({ id: 'deal_1' })) },
@@ -135,6 +136,26 @@ describe('completeActivity', () => {
 
   it('throws BusinessRuleError when CANCELLED', async () => {
     await expect(svc.completeActivity(TENANT, 'cancelled', 'ok')).rejects.toBeInstanceOf(BusinessRuleError);
+  });
+
+  it('requires an actual future task for a callback and rejects a status-only bypass', async () => {
+    await expect(svc.completeActivity(TENANT, 'act_1', 'CALLBACK_REQUESTED')).rejects.toBeInstanceOf(BusinessRuleError);
+    await expect(svc.updateActivity(TENANT, 'act_1', { status: 'COMPLETED', outcome: 'CALLBACK_REQUESTED' }))
+      .rejects.toBeInstanceOf(BusinessRuleError);
+    await expect(svc.completeActivity(TENANT, 'act_1', 'CALLBACK_REQUESTED', {
+      requestId: 'r', subject: 'Call', dueDate: new Date(Date.now() - 60_000).toISOString(),
+    })).rejects.toBeInstanceOf(BusinessRuleError);
+    expect(prisma.activity.update).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects snoozing closed work or moving deadlines into the past', async () => {
+    for (const id of ['done', 'cancelled']) {
+      await expect(svc.rescheduleActivity(TENANT, id, new Date(Date.now() + 10000).toISOString()))
+        .rejects.toThrow('Cannot reschedule');
+    }
+    await expect(svc.rescheduleActivity(TENANT, 'act_1', new Date(0).toISOString()))
+      .rejects.toThrow('Choose a future due date');
   });
 
   it('sets completedAt to now and stores outcome', async () => {

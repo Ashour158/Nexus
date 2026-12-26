@@ -143,12 +143,12 @@ export function useUpdateActivity() {
     Activity,
     Error,
     // ownerId is accepted by crm-service's activity update, which authorizes the reassignment.
-    { id: string; data: UpdateActivityInput & { ownerId?: string } }
+    { id: string; data: UpdateActivityInput & { ownerId?: string }; updatedAt?: string }
   >({
-    mutationFn: ({ id, data }) => apiClients.activities.patch<Activity>(`/activities/${id}`, data),
-    onSuccess: (_d, { id }) => {
-      qc.invalidateQueries({ queryKey: activityKeys.detail(id) });
-      qc.invalidateQueries({ queryKey: activityKeys.lists() });
+    mutationFn: ({ id, data, updatedAt }) => apiClients.activities.patch<Activity>(`/activities/${id}`, data,
+      updatedAt ? { headers: { 'If-Match': '"' + updatedAt + '"' } } : undefined),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: activityKeys.all });
     },
   });
 }
@@ -207,10 +207,11 @@ export function useRescheduleActivity() {
   return useMutation<
     Activity,
     Error,
-    { id: string; dueDate: string }
+    { id: string; dueDate: string; updatedAt?: string }
   >({
-    mutationFn: ({ id, dueDate }) =>
-      apiClients.activities.patch<Activity>(`/activities/${id}/reschedule`, { dueDate }),
+    mutationFn: ({ id, dueDate, updatedAt }) =>
+      apiClients.activities.patch<Activity>(`/activities/${id}/reschedule`, { dueDate },
+        updatedAt ? { headers: { 'If-Match': '"' + updatedAt + '"' } } : undefined),
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: activityKeys.detail(id) });
       qc.invalidateQueries({ queryKey: activityKeys.all });

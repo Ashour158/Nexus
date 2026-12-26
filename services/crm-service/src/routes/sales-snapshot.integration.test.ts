@@ -167,10 +167,25 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       weekStart.setUTCHours(0,0,0,0);
       weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay()+6)%7 - 7);
       await db.dealWeeklySnapshot.create({data:{tenantId, dealId:targetDeal.id, weekStart,
+        ownerAtCapture:'previous-private-owner',
         stageId:targetDeal.stageId, stageName:'Proposal', amount:'439999.123', currency:'KWD',
         probability:50, status:'OPEN'}});
       const inspection = '/api/v1/deals?view=salesSnapshot&projection=inspection';
-      expect((await app.inject({method:'GET',url:inspection})).payload).toContain('439999');
+      const comparison = (await app.inject({method:'GET',url:inspection})).payload;
+      expect(comparison).toContain('439999');
+      expect(comparison).toContain('"ownerChanged":true');
+      expect(comparison).not.toContain('previous-private-owner');
+      expect(comparison).toContain('"createdAfterWeek":true');
+      for (const [field, derived] of [['createdAt','createdAfterWeek'], ['ownerId','ownerChanged']] as const) {
+        const mask = await db.fieldPermission.create({data:{
+          tenantId, module:'deal', roleName:'REP', field, canRead:false, canEdit:false,
+        }});
+        const restricted = await app.inject({method:'GET',url:inspection});
+        expect(restricted.statusCode).toBe(200);
+        expect(restricted.payload).not.toContain('"' + derived + '"');
+        expect(restricted.payload).not.toContain('previous-private-owner');
+        await db.fieldPermission.delete({where:{id:mask.id}});
+      }
       expect((await app.inject({method:'GET',url:inspection+'&weeks=4'})).payload).not.toContain('439999');
       const change = {tenantId,objectType:'deal',objectId:targetDeal.id,fieldName:'amount',changedBy:ownerId};
       await db.fieldChangeLog.create({data:{...change,newValue:'440000'}});

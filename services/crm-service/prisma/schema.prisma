@@ -1632,6 +1632,7 @@ model IdempotencyKey {
 
 /// First actual observation for a deal in each UTC week. Never backdated.
 model DealWeeklySnapshot {
+  ownerAtCapture    String?
   tenantId          String
   dealId            String
   weekStart         DateTime @db.Date

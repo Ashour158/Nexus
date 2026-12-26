@@ -210,7 +210,7 @@ async function proxy(req: NextRequest, segments: string[]): Promise<NextResponse
   const init: RequestInit = {
     method,
     headers: {
-      'content-type': 'application/json',
+      ...(method !== 'GET' && method !== 'DELETE' ? { 'content-type': 'application/json' } : {}),
       'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
       authorization: req.headers.get('authorization') ?? '',
     },

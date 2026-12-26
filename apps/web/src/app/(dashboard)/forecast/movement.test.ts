@@ -20,7 +20,17 @@ describe('weekly pipeline inspection', () => {
     expect(backtest([won, deal, {...won,actualCloseDate:today}, {...won,amount:null},
       {...won, currency:'USD'}, {...won,baseline:null}, {...won,baseline:{...baseline,probability:undefined}},
       {...won,baseline:{...baseline,expectedCloseDate:today}}], 'KWD',today))
-      .toEqual({ count:3, predicted:24.3, won:10.125, excluded:3 });
+      .toMatchObject({ count:3, predicted:24300n, won:10125n, excluded:3, variance:-14175n,
+        expectedRate:80, actualRate:100/3, meanError:6075n });
     expect(backtest([won], 'USD',today).count).toBe(0);
+  });
+  it('keeps offsetting errors visible and does not round large amounts through floating point', () => {
+    const a = {...deal, baseline:{...baseline,amount:'9999999999999999.999',probability:50}};
+    const result = backtest([a, {...a,id:'B',amount:a.baseline.amount,status:'WON',actualCloseDate:'2026-12-19'}], 'KWD',today);
+    expect(result.predicted).toBe(9999999999999999999n);
+    expect(result.variance).toBe(0n);
+    expect(result.meanError).toBe(5000000000000000000n);
+    expect(result.included).toEqual(new Set(['A','B']));
+    expect(backtest([deal], 'USD',today).meanError).toBeNull();
   });
 });

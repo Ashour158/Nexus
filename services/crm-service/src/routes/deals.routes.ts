@@ -197,6 +197,7 @@ export async function registerDealsRoutes(
     if (inspectionWeeks) {
       const weekStart = mondayUtc(new Date());
       weekStart.setUTCDate(weekStart.getUTCDate() - 7 * inspectionWeeks);
+      const nextWeek = weekStart.getTime() + 7 * 86400000;
       // Inspect only the current reader's visible portfolio. A missing observation
       // is never treated as zero, or silently filled from an earlier period.
       for (let start = 0; start < rows.length; start += 1000) {
@@ -204,14 +205,23 @@ export async function registerDealsRoutes(
         const ids = batch.flatMap(row => typeof row.id === 'string' ? [row.id] : []);
         const previous = await prisma.dealWeeklySnapshot.findMany({
           where: { tenantId: jwt.tenantId, weekStart, dealId: { in: ids } },
-          select: { dealId: true, observedAt: true, stageId: true, amount: true,
+          select: { dealId: true, ownerAtCapture: true, observedAt: true, stageId: true, amount: true,
             currency: true, probability: true, expectedCloseDate: true, status: true },
         });
         const byDeal = new Map(previous.map(item => [item.dealId, item]));
         for (const row of batch) {
           const observation = byDeal.get(String(row.id));
+          // Conservative lower bound. Records created during the comparison
+          // week might have preceded that week's first successful capture.
+          if (!observation && row.createdAt instanceof Date &&
+              row.createdAt.getTime() >= nextWeek && row.createdAt.getTime() <= Date.now()) {
+            row.createdAfterWeek = true;
+          }
+          if (observation?.ownerAtCapture && typeof row.ownerId === 'string') {
+            row.ownerChanged = observation.ownerAtCapture !== row.ownerId;
+          }
           row.baseline = observation ? Object.fromEntries(Object.entries(observation)
-            .filter(([key]) => key === 'observedAt' || Object.hasOwn(row, key))) : null;
+            .filter(([key]) => key !== 'ownerAtCapture' && (key === 'observedAt' || Object.hasOwn(row, key)))) : null;
         }
       }
     }

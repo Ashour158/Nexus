@@ -1,16 +1,18 @@
 'use client';
 import { ModuleGate } from '@/components/layout/module-gate';
+import { CampaignExpenses, ReturnRates } from './campaign-expenses';
 import { accessDenied } from '@/lib/access-denied';
 import { PermissionDenied } from '@/components/ui/permission-denied';
 
 
 import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { DollarSign, Percent, Target } from 'lucide-react';
 import {
   useAttributionSummary,
   useCampaignAttribution,
+  type AttributionModel,
 } from '@/hooks/use-marketing';
 import {
   CRMCard,
@@ -28,22 +30,19 @@ export default function AttributionPage() {
 
 function AttributionPageContent() {
   const { tr, explain, locale } = useMarketingCopy();
-  const money = (value: number, currency: string) =>
-    currency === 'MIXED' ? tr('Multiple currencies') : new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value);
+  const money = (value: number | null, currency: string) =>
+    value === null || currency === 'MIXED' ? tr('Multiple currencies') : new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value);
+  const amounts = (values: Record<string, string>) =>
+    Object.entries(values).map(([code, value]) => code + ' ' + value).join(' · ') || '—';
 
-  const summary = useAttributionSummary();
+  const [model, setModel] = useState<AttributionModel>('last');
+  const summary = useAttributionSummary(model);
   const [selected, setSelected] = useState<string | null>(null);
-  const detail = useCampaignAttribution(selected);
-  const rows = useMemo(() => summary.data ?? [], [summary.data]);
-  const totals = useMemo(
-    () => ({
-      revenue: rows.reduce((sum, r) => sum + r.revenue, 0),
-      deals: rows.reduce((sum, r) => sum + r.deals, 0),
-      earning: rows.filter((r) => r.deals > 0).length,
-    }),
-    [rows]
-  );
-  const currency = new Set(rows.filter(row => row.deals > 0).map(row => row.currency)).size > 1 ? 'MIXED' : rows.find(row => row.deals > 0)?.currency ?? 'USD';
+  const detail = useCampaignAttribution(selected, model);
+  const rows = summary.error ? [] : summary.data?.rows ?? [];
+  const totals = summary.error ? undefined : summary.data?.portfolio;
+  const earning = rows.filter(row => row.deals > 0).length;
+  const ar = locale === 'ar';
 
   if (accessDenied(summary.error)) return <PermissionDenied />;
   return (
@@ -52,19 +51,32 @@ function AttributionPageContent() {
         icon={Target}
         eyebrow={tr('Marketing')}
         title={tr('Attribution')}
-        description={tr('Verified won deals are credited to the last eligible campaign click. Manual credits are disabled.')}
+        description={model === 'last' ? tr('Verified won deals are credited to the last eligible campaign click. Manual credits are disabled.')
+          : model === 'first' ? (ar ? 'تنسب قيمة الصفقة لأول نقرة مؤهلة.' : 'The first eligible click earns the full amount.')
+          : (ar ? 'تقسم القيمة بالتساوي بين الحملات المؤهلة لكل صفقة.' : 'Split each win equally among distinct eligible campaigns. Earlier campaigns receive any remaining minor units.')}
       />
 
-      <CRMMetricGrid>
-        <CRMMetricCard icon={DollarSign} label={tr('Revenue credited')} value={money(totals.revenue, currency)} />
+      <label className="flex items-center gap-3 text-sm font-medium">
+        {ar ? 'نموذج الإسناد' : 'Attribution model'}
+        <select className="rounded-md border bg-surface p-2" value={model} onChange={e => setModel(e.target.value as AttributionModel)}>
+          <option value="last">{ar ? 'آخر نقرة' : 'Last click'}</option>
+          <option value="first">{ar ? 'أول نقرة' : 'First click'}</option>
+          <option value="linear">{ar ? 'توزيع متساوٍ' : 'Equal split'}</option>
+        </select>
+      </label>
+      {!!totals?.excluded && <p role="status" className="text-sm">
+        {ar ? 'صفقات مستبعدة لعدم توفر تسلسل النقرات أو دقة المبلغ المطلوبة' : 'Wins excluded due to missing click history or unsupported amount precision'} · {totals.excluded}
+      </p>}
+      {totals && <CRMMetricGrid>
+        <CRMMetricCard icon={DollarSign} label={tr('Revenue credited')} value={amounts(totals.byCurrency)} />
         <CRMMetricCard icon={Target} label={tr('Deals credited')} value={totals.deals} />
         <CRMMetricCard
           icon={Percent}
           label={tr('Campaigns earning')}
-          value={rows.length === 0 ? 0 : Math.round((totals.earning / rows.length) * 100)}
+          value={rows.length === 0 ? 0 : Math.round((earning / rows.length) * 100)}
           note={tr('percent of campaigns with at least one deal')}
         />
-      </CRMMetricGrid>
+      </CRMMetricGrid>}
 
       <CRMCard title={tr('Campaigns by revenue')} description={tr('Select a campaign to see the deals behind its number.')}>
         {summary.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
@@ -80,6 +92,8 @@ function AttributionPageContent() {
                   <th className="py-2">{tr('Campaign')}</th>
                   <th className="py-2">{tr('Deals')}</th>
                   <th className="py-2">{tr('Revenue')}</th>
+                  <th className="py-2">{ar ? 'المصروفات' : 'Actual spend'}</th>
+                  <th className="py-2">{ar ? 'العائد' : 'ROI'}</th>
                   <th className="py-2" />
                 </tr>
               </thead>
@@ -88,7 +102,9 @@ function AttributionPageContent() {
                   <tr key={row.campaignId} className="border-t border-slate-100">
                     <td className="py-2">{row.campaignName}</td>
                     <td className="py-2">{row.deals}</td>
-                    <td className="py-2 font-medium">{money(row.revenue, row.currency)}</td>
+                    <td className="py-2 font-medium">{amounts(row.byCurrency)}</td>
+                    <td className="py-2">{row.returns?.map(item => item.currency + ' ' + item.cost).join(' · ') || '—'}</td>
+                    <td className="py-2"><ReturnRates rows={row.returns ?? []} /></td>
                     <td className="py-2 text-end">
                       <button className="underline text-xs" onClick={() => setSelected(row.campaignId)}>
                         {tr('Details')}
@@ -103,15 +119,15 @@ function AttributionPageContent() {
       </CRMCard>
 
       <div>
-        <CRMCard title={tr('Campaign detail')} description={detail.data ? detail.data.campaignName : tr('Pick a campaign')}>
+        <CRMCard title={tr('Campaign detail')} description={!summary.error && !detail.error && detail.data ? detail.data.campaignName : tr('Pick a campaign')}>
           {detail.isLoading && <p className="text-sm text-slate-500">{tr('Loading…')}</p>}
           {accessDenied(detail.error) ? <PermissionDenied /> : detail.error && <CRMErrorState description={explain(detail.error)} />}
-          {detail.data && (
+          {!summary.error && !detail.error && detail.data && (
             <div className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <p className="text-xs text-slate-500">{tr('Revenue')}</p>
-                  <p className="text-lg font-semibold">{money(detail.data.revenue, detail.data.currency)}</p>
+                  <p className="text-lg font-semibold">{amounts(detail.data.byCurrency)}</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">{tr('Average deal')}</p>
@@ -122,17 +138,21 @@ function AttributionPageContent() {
                   <p className="text-lg font-semibold">{detail.data.members}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-slate-500">{tr('Conversion')}</p>
+                  <p className="text-xs text-slate-500">{ar ? 'تحويل الأعضاء بآخر نقرة' : 'Member conversion by last click'}</p>
                   <p className="text-lg font-semibold">{detail.data.conversionRate}%</p>
                 </div>
               </div>
+              {detail.data.expenses && <CampaignExpenses key={detail.data.campaignId} data={detail.data} />}
               <div>
                 <p className="text-xs uppercase text-slate-500">{tr('Deals behind the number')}</p>
+                {detail.data.deals > detail.data.attributedDeals.length && <p className="text-xs">
+                  {ar ? 'أحدث الصفقات المعروضة' : 'Most recent credits shown'} · {detail.data.attributedDeals.length} / {detail.data.deals}
+                </p>}
                 <ul className="mt-1 space-y-1">
                   {detail.data.attributedDeals.map((deal) => (
                     <li key={deal.dealId} className="flex justify-between border-t border-slate-100 py-1">
                       <span className="font-mono text-xs">{deal.dealId}</span>
-                      <span>{money(deal.amount, deal.currency)}</span>
+                      <bdi>{deal.currency} {deal.amountExact ?? deal.amount}</bdi>
                     </li>
                   ))}
                   {detail.data.attributedDeals.length === 0 && (

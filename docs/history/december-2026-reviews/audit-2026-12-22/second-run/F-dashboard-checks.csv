@@ -1,0 +1,78 @@
+metric,currency,expected,actual,surface,match,evidence,first_run_match,note
+One-deal test: Sum Amount after created,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,Yes,Default widget: current open deals
+One-deal test: Count Deal after created,n/a,1,1,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after name edited,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Count Deal after name edited,n/a,1,1,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after stage change 1,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after stage change 2,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after stage change 3,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after close date changed,USD,20000,20000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget: current open deals
+One-deal test: Sum Amount after note and call added,USD,25000,25000,Custom dashboard widget,Yes,r2bix/v1.js note step,No,Call and meeting added after the amount change in this run; default widget
+One-deal test: Sum Amount after amount to 25000,USD,"25000, then 26000","25000, then 26000",Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Default widget
+One-deal test: Sum Amount after won,USD,25000,25000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Revenue widget; the default widget reads 0 after a win
+One-deal test: Count Deal after won,n/a,1,1,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Revenue widget; the default widget reads 0 after a win
+One-deal test: Sum Amount after refreshed,USD,25000,25000,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Revenue widget; the default widget reads 0 after a win
+One-deal test: Count Deal after refreshed,n/a,1,1,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,No,Revenue widget; the default widget reads 0 after a win
+"One-deal test: Count distinct, every step",n/a,1,1 in every step while open; 0 on the default widget after the win,Custom dashboard widget,Yes,shots/r2-bix-onedeal-after.png,Yes,Same as first run for the history widget: 1 throughout
+"One-deal test: count, amount and stage at every step; won value 25000",USD,,Unverified: BI admin landing page no longer shows deal totals,/dashboard,Unverified,shots/r2-bix-a3-dash.png,Yes,
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",5996299.47 > 5997299.47 > 5971299.47; won 210000 > 210000 > 236000,/dashboard/sales,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",won 210000 > 210000 > 236000; active 100 > 100 > 99,/dashboard/executive,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",as sales dashboard,/reports,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",as sales dashboard,/analytics,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",all months 6002800 > 6003800 > 5977800; won as above,/forecast,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+"One-deal test: count, amount and stage at every step; won value 25000",USD,31 / 2292101 in Qualification,Qualification 28 / 1754101 against 31 / 2292101,/pipeline,No,shots/r2-bix-kanban-top.png,Yes,BIX-R09: board holds 100 of 112 deals
+"One-deal test: count, amount and stage at every step; won value 25000",USD,"records at 3 states: open 25000, open 26000, won 26000",won 210000 > 210000 > 236000,/pipeline/analytics totals,Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Workspace totals at each state equal the records; checked at 3 states, not every step"
+One-deal test: weighted value through the stages,USD,2082559.33 > 2083309.33 > 2063809.33,2082559.34 > 2083309.34 > 2063809.34,"Forecast, analytics",Yes,"r2bix/v1.js, 03:40-03:46 UTC",Yes,"Analytics, 3 states; one cent is rounding. Forecast 2085810 > 2086560 > 2067060 also equal"
+One-deal test: deals in default funnel,n/a,112,82,/analytics/funnel (end date excludes today),No,shots/r2-bix-n2-funnel.png,No,Today is left out (UXD-008); Proposal shows $0 (BIX-R04)
+"One-deal test: sales report, 12 months",USD,"10 won, 5 open rows by stage",10 won; all 5 rows equal records,/reports/sales,Yes,shots/r2-bix-a3-rsales.png,No,Data now present for ADMIN and VP; empty for the CEO (BIX-R07)
+Total leads,n/a,130,130,/leads,Yes,r2bix/t1.js,Yes,"129 in the read 40 s earlier, 130 on screen and in the next read"
+Converted leads,n/a,12,12,/leads,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Open USD deals,n/a,100,100,/dashboard/sales with USD chosen,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Open USD deals,n/a,100,100,/dashboard/executive with USD chosen,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Open pipeline,USD,5996299.47,5996299.47,/dashboard/sales with USD chosen,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Open pipeline,USD,5996299.47,5996299.47,/analytics,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Open pipeline,KWD,2000.255,2000.26,/analytics,Yes,"r2bix/t1.js, 03:38 UTC",Yes,Third decimal lost on screen (FIN-R07)
+Weighted pipeline,USD,2082559.335,2082559.34,/analytics,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Weighted pipeline,KWD,1000.1275,1000.14,/analytics,No,"r2bix/t1.js, 03:38 UTC",Yes,"1,000.1275 should read 1,000.128; shown 1,000.14, probably because each deal is rounded to cents first. /reports/sales shows 1,000.128"
+Won value,USD,210000,210000,/analytics; /dashboard/executive; /pipeline/analytics; /analytics/win-loss,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Lost deals recorded,n/a,0,0,"/analytics/win-loss (lost cannot be recorded, BIX-002)",Yes,"r2bix/t1.js, 03:38 UTC",Yes,Lost still cannot be recorded here (BIX-002)
+"Win rate, 6 won 0 lost",n/a,"100% (10 won, 0 lost)",100%,/analytics; /dashboard/executive,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Average won deal size,USD,21000,21000,/dashboard/executive; /pipeline/analytics,Yes,"r2bix/t1.js, 03:38 UTC",Yes,
+Proposal stage value,USD,1990198.47 plus KWD 2000.255 kept apart,USD 1990198.47 and KWD 2000.255,/pipeline/analytics,Yes,shots/r2-bix-a1-pa.png,No,Currencies are now kept apart (UXD-001 behaviour gone)
+Q4 open pipeline,USD,,"Unverified: a KWD rate exists now, so the no-rate state cannot be read",/forecast,Unverified,,Yes,
+Overdue open pipeline,USD,864000,864000,/dashboard/sales with USD chosen,Yes,shots/r2-bix-a1-sales.png,Yes,
+Projected close this month,USD,about 1979698 (32 USD deals due by 31 December),0,/pipeline/analytics,No,shots/r2-bix-a1-pa.png,No,BIX-011
+Q4 open pipeline with KWD at 3.25,USD,1986199.3,1986199.3,/forecast after the rate,Yes,shots/r2-bix-a3-forecast.png,Yes,
+Proposal stage with KWD at 3.25,USD,1996699.3,1996699.28,Report builder starter report,Yes,shots/r2-bix-rep-01.png,Yes,Two cents lower: KWD converted from two decimals
+Proposal stage with KWD at 3.25,USD,USD 1990198.47 and KWD 2000.255 apart,USD 1990198.47 and KWD 2000.255,/pipeline/analytics; still 1:1 on later reads up to 19:06 UTC (UXD-001),Yes,shots/r2-bix-a1-pa.png,No,No longer added 1:1
+"First view of open pipeline, CEO",KWD (opened by default),"USD view, 83 open deals","KWD 2000.255, 2 deals",/dashboard/executive,No,shots/r2-bix-cur-ceo_dashboard_executive.png,No,LEAD-001; the BI admin opens in USD
+"First view of open pipeline, CEO",KWD (opened by default),"USD view, 83 open deals","KWD 2000.255, 2 deals",/dashboard/sales,No,shots/r2-bix-cur-ceo_dashboard_sales.png,No,LEAD-001; the BI admin opens in USD
+"First view of open pipeline, VP Sales",KWD (opened by default),"USD view, 83 open deals","KWD 2000.255, 2 deals",/dashboard/executive,No,shots/r2-bix-cur-vp_dashboard_executive.png,No,LEAD-001; the BI admin opens in USD
+"First view of open pipeline, VP Sales",KWD (opened by default),"USD view, 83 open deals","KWD 2000.255, 2 deals",/dashboard/sales,No,shots/r2-bix-cur-vp_dashboard_sales.png,No,LEAD-001; the BI admin opens in USD
+"December quota attainment, Mona Rep (90000 of 100000)",USD,90% (90000 of 100000),90%,/forecast; /reports/manager,Yes,"r2bix/u1.js, 03:39 UTC",Yes,
+"December quota attainment, Tarek Enterprise (70000 of 300000)",USD,30% (90000 of 300000),30%,/forecast; /reports/manager,Yes,"r2bix/u1.js, 03:39 UTC",Yes,
+"December quota attainment, Ali Sdr (0 of 50000)",USD,0%,0%,/forecast; /reports/manager,Yes,"r2bix/u1.js, 03:39 UTC",Yes,
+"December quota attainment, Team (160000 of 450000)",USD,40% (180000 of 450000),40%,/forecast; /reports/manager,Yes,"r2bix/u1.js, 03:39 UTC",Yes,
+Team best case after VP submission,USD,959199.3,1559199.3,/forecast roll-up,No,shots/r2-bix-a3-forecast.png,No,BIX-012
+Record count: deals (expected = distinct records),n/a,113,375,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; one row per record: equal for open deals, record by record"
+Record count: leads (expected = distinct records),n/a,130,161,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; one row per record: equal"
+Record count: contacts (expected = distinct records),n/a,136,401,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode"
+Record count: accounts (expected = distinct records),n/a,93,291,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode"
+Record count: tickets (expected = distinct records),n/a,32,47,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; one row per record: equal"
+Record count: quotes (expected = distinct records),n/a,66,124,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; one row per record: 2 copied quotes missing (BIX-R05)"
+Record count: invoices (expected = distinct records),n/a,15,26,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; the list has 17, milestone invoices missing (FIN-R01)"
+Record count: activities (expected = distinct records),n/a,121,148,"Report query, Count",No,"r2bix/u1.js, 03:39 UTC",No,"Blank report, history mode; the activity list has 319 rows including notes"
+Record count: orders (expected = distinct records),n/a,19,19,"Report query, Count",Yes,"r2bix/u1.js, 03:39 UTC",Yes,
+"Invoice total, 3 invoices",USD,"41764.40 issued, not void, USD",37635.5,Custom dashboard BIX Finance,No,shots/r2-bix-db-Finance.png,No,"History inflation is gone. Low by 4128.90: milestone invoices 2666.40 (FIN-R01) and INV-000002 and 000005, 1462.50"
+Outstanding invoices,USD,USD 14452.32; KWD 2150.269,USD 14452.32; KWD 2150.269,/invoices,Yes,shots/r2-bix-invoices.png,Yes,"Uses 36.42 due on INV-000008 as shown in the list, after its credit"
+Collected (two PAID invoices),USD,USD 25699.43; KWD 1000.125,USD 25699.43; KWD 1000.125,/invoices,Yes,shots/r2-bix-invoices.png,No,Sum of paid amounts; two PAID invoices have no payment (FIN-018)
+Receivables aging,USD,2666.40 USD overdue,Unverified: no aging report found,n/a,Unverified,,Unverified,
+Tickets past resolution target and flagged,n/a,20,20,Raw tickets only; no SLA report found (MCS-014),Yes,"r2bix/u1.js, 03:39 UTC",Yes,Raw tickets only
+"Ticket resolution time, 3 resolved",n/a,"12, 5 and 1 minutes",Unverified: no report found,n/a,Unverified,"r2bix/u1.js, 03:39 UTC",Unverified,
+Average sales cycle,,0 days (all won within a day),0 on /analytics/funnel and Velocity,n/a,Yes,r2bix/n2.js,Unverified,"Agrees, but every deal is under two days old, so it proves little"
+Stage duration,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,
+Forecast accuracy,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,
+Gross margin,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,
+Customer retention,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,
+Customer acquisition cost,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,
+Campaign ROI,,,"Unverified: no history, no cost data or no report to compare",n/a,Unverified,,Unverified,

@@ -5,6 +5,7 @@ import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { useAuthStore } from '@/stores/auth.store';
 
 /**
  * React Query hooks for marketing execution: segments, journeys and attribution.
@@ -83,26 +84,50 @@ export interface JourneyEnrollment {
   enrolledAt: string;
 }
 
+export type AttributionModel = 'first' | 'last' | 'linear';
+export interface CampaignExpense {
+  amount:string;
+  currency:string;
+  reference:string;
+  incurredOn:string;
+}
+export interface CampaignReturn {
+  cost:string;
+  currency:string;
+  credited:string | null;
+  net:string | null;
+  roiPercent:string | null;
+}
+export interface AttributionPortfolio {
+  rows: AttributionSummaryRow[];
+  portfolio: { deals: number; excluded: number; byCurrency: Record<string, string> };
+}
+
 export interface AttributionSummaryRow {
+  returns: CampaignReturn[];
   campaignId: string;
   campaignName: string;
   status?: string;
   deals: number;
-  revenue: number;
+  revenue: number | null;
+  byCurrency: Record<string, string>;
   currency: string;
 }
 
 export interface CampaignAttribution {
+  returns: CampaignReturn[];
+  expenses: Array<CampaignExpense & { id:string; reversalReason:string | null }>;
   campaignId: string;
   campaignName: string;
   deals: number;
-  revenue: number;
+  revenue: number | null;
+  byCurrency: Record<string, string>;
   currency: string;
-  averageDeal: number;
+  averageDeal: number | null;
   members: number;
   convertedMembers: number;
   conversionRate: number;
-  attributedDeals: Array<{ dealId: string; amount: number; currency: string; contactId?: string | null; at: string }>;
+  attributedDeals: Array<{ dealId: string; amount: number; amountExact?:string; currency: string; contactId?: string | null; at: string }>;
 }
 
 export const marketingKeys = {
@@ -243,19 +268,37 @@ export function useRefreshJourney() {
 
 // ─── Attribution ──────────────────────────────────────────────────────────
 
-export function useAttributionSummary() {
-  return useQuery<AttributionSummaryRow[]>({
-    queryKey: marketingKeys.attribution,
-    queryFn: () => apiClients.campaigns.get<AttributionSummaryRow[]>('/attribution/summary'),
+function useAttributionScope() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const permissions = useAuthStore(s => s.permissions);
+  return [tenant, user, permissions];
+}
+
+export function useAttributionSummary(model: AttributionModel) {
+  const scope = useAttributionScope();
+  return useQuery<AttributionPortfolio>({
+    queryKey: [...marketingKeys.attribution, 'portfolio', model, ...scope],
+    queryFn: () => apiClients.campaigns.get<AttributionPortfolio>('/attribution/summary?view=portfolio&model=' + model),
     staleTime: 15_000,
   });
 }
 
-export function useCampaignAttribution(id: string | null) {
+export function useCampaignAttribution(id: string | null, model: AttributionModel = 'last') {
+  const scope = useAttributionScope();
   return useQuery<CampaignAttribution>({
-    queryKey: id ? marketingKeys.campaignAttribution(id) : ['marketing', 'attribution', 'none'],
-    queryFn: () => apiClients.campaigns.get<CampaignAttribution>(`/campaigns/${id}/attribution/summary`),
+    queryKey: [...marketingKeys.campaignAttribution(id ?? 'none'), model, ...scope],
+    queryFn: () => apiClients.campaigns.get<CampaignAttribution>(`/campaigns/${id}/attribution/summary?model=${model}`),
     enabled: Boolean(id),
+  });
+}
+
+export function useCampaignExpense(id:string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (entry:CampaignExpense | { reverse:string; reason:string }) =>
+      apiClients.campaigns.post<{id:string;repeated:boolean}>(`/campaigns/${encodeURIComponent(id)}/expenses`, entry),
+    onSuccess: () => qc.invalidateQueries({queryKey:marketingKeys.attribution}),
   });
 }
 

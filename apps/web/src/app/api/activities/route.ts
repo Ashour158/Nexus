@@ -102,6 +102,7 @@ export async function POST(req: NextRequest) {
     headers: {
       'Content-Type': 'application/json',
       Authorization: auth ?? '',
+      ...(req.headers.has('idempotency-key') ? { 'Idempotency-Key': req.headers.get('idempotency-key')! } : {}),
       'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
     },
     body: JSON.stringify(body),

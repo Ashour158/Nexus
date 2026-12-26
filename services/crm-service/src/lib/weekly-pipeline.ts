@@ -22,14 +22,15 @@ export async function captureWeek(db: CrmPrisma, tenantId: string) {
         OR: [{ status: { in: ['OPEN','DORMANT'] } }, { actualCloseDate: { gte: weekStart } }],
       },
       select: {
-        id: true, amount: true, currency: true, probability: true, status: true,
+        id: true, ownerId: true, amount: true, currency: true, probability: true, status: true,
         expectedCloseDate: true, stageId: true, stage: { select: { name: true } },
       },
       orderBy: { id: 'asc' }, take: 250,
     });
     if (!rows.length) return count;
     const saved = await db.dealWeeklySnapshot.createMany({
-      data: rows.map(({id, stage, ...fields}) => ({
+      data: rows.map(({id, stage, ownerId, ...fields}) => ({
+        ownerAtCapture: ownerId,
         ...fields, tenantId, dealId: id, stageName: stage.name, weekStart, observedAt,
       })),
       skipDuplicates: true, // first observed value wins across restarts and replicas

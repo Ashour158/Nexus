@@ -25,6 +25,7 @@ import {
   scoreLead,
   detectAtRiskDeal,
   retrainModel,
+  rollbackModel,
 } from '../lib/ai/scoring.service.js';
 
 function resolveTenantId(req: { user?: unknown }): string | undefined {
@@ -544,6 +545,16 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
       }
     );
 
+    r.post('/ai/models/rollback', { preHandler: requirePermission(PERMISSIONS.SETTINGS.WRITE) }, async (req, reply) => {
+      const user = req.user as JwtPayload;
+      const body = z.object({ activeId: z.string().uuid() }).strict().parse(req.body);
+      const restored = await rollbackModel(prisma, user.tenantId, body.activeId, user.sub);
+      if (!restored) return reply.code(409).send({ success: false, error: {
+        code: 'MODEL_CHANGED', message: 'The model changed or has no verified predecessor. Refresh the list.', requestId: req.id,
+      } });
+      return reply.send({ success: true, data: restored });
+    });
+
     // List a tenant's model versions (audit / rollback visibility).
     r.get(
       '/ai/models',
@@ -556,7 +567,12 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
           orderBy: [{ kind: 'asc' }, { version: 'desc' }],
           select: { id: true, kind: true, version: true, sampleSize: true, metrics: true, isActive: true, trainedAt: true },
         });
-        return reply.send({ success: true, data: models });
+        return reply.send({ success: true, data: models.map(model => {
+          if (!model.metrics || typeof model.metrics !== 'object' || Array.isArray(model.metrics)) return model;
+          const metrics = { ...model.metrics };
+          delete metrics.rolledBackBy;
+          return { ...model, metrics };
+        }) });
       }
     );
   }, { prefix: '/api/v1' });

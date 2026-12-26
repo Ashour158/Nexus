@@ -206,7 +206,7 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
   };
 
   const remove = async (field: CustomField) => {
-    const ok = await confirm(`Delete field "${field.label}"? Existing record values for this field are removed.`, 'Delete field?');
+    const ok = await confirm(`Delete field "${field.label}"? Fields with saved values or dependencies cannot be deleted.`, 'Delete field?');
     if (!ok) return;
     try {
       await deleteField.mutateAsync(field.id);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
 import Fastify from 'fastify';
 import { PrismaClient } from '../../../node_modules/.prisma/metadata-client/index.js';
+import { createCustomModulesService } from '../src/services/custom-modules.service.js';
 import { registerCustomModulesRoutes } from '../src/routes/custom-modules.routes.js';
 import { registerCustomButtonsRoutes } from '../src/routes/custom-buttons.routes.js';
 import { registerSearchRoutes } from '../../search-service/src/routes/search.routes.js';
@@ -39,6 +40,10 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     expect((await read()).json().data.views).toEqual([]);
     expect((await app.inject({ method: 'DELETE', url: path + '/' + privateId + '?version=1' })).statusCode).toBe(409);
     const sharedId = (await save(true)).json().data.id;
+    const schema = createCustomModulesService(prisma as never);
+    await expect(schema.removeField(tenantId, moduleId, fieldIds[0]!)).rejects.toThrow(/shared view/i);
+    await expect(schema.deleteModule(tenantId, moduleId)).rejects.toThrow(/shared view/i);
+    expect(await prisma.customModuleField.count({ where: { tenantId, moduleId } })).toBe(40);
     const replace = () => app.inject({ method: 'PATCH', url: path + '/' + sharedId,
       payload: { fieldIds: [...fieldIds].reverse(), version: 1 } });
     expect((await replace()).statusCode).toBe(200);

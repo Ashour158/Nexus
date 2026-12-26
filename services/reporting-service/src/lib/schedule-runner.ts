@@ -1,4 +1,5 @@
 import { resolveAudience, type Actor } from './report-audience.js';
+import { dashboardSpec } from './report-spec.js';
 import { CronExpressionParser } from 'cron-parser';
 import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
@@ -80,7 +81,7 @@ async function runSpecInternally(tenantId: string, spec: unknown, svc: string, a
       throw new Error(`analytics query failed: ${res.status} ${text.slice(0, 300)}`);
     }
     const body = (await res.json()) as { data?: InternalQueryResult };
-    if (!body?.data) throw new Error('analytics query returned no data');
+    if (!Array.isArray(body?.data?.rows)) throw new Error('analytics query returned no data');
     return { columns: body.data.columns ?? [], rows: body.data.rows ?? [] };
   } finally {
     clearTimeout(timer);
@@ -357,15 +358,52 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
   );
 }
 
-/** The three schedule tables, with the name nexus_active_tenants() is asked about. */
+// In-app dashboard checks never queue outbound mail or retain protected rows.
+// The workbook is always rebuilt under the signed-in user's current grants.
+async function processDashboardSchedules(prisma: ReportingPrisma, ctx: TickContext) {
+  return processDue(
+    'BiDashboard',
+    () => prisma.biDashboard.findMany({
+      where: { scheduleCron: { not: null }, nextRunAt: { lte: ctx.now } },
+      include: { widgets: true }, orderBy: { nextRunAt: 'asc' }, take: BATCH,
+    }),
+    async dashboard => {
+      const { tenantId, ownerId, scheduleEmail, widgets } = dashboard;
+      if (!ctx.svc || !scheduleEmail || !widgets.length) throw Error('Dashboard cannot run');
+      const schedule = { tenantId, recipients: [scheduleEmail], report: { tenantId, ownerId, isShared: false } };
+      try {
+        for (const widget of widgets) {
+          if (widget.tenantId !== tenantId) throw Error('Invalid widget');
+          const spec = dashboardSpec(widget.spec);
+          const { audience } = await resolveAudience(schedule, spec);
+          await runSpecInternally(tenantId, spec, ctx.svc, audience);
+        }
+      } catch {
+        throw Error('Check dashboard access, filters and analytics availability.');
+      }
+    },
+    async (dashboard, failure) => {
+      await prisma.biDashboard.updateMany({
+        where: { tenantId: dashboard.tenantId, id: dashboard.id, nextRunAt: dashboard.nextRunAt, updatedAt: dashboard.updatedAt },
+        data: {
+          lastRunAt: ctx.now, lastRunError: failure, lastRunWidgets: failure ? null : dashboard.widgets.length,
+          nextRunAt: computeNextRun(dashboard.scheduleCron!, ctx.now),
+        },
+      });
+    }
+  );
+}
+
+/** The schedule tables, with the name nexus_active_tenants() is asked about. */
 const SCHEDULE_TABLES = [
+  { dbTable: 'BiDashboard', run: processDashboardSchedules, key: 'dashboardsProcessed' },
   { dbTable: 'ReportSchedule', run: processSavedReportSchedules, key: 'savedProcessed' },
   { dbTable: 'DefinitionReportSchedule', run: processDefinitionSchedules, key: 'definitionProcessed' },
   { dbTable: 'BiReportSchedule', run: processBiReportSchedules, key: 'biProcessed' },
 ] as const;
 
 /**
- * Single consolidated pass over ALL THREE schedule models.
+ * Single consolidated pass over the schedule models.
  *
  * A tenant walk: ask `nexus_active_tenants()` which tenants have a row of each kind,
  * then run that table's due rows inside that tenant's scope through the tenant-scoped
@@ -379,7 +417,7 @@ const SCHEDULE_TABLES = [
  */
 export async function runDueSchedules(
   prisma: ReportingPrisma
-): Promise<{ savedProcessed: number; definitionProcessed: number; biProcessed: number }> {
+): Promise<{ dashboardsProcessed: number; savedProcessed: number; definitionProcessed: number; biProcessed: number }> {
   // The tenant list is the one read that cannot run inside a tenant, so it needs the
   // client underneath whatever this was handed: rawClientOf returns the raw client
   // behind a scoped one, and the client itself when it is already raw.
@@ -400,6 +438,7 @@ export async function runDueSchedules(
     counts[table.key] = processed;
   }
   return {
+    dashboardsProcessed: counts.dashboardsProcessed ?? 0,
     savedProcessed: counts.savedProcessed ?? 0,
     definitionProcessed: counts.definitionProcessed ?? 0,
     biProcessed: counts.biProcessed ?? 0,

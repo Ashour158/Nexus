@@ -13,10 +13,11 @@ import { checkPermission, NexusError, PERMISSIONS, requirePermission } from '@ne
 import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
-import { validateReportSpec, isValidChartType } from '../lib/report-spec.js';
+import { dashboardSpec, validateReportSpec, isValidChartType } from '../lib/report-spec.js';
 import { runReportSpec } from '../lib/analytics-client.js';
 import { computeNextRun, isValidCron } from '../lib/schedule-runner.js';
 import {
+  dashboardWorkbook,
   EXPORT_FORMATS,
   isExportFormat,
   renderPdfViaDocumentService,
@@ -54,6 +55,22 @@ function authorizeReport(jwt: JwtPayload, value: unknown) {
       throw new NexusError('FORBIDDEN', 'Tenant-wide dataset read access is required', 403);
     }
   }
+}
+
+function widgetInputError(body: { title?: string; position?: unknown; sortOrder?: number; updatedAt?: string }) {
+  if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) return 'Title is required';
+  if (body.updatedAt !== undefined && (typeof body.updatedAt !== 'string' || !Number.isFinite(Date.parse(body.updatedAt)))) {
+    return 'Invalid widget timestamp';
+  }
+  if (body.sortOrder !== undefined && (!Number.isSafeInteger(body.sortOrder) || body.sortOrder < 0 || body.sortOrder > 2147483647)) {
+    return 'Invalid widget order';
+  }
+  if (body.position !== undefined && (!body.position || typeof body.position !== 'object' || Array.isArray(body.position) ||
+      Object.entries(body.position).some(([key, n]) => !['x','y','w','h'].includes(key) ||
+        !Number.isSafeInteger(n) || n < (key === 'w' || key === 'h' ? 1 : 0) || (key === 'w' && n > 12)))) {
+    return 'Invalid widget position or size';
+  }
+  return null;
 }
 
 export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
@@ -417,15 +434,24 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
 
   // ─── Dashboards ──────────────────────────────────────────────────────────────
 
+  function visibleDashboard<T extends { ownerId: string; scheduleEmail: string | null; scheduleCron: string | null;
+    lastRunAt: Date | null; lastRunError: string | null; lastRunWidgets: number | null; nextRunAt: Date | null }>(row: T, actor: string) {
+    const { scheduleEmail, scheduleCron, nextRunAt, lastRunAt, lastRunError, lastRunWidgets, ...dashboard } = row;
+    return actor === row.ownerId
+      ? { ...dashboard, scheduleCron, nextRunAt, lastRunAt, lastRunError, lastRunWidgets }
+      : dashboard;
+  }
+
   // List: own dashboards + tenant-shared.
   app.get('/api/v1/bi/dashboards', READ, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const dashboards = await prisma.biDashboard.findMany({
       where: { tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] },
+      include: { _count: { select: { widgets: { where: { tenantId: jwt.tenantId } } } } },
       orderBy: { updatedAt: 'desc' },
       take: 500,
     });
-    return reply.send({ success: true, data: dashboards });
+    return reply.send({ success: true, data: dashboards.map(d => visibleDashboard(d, jwt.sub)) });
   });
 
   // Get one, with its widgets.
@@ -434,26 +460,56 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const { id } = req.params as { id: string };
     const dashboard = await prisma.biDashboard.findFirst({
       where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] },
-      include: { widgets: { orderBy: { sortOrder: 'asc' } } },
+      include: { widgets: { where: { tenantId: jwt.tenantId }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] } },
     });
     if (!dashboard) return notFound(reply, req.id);
     // Resolve legacy widgets at read time without rewriting customer definitions.
     for (const widget of dashboard.widgets) {
+      authorizeReport(jwt, widget.spec);
       const spec = widget.spec;
       if (spec && typeof spec === 'object' && !Array.isArray(spec) &&
           spec.dataset === 'deals' && spec.perRecord === undefined) {
         widget.spec = { ...spec, perRecord: true };
       }
     }
-    return reply.send({ success: true, data: dashboard });
+    return reply.send({ success: true, data: visibleDashboard(dashboard, jwt.sub) });
+  });
+
+  app.get('/api/v1/bi/dashboards/:id/export', WRITE, async (req, reply) => {
+    const jwt = (req as any).user as JwtPayload;
+    const { id } = req.params as { id: string };
+    const dashboard = await prisma.biDashboard.findFirst({
+      where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] },
+      include: { widgets: { where: { tenantId: jwt.tenantId }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] } },
+    });
+    if (!dashboard) return notFound(reply, req.id);
+    if (!dashboard.widgets.length) return unprocessable(reply, req.id, ['Add widgets before exporting']);
+    for (const widget of dashboard.widgets) authorizeReport(jwt, widget.spec);
+    const sheets = [];
+    for (const widget of dashboard.widgets) {
+      const spec = dashboardSpec(widget.spec);
+      const result = await runReportSpec(jwt.tenantId, spec, req.headers.authorization);
+      if (!Array.isArray(result?.rows) || !Array.isArray(result.columns) || !result.columns.length || result.truncated) {
+        return reply.code(502).send({ success: false, error: { code: 'ANALYTICS_UNAVAILABLE',
+          message: 'One or more widgets could not be exported. Check filters and access.', requestId: req.id } });
+      }
+      sheets.push({ title: widget.title, measures: spec.measures, columns: result.columns as ExportColumn[], rows: result.rows });
+    }
+    const workbook = dashboardWorkbook(sheets);
+    await audit.log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_exported', reportId: id,
+      reportName: dashboard.name, format: 'xlsx', metadata: { kind: 'dashboard', widgets: sheets.length } });
+    return reply.header('Cache-Control', 'private, no-store')
+      .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', 'attachment; filename="dashboard.xlsx"').send(workbook);
   });
 
   app.post('/api/v1/bi/dashboards', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
-    const body = req.body as { name?: string; description?: string; isShared?: boolean; layout?: unknown };
+    const body = (req.body ?? {}) as { name?: string; description?: string; isShared?: boolean; layout?: unknown };
     if (typeof body.name !== 'string' || body.name.trim().length === 0) {
       return unprocessable(reply, req.id, ['name is required']);
     }
+    if (body.isShared !== undefined && typeof body.isShared !== 'boolean') return unprocessable(reply, req.id, ['isShared must be boolean']);
     const dashboard = await prisma.biDashboard.create({
       data: {
         tenantId: jwt.tenantId,
@@ -464,28 +520,44 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
         ...(body.layout !== undefined ? { layout: body.layout as Prisma.InputJsonValue } : {}),
       },
     });
-    return reply.code(201).send({ success: true, data: dashboard });
+    return reply.code(201).send({ success: true, data: visibleDashboard(dashboard, jwt.sub) });
   });
 
   app.patch('/api/v1/bi/dashboards/:id', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
-    const body = req.body as { name?: string; description?: string | null; isShared?: boolean; layout?: unknown };
+    const body = (req.body ?? {}) as { name?: string; description?: string | null; isShared?: boolean; layout?: unknown; scheduleCron?: string | null };
 
     const existing = await prisma.biDashboard.findFirst({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
     if (!existing) return notFound(reply, req.id);
 
+    if (body.isShared !== undefined && typeof body.isShared !== 'boolean') return unprocessable(reply, req.id, ['isShared must be boolean']);
+    const widgets = await prisma.biDashboardWidget.findMany({ where: { tenantId: jwt.tenantId, dashboardId: id }, select: { spec: true } });
+    for (const widget of widgets) authorizeReport(jwt, widget.spec);
+    const { scheduleCron } = body;
+    if (scheduleCron !== undefined && scheduleCron !== null && (!widgets.length || !jwt.email ||
+        typeof scheduleCron !== 'string' || !['0 8 * * *', '0 8 * * 1'].includes(scheduleCron))) {
+      return unprocessable(reply, req.id, ['Choose a daily or weekly schedule for a non-empty dashboard']);
+    }
     const dashboard = await prisma.biDashboard.update({
-      where: { id },
+      where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
       data: {
+        ...(scheduleCron !== undefined ? {
+          scheduleCron, scheduleEmail: scheduleCron ? jwt.email : null,
+          nextRunAt: scheduleCron ? computeNextRun(scheduleCron, new Date()) : null,
+        } : {}),
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.description !== undefined ? { description: body.description } : {}),
         ...(body.isShared !== undefined ? { isShared: body.isShared } : {}),
         ...(body.layout !== undefined ? { layout: body.layout as Prisma.InputJsonValue } : {}),
       },
-      include: { widgets: { orderBy: { sortOrder: 'asc' } } },
+      include: { widgets: { where: { tenantId: jwt.tenantId }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] } },
     });
-    return reply.send({ success: true, data: dashboard });
+    if (scheduleCron !== undefined) {
+      await audit.log({ tenantId: jwt.tenantId, userId: jwt.sub, action: 'report_scheduled',
+        reportId: id, reportName: dashboard.name, metadata: { kind: 'dashboard', scheduleCron } });
+    }
+    return reply.send({ success: true, data: visibleDashboard(dashboard, jwt.sub) });
   });
 
   app.delete('/api/v1/bi/dashboards/:id', WRITE, async (req, reply) => {
@@ -513,13 +585,16 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const dash = await ownedDashboard(jwt.tenantId, jwt.sub, id);
     if (!dash) return notFound(reply, req.id);
 
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       title?: string;
       chartType?: string;
       spec?: unknown;
       position?: unknown;
       sortOrder?: number;
+      updatedAt?: string;
     };
+    const invalid = widgetInputError(body);
+    if (invalid) return unprocessable(reply, req.id, [invalid]);
     if (typeof body.title !== 'string' || body.title.trim().length === 0) {
       return unprocessable(reply, req.id, ['title is required']);
     }
@@ -555,13 +630,16 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     });
     if (!existing) return notFound(reply, req.id);
 
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       title?: string;
       chartType?: string;
       spec?: unknown;
       position?: unknown;
       sortOrder?: number;
+      updatedAt?: string;
     };
+    const invalid = widgetInputError(body);
+    if (invalid) return unprocessable(reply, req.id, [invalid]);
 
     if (body.chartType !== undefined && !isValidChartType(body.chartType)) {
       return unprocessable(reply, req.id, ['chartType must be one of: bar, line, area, pie, table, kpi, funnel']);
@@ -574,8 +652,10 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       specJson = validation.spec as unknown as Prisma.InputJsonValue;
     }
 
+    authorizeReport(jwt, existing.spec);
     const widget = await prisma.biDashboardWidget.update({
-      where: { id: widgetId },
+      where: { id: widgetId, tenantId: jwt.tenantId, dashboardId: id,
+        ...(body.updatedAt ? { updatedAt: new Date(body.updatedAt) } : {}) },
       data: {
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(body.chartType !== undefined ? { chartType: body.chartType } : {}),
@@ -583,7 +663,12 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
         ...(body.position !== undefined ? { position: body.position as Prisma.InputJsonValue } : {}),
         ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
       },
+    }).catch((err: unknown) => {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') return null;
+      throw err;
     });
+    if (!widget) return reply.code(409).send({ success: false, error: { code: 'CONFLICT',
+      message: 'This widget changed. Reopen it to review the latest version.', requestId: req.id } });
     return reply.send({ success: true, data: widget });
   });
 
@@ -607,20 +692,34 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     const dash = await ownedDashboard(jwt.tenantId, jwt.sub, id);
     if (!dash) return notFound(reply, req.id);
 
-    const body = req.body as { order?: Array<{ id: string; sortOrder: number }> };
-    if (!Array.isArray(body.order)) {
-      return unprocessable(reply, req.id, ['order must be an array of { id, sortOrder }']);
+    const { order } = (req.body ?? {}) as { order?: Array<{ id: string; sortOrder: number; updatedAt?: string }> };
+    if (!Array.isArray(order) || !order.length ||
+        order.some((item, index) => !item || typeof item.id !== 'string' || !item.id || item.sortOrder !== index ||
+          (item.updatedAt !== undefined && (typeof item.updatedAt !== 'string' || !Number.isFinite(Date.parse(item.updatedAt))))) ||
+        new Set(order.map(item => item.id)).size !== order.length) {
+      return unprocessable(reply, req.id, ['Send each widget once in display order']);
     }
 
-    const order = body.order;
-    await prisma.$transaction(async (tx) => {
-      for (const item of order) {
-        await tx.biDashboardWidget.updateMany({
-          where: { id: item.id, tenantId: jwt.tenantId, dashboardId: id },
-          data: { sortOrder: item.sortOrder },
-        });
-      }
-    });
+    const conflict = new Error('Widgets changed. Refresh the dashboard and try again.');
+    try {
+      await prisma.$transaction(async tx => {
+        const scope = { tenantId: jwt.tenantId, dashboardId: id };
+        const widgets = await tx.biDashboardWidget.findMany({ where: scope, select: { spec: true } });
+        if (widgets.length !== order.length) throw conflict;
+        for (const widget of widgets) authorizeReport(jwt, widget.spec);
+        // Use a stable locking order even when two users choose opposite layouts.
+        for (const item of [...order].sort((a, b) => a.id.localeCompare(b.id))) {
+          const result = await tx.biDashboardWidget.updateMany({
+            where: { ...scope, id: item.id, ...(item.updatedAt ? { updatedAt: new Date(item.updatedAt) } : {}) },
+            data: { sortOrder: item.sortOrder },
+          });
+          if (result.count !== 1) throw conflict;
+        }
+      });
+    } catch (error) {
+      if (error !== conflict) throw error;
+      return reply.code(409).send({ success: false, error: { code: 'CONFLICT', message: conflict.message, requestId: req.id } });
+    }
     return reply.send({ success: true });
   });
 }

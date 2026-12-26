@@ -63,7 +63,7 @@ export default function ModuleBuilderPage() {
 
   const handleDelete = async (id: string, label: string) => {
     const okDelete = await confirm(
-      `This removes "${label}", its fields, layouts, and all records. This cannot be undone.`,
+      `Delete "${label}", its fields, layouts and personal views? Modules with records or dependencies cannot be deleted.`,
       'Delete module?'
     );
     if (!okDelete) return;

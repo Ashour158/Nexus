@@ -20,6 +20,7 @@ export function selectAudience(schedule: Schedule, members: Member[], spec?: unk
     if (!spec) return has('settings:read');
     if (!datasets) return false;
     return [datasets, ...(datasets.joins ?? [])].every(({ dataset }) =>
+      !((resources[dataset] ?? dataset) === 'deals' && actor.roles.includes('READ_ONLY')) &&
       has((resources[dataset] ?? dataset) + ':read:all'));
   }
   if (!owner || !permitted(owner)) throw new Error('Report owner access revoked');

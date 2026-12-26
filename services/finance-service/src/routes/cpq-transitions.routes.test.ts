@@ -147,6 +147,7 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       findFirst: vi.fn(async () => null),
     },
     approvalMatrixRule: { findMany: vi.fn(async () => []) },
+    paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: {
       findMany: vi.fn(async () => []),
     },

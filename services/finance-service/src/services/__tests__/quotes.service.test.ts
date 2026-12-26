@@ -51,6 +51,7 @@ function makePrisma() {
       ),
       updateMany: vi.fn(async () => ({ count: 2 })),
     },
+    paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: { findMany: vi.fn(async () => []) },
     approvalMatrixRule: { findMany: vi.fn(async () => []) },
     quoteDocument: { findFirst: vi.fn(async () => ({

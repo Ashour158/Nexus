@@ -61,7 +61,6 @@ jobs:
           key: ${{ secrets.STAGING_SSH_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT || 22 }}
           envs: IMAGE_TAG_VALUE
-          script_stop: true
           command_timeout: 25m
           script: |
             set -euo pipefail
@@ -194,7 +193,6 @@ jobs:
           username: ${{ secrets.STAGING_USER }}
           key: ${{ secrets.STAGING_SSH_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT || 22 }}
-          script_stop: true
           script: |
             set -euo pipefail
             cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"

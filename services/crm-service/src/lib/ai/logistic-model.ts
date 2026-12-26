@@ -241,8 +241,12 @@ function evaluate(
   if (pos > 0 && neg > 0) {
     const idx = preds.map((p, i) => ({ p, y: y[i] })).sort((a, c) => a.p - c.p);
     let rankSum = 0;
-    for (let i = 0; i < idx.length; i++) {
-      if (idx[i].y === 1) rankSum += i + 1; // 1-based rank
+    // Tied predictions share their mean rank, independent of input order.
+    for (let i = 0; i < idx.length;) {
+      let end = i + 1;
+      while (end < idx.length && idx[end].p === idx[i].p) end++;
+      const rank = (i + 1 + end) / 2;
+      for (; i < end; i++) if (idx[i].y === 1) rankSum += rank;
     }
     auc = (rankSum - (pos * (pos + 1)) / 2) / (pos * neg);
   }

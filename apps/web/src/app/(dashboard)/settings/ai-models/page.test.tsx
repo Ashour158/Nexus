@@ -1,0 +1,57 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import AiModelsPage from './page';
+
+const access = vi.hoisted(() => ({ hasPermission: vi.fn((_key: string) => true), accessToken: 'test' }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (state: typeof access) => unknown) => select(access),
+}));
+
+afterEach(() => {
+  access.hasPermission.mockImplementation(() => true);
+  vi.unstubAllGlobals();
+});
+
+it('shows held-out metrics and keeps candidates distinct from active models for read-only viewers', async () => {
+  access.hasPermission.mockImplementation(key => key === 'settings:read');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [
+    { id: 'v1', kind: 'deal_win', version: 1, isActive: true },
+    { id: 'v2', kind: 'deal_win', version: 2, isActive: false, metrics: {
+      mode: 'candidate', holdout: 10, holdoutBrier: 0.21, baselineBrier: 0.25, holdoutPositiveRate: 0,
+    } },
+  ] })));
+  render(<AiModelsPage />);
+  await screen.findByText('Candidate');
+  expect(screen.getByText('Brier 0.210 · Baseline 0.250')).toBeInTheDocument();
+  expect(screen.getByText(/Only one outcome/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Retrain/ })).toBeNull();
+});
+
+it('requires a second action before restoring the selected active version', async () => {
+  const request = vi.fn(async (_url: string, options: RequestInit) => Response.json({
+    success: true, data: options.method === 'POST' ? { restoredVersion: null } : [
+      { id: 'active', kind: 'deal_win', isActive: true, metrics: {mode:'manual',previousActiveId:null} },
+    ],
+  }));
+  vi.stubGlobal('fetch', request);
+  render(<AiModelsPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Roll back' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Roll back' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm rollback' }));
+  expect(request).toHaveBeenCalledWith('/api/ai/models/rollback', expect.objectContaining({body:'{"activeId":"active"}'}));
+  await screen.findByRole('button', {name:'Roll back'});
+});
+
+it('uses the CRM training response and refreshes model versions', async () => {
+  const request = vi.fn(async (_url: string, options: RequestInit) => Response.json({
+    data: options.method === 'POST' ? { trained: true, kind: 'deal_win', sampleSize: 40 } : [],
+  }));
+  vi.stubGlobal('fetch', request);
+  render(<AiModelsPage />);
+  await screen.findByText('No models trained yet.');
+  fireEvent.click(screen.getByRole('button', { name: 'Retrain deal_win' }));
+  await screen.findByText('Retrained the deal_win model.');
+  expect(request).toHaveBeenCalledTimes(3);
+});

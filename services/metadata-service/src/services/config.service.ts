@@ -1,3 +1,4 @@
+import { assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
 import { ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { MetadataPrisma } from '../prisma.js';
@@ -525,6 +526,9 @@ export function createConfigService(prisma: MetadataPrisma) {
               if (equalContent(exC, incF) || conflict === 'SKIP') {
                 record('customModuleFields', ckey, 'skip');
               } else {
+                if (changesFieldIdentity(ex, incF)) {
+                  await assertSchemaChangeSafe(db, tenantId, ex.moduleId, ex);
+                }
                 if (write) {
                   await db.customModuleField.update({
                     where: { id: ex.id },
@@ -791,7 +795,7 @@ export function createConfigService(prisma: MetadataPrisma) {
     // APPLY runs the whole diff+write path in one interactive transaction.
     const diff =
       mode === 'APPLY'
-        ? await prisma.$transaction((tx) => run(tx as unknown as MetadataPrisma, true))
+        ? await prisma.$transaction((tx) => run(tx as unknown as MetadataPrisma, true), { isolationLevel: 'Serializable' })
         : await run(prisma, false);
 
     const totals = Object.values(diff).reduce(

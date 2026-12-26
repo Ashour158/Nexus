@@ -46,7 +46,7 @@ it('requires a second action before restoring the selected active version', asyn
 
 it('uses the CRM training response and refreshes model versions', async () => {
   const request = vi.fn(async (_url: string, options: RequestInit) => Response.json({
-    data: options.method === 'POST' ? { trained: true, kind: 'deal_win', sampleSize: 40 } : [],
+    data: options.method === 'POST' ? { trained: true, activated: true, kind: 'deal_win', sampleSize: 40 } : [],
   }));
   vi.stubGlobal('fetch', request);
   render(<AiModelsPage />);
@@ -54,4 +54,16 @@ it('uses the CRM training response and refreshes model versions', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Retrain deal_win' }));
   await screen.findByText('Retrained the deal_win model.');
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('distinguishes a completed fit from an activated model', async () => {
+  const reason = 'The held-out records contain only one outcome.';
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => Response.json({
+    data: options.method === 'POST' ? { trained: true, activated: false, kind: 'deal_win', reason } : [],
+  })));
+  render(<AiModelsPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retrain deal_win' }));
+  await screen.findByText('No change to the deal_win model.');
+  expect(screen.getByText(reason)).toBeInTheDocument();
+  expect(screen.queryByText('Retrained the deal_win model.')).toBeNull();
 });

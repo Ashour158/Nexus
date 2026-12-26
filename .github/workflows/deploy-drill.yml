@@ -117,9 +117,9 @@ jobs:
             printf 'NEXUS_RLS_POSTURE=policies\n' >> "$NEXUS_ENV_FILE"
           fi
           [ "$(grep -c '^NEXUS_RLS_POSTURE=policies$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not set NEXUS_RLS_POSTURE in the drill env\n' >&2; exit 1; }
-          printf 'posture: %s\n' "$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
           # shellcheck source=scripts/prod/lib.sh
           . scripts/prod/lib.sh
+          printf 'posture: %s\n' "$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
           printf 'domain: %s (blank on purpose: loopback drill)\n' "$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
           # The drill must not be able to reach a person. If a webhook ever gains a
           # default here, this job stops before the deploy rather than paging anyone.

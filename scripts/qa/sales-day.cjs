@@ -324,7 +324,7 @@ module.exports = async function salesDay(input) {
     assert(acc);
     const url = origin + '/bff/crm/accounts/' + acc.id;
     const path = '/accounts/' + acc.id;
-    const { data: before } = await wire(seller, 'GET', path, () => go(seller, path));
+    const { data: before } = await wire(seller, 'GET', '/bff/crm' + path, () => go(seller, path));
     assert.equal(before.id, acc.id);
     const p = seller.p;
     const { proof, intercept } = loseAccountReceipt(url);
@@ -344,7 +344,7 @@ module.exports = async function salesDay(input) {
       assert(proof.reads > 0);
       assert.equal(await btn(p, 'Save Changes').count(), 0);
       stage = 'reload after lost receipt';
-      const { data: after } = await wire(seller, 'GET', path, () => p.reload({waitUntil:'domcontentloaded'}));
+      const { data: after } = await wire(seller, 'GET', '/bff/crm' + path, () => p.reload({waitUntil:'domcontentloaded'}));
       assert.equal(after.name, nextName);
       assert.equal(after.tenantId, before.tenantId);
       assert(Date.parse(after.updatedAt) > Date.parse(before.updatedAt));

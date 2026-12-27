@@ -46,6 +46,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
   const paymentsQuery = useInvoicePayments(canRead && invoiceQuery.data && !invoiceQuery.isError ? id : '');
   const recordPayment = useRecordPayment();
   const voidInvoice = useVoidInvoice();
+  const [delivering, setDelivering] = useState(false);
   const [sending, setSending] = useState(false);
 
   // The ledger deduplicates by invoice + reference under a row lock. Keep the
@@ -229,7 +230,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
               } finally { setSending(false); }
             }}>{sending ? 'Issuing…' : 'Issue invoice'}</Button>
           )}
-          {canVoid && !sending && (
+          {canVoid && !sending && !delivering && (
             <Button
               type="button"
               variant="destructive"
@@ -247,8 +248,36 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
         {inv.issueEvent === 'FAILED' ? 'Invoice issued. Publication failed. Ask an administrator to review the event queue.' :
          inv.issueEvent === 'QUEUED' ? 'Invoice issued. Publication queued.' :
          inv.issueEvent === 'PUBLISHED' ? 'Invoice issued and published internally.' : 'Invoice issued. Publication status unavailable.'}
-        {' '}Customer delivery is unconfirmed. Check with the recipient before following up.
       </p>}
+      {inv.sentAt && <section className="space-y-2 rounded border p-4 text-sm">
+        <h2 className="font-medium">Customer delivery</h2>
+        <p role={inv.customerDelivery?.state === 'FAILED' ? 'alert' : 'status'}>
+          {inv.customerDelivery?.state === 'DELIVERED'
+            ? 'Delivered. Provider confirmation received ' + new Date(inv.customerDelivery.updatedAt).toLocaleString() + '.'
+            : inv.customerDelivery?.state === 'FAILED' ? 'Delivery failed. Retry uses the original delivery request.'
+            : inv.customerDelivery?.state === 'QUEUED' ? 'Queued with provider. Delivery is not confirmed.'
+            : inv.customerDelivery?.state === 'SUBMITTING' ? 'Delivery request in progress. Check again shortly.'
+            : 'Customer delivery is unconfirmed.'}
+        </p>
+        {inv.customerDelivery?.state !== 'DELIVERED' && (!inv.deliveryConfigured
+          ? <p>Automated delivery is unavailable. Verify receipt with your customer.</p>
+          : hasPermission('invoices:update') && ['SENT','PARTIAL','OVERDUE','PAID'].includes(inv.status) &&
+            <Button type="button" disabled={delivering || voidInvoice.isPending} onClick={async () => {
+              if (inv.customerDelivery?.state !== 'QUEUED' && !await confirm({
+                title:'Deliver this invoice?',
+                message:'The configured provider will use the verified billing recipient for this account. This does not issue another invoice.',
+                confirmLabel:'Request delivery',
+              })) return;
+              setDelivering(true);
+              try {
+                await apiClients.finance.post('/invoices/'+id+'/delivery',{confirm:true});
+                if ((await invoiceQuery.refetch()).isError) throw new Error();
+              } catch {
+                notify.error('Delivery status unavailable','Refresh this invoice to check the result before retrying.');
+              } finally { setDelivering(false); }
+            }}>{delivering ? 'Checking…' : inv.customerDelivery?.state === 'QUEUED' ? 'Check delivery'
+                : inv.customerDelivery ? 'Retry delivery' : 'Deliver invoice'}</Button>)}
+      </section>}
       {(!inv.issuerName || !Number(inv.taxAmount)) && (
         <p role="status" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           {!inv.issuerName && 'No issuing entity configured. Check Legal Entities. '}

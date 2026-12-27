@@ -328,6 +328,8 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
+      INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
       NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       METADATA_SERVICE_URL: http://metadata-service:3004
       <<: *proxy-trust

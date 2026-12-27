@@ -196,7 +196,7 @@ function JourneysPageContent() {
                   <div>
                     <p className="font-medium text-slate-900">{journey.name}</p>
                     <p className="text-xs text-slate-500">
-                      {campaigns.data?.find(c=>c.id===journey.campaignId)?.name ?? tr('Campaign unavailable')} · {workflows.data?.find(w=>w.id===journey.workflowJourneyId)?.name ?? tr('Workflow unavailable')}
+                      {campaigns.data?.find(c=>c.id===journey.campaignId)?.name ?? tr('Campaign unavailable')} · {workflows.data?.find(w=>w.id===journey.workflowJourneyId)?.name ?? tr('Workflow unavailable')} · {segments.data?.find(s=>s.id===journey.segmentId)?.name ?? tr('Audience unavailable')}
                     </p>
                   </div>
                   <CRMStatusBadge tone={STATUS_TONE[journey.status] ?? 'slate'}>{tr(journey.status)}</CRMStatusBadge>

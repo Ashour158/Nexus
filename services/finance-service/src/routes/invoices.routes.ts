@@ -1,3 +1,4 @@
+import { deliverInvoice, deliveryConfig, deliveryView } from '../services/invoice-delivery.js';
 import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
@@ -61,7 +62,7 @@ export async function registerInvoicesRoutes(
             { page: q.page, limit: q.limit, sortBy: q.sortBy, sortDir: q.sortDir }
           );
           const data = await invoiceLabels(prisma, jwt.tenantId, result.data);
-          return reply.send({ success: true, data: { ...result, data } });
+          return reply.send({ success: true, data: { ...result, data:data.map(row=>({...row,customerDelivery:deliveryView(row.customerDelivery)})) } });
         }
       );
 
@@ -75,7 +76,7 @@ export async function registerInvoicesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.createInvoice(jwt.tenantId, parsed.data, jwt.sub);
-          return reply.code(201).send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.code(201).send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -106,7 +107,7 @@ export async function registerInvoicesRoutes(
             jwt.sub,
             () => {created = true;}
           );
-          return reply.code(created ? 201 : 200).send({success:true,data:{...invoice,...balances(invoice),reused:!created,enabledProviders:enabledProviders()}});
+          return reply.code(created ? 201 : 200).send({success:true,data:{...invoice,customerDelivery:deliveryView(invoice.customerDelivery),...balances(invoice),reused:!created,enabledProviders:enabledProviders()}});
         }
       );
 
@@ -133,7 +134,7 @@ export async function registerInvoicesRoutes(
           const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
             event?.status === 'FAILED' ? 'FAILED' :
             event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
-          return reply.send({ success: true, data: { ...detail, ...balances(invoice), issueEvent, enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...detail, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -270,7 +271,7 @@ export async function registerInvoicesRoutes(
             id,
             parsed.data
           );
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -294,6 +295,18 @@ export async function registerInvoicesRoutes(
           return reply.code(data.replayed ? 200 : 201).send({ success: true, data });
         });
 
+      r.post('/invoices/:id/delivery', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
+        async (request, reply) => {
+          const { id } = IdParamSchema.parse(request.params);
+          const jwt = request.user as JwtPayload;
+          z.object({confirm:z.literal(true)}).strict().parse(request.body);
+          const adapter = deliveryConfig();
+          if (!adapter) return reply.code(503).send({success:false,error:{message:'Invoice delivery is not configured.'}});
+          const data = await deliverInvoice(prisma,adapter,jwt.tenantId,id,jwt.sub);
+          if (!data) return reply.code(409).send({success:false,error:{message:'Check the invoice and its delivery status before retrying.'}});
+          return reply.send({success:true,data:deliveryView(data)});
+        });
+
       r.post(
         '/invoices/:id/send',
         { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
@@ -302,7 +315,7 @@ export async function registerInvoicesRoutes(
           const jwt = request.user as JwtPayload;
           const { timeZone } = z.object({ timeZone: z.string().max(80).refine(validZone).optional() }).parse(request.body ?? {});
           const invoice = await invoices.sendInvoice(jwt.tenantId, id, jwt.sub, timeZone);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -313,7 +326,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.markPaid(jwt.tenantId, id, jwt.sub);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -324,7 +337,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await invoices.voidInvoice(jwt.tenantId, id);
-          return reply.send({ success: true, data: { ...invoice, ...balances(invoice), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
 

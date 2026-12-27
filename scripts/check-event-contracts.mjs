@@ -858,14 +858,15 @@ function startedConsumerUnits(extracted) {
   };
 }
 
-function analyze(topics, extracted, startup, allowlist) {
+function analyze(topics, extracted, startup, allowlist, drains) {
   const publishers = extracted.flatMap((item) => item.publishers);
   const consumerUnits = extracted.flatMap((item) => item.consumerUnits);
   const unsupported = [...extracted.flatMap((item) => item.unsupported), ...startup.unsupported];
   const handlers = consumerUnits.flatMap((unit) => unit.handlers);
   const subscriptions = consumerUnits.flatMap((unit) => unit.subscriptions);
   const activeUnits = consumerUnits.filter((unit) => startup.activeUnits.has(unit.id));
-  const publishedByEvent = new Map();
+  // Archived contracts must retain their exact consumer during broker retention.
+  const publishedByEvent = new Map(drains.map(d => [d.type, new Set(d.topics)]));
   for (const publisher of publishers) {
     const values = publishedByEvent.get(publisher.event) ?? new Set();
     values.add(publisher.topic);
@@ -945,6 +946,8 @@ function renderDocs(topics, result) {
     '| Event | Topic | Publisher | Started reachable consumers |',
     '| --- | --- | --- | --- |',
     ...rows,
+    ...registry.filter(r => r.drainConsumer).flatMap(r => r.topics.map(t =>
+      '| ' + codeSpan(r.type) + ' | ' + codeSpan(t) + ' | Retired · drain pending messages only | ' + r.drainConsumer + ' |')),
     '',
     '## Allowlisted findings',
     '',
@@ -980,12 +983,22 @@ export async function run(argv = process.argv.slice(2)) {
     ));
   }
   const startup = startedConsumerUnits(extracted);
-  const result = analyze(topics, extracted, startup, allowlist);
+  const drains = options.root === DEFAULT_ROOT ? registry.filter(r => r.drainConsumer) : [];
+  const result = analyze(topics, extracted, startup, allowlist, drains);
   if (options.root === DEFAULT_ROOT) {
     if (allowlist.length) throw new Error('Event allowlist must stay empty');
     const wire = new Set(result.publishers.map((p) => p.event + '@' + p.topic));
-    for (const { type, topics, webhook } of registry) {
-      for (const topic of topics) {
+    for (const { type, topics: declaredTopics, webhook, drainConsumer } of registry) {
+      for (const topic of declaredTopics) {
+        if (drainConsumer) {
+          if (webhook || !Object.values(topics).includes(topic) || !result.activeUnits.some(unit =>
+            unit.handlers.some(h => h.service === drainConsumer && h.event === type) &&
+            unit.subscriptions.some(sub => sub.topic === topic))) {
+            throw new Error('Missing drain path for ' + type + '@' + topic);
+          }
+          // Leave any active publisher in wire to fail the undeclared publisher check.
+          continue;
+        }
         if (!wire.delete(type + '@' + topic)) throw new Error('No publisher for ' + type + '@' + topic);
         if (webhook && !result.activeUnits.some((unit) =>
           unit.handlers.some((h) => h.file.endsWith('/integration-service/src/consumers/events.consumer.ts') && h.event === type)

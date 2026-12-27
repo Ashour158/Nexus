@@ -313,7 +313,10 @@ services:
         condition: service_healthy
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-finance-service:${IMAGE_TAG:-release-tag-required}
     restart: always
-    environment: *release-metadata
+    environment:
+      <<: *release-metadata
+      INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
+      INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
     deploy:
       resources:
         limits: { cpus: '0.5', memory: 512M }

@@ -33,11 +33,11 @@ export function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
     queryKey: ['discount-reasons', tenant, user],
     queryFn: ({signal}) => apiClients.finance.get<DiscountReason[]>('/discount-requests/reasons', {signal}),
   });
-  const reasons = reasonQuery.data ?? [];
+  const reasons = reasonQuery.isError ? [] : reasonQuery.data ?? [];
   const revisionQuery = useQuoteRevisions(form.quoteId);
   const revision = revisionQuery.data?.[0];
   const needle = search.toLowerCase().trim();
-  const quoteOptions = (drafts.data?.data ?? []).filter(q =>
+  const quoteOptions = drafts.isError ? [] : (drafts.data?.data ?? []).filter(q =>
     !needle || [q.quoteNumber, q.name].some(label => label?.toLowerCase().includes(needle)));
   const quoteMessage = drafts.isError ? 'Quotes unavailable' : drafts.isLoading ? 'Loading draft quotes…'
     : needle ? 'No matching drafts' : 'No draft quotes available';

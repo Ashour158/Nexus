@@ -133,13 +133,19 @@ export async function startNotificationRequestConsumer(
         ? await deps.prefs.isChannelEnabled(event.tenantId, recipientId, 'EMAIL')
         : true;
       if (!emailOn) return;
+      const accountMail = type === 'organization.invitation' || type === 'password.reset';
+      const action = type === 'password.reset' ? 'Reset password' : 'Join workspace';
+      if (accountMail && !actionUrl) throw new Error('Account email is missing its action link');
       await deps.email.send({
         to,
         subject: firstString(payload.subject, payload.title) ?? title,
+        // Stripping HTML for multipart/alternative discards the href.
+        ...(accountMail ? { text: [title, body, action + ': ' + actionUrl].join('\n\n') } : {}),
         html: renderActionEmail({
           heading: title,
           body,
-          actionLabel: actionUrl ? 'Open' : undefined,
+          actionLabel: accountMail ? action : actionUrl ? 'Open' : undefined,
+          footer: accountMail ? 'If you did not expect this message, ignore it or contact your administrator.' : undefined,
           actionUrl,
         }),
       });

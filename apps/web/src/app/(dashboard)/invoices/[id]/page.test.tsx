@@ -1,23 +1,25 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import InvoiceDetailPage from './page';
 
 const state = vi.hoisted(() => ({
-  receipts: [] as object[], pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
+  delivery: '', receipts: [] as object[], pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
 vi.mock('@/components/ui/DualDateDisplay', () => ({ DualDateDisplay: () => null }));
 vi.mock('@/components/finance/InvoiceRegionalActionsPanel', () => ({ InvoiceRegionalActionsPanel: () => null }));
-vi.mock('@/hooks/use-confirm', () => ({ useConfirm: () => ({ ConfirmDialog: null }) }));
+vi.mock('@/hooks/use-confirm', () => ({ useConfirm: () => ({ ConfirmDialog: null, confirm: async () => true }) }));
 vi.mock('@/stores/auth.store', () => ({
   useAuthStore: () => (permission: string) => state.writable || permission === 'invoices:read',
 }));
 vi.mock('@/lib/api-client', () => ({ apiClients: { finance: { get: async () => [], post: state.post } } }));
 vi.mock('@/hooks/use-invoices', () => ({
   invoiceKeys: { all: ['invoices'], detail: (id: string) => ['invoices', id] },
-  useInvoice: () => ({ data: {
+  useInvoice: () => ({ refetch: async () => ({isError:false}),data: {
+    deliveryConfigured:true,sentAt:state.delivery ? '2026-12-10' : null,
+    customerDelivery:state.delivery ? {state:state.delivery,updatedAt:'2026-12-11'} : null,
     id: 'invoice1', issuedAt: '2026-12-10', invoiceNumber: 'INV-6', accountId: 'a', status: state.status, currency: 'EGP',
     subtotal: 1200, total: 1000, discountAmount: 200, paidAmount: state.paidAmount,
     lineItems: [{ productName: 'Service', quantity: 2, listPrice: 600, unitPrice: 500, discountAmount: 100, total: 1000 }],
@@ -32,7 +34,7 @@ function renderPage() {
 }
 
 afterEach(() => {
-  cleanup(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
+  cleanup(); state.delivery=""; state.post.mockClear(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
   Object.assign(state, { writable: true, error: false, status: 'PARTIAL', paidAmount: 400 });
 });
 
@@ -109,4 +111,18 @@ it('posts line credits with an audit reason and a retry reference', async () => 
   fireEvent.click(screen.getByText('Post correction'));
   await vi.waitFor(() => expect(state.post).toHaveBeenCalledWith('/invoices/invoice1/credits',
     { lineIndex: 0, reference: 'CN-101', reason: 'Return' }));
+});
+
+it('retries delivery without reissuing and removes the action once confirmed',async()=>{
+  state.delivery='FAILED';
+  renderPage();
+  expect(screen.getByText(/Delivery failed/)).toBeVisible();
+  fireEvent.click(screen.getByText('Retry delivery'));
+  await waitFor(()=>expect(state.post).toHaveBeenCalledWith('/invoices/invoice1/delivery',{confirm:true}));
+  expect(state.post).toHaveBeenCalledTimes(1);
+  cleanup();
+  state.delivery='DELIVERED';
+  renderPage();
+  expect(screen.getByText(/Delivered. Provider confirmation/)).toBeVisible();
+  expect(screen.queryByText('Retry delivery')).toBeNull();
 });

@@ -131,7 +131,6 @@ TOPICS catalog: 25. Static publishers: 317. Started-handler registrations: 823.
 | `email.opened` | `nexus.comms.emails` | comm-service | campaign-service, crm-service |
 | `email.received` | `nexus.comms.emails` | email-sync-service | cadence-service, crm-service |
 | `email.replied` | `nexus.comms.emails` | email-sync-service | cadence-service, crm-service |
-| `email.send.requested` | `nexus.comms.email-send` | auth-service | comm-service |
 | `email.sent` | `nexus.comms.emails` | comm-service | cadence-service, campaign-service, crm-service |
 | `email.sent` | `nexus.comms.emails` | email-sync-service | cadence-service, campaign-service, crm-service |
 | `file.deleted` | `nexus.integration.events` | storage-service | integration-service (metrics only) |
@@ -201,6 +200,7 @@ TOPICS catalog: 25. Static publishers: 317. Started-handler registrations: 823.
 | `notification.created` | `nexus.platform.notifications` | activities-service | realtime-service |
 | `notification.created` | `nexus.platform.notifications` | chatbot-service | realtime-service |
 | `notification.created` | `nexus.platform.notifications` | notification-service | realtime-service |
+| `notification.requested` | `nexus.platform.notifications` | auth-service | notification-service |
 | `notification.requested` | `nexus.platform.notifications` | auth-service | notification-service |
 | `notification.requested` | `nexus.platform.notifications` | crm-service | notification-service |
 | `notification.requested` | `nexus.platform.notifications` | crm-service | notification-service |
@@ -323,6 +323,7 @@ TOPICS catalog: 25. Static publishers: 317. Started-handler registrations: 823.
 | `workflow.branch.start` | `nexus.automation.workflows` | workflow-service | workflow-service |
 | `workflow.completed` | `nexus.automation.workflows` | workflow-service | integration-service (metrics only) |
 | `workflow.completed` | `nexus.automation.workflows` | workflow-service | integration-service (metrics only) |
+| `email.send.requested` | `nexus.comms.email-send` | Retired · drain pending messages only | comm-service |
 
 ## Allowlisted findings
 

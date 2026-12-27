@@ -8,6 +8,7 @@ function harness() {
   const rows: Comment[] = [];
   const db = {
     $executeRaw: vi.fn(),
+    csatSurvey: { updateMany:vi.fn() },
     supportQueue: {findFirst:vi.fn()},
     slaPolicy: {findFirst: vi.fn()},
     ticket: { count:vi.fn(), update: vi.fn(), findFirst: vi.fn().mockResolvedValue({ id: 't', firstRespondedAt: null }), updateMany: vi.fn() },
@@ -49,6 +50,10 @@ describe('ticket visibility and delivery receipts', () => {
     await service.transition('tenant','t','manager','OPEN');
     expect(db.$executeRaw).toHaveBeenCalledOnce();
     expect(db.ticket.update.mock.calls[0][0].data).toMatchObject({queueId:null,assigneeId:null,status:'OPEN'});
+    expect(db.csatSurvey.updateMany).toHaveBeenCalledWith({
+      where:{tenantId:'tenant',ticketId:'t',status:{in:['PENDING','SENT']}},
+      data:{status:'EXPIRED',expiresAt:expect.any(Date)},
+    });
     expect(db.ticketEvent.create.mock.calls[0][0].data).toMatchObject({type:'routing_overflow'});
   });
 

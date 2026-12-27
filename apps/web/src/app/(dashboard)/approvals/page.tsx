@@ -95,7 +95,8 @@ export default function ApprovalsPage() {
 }
 
 function ApprovalWorkspace() {
-  const directory = useUsers().data?.data;
+  const users = useUsers();
+  const directory = users.isError ? undefined : users.data?.data;
   const people = useMemo(() => new Map(directory?.map(member => [
     member.id, memberLabel(member),
   ])), [directory]);
@@ -114,9 +115,9 @@ function ApprovalWorkspace() {
   const allQuery = useApprovalQueue(false);
   const mineQuery = useApprovalQueue(true);
 
-  const allError = allQuery.isError && !allQuery.data;
-  const allRows = useMemo(() => allQuery.data?.data ?? [], [allQuery.data]);
-  const mineRows = useMemo(() => mineQuery.data?.data ?? [], [mineQuery.data]);
+  const queueError = scope === 'MINE' ? mineQuery.isError : allQuery.isError;
+  const allRows = useMemo(() => allQuery.isError ? [] : allQuery.data?.data ?? [], [allQuery.data, allQuery.isError]);
+  const mineRows = useMemo(() => mineQuery.isError ? [] : mineQuery.data?.data ?? [], [mineQuery.data, mineQuery.isError]);
   const scopedRows = useMemo(() => {
     if (scope === 'MINE') return mineRows;
     if (scope === 'ALL') return allRows;
@@ -217,11 +218,11 @@ function ApprovalWorkspace() {
               }
               className="overflow-hidden"
             >
-              {allError && scope !== 'MINE' ? (
+              {queueError ? (
                 <div className="p-5">
                   <CRMErrorState
                     title="Approval service is unavailable"
-                    description="The queue could not be loaded. The page shell is stable; retry once the approval service is back online."
+                    description="Refresh to try again. If this continues, ask your administrator to check your access."
                   />
                 </div>
               ) : (
@@ -348,7 +349,7 @@ function ApprovalWorkspace() {
         </section>
       )}
 
-      {openId ? (
+      {openId && [...allRows, ...mineRows].some(row => row.id === openId) ? (
         <ApprovalDetailDrawer
           requestId={openId}
           onClose={() => setOpenId(null)}

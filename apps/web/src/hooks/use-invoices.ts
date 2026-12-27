@@ -63,6 +63,8 @@ export interface Invoice {
   paidAt?: string | null;
   issuedAt?: string | null;
   sentAt?: string | null;
+  deliveryConfigured?: boolean;
+  customerDelivery?: {state:'SUBMITTING'|'QUEUED'|'DELIVERED'|'FAILED'|'UNKNOWN';updatedAt:string} | null;
   issueEvent?: 'QUEUED' | 'PUBLISHED' | 'FAILED' | 'UNKNOWN';
   clearedAt?: string | null;
   voidedAt?: string | null;

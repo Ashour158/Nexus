@@ -26,14 +26,22 @@ vi.mock('@/hooks/use-campaigns', () => ({
   useUpdateCampaign: () => ({}), useChangeCampaignStatus: () => ({}),
   useSendCampaign: () => ({}), useDeleteCampaign: () => ({}),
 }));
+const testPicker = vi.hoisted(() => ({
+  saved: [] as Record<string,string>[], enabled: false,
+  read: async (prefix:string, page:number) => testPicker.enabled
+    ? Array.from({length:101},(_,i)=>({id:prefix+(i+1),name:prefix+' '+(i+1)})).slice((page-1)*100,page*100)
+    : [],
+}));
 vi.mock('@/hooks/use-marketing', () => ({
   useAttributionSummary: () => ({ data: [] }), useCampaignAttribution: () => ({}),
   useCreateSegment: () => ({}), useEvaluateSegment: () => ({}), useSegmentMembers: () => ({}),
-  useJourneys: () => ({ data: [] }), useSegments: () => ({ data: [] }),
-  usePreviewSegment: () => ({}), useCreateJourney: () => ({}), useJourneyEnrollments: () => ({}),
+  useJourneys: () => ({ data: testPicker.saved }), useSegments: () => ({ data: testPicker.enabled ?
+    [{id:'group',module:'CONTACT',name:'Qualified households',status:'ACTIVE'}] : [] }),
+  usePreviewSegment: () => ({reset:vi.fn()}), useCreateJourney: () => ({mutate:(payload:Record<string,string>)=>testPicker.saved.push({...payload,id:'j',status:'DRAFT'})}), useJourneyEnrollments: () => ({}),
   useRefreshJourney: () => ({}), useLaunchJourney: () => ({}),
 }));
-vi.mock('@/lib/api-client', () => ({ apiClients: { workflow: { get: async () => [] } } }));
+vi.mock('@/lib/api-client', () => ({ apiClients: { campaigns: { get: (_:string, q:{params:{page:number}})=>testPicker.read('Newsletter',q.params.page) },
+  workflow: { get: (_:string, q:{params:{page:number}})=>testPicker.read('Welcome',q.params.page) } } }));
 
 function show(page: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -43,6 +51,8 @@ function show(page: ReactNode) {
 }
 
 afterEach(() => {
+  testPicker.enabled=false;
+  testPicker.saved=[];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -79,6 +89,23 @@ it('links missing prerequisites and restores the scoped journey draft', async ()
   view.unmount();
   show(<Journeys />);
   await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('Spring showcase'));
+});
+
+it('searches both second pages and renders the intended saved audience and workflow after remount', async () => {
+  testPicker.enabled=true;
+  const mount=()=>render(<QueryClientProvider client={new QueryClient()}><NavigationLocale.Provider value="en"><Journeys /></NavigationLocale.Provider></QueryClientProvider>);
+  const first=mount();
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Launch preview'}});
+  for(const [label,value] of [['Campaign','Newsletter101'],['Active workflow journey','Welcome101']] as const) {
+    fireEvent.change(await screen.findByRole('searchbox',{name:'Search '+label}),{target:{value:'101'}});
+    fireEvent.change(screen.getByRole('combobox',{name:label}),{target:{value}});
+  }
+  fireEvent.change(screen.getByRole('combobox',{name:'Audience segment'}),{target:{value:'group'}});
+  fireEvent.click(screen.getByRole('button',{name:'Create journey'}));
+  expect(testPicker.saved).toEqual([expect.objectContaining({campaignId:'Newsletter101',workflowJourneyId:'Welcome101',segmentId:'group'})]);
+  first.unmount();
+  mount();
+  await screen.findByText(/Newsletter 101 .* Welcome 101 .* Qualified households/);
 });
 
 it('suppresses forbidden catalog, queues and funnel requests before mounting', () => {

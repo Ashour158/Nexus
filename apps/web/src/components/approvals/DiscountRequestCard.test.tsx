@@ -21,10 +21,18 @@ it('searches every accessible draft, requires deliberate estimates and submits s
   render(<QueryClientProvider client={client}><DiscountRequestCard onCreated={onCreated} /></QueryClientProvider>);
   await screen.findByRole('option', {name:/Project 100/});
   const set = (label:string,value:string) => fireEvent.change(screen.getByLabelText(label), {target:{value}});
+  set('Search drafts','project 50');
+  set('Quote','q50');
+  set('Discount %','18');
+  set('Estimated win %','90');
+  set('Reason','BID');
+  set('Business reason','Request one');
+  set('Business impact','Site one');
+  expect(screen.getByRole('button', {name:'Request approval'})).toBeEnabled();
   set('Search drafts','project 100');
   expect(screen.queryByRole('option', {name:/Project 99/})).toBeNull();
   set('Quote','q100');
-  for (const label of ['Estimated win %','Reason','Discount %']) {
+  for (const label of ['Estimated win %','Reason','Discount %','Business reason','Business impact']) {
     expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe('');
   }
   set('Discount %','10');
@@ -42,5 +50,19 @@ it('searches every accessible draft, requires deliberate estimates and submits s
   });
   expect(onCreated).toHaveBeenCalledOnce();
   expect(submit).toBeDisabled();
+  client.clear();
+});
+
+it('removes cached draft options and prevents submitting when quote access is revoked', async () => {
+  mock.get.mockResolvedValue({page:1,total:1,totalPages:1,data:[{id:'d1',name:'Confidential bid'}]});
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  render(<QueryClientProvider client={client}><DiscountRequestCard onCreated={vi.fn()} /></QueryClientProvider>);
+  await screen.findByRole('option',{name:/Confidential bid/});
+  fireEvent.change(screen.getByLabelText('Quote'),{target:{value:'d1'}});
+  mock.get.mockRejectedValue({response:{status:403}});
+  await client.refetchQueries({queryKey:['quotes','approval-drafts']});
+  await screen.findByText('Quotes unavailable');
+  expect(screen.queryByText(/Confidential bid/)).toBeNull();
+  expect(screen.getByRole('button',{name:'Request approval'})).toBeDisabled();
   client.clear();
 });

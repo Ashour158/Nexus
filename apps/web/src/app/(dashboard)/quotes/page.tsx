@@ -99,14 +99,15 @@ function AuthorizedQuotesPage(): JSX.Element {
   const accounts = useCustomerLabels('accounts', rows.map(q => q.accountId));
   const contacts = useCustomerLabels('contacts', rows.map(q => q.contactId));
   const usersQuery = useUsers({ limit: 100 });
+  const owners = usersQuery.isError ? undefined : usersQuery.data?.data;
   const ownerName = useMemo(() => {
     const m = new Map<string, string>();
-    for (const u of usersQuery.data?.data ?? []) {
+    for (const u of owners ?? []) {
       const r = u as { id: string; name?: string; firstName?: string; lastName?: string; email?: string };
       m.set(r.id, r.name || `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim() || r.email || 'Unavailable');
     }
     return m;
-  }, [usersQuery.data]);
+  }, [owners]);
 
   // Page-local status counts for the header metrics. Cheap enough (<=25 rows)
   // that memoizing would only add a dependency on a freshly-built array.
@@ -227,7 +228,7 @@ function AuthorizedQuotesPage(): JSX.Element {
               onChange={e => { setOwnerId(e.target.value); setPage(1); }}>
               <option value="">{uiLabel("All owners")}</option>
               {ownerId && !ownerName.has(ownerId) && <option value={ownerId}>{uiLabel("Unavailable")}</option>}
-              {usersQuery.data?.data.map(u => (
+              {owners?.map(u => (
                 <option key={u.id} value={u.id}>
                   {memberLabel(u)}
                 </option>

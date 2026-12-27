@@ -97,7 +97,7 @@
   {"type":"email.opened","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
   {"type":"email.received","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
   {"type":"email.replied","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
-  {"type":"email.send.requested","context":"engagement","topics":["nexus.comms.email-send"],"version":1,"payload":"envelope"},
+  {"type":"email.send.requested","drainConsumer":"comm-service","context":"engagement","topics":["nexus.comms.email-send"],"version":1,"payload":"envelope"},
   {"type":"email.sent","context":"engagement","topics":["nexus.comms.emails"],"version":1,"payload":"envelope"},
   {"type":"file.deleted","context":"content","topics":["nexus.integration.events"],"version":1,"payload":"envelope"},
   {"type":"file.uploaded","context":"content","topics":["nexus.integration.events"],"version":1,"payload":"envelope"},

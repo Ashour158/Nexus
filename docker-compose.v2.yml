@@ -208,6 +208,8 @@ services:
     container_name: nexus-v2-finance
     restart: always
     environment:
+      INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
+      INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
       <<: *common-env
       PORT: '3002'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_finance

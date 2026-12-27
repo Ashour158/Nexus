@@ -32,6 +32,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/auth-client/index.js';
 import type { AuthPrisma } from '../prisma.js';
+import { TOPICS } from '@nexus/kafka';
 import { hashPassword } from '@nexus/security';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import {
@@ -428,6 +429,9 @@ describeWithDb('auth bootstrap under RLS', OWNER_URL && APP_URL, () => {
           { payload: { path: ['notificationType'], equals: kind } },
         ] }, orderBy: { createdAt: 'desc' },
       });
+      expect(mail.topic).toBe(TOPICS.NOTIFICATIONS);
+      expect(mail.headers).toMatchObject({ source: 'auth-service', tenantId: tenantA, eventType: 'notification.requested' });
+      expect(mail.payload).toMatchObject({ channel: 'email', to: email, notificationType: kind });
       const url = new URL((mail.payload as {actionUrl:string}).actionUrl);
       expect(url.origin).toBe(frontendUrl);
       expect(url.pathname).toBe(kind === 'password.reset' ? '/reset-password' : '/accept-invitation');
@@ -435,6 +439,7 @@ describeWithDb('auth bootstrap under RLS', OWNER_URL && APP_URL, () => {
       if (!token) throw Error('Missing mail credential');
       return token;
     };
+    const initialPending = (await asAdmin(() => service.listInvitations(tenantA, { status: 'PENDING' }))).total;
     const first = await invite();
     const revoked = await mailLink('organization.invitation');
     await owner.invitation.createMany({ data: Array.from({length: 201}, (_, index) => ({
@@ -445,14 +450,29 @@ describeWithDb('auth bootstrap under RLS', OWNER_URL && APP_URL, () => {
     const pending = await asAdmin(() => service.listInvitations(tenantA, { status: 'PENDING' }));
     expect(pending.invitations.some(x => x.id === first.invitation.id)).toBe(true);
     expect((await asAdmin(() => service.listInvitations(tenantA, { status:'ACCEPTED', page: 9, limit: 25 }))).total).toBeGreaterThan(200);
+    await owner.invitation.createMany({ data: Array.from({ length: 200 }, (_, index) => ({
+      tenantId: tenantA, email: 'pending-' + index + '-' + email, tokenHash: hashToken(crypto.randomUUID()),
+      roleIds: [role.id], expiresAt: new Date(Date.now() + 600000),
+      createdAt: new Date(Date.now() + index + 1000),
+    })) });
+    const lastPage = await asAdmin(() => service.listInvitations(tenantA, { status: 'PENDING', page: 9, limit: 25 }));
+    expect(lastPage.total).toBe(initialPending + 201);
+    expect(lastPage.invitations[0]?.id).toBe(first.invitation.id);
+    const byEmail = () => asAdmin(() => service.listInvitations(tenantA, { status: 'PENDING', email }));
+    expect((await byEmail()).total).toBe(1);
     await asAdmin(() => service.revokeInvitation(tenantA, userPlain, first.invitation.id));
+    expect((await byEmail()).total).toBe(0);
     await expect(service.previewInvitation(revoked)).rejects.toThrow(/withdrawn/i);
-    await invite();
+    const replacement = await invite();
+    expect((await byEmail()).invitations.map(row => row.id)).toEqual([replacement.invitation.id]);
+    await expect(service.previewInvitation(revoked)).rejects.toThrow(/withdrawn/i);
     const token = await mailLink('organization.invitation');
     expect((await service.previewInvitation(token)).organisationSlug).toBe(slugA);
     const request = { requestContext: { set: () => undefined } } as never;
     const accepted = await service.acceptInvitation(request, { token, password: plainPassword }, {});
     expect('accessToken' in accepted).toBe(true);
+    expect((await byEmail()).total).toBe(0);
+    await owner.invitation.deleteMany({ where: { tenantId: tenantA, email: { endsWith: '-' + email } } });
     await expect(service.acceptInvitation(request, { token, password: plainPassword }, {})).rejects.toThrow();
     const app = Fastify();
     const previous = process.env.FRONTEND_URL;

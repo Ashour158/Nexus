@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import AiModelsPage from './page';
 
@@ -25,11 +25,19 @@ it('shows held-out metrics and keeps candidates distinct from active models for 
   expect(screen.getByText('Brier 0.210 · Baseline 0.250')).toBeInTheDocument();
   expect(screen.getByText(/Only one outcome/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Retrain/ })).toBeNull();
+  expect(fetch).not.toHaveBeenCalledWith('/api/ai/models?outcomes=deals', expect.anything());
 });
+
+const outcomes = '/api/ai/models?outcomes=deals';
+const observed = {
+  since: '2026-09-01T00:00:00.000Z', asOf: '2026-11-30T00:00:00.000Z', reviewed: 2,
+  excluded: { timing: 0, evidence: 0 },
+  cohorts: [{ modelVersion: 1, sample: 2, wins: 1, predicted: 0.75, observed: 0.5, brier: 0.3125 }],
+};
 
 it('requires a second action before restoring the selected active version', async () => {
   const request = vi.fn(async (_url: string, options: RequestInit) => Response.json({
-    success: true, data: options.method === 'POST' ? { restoredVersion: null } : [
+    success: true, data: _url === outcomes ? observed : options.method === 'POST' ? { restoredVersion: null } : [
       { id: 'active', kind: 'deal_win', isActive: true, metrics: {mode:'manual',previousActiveId:null} },
     ],
   }));
@@ -37,7 +45,11 @@ it('requires a second action before restoring the selected active version', asyn
   render(<AiModelsPage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Roll back' }));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(request).toHaveBeenCalledTimes(1);
+  await screen.findByText('Deal model v1');
+  expect(request).toHaveBeenCalledWith(outcomes, expect.objectContaining({
+    cache: 'no-store', headers: { Authorization: 'Bearer test' },
+  }));
+  expect(request.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Roll back' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm rollback' }));
   expect(request).toHaveBeenCalledWith('/api/ai/models/rollback', expect.objectContaining({body:'{"activeId":"active"}'}));
@@ -46,20 +58,24 @@ it('requires a second action before restoring the selected active version', asyn
 
 it('uses the CRM training response and refreshes model versions', async () => {
   const request = vi.fn(async (_url: string, options: RequestInit) => Response.json({
-    data: options.method === 'POST' ? { trained: true, activated: true, kind: 'deal_win', sampleSize: 40 } : [],
+    data: _url === outcomes ? observed : options.method === 'POST' ? { trained: true, activated: true, kind: 'deal_win', sampleSize: 40 } : [],
   }));
   vi.stubGlobal('fetch', request);
   render(<AiModelsPage />);
   await screen.findByText('No models trained yet.');
   fireEvent.click(screen.getByRole('button', { name: 'Retrain deal_win' }));
   await screen.findByText('Retrained the deal_win model.');
-  expect(request).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(request.mock.calls.filter(([url]) => url === outcomes)).toHaveLength(2));
+  expect(request.mock.calls.filter(([url]) => url === '/api/ai/models')).toHaveLength(2);
+  expect(request.mock.calls.filter(([, options]) => options.method === 'POST').map(([url]) => url))
+    .toEqual(['/api/ai/models/retrain']);
+  await screen.findByText('Deal model v1');
 });
 
 it('distinguishes a completed fit from an activated model', async () => {
   const reason = 'The held-out records contain only one outcome.';
   vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => Response.json({
-    data: options.method === 'POST' ? { trained: true, activated: false, kind: 'deal_win', reason } : [],
+    data: _url === outcomes ? observed : options.method === 'POST' ? { trained: true, activated: false, kind: 'deal_win', reason } : [],
   })));
   render(<AiModelsPage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Retrain deal_win' }));

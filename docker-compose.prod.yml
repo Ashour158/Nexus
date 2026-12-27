@@ -251,6 +251,8 @@ services:
     restart: always
     environment:
       <<: *release-metadata
+      FRONTEND_URL: ${FRONTEND_URL:-https://${DOMAIN:-}}
+      APP_URL: ${FRONTEND_URL:-https://${DOMAIN:-}}
       NEXUS_REGISTRATION_MODE: ${NEXUS_REGISTRATION_MODE:-public}
       NEXUS_LEGAL_APPROVAL: ${NEXUS_LEGAL_APPROVAL:-}
       NEXUS_TERMS_URL: ${NEXUS_TERMS_URL:-}

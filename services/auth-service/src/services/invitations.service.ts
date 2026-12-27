@@ -1,3 +1,4 @@
+import { publicOrigin } from '../lib/public-origin.js';
 import { requireRoleCeiling } from '../lib/role-grants.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
@@ -151,10 +152,10 @@ function toSummary(row: InvitationRow, now: Date): InvitationSummary {
  */
 export function createInvitationsService(deps: InvitationsServiceDeps) {
   const now = deps.now ?? (() => new Date());
-  const frontendUrl = (deps.frontendUrl ?? process.env.FRONTEND_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+
 
   function acceptUrl(token: string): string {
-    return `${frontendUrl}/accept-invitation?token=${encodeURIComponent(token)}`;
+    return `${publicOrigin(deps.frontendUrl)}/accept-invitation?token=${encodeURIComponent(token)}`;
   }
 
   /**
@@ -247,7 +248,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
 
         const invitation = open
           ? await tx.invitation.update({
-              where: { id: open.id },
+              where: { id: open.id, tenantId, acceptedAt: null, revokedAt: null },
               data: {
                 tokenHash,
                 roleIds,
@@ -391,20 +392,29 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
     /** Invitations for this organisation, newest first, optionally filtered. */
     async listInvitations(
       tenantId: string,
-      filters: { status?: InvitationStatus; email?: string } = {}
-    ): Promise<InvitationSummary[]> {
+      filters: { status?: InvitationStatus; email?: string; page?: number; limit?: number } = {}
+    ) {
       const at = now();
-      const rows = (await deps.prisma.invitation.findMany({
-        where: {
-          tenantId,
-          ...(filters.email ? { email: normaliseEmail(filters.email) } : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-      })) as unknown as InvitationRow[];
-
-      const summaries = rows.map((row) => toSummary(row, at));
-      return filters.status ? summaries.filter((row) => row.status === filters.status) : summaries;
+      const page = filters.page ?? 1;
+      const limit = filters.limit ?? 50;
+      const byStatus = {
+        ACCEPTED: { acceptedAt: { not: null } },
+        REVOKED: { acceptedAt: null, revokedAt: { not: null } },
+        PENDING: { acceptedAt: null, revokedAt: null, expiresAt: { gt: at } },
+        EXPIRED: { acceptedAt: null, revokedAt: null, expiresAt: { lte: at } },
+      };
+      const where = {
+        tenantId,
+        ...(filters.email ? { email: normaliseEmail(filters.email) } : {}),
+        ...(filters.status ? byStatus[filters.status] : {}),
+      };
+      return deps.prisma.$transaction(async tx => {
+        const total = await tx.invitation.count({ where });
+        const rows = await tx.invitation.findMany({
+          where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * limit, take: limit,
+        });
+        return { invitations: rows.map(row => toSummary(row as unknown as InvitationRow, at)), total, page, limit };
+      }, { isolationLevel: 'RepeatableRead' });
     },
 
     /** Revoke a pending invitation. Accepted invitations cannot be revoked. */
@@ -423,7 +433,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
       const at = now();
       const updated = (await deps.prisma.$transaction(async (tx) => {
         const invitation = await tx.invitation.update({
-          where: { id: row.id },
+          where: { id: row.id, tenantId, acceptedAt: null, revokedAt: null },
           // Clearing pendingEmail frees the (tenant, email) slot so the address
           // can be invited again, while the row keeps its history.
           data: { revokedAt: at, pendingEmail: null },
@@ -536,8 +546,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
         {
           const row = (await tx.invitation.findUnique({
             where: { tokenHash },
-            include: { tenant: { select: { id: true, slug: true, name: true } } },
-          })) as unknown as (InvitationRow & { tenant: { id: string; slug: string; name: string } }) | null;
+          })) as unknown as InvitationRow | null;
 
           if (!row) throw new NotFoundError('Invitation', 'token');
 
@@ -547,6 +556,8 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             row.tenantId
           );
 
+          const tenant = await tx.tenant.findUnique({ where: { id: row.tenantId }, select: { slug: true } });
+          if (!tenant) throw new NotFoundError('Tenant', row.tenantId);
           const status = invitationStatus(row, at);
           if (status === 'REVOKED') {
             throw new BusinessRuleError('This invitation was withdrawn. Ask the person who invited you for a new one.');
@@ -606,7 +617,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           });
 
           await tx.invitation.update({
-            where: { id: row.id },
+            where: { id: row.id, tokenHash, acceptedAt: null, revokedAt: null, expiresAt: { gt: now() } },
             data: { acceptedAt: at, acceptedBy: user.id, pendingEmail: null },
           });
 
@@ -621,7 +632,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             },
           });
 
-          return { user, tenantSlug: row.tenant.slug };
+          return { user, tenantSlug: tenant.slug };
         }
       });
 

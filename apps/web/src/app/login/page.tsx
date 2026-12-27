@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { NexusMark } from '@/components/ui/nexus-mark';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -229,6 +230,7 @@ export default function LoginPage() {
             )}
           </FormField>
 
+          <Link className="inline-block font-medium text-primary underline" href="/forgot-password">Forgot password?</Link>
           {multiWorkspace ? (
             <FormField
               label={t('auth.workspace')}

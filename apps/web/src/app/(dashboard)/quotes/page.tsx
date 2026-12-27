@@ -38,6 +38,7 @@ import {
 } from '@/hooks/use-quotes';
 import { useCustomerLabels } from '@/hooks/use-customer-labels';
 import { CustomerLabel } from '@/components/finance/customer-label';
+import { memberLabel } from '@/lib/member-label';
 import { useUsers } from '@/hooks/use-users';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
@@ -50,7 +51,18 @@ function AuthorizedQuotesPage(): JSX.Element {
   const uiLabel = useWorkspaceLabel();
   const { prompt, PromptDialog } = usePrompt();
   const [status, setStatus] = useState<Quote['status'] | ''>('');
-  const [ownerId, setOwnerId] = useState('');
+  const [ownerId, selectOwner] = useState('');
+  const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
+  const ownerKey = tenant && viewer ? 'quotes-owner:' + tenant + ':' + viewer : '';
+  const setOwnerId = (id: string) => {
+    selectOwner(id);
+    if (!ownerKey) return;
+    try {
+      if (id) sessionStorage.setItem(ownerKey, id);
+      else sessionStorage.removeItem(ownerKey);
+    } catch { /* Keep filtering available when browser storage is disabled. */ }
+  };
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
@@ -110,8 +122,11 @@ function AuthorizedQuotesPage(): JSX.Element {
   );
 
   useEffect(() => {
+    try {
+      selectOwner(ownerKey ? sessionStorage.getItem(ownerKey) || '' : '');
+    } catch { selectOwner(''); }
     setIsHydrated(true);
-  }, []);
+  }, [ownerKey]);
 
   if (accessDenied(query.error)) return <FinanceDenied action="view quotes" />;
   if (!isHydrated) {
@@ -206,8 +221,19 @@ function AuthorizedQuotesPage(): JSX.Element {
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>{uiLabel("Owner ID")}</span>
-            <Input value={ownerId} onChange={(e) => setOwnerId(e.target.value)} placeholder="cuid..." />
+            <span>{uiLabel("Owner")}</span>
+            <select aria-label={uiLabel("Filter by owner")} value={ownerId}
+              className="h-10 w-full min-w-0 rounded-lg border border-outline-variant bg-surface px-2"
+              onChange={e => { setOwnerId(e.target.value); setPage(1); }}>
+              <option value="">{uiLabel("All owners")}</option>
+              {ownerId && !ownerName.has(ownerId) && <option value={ownerId}>{uiLabel("Unavailable")}</option>}
+              {usersQuery.data?.data.map(u => (
+                <option key={u.id} value={u.id}>
+                  {memberLabel(u)}
+                </option>
+              ))}
+            </select>
+            {usersQuery.isError && <span role="alert">Owner directory unavailable.</span>}
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">

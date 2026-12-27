@@ -108,10 +108,10 @@ export default function InvoicesPage(): JSX.Element {
       apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['invoices'] });
-      notify.success('Invoice sent');
+      notify.success('Invoice issued. Customer delivery is unconfirmed.');
     },
     onError: () => {
-      notify.error('Failed to send invoice');
+      notify.error('Issue result unconfirmed. Check the invoice status before retrying.');
     },
   });
 
@@ -158,7 +158,7 @@ export default function InvoicesPage(): JSX.Element {
               icon={Wallet}
               label="Outstanding"
               value={metric('outstanding')}
-              note="sent, partial and overdue"
+              note="issued, partial and overdue"
               tone="amber"
             />
             <CRMMetricCard
@@ -181,7 +181,7 @@ export default function InvoicesPage(): JSX.Element {
       <CRMToolbar>
         <CRMFilterPills
           value={statusFilter}
-          options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s }))}
+          options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s === 'SENT' ? 'Issued' : s }))}
           onChange={applyFilter}
         />
       </CRMToolbar>
@@ -232,7 +232,7 @@ export default function InvoicesPage(): JSX.Element {
                     {inv.accountName || 'Customer unavailable'}
                   </td>
                   <td className="px-4 py-3">
-                    <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status}</CRMStatusBadge>
+                    <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status === 'SENT' ? 'Issued' : inv.status}</CRMStatusBadge>
                   </td>
                   <td className="px-4 py-3 font-semibold text-on-surface">
                     {formatCurrency(inv.total, inv.currency)}
@@ -262,7 +262,7 @@ export default function InvoicesPage(): JSX.Element {
                           }}
                           disabled={sendInvoice.isPending}
                         >
-                          Send
+                          Issue invoice
                         </Button>
                       )}
                       {canUpdate && ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status) && (

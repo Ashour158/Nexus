@@ -31,6 +31,7 @@ const DEFAULT_TTL_DAYS = 14;
 const MAX_COMMENT = 2000;
 
 export interface SurveyInput {
+  resolutionAssigneeId: string | null;
   ticketId: string;
   requesterEmail: string | null;
 }
@@ -103,6 +104,7 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
           tenantId,
           ticketId: ticket.ticketId,
           token: newSurveyToken(),
+          resolutionAssigneeId: ticket.resolutionAssigneeId,
           requesterEmail: ticket.requesterEmail ?? null,
           // Publishing ticket.csat.requested proves intent only. A response
           // also proves that the link reached the customer.
@@ -150,7 +152,7 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
         if (!survey) return { kind: 'NOT_FOUND' as const };
         if (survey.status === 'RESPONDED') return { kind: 'ALREADY_RESPONDED' as const };
 
-        if (survey.expiresAt.getTime() < Date.now()) {
+        if (survey.status === 'EXPIRED' || survey.expiresAt.getTime() <= Date.now()) {
           await tx.csatSurvey.updateMany({
             where: { id: survey.id, tenantId: survey.tenantId, status: { not: 'RESPONDED' } },
             data: { status: 'EXPIRED' },
@@ -205,7 +207,8 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
           expiresAt: true,
           score: true,
           respondedAt: true,
-          ticket: { select: { channel: true, assigneeId: true } },
+          resolutionAssigneeId: true,
+          ticket: { select: { channel: true } },
         },
       });
 
@@ -245,7 +248,7 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
 
       const byAssignee = new Map<string | null, number[]>();
       for (const survey of responded) {
-        const key = survey.ticket?.assigneeId ?? null;
+        const key = survey.resolutionAssigneeId ?? null;
         const list = byAssignee.get(key) ?? [];
         list.push(survey.score as number);
         byAssignee.set(key, list);

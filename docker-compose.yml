@@ -250,7 +250,9 @@ services:
       NEXUS_EXPOSE_INVITATION_TOKEN: ${NEXUS_EXPOSE_INVITATION_TOKEN:-false}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3000'
-      APP_URL: http://localhost:3000
+      APP_URL: ${FRONTEND_URL:-http://localhost:3100}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3100}
+      COMM_SERVICE_URL: http://comm-service:3009
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
@@ -500,6 +502,12 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json

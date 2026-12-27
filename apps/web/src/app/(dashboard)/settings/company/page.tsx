@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { countries, currencies, industries, withSaved } from '@/lib/profile-options';
+import { countries, industries, withSaved } from '@/lib/profile-options';
 import { Building2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/stores/auth.store';
@@ -23,7 +23,6 @@ const EMPTY: CompanyUpsert = {
   country: '',
   postalCode: '',
   timezone: '',
-  currency: '',
 };
 
 const SIZE_OPTIONS = ['1-10', '11-50', '51-200', '201-500', '501-1000', '1001-5000', '5000+'];
@@ -51,7 +50,7 @@ export default function CompanyProfilePage() {
   const canView = hasPermission('settings:read');
   const canEdit = hasPermission('settings:update');
 
-  const { data: company, isLoading, isError, error } = useCompany();
+  const { data: company, reporting, isLoading, isError, error } = useCompany();
   const upsert = useUpsertCompany();
 
   const [form, setForm] = useState<CompanyUpsert>(EMPTY);
@@ -74,7 +73,6 @@ export default function CompanyProfilePage() {
         country: company.country ?? '',
         postalCode: company.postalCode ?? '',
         timezone: company.timezone ?? '',
-        currency: company.currency ?? '',
       });
     }
   }, [company]);
@@ -310,18 +308,14 @@ export default function CompanyProfilePage() {
                     placeholder="e.g. Asia/Riyadh"
                   />
                 </Field>
-                <Field label="Currency">
-                  <select
-                    className={inputClass}
-                    value={form.currency ?? ''}
-                    onChange={(e) => set('currency', e.target.value)}
-                  >
-                    <option value="">Select currency</option>
-                    {withSaved(currencies, company?.currency).map(option => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </Field>
+                <div className="text-sm">
+                  <p className="text-xs font-medium text-on-surface-variant">Reporting currency</p>
+                  <p>{reporting.isError ? 'Could not verify the reporting currency.' :
+                    reporting.isLoading ? 'Checking currency…' : reporting.data ?? 'No active base currency'}</p>
+                  {company?.currency && reporting.data !== company.currency &&
+                    <p className="text-xs">Previous profile value {company.currency} is not used for forecasting.</p>}
+                  <Link href="/settings/currencies" className="underline">Manage currency and rates</Link>
+                </div>
               </div>
             </section>
           </fieldset>

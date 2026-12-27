@@ -8,7 +8,7 @@ import { useMarketingCopy } from '@/components/campaigns/use-marketing-copy';
 
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
-import { useCampaigns } from '@/hooks/use-campaigns';
+import { journeyOptions, type JourneyOption } from '@/lib/journey-options';
 import { usePreviewSegment, useSegments } from '@/hooks/use-marketing';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
@@ -59,12 +59,16 @@ function JourneysPageContent() {
   const canBuild = useAuthStore(s => s.hasPermission('workflows:create') && s.hasPermission('workflows:read'));
   const draftKey = tenantId && userId ? `journey-draft:${tenantId}:${userId}` : null;
   const journeys = useJourneys();
-  const campaigns = useCampaigns({limit: 100});
+  const [filters, setFilters] = useState<Record<string,string>>({});
+  const campaigns = useQuery({
+    queryKey: ['marketing-journey-campaigns',tenantId,userId],
+    queryFn: ({signal})=>journeyOptions(page => apiClients.campaigns.get<JourneyOption[]>('/campaigns',{params:{page,limit:100}}),signal),
+  });
   const segments = useSegments();
   const preview = usePreviewSegment();
   const workflows = useQuery({
     queryKey: ['campaign-journey-picker', tenantId, userId],
-    queryFn: () => apiClients.workflow.get<Array<{id:string;name:string}>>('/journeys', {params:{picker:'campaign',limit:100}}),
+    queryFn: ({signal})=>journeyOptions(page=>apiClients.workflow.get<JourneyOption[]>('/journeys', {params:{picker:'campaign',page,limit:100}}),signal),
     retry: false,
   });
   const [selected, setSelected] = useState<string | null>(null);
@@ -132,14 +136,19 @@ function JourneysPageContent() {
             </div>
             <div>
               {campaigns.isError || segments.isError || workflows.isError ? <p role="alert">{tr('Some choices are unavailable. Ask your administrator to check marketing and journey access.')}</p> : null}
+              {(campaigns.isError || workflows.isError) && <p role="alert">{tr('Could not load choices.')} <button type="button" onClick={()=>{void campaigns.refetch();void workflows.refetch();}}>{tr('Retry')}</button></p>}
               {[
                 {href:'/campaigns/new', link:'Create campaign', label:'Campaign', value:campaignId, set:setCampaignId, options:campaigns.data},
                 {href:canBuild ? '/command-center' : null, link:'Activate a contact journey with the Marketing campaign enrollment trigger', label:'Active workflow journey', value:workflowJourneyId, set:setWorkflowJourneyId, options:workflows.data},
                 {href:'/campaigns/segments', link:'Create contact segment', label:'Audience segment', value:segmentId, set:setSegmentId, options:segments.data?.filter(s=>s.status!=='ARCHIVED' && s.module==='CONTACT')},
-              ].map(({label,value,set,options,href,link})=><div key={label} className="mb-3 text-sm"><label>{tr(label)}
+              ].map(({label,value,set,options,href,link})=><div key={label} className="mb-3 text-sm">
+                {options && options.length>10 && <input type="search" aria-label={tr('Search')+' '+tr(label)} placeholder={tr('Search')+' '+tr(label)}
+                  className="mb-1 block w-full rounded border p-2" value={filters[label]??''}
+                  onChange={e=>setFilters({...filters,[label]:e.target.value})}/>}
+                <label>{tr(label)}
                 <select className="mt-1 w-full rounded-md border bg-surface p-2" value={value} onChange={e=>{preview.reset();set(e.target.value)}}>
                   <option value="">{tr(options?.length === 0?'No available choices':'Select…')}</option>
-                  {options?.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+                  {options?.filter(o=>o.id===value || o.name.toLocaleLowerCase().includes((filters[label]??'').trim().toLocaleLowerCase())).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
                 </select>
                 </label>
                 {!options?.length && (href

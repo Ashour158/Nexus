@@ -109,7 +109,7 @@ export interface DealScoringInsights {
   ai?: DealAiPrediction | null;
 }
 
-type DealListResponse = PaginatedResult<Deal> & { openTotals?: Record<string, number> };
+type DealListResponse = PaginatedResult<Deal> & { calendar?: { timeZone: string; workingDays: number[] }; openTotals?: Record<string, number> };
 type TimelineResponse = PaginatedResult<TimelineEvent>;
 
 export interface DealListFilters {

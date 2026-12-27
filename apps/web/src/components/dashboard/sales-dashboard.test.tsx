@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Activity } from '@nexus/shared-types';
-import { cairoDay, closePeriods, inPeriod, registerUrl, stageInfo, type SalesDeal } from './sales-model';
+import { closeLabel } from '@/components/deals/register-data';
+import { salesDay, closeWarning, cairoDay, closePeriods, inPeriod, registerUrl, stageInfo, type SalesDeal } from './sales-model';
 import { TeamOverview } from './team-overview';
 import { MyDay } from './my-day';
 import { useAuthStore } from '@/stores/auth.store';
@@ -254,4 +255,19 @@ describe('sales dashboard', () => {
     expect(mock.note).toHaveBeenCalledWith(expect.objectContaining({ dealId: 'd1', content: 'Revised quote delivered' }));
     expect(mock.complete).toHaveBeenCalledTimes(2);
   });
+});
+
+it('agrees on close-day warnings across dashboard and register at a tenant midnight', () => {
+  const instant = new Date('2026-12-27T21:30:00Z');
+  expect(salesDay(new Date('2026-03-08T04:30Z'), 'America/New_York')).toBe('2026-03-07');
+  expect(salesDay(new Date('2026-03-09T04:30Z'), 'America/New_York')).toBe('2026-03-09');
+  const date = '2026-12-27';
+  const dubai = salesDay(instant, 'Asia/Dubai');
+  const cairo = salesDay(instant, 'Africa/Cairo');
+  expect(closeWarning(date, dubai)).toBe('1 day past close');
+  expect(closeLabel(date, true, dubai).late).toBe(1);
+  expect(closeWarning(date, cairo)).toBe('Closes today');
+  expect(closeLabel(date, true, cairo).late).toBe(0);
+  expect(closeWarning('2027-01-01', cairo, [0,1,2,3,4])).toBe('Weekend close');
+  expect(closeWarning('2027-01-01', cairo, [1,2,3,4,5])).toBe('');
 });

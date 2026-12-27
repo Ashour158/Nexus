@@ -94,6 +94,7 @@ function EditField({ type, label, value, save, children, disabled }: {
 }
 
 type Props = {
+  today?: string;
   deals: Deal[];
   allMatches?: Deal[];
   owners: UserRef[];
@@ -134,7 +135,7 @@ function Compare({ records }: { records: RegisterRecord[] }) {
   );
 }
 
-export function DealRegister({ deals, allMatches, owners, visible, editable, sortBy, ascending, sort, showStatus,
+export function DealRegister({ today, deals, allMatches, owners, visible, editable, sortBy, ascending, sort, showStatus,
   page, setPage, total, pageSize, compact, setCompact }: Props) {
   const uiLabel = useWorkspaceLabel();
   const { plural, singular } = useDealTerms();
@@ -287,7 +288,7 @@ export function DealRegister({ deals, allMatches, owners, visible, editable, sor
           </thead>
           <tbody>
             {records.map(r => {
-              const date = closeLabel(closeDateFor(r), r.status === 'OPEN');
+              const date = closeLabel(closeDateFor(r), r.status === 'OPEN', today);
               const company = show('account') ? r.company : '';
               const disabled = !editable || busy || update.isPending;
               const patch = (data: Parameters<typeof update.mutate>[0]['data']) => update.mutate({ id: r.id, data: { ...data, version: r.version } });

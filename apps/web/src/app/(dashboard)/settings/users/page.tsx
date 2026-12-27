@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -132,9 +132,23 @@ export default function SettingsUsersPage(): JSX.Element {
   const rolesQuery = useRoles();
   const [invitationNotice, setInvitationNotice] = useState('');
   const inviteUser = useSendInvitation();
+  const [pendingPage, setPendingPage] = useState(1);
+  const [pendingEmail, setPendingEmail] = useState('');
+  const cache = useQueryClient();
+  const inviteParams = new URLSearchParams({ status: 'PENDING', page: String(pendingPage), limit: '25' });
+  if (pendingEmail) inviteParams.set('email', pendingEmail);
+  const revoke = useMutation({
+    mutationFn: (id: string) => apiClients.auth.delete('/invitations/' + encodeURIComponent(id)),
+    onSuccess: () => {
+      setInvitationNotice('Invitation revoked. The old link can no longer be used.');
+      setPendingPage(1);
+      void cache.invalidateQueries({ queryKey: ['invitations'] });
+    },
+    onError: () => setInvitationNotice('Unable to confirm revocation. Reload the list before trying again.'),
+  });
   const pending = useQuery({
-    queryKey:['invitations','pending'],
-    queryFn:()=>apiClients.auth.get<{invitations:{id:string;email:string;roleIds:string[];expiresAt:string}[]}>('/invitations?status=PENDING'),
+    queryKey:['invitations','pending',pendingPage,pendingEmail],
+    queryFn:()=>apiClients.auth.get<{invitations:{id:string;email:string;roleIds:string[];expiresAt:string}[];total:number}>('/invitations?'+inviteParams),
   });
   const assignRoles = useAssignUserRoles();
   const updateUser = useUpdateUser();
@@ -334,19 +348,38 @@ export default function SettingsUsersPage(): JSX.Element {
       ) : null}
 
       {pending.isError && <p role="alert">Pending invitations could not be loaded.</p>}
-      {!!pending.data?.invitations.length && <section className="rounded-lg border p-4">
-        <h2 className="font-semibold">Pending invitations</h2>
-        {pending.data.invitations.map(item=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
+      <section className="rounded-lg border p-4">
+        <h2 className="font-semibold">Pending invitations {pending.data && '('+pending.data.total+')'}</h2>
+        <form className="my-2 flex flex-wrap items-end gap-2" onSubmit={event=>{
+          event.preventDefault();
+          setPendingEmail(String(new FormData(event.currentTarget).get('email')).trim());
+          setPendingPage(1);
+        }}>
+          <label>Invitation email<Input type="email" name="email" placeholder="Exact email address" /></label>
+          <Button type="submit">Find invitation</Button>
+          <Button type="reset" variant="secondary" onClick={()=>{setPendingPage(1);setPendingEmail('');}}>Clear</Button>
+        </form>
+        {pending.isLoading && <p role="status">Loading invitations…</p>}
+        {pending.data?.total === 0 && <p>No pending invitations found.</p>}
+        {pending.data?.invitations.map(item=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
           <span>{item.email} · Expires {new Date(item.expiresAt).toLocaleDateString()}</span>
-          <Button type="button" disabled={inviteUser.isPending} onClick={()=>{
+          <Button type="button" disabled={inviteUser.isPending || revoke.isPending} onClick={()=>{
             if (!window.confirm('Replace the previous link and queue another invitation for '+item.email+'?')) return;
             inviteUser.mutate({email:item.email, roleIds:item.roleIds},{
               onSuccess:()=>setInvitationNotice('Replacement invitation queued for '+item.email+'. Delivery depends on the mail connection.'),
               onError:()=>setInvitationNotice('Unable to resend invitation. Check access and mail configuration.'),
             });
           }}>Resend invitation</Button>
+          <Button variant="secondary" type="button" disabled={revoke.isPending || inviteUser.isPending} onClick={()=>{
+            if (window.confirm('Revoke the invitation for '+item.email+'? Their current link will stop working.')) revoke.mutate(item.id);
+          }}>Revoke invitation</Button>
         </div>)}
-      </section>}
+        {(pendingPage > 1 || (pending.data?.total ?? 0) > 25) && <div className="flex items-center gap-3 pt-3">
+          <Button type="button" disabled={pendingPage===1} onClick={()=>setPendingPage(pendingPage-1)}>Previous invitations</Button>
+          <span>Page {pendingPage}</span>
+          <Button type="button" disabled={pendingPage*25 >= (pending.data?.total ?? 0)} onClick={()=>setPendingPage(pendingPage+1)}>Next invitations</Button>
+        </div>}
+      </section>
       {invitationNotice && <p role="status">{invitationNotice}</p>}
       {inviteOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">

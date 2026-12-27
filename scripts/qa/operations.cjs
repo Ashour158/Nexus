@@ -85,11 +85,13 @@ module.exports = async function operations({ actors, base, id }) {
   const survey = await get('/bff/tickets/csat/tickets/' + ticketId);
   assert.equal(survey.status,'PENDING');
   assert.equal(survey.sentAt,null);
+  assert.equal(Object.hasOwn(survey,'token'),false);
   await support.reload();
   const reopened = await post('/transition', () => status.selectOption('OPEN'));
   assert.equal(reopened.status,'OPEN');
   assert.equal(reopened.resolvedAt,null);
   assert.equal(reopened.reopenCount,1);
+  assert.equal((await get('/bff/tickets/csat/tickets/' + ticketId)).status,'EXPIRED');
   await support.reload();
   await support.getByText('Reopened 1×',{exact:true}).waitFor();
   assert.equal((await get(detailPath)).assigneeId,agent.sub);

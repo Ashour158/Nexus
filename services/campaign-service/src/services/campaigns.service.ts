@@ -77,7 +77,7 @@ export function createCampaignsService(prisma: CampaignPrisma, producer: NexusPr
         prisma.campaign.findMany({
           where,
           include: { _count: { select: { members: true } } },
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           skip: (f.page - 1) * f.limit,
           take: f.limit,
         }),

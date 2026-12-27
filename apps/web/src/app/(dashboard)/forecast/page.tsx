@@ -127,6 +127,7 @@ function AuthorizedForecastPage() {
   const { confirm, ConfirmDialog } = useConfirm();
   const canFreeze = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('reports:read:all')
     && s.hasPermission('deals:read:all') && s.hasPermission('users:read'));
+  const canReadSettings = useAuthStore(s => s.hasPermission('settings:read'));
   const canManage = useAuthStore(s => s.hasPermission('deals:assign'));
   const [periods] = useState(() => periodOptions(new Date()));
   const [period, setPeriod] = useState(periods[0]);
@@ -157,7 +158,7 @@ function AuthorizedForecastPage() {
     setSubmitPipeline('');
     setSubmitNotes('');
     setForecastError(null);
-    fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders })
+    fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders, cache: 'no-store' })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -189,7 +190,7 @@ function AuthorizedForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, authHeaders]);
+  }, [period, authHeaders, revision]);
 
   useEffect(() => {
     if (!userId || !canRead) {
@@ -280,7 +281,7 @@ function AuthorizedForecastPage() {
     let cancelled = false;
     setHistoryLoading(true);
     setHistoryError(null);
-    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders })
+    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders, cache: 'no-store' })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Could not load submission history');
@@ -377,7 +378,9 @@ function AuthorizedForecastPage() {
       {data && (!data.baseCurrency || missing.length > 0) && (
         <p role="alert" className="mb-4 rounded-lg border border-warning px-4 py-3 text-sm">
           {!data.baseCurrency ? 'Confirm a base currency before forecasting.' : 'Some currencies cannot be converted.'}
-          {' '}Ask a finance administrator to <a className="underline" href="/settings/currencies">review base currency and rates</a>.
+          {' '}{canReadSettings ? <a className="underline" href="/settings/currencies">Review base currency and rates</a>
+            : 'Ask your finance administrator to confirm the base currency and exchange rates.'}
+          {' '}<button className="underline" disabled={loading} onClick={() => setRevision(r=>r+1)}>Refresh forecast</button>
           {' '}Reload this forecast after setup to recalculate existing deals.
         </p>
       )}

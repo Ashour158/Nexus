@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import type { Invoice } from '@/hooks/use-invoices';
 import type { Campaign } from '@/hooks/use-campaigns';
 import type { Ticket } from '@/hooks/use-tickets';
@@ -93,13 +94,26 @@ export function support(rows: Ticket[], now: number): Priority[] {
   });
 }
 
+export function collectionBook(rows: Invoice[], today: string) {
+  const items = receivables(rows, today);
+  const overdue = new Set(items.filter(r => r.rank === 4).map(r => r.href));
+  const totals = new Map<string, Decimal>();
+  for (const item of rows) {
+    if (!overdue.has('/invoices/' + item.id)) continue;
+    const amount = item.outstandingAmount;
+    if (!amount || !item.currency) return { items, overdue: overdue.size, totals: null };
+    totals.set(item.currency, (totals.get(item.currency) ?? new Decimal(0)).plus(amount));
+  }
+  return { items, overdue: overdue.size, totals: Array.from(totals, ([code, amount]) => code + ' ' + amount.toFixed()).sort() };
+}
+
 export function receivables(rows: Invoice[], today: string): Priority[] {
   return rows.filter(r => ['SENT','PARTIAL','OVERDUE'].includes(r.status) && !(Number(r.outstandingAmount) <= 0)).map(r => {
     const deadline = date(r.dueDate?.slice(0,10));
     const days = deadline === undefined ? undefined : (deadline - Date.parse(today)) / day;
     const late = r.status === 'OVERDUE' || (days !== undefined && days < 0);
     return { title: r.invoiceNumber, href: '/invoices/' + r.id, deadline,
-      reason: r.status + (days === undefined ? ' · No due date' : days < 0 ? ' · ' + -days + 'd past due' : ' · Due ' + r.dueDate?.slice(0,10)),
+      reason: (r.status === 'SENT' ? 'Issued' : r.status) + (days === undefined ? ' · No due date' : days < 0 ? ' · ' + -days + 'd past due' : ' · Due ' + r.dueDate?.slice(0,10)),
       action: late ? 'Check payments before following up' : days === undefined ? 'Verify payment terms' : 'Confirm the payment schedule',
       rank: late ? 4 : days === undefined ? 2 : days <= 3 ? 3 : 1 };
   });

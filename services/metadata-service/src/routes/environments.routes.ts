@@ -37,7 +37,7 @@ export async function registerEnvironmentsRoutes(app: FastifyInstance, prisma: M
         const env = environments.find((e) => e.name === environment);
         if (!env) throw new ValidationError(`environment '${environment}' does not exist`);
         const changes = await db.metadataChange.findMany({
-          where: { tenantId: jwt.tenantId, environmentId: env.id, ...(status ? { status } : {}) },
+          where: { tenantId: jwt.tenantId, environmentId: env.id, ...(status ? { status } : {}), ...(status === 'pending' && (request.query as {available?:string}).available === 'true' ? {promotionId:null} : {}) },
           orderBy: { createdAt: 'desc' },
           take: 200,
         });

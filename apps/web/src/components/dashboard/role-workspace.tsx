@@ -7,7 +7,7 @@ import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { useCampaigns } from '@/hooks/use-campaigns';
 import { useDeals, useDealScoringInsights } from '@/hooks/use-deals';
-import { useInvoices } from '@/hooks/use-invoices';
+import { useCollections } from '@/hooks/use-invoices';
 import { useTickets } from '@/hooks/use-tickets';
 import { DealFollowUp } from './deal-follow-up';
 import { useUsers } from '@/hooks/use-users';
@@ -15,7 +15,7 @@ import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklis
 import { Skeleton } from '@/components/ui/skeleton';
 import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
 import { localDay } from './day-agenda';
-import { assigned, launches, opportunities, order, receivables, support, workspaces, type Priority, type WorkspaceKey } from './workspace-model';
+import { assigned, launches, opportunities, order, collectionBook, support, workspaces, type Priority, type WorkspaceKey } from './workspace-model';
 
 interface Result {
   isLoading: boolean;
@@ -92,8 +92,11 @@ function Customers({ now }: { now: Date }) {
 }
 function Finance({ now }: { now: Date }) {
   const uiLabel = useWorkspaceLabel();
-  const q = useInvoices({ limit });
-  return <Queue title={uiLabel("Collections")} query={q} scope={uiLabel("First 100 invoices")} items={receivables(q.data?.data ?? [], localDay(now))} />;
+  const q = useCollections();
+  const book = collectionBook(q.data?.data ?? [], localDay(now));
+  const scope = [q.data?.total + ' invoices', book.overdue + ' overdue',
+    ...(book.totals ?? ['Overdue balance unavailable'])].join(' · ');
+  return <Queue title={uiLabel("Collections")} query={q} scope={scope} items={book.items} />;
 }
 function Marketing({ now }: { now: Date }) {
   const uiLabel = useWorkspaceLabel();

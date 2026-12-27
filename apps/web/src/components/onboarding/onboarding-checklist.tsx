@@ -1,7 +1,7 @@
 'use client';
 
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
-import { useCompany } from '@/hooks/use-org';
+import { useReportingCurrency, useCompany } from '@/hooks/use-org';
 import { useAccounts } from '@/hooks/use-accounts';
 import { usePipelines } from '@/hooks/use-pipelines';
 import { useUsers } from '@/hooks/use-users';
@@ -54,8 +54,20 @@ export function OnboardingChecklist() {
       <button type="button" aria-label={uiLabel("Dismiss checklist")} onClick={() => setDismissed(true)}><X size={16} /></button>
     </section>;
   }
-  if (state.completed || !state.canManage) return null;
-  return <WorkspaceProgress saved={state.steps} setDismissed={setDismissed} />;
+  if (!state.canManage) return null;
+  return <>
+    <CurrencyReadiness />
+    {!state.completed && <WorkspaceProgress saved={state.steps} setDismissed={setDismissed} />}
+  </>;
+}
+
+function CurrencyReadiness() {
+  const currency = useReportingCurrency();
+  if (currency.isPending || (currency.data && !currency.isError)) return null;
+  return <p role="status" className="mb-4 rounded-lg border p-4 text-sm">
+    {currency.isError ? 'The reporting currency could not be verified.' : 'Confirm a reporting currency to enable team forecasts.'}
+    {' '}<Link className="underline" href="/settings/currencies">Review currency setup</Link>
+  </p>;
 }
 
 function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, boolean>; setDismissed: (value: boolean) => void }) {
@@ -70,7 +82,7 @@ function WorkspaceProgress({ saved, setDismissed }: { saved: Record<string, bool
   if (checks.some(check => check.isError)) return <Link href="/onboarding">{uiLabel("Unable to verify setup progress. Review setup")}</Link>;
   const steps: Record<string, boolean> = {
     profile: !!(saved.profile || (company.data?.name && company.data.industry)),
-    pipeline: !!(saved.pipeline || pipelines.data?.length),
+    pipeline: !!company.reporting.data && !company.reporting.isError && !!(saved.pipeline || pipelines.data?.length),
     team: !!(saved.team || (team.data?.total ?? 0) > 1),
     import: !!(saved.import || accounts.data?.total),
   };

@@ -5,7 +5,7 @@ import { accessDenied } from '@/lib/access-denied';
 import { apiClients } from '@/lib/api-client';
 import { Decimal } from 'decimal.js';
 import { RecordTab } from '@/components/layout/record-tabs';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useParams } from 'next/navigation';
@@ -26,7 +26,17 @@ import { currencyDigits } from '@/lib/currency';
 import { InvoiceCredits } from '@/components/finance/InvoiceCredits';
 import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
+type ReceiptIntent = { amount: string; method: string; reference: string; currency: string };
+
 export default function InvoiceDetailPage() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
+  const id = useParams<{ id: string }>()?.id ?? '';
+  const storageKey = JSON.stringify(['pending-receipt-v1', tenant, actor, id]);
+  return <InvoiceScreen key={storageKey} storageKey={storageKey} />;
+}
+
+function InvoiceScreen({storageKey}: {storageKey: string}) {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -40,7 +50,26 @@ export default function InvoiceDetailPage() {
 
   // The ledger deduplicates by invoice + reference under a row lock. Keep the
   // same reference through retries even if the first response was lost.
-  const receipt = useRef({ invoiceId: id, reference: '', submitting: false });
+  const submitting = useRef(false);
+  const [intent, setIntent] = useState<ReceiptIntent | null>(null);
+  const [blocked, setBlocked] = useState(true);
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(storageKey);
+      if (saved) {
+        const item: ReceiptIntent = JSON.parse(saved);
+        if (!item.reference || !item.currency || !item.method || !new Decimal(item.amount).gt(0)) return;
+        setIntent(item);
+      }
+      setBlocked(false);
+    } catch { setBlocked(true); }
+  }, [storageKey]);
+  function clearIntent() {
+    try { sessionStorage.removeItem(storageKey); setIntent(null); }
+    catch { setBlocked(true); }
+    setShowPaymentForm(false);
+    setPaymentForm({amount:'', method:'BANK_TRANSFER', reference:'', notes:''});
+  }
   const [paymentForm, setPaymentForm] = useState({
     amount: '',
     method: 'BANK_TRANSFER',
@@ -89,7 +118,11 @@ export default function InvoiceDetailPage() {
     Decimal.max(0, inv.outstandingAmount ?? net.minus(paid).minus(pending));
   const canPay = hasPermission('invoices:update') && balance.gt(0) &&
     ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status);
-  const canVoid = !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const existing = intent && payments.find(row => row.reference === intent.reference);
+  const reconciled = existing && intent && existing.status === 'COMPLETED' &&
+    new Decimal(existing.amount).eq(intent.amount) && existing.currency === intent.currency && existing.method === intent.method;
+  const ready = !blocked && paymentsQuery.isSuccess && !paymentsQuery.isFetching;
+  const canVoid = !intent && !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
@@ -100,11 +133,19 @@ export default function InvoiceDetailPage() {
       notify.error('Enter a positive amount up to ' + formatCurrency(balance.toString(), inv.currency));
       return;
     }
-    if (receipt.current.submitting) return;
-    if (!receipt.current.reference || receipt.current.invoiceId !== id) {
-      receipt.current = { invoiceId: id, reference: 'manual-' + crypto.randomUUID(), submitting: false };
+    if (!ready || submitting.current || existing) return;
+    const next = intent ?? { amount: amount.toString(), method: paymentForm.method, currency: inv.currency,
+      reference: paymentForm.reference.trim() || 'manual-' + crypto.randomUUID() };
+    if (next.currency !== inv.currency || !amount.eq(next.amount) || next.method !== paymentForm.method) {
+      notify.error('Check the previous receipt before posting a different payment.');
+      return;
     }
-    receipt.current.submitting = true;
+    try {
+      // Save before dispatch. No notes, tokens or card details are persisted.
+      sessionStorage.setItem(storageKey, JSON.stringify(next));
+    } catch { setBlocked(true); return; }
+    setIntent(next);
+    submitting.current = true;
     recordPayment.mutate(
       {
         id,
@@ -112,17 +153,18 @@ export default function InvoiceDetailPage() {
           amount: amount.toNumber(),
           currency: inv.currency,
           method: paymentForm.method as 'BANK_TRANSFER' | 'CREDIT_CARD' | 'ACH' | 'CHECK' | 'WIRE' | 'CRYPTO' | 'OTHER',
-          reference: paymentForm.reference.trim() || receipt.current.reference,
+          reference: next.reference,
           notes: paymentForm.notes || undefined,
         },
       },
       {
-        onSuccess: () => {
-          receipt.current.reference = '';
+        onSuccess: clearIntent,
+        onError: () => {
           setShowPaymentForm(false);
-          setPaymentForm({ amount: '', method: 'BANK_TRANSFER', reference: '', notes: '' });
+          void paymentsQuery.refetch();
+          void invoiceQuery.refetch();
         },
-        onSettled: () => { receipt.current.submitting = false; },
+        onSettled: () => { submitting.current = false; },
       }
     );
   }
@@ -144,7 +186,7 @@ export default function InvoiceDetailPage() {
             {inv.invoiceNumber}
           </h1>
           <p className="text-sm text-on-surface-variant">
-            Status: <strong>{inv.status}</strong> · {inv.currency}
+            Status: <strong>{inv.status === 'SENT' ? 'Issued' : inv.status}</strong> · {inv.currency}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -161,10 +203,10 @@ export default function InvoiceDetailPage() {
           >
             Download PDF
           </a>
-          {canPay && (
+          {canPay && !intent && (
             <Button
               type="button"
-              onClick={() => setShowPaymentForm((s) => !s)}
+              disabled={!ready} onClick={() => setShowPaymentForm((s) => !s)}
             >
               Record Payment
             </Button>
@@ -180,11 +222,12 @@ export default function InvoiceDetailPage() {
               try {
                 await apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
                 await invoiceQuery.refetch();
-                notify.success('Invoice sent');
+                notify.success('Invoice issued. Customer delivery is unconfirmed.');
               } catch {
-                notify.error('Failed to send invoice', 'Check the invoice status and retry.');
+                void invoiceQuery.refetch();
+                notify.error('Issue result unconfirmed', 'Check the invoice status before trying again.');
               } finally { setSending(false); }
-            }}>{sending ? 'Sending…' : 'Send'}</Button>
+            }}>{sending ? 'Issuing…' : 'Issue invoice'}</Button>
           )}
           {canVoid && !sending && (
             <Button
@@ -200,13 +243,36 @@ export default function InvoiceDetailPage() {
         </div>
       </header>
 
+      {inv.sentAt && <p role={inv.issueEvent === 'FAILED' ? 'alert' : 'status'}>
+        {inv.issueEvent === 'FAILED' ? 'Invoice issued. Publication failed. Ask an administrator to review the event queue.' :
+         inv.issueEvent === 'QUEUED' ? 'Invoice issued. Publication queued.' :
+         inv.issueEvent === 'PUBLISHED' ? 'Invoice issued and published internally.' : 'Invoice issued. Publication status unavailable.'}
+        {' '}Customer delivery is unconfirmed. Check with the recipient before following up.
+      </p>}
       {(!inv.issuerName || !Number(inv.taxAmount)) && (
         <p role="status" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           {!inv.issuerName && 'No issuing entity configured. Check Legal Entities. '}
           {!Number(inv.taxAmount) && 'No tax applied. Verify tax settings or exemption.'}
         </p>
       )}
-      {canPay && showPaymentForm && (
+      {canPay && blocked && <p role="alert">Allow session storage to safely record receipts. No new payment can be submitted here.</p>}
+      {intent && !recordPayment.isPending && hasPermission('invoices:update') && <aside role="status" className="rounded border p-4">
+        <p>{reconciled ? 'Receipt already recorded. Do not submit it again.' : existing ?
+          'This reference belongs to a different receipt. Reconcile the ledger before proceeding.' :
+          'Payment unconfirmed. Check the ledger or retry with the same reference.'}</p>
+        <p>{formatCurrency(intent.amount, intent.currency)} · {intent.method} · {intent.reference}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button disabled={paymentsQuery.isFetching} onClick={() => {void paymentsQuery.refetch(); void invoiceQuery.refetch();}}>Check receipts</Button>
+          {canPay && !existing && !showPaymentForm && <Button disabled={!ready} onClick={() => {
+            setPaymentForm({amount:intent.amount,method:intent.method,reference:intent.reference,notes:paymentForm.notes});
+            setShowPaymentForm(true);
+          }}>Retry same receipt</Button>}
+          <Button variant="secondary" disabled={!ready} onClick={async () => {
+            if (reconciled || await confirm({title:'Finish reconciliation?', message:'Confirm you have checked the ledger and bank reference before starting a different receipt.',confirmLabel:'Checked ledger',danger:true})) clearIntent();
+          }}>{reconciled ? 'Acknowledge receipt' : 'Finish reconciliation'}</Button>
+        </div>
+      </aside>}
+      {canPay && showPaymentForm && !existing && (
         <form
           onSubmit={onRecordPayment}
           className="max-w-md space-y-3 rounded-lg border border-outline-variant bg-surface p-4"
@@ -217,7 +283,7 @@ export default function InvoiceDetailPage() {
               <label className="block text-xs text-on-surface-variant">Amount</label>
               <input
                 type="number"
-                step={10 ** -currencyDigits(inv.currency)} max={balance.toString()} aria-label="Payment amount"
+                step={10 ** -currencyDigits(inv.currency)} max={balance.toString()} aria-label="Payment amount" readOnly={Boolean(intent)}
                 value={paymentForm.amount}
                 onChange={(e) => setPaymentForm((f) => ({ ...f, amount: e.target.value }))}
                 className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-sm"
@@ -227,7 +293,7 @@ export default function InvoiceDetailPage() {
             <div>
               <label className="block text-xs text-on-surface-variant">Method</label>
               <select
-                value={paymentForm.method}
+                value={paymentForm.method} disabled={Boolean(intent)}
                 onChange={(e) => setPaymentForm((f) => ({ ...f, method: e.target.value }))}
                 className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-sm"
               >
@@ -244,7 +310,7 @@ export default function InvoiceDetailPage() {
           <div>
             <label className="block text-xs text-on-surface-variant">Reference</label>
             <input
-              value={paymentForm.reference}
+              value={intent?.reference ?? paymentForm.reference} readOnly={Boolean(intent)} aria-label="Payment reference"
               onChange={(e) => setPaymentForm((f) => ({ ...f, reference: e.target.value }))}
               className="mt-1 w-full rounded border border-outline-variant px-3 py-2 text-sm"
             />
@@ -259,7 +325,7 @@ export default function InvoiceDetailPage() {
             />
           </div>
           <div className="flex gap-2">
-            <Button type="submit" disabled={recordPayment.isPending}>
+            <Button type="submit" disabled={recordPayment.isPending || !ready}>
               {recordPayment.isPending ? 'Saving…' : 'Save payment'}
             </Button>
             <Button
@@ -375,7 +441,7 @@ export default function InvoiceDetailPage() {
                   <DualDateDisplay date={inv.createdAt} showHijri className="text-on-surface" />
                 </dd>
               </div>
-              {Object.entries({ Issued: inv.issuedAt, Sent: inv.sentAt, Cleared: inv.clearedAt,
+              {Object.entries({ Issued: inv.issuedAt, 'Issue event created': inv.sentAt, Cleared: inv.clearedAt,
                 Overdue: inv.overdueAt, Paid: inv.paidAt, Voided: inv.voidedAt }).map(([label, date]) =>
                 date && <div key={label} className="flex justify-between gap-2">
                   <dt>{label}</dt>

@@ -126,7 +126,7 @@ export async function registerAccountsRoutes(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const parsed = AccountListQuerySchema.safeParse(request.query);
+          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -135,6 +135,11 @@ export async function registerAccountsRoutes(
           const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
           const team = await resolveSubordinateIds(jwt, request.headers.authorization);
           const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
+          const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'account', jwt.roles ?? []);
+          if (['industry','tier','status','ownerId','type'].some(key => hidden.has(key) && q[key as keyof typeof q]) ||
+              (q.sortBy && hidden.has(q.sortBy))) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'This filter or sort is unavailable.'}});
+          }
           const result = await accounts.listAccounts(jwt.tenantId, {
             ownerId: q.ownerId,
             type: q.type,
@@ -147,7 +152,8 @@ export async function registerAccountsRoutes(
             limit: q.limit,
             sortBy: q.sortBy,
             sortDir: q.sortDir,
-          }, access, admin ? undefined : rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', rows, team));
+          }, access, admin ? undefined : rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', rows, team),
+          q.portfolio ? hidden : undefined);
           return reply.send({ success: true, data: result });
         }
       );

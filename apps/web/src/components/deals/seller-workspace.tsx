@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { DealPreview } from '@/components/deals/deal-preview';
 import { DealRegister } from '@/components/deals/deal-register';
-import { cairoDay, closePeriods, stageInfo } from '@/components/dashboard/sales-model';
+import { salesDay, closePeriods, stageInfo } from '@/components/dashboard/sales-model';
 import { matchesCloseDate, sortDeals, statusOptions, userName, type RegisterSort, type StatusFilter } from '@/components/deals/register-data';
 import { TableSkeleton } from '@/components/ui/skeleton';
 import { PipelineBoard } from '@/components/deals/pipeline-board';
@@ -106,6 +106,12 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
     page, limit: pageSize, sortBy, sortDir: ascending ? 'asc' : 'desc',
   });
   const board = usePipelineDeals(view === 'list' ? '' : pipelineId ?? '');
+  const [instant, setInstant] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setInstant(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = salesDay(instant, query.data?.calendar?.timeZone);
   const source = query.data?.data ?? [];
   const stageLabels = scoped ? stageInfo(source, pipelines) : null;
   const owner = owners.find(o => o.id === ownerId);
@@ -146,7 +152,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
   const preset = (value: string) => {
     if (value === 'mine') reset({ ownerId: userId ?? '' });
     else if (value === 'week' || value === 'overdue') {
-      const period = closePeriods(cairoDay(new Date())).find(p => p.id === value);
+      const period = closePeriods(today).find(p => p.id === value);
       reset({ closeFrom: period?.from ?? '', closeTo: period?.to ?? '' });
     } else reset({ status: readStatus(value) });
   };
@@ -269,7 +275,7 @@ export function SellerWorkspace({ params }: { params: URLSearchParams }) {
         loading ? <TableSkeleton rows={8} cols={6} /> : query.isError ? (
           <CRMErrorState title={uiLabel("Deals unavailable")} description={uiLabel("Try reloading the register.")} action={<button className="reg-tool" onClick={refetch}>{uiLabel("Retry")}</button>} />
         ) : pageDeals.length ? (
-          <DealRegister key={JSON.stringify([filters, page, sortBy, ascending, pipelineId])} deals={pageDeals} allMatches={scoped ? matches : undefined} owners={owners}
+          <DealRegister today={today} key={JSON.stringify([filters, page, sortBy, ascending, pipelineId])} deals={pageDeals} allMatches={scoped ? matches : undefined} owners={owners}
             visible={dealCols.visibleKeys} editable={canMove} sortBy={sortBy} ascending={ascending} sort={sort} showStatus={status !== 'OPEN'}
             page={page} setPage={setPage} total={total} pageSize={pageSize} compact={compact} setCompact={setCompact} />
         ) : (

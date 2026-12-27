@@ -1,3 +1,5 @@
+import { collectPages } from '@/lib/collect-pages';
+import { useAuthStore } from '@/stores/auth.store';
 import { retryFinanceRead } from '@/lib/finance-read';
 import {
   useMutation,
@@ -61,6 +63,7 @@ export interface Invoice {
   paidAt?: string | null;
   issuedAt?: string | null;
   sentAt?: string | null;
+  issueEvent?: 'QUEUED' | 'PUBLISHED' | 'FAILED' | 'UNKNOWN';
   clearedAt?: string | null;
   voidedAt?: string | null;
   overdueAt?: string | null;
@@ -125,6 +128,21 @@ export function useInvoices(filters: InvoiceListFilters = {}) {
     queryFn: () => apiClients.finance.get<InvoiceListResponse>('/invoices', { params: normalized }),
     staleTime: 30_000,
     placeholderData: (prev) => prev,
+  });
+}
+
+// Reconcile pages before showing counts. A failed or drifting page invalidates
+// the entire queue, so an incomplete book never appears to be settled.
+export function useCollections() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
+  const allowed = useAuthStore(s => s.hasPermission('invoices:read'));
+  return useQuery({
+    queryKey: [...invoiceKeys.lists(), 'collections', tenant, actor],
+    enabled: allowed && Boolean(tenant && actor),
+    queryFn: ({ signal }) => collectPages<Invoice>(page =>
+      apiClients.finance.get<InvoiceListResponse>('/invoices', {params:{page,limit:100},signal}), signal),
+    retry: retryFinanceRead,
   });
 }
 
@@ -199,8 +217,8 @@ export function useRecordPayment() {
       qc.invalidateQueries({ queryKey: invoiceKeys.lists() });
       notify.success(_d.replayed ? 'Payment already recorded. No new receipt added.' : 'Payment recorded');
     },
-    onError: (err) => {
-      notify.error('Failed to record payment', err.message);
+    onError: () => {
+      notify.error('Payment unconfirmed', 'Check the receipt ledger before retrying with the same reference.');
     },
   });
 }

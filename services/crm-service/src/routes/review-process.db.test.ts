@@ -47,6 +47,41 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
       await db.fieldPermission.create({ data: {
         tenantId, module: 'account', field: 'phone', roleName: 'SALES_REP', canRead: false, canEdit: false,
       } });
+      // The list page holds 25 rows. A 26th industry and a second currency must
+      // contribute across page boundaries, without exposing a different owner's data.
+      const fixture = Array.from({ length: 25 }, (_, n) => ({
+        tenantId, ownerId, name: 'Portfolio ' + n, currency: n === 1 ? 'KWD' : 'EGP',
+        annualRevenue: n === 0 ? 1000 : n === 1 ? 200 : n === 24 ? 900 : null,
+        industry: n === 24 ? 'Automotive' : 'Services',
+      }));
+      await db.account.createMany({ data: [...fixture, {
+        tenantId, ownerId: reviewer, name: 'Private', currency: 'EUR', annualRevenue: 999, industry: 'Private',
+      }] });
+      const portfolio = async (page: number, extra = '') => {
+        const response = await seller.inject({ method: 'GET', url: '/api/v1/accounts?portfolio=true&limit=25&page=' + page + extra });
+        expect(response.statusCode, response.body.slice(0, 300)).toBe(200);
+        return response.json().data;
+      };
+      const firstPage = await portfolio(1);
+      expect(firstPage.total).toBe(26);
+      expect(firstPage.portfolio).toMatchObject({
+        industries: ['Automotive', 'Services'],
+        revenue: [{ currency: 'EGP', amount: '1900' }, { currency: 'KWD', amount: '200' }],
+      });
+      expect((await portfolio(2)).portfolio).toEqual(firstPage.portfolio);
+      const filtered = await portfolio(1, '&industry=Automotive');
+      expect(filtered.total).toBe(1);
+      expect(filtered.portfolio.industries).toEqual(['Automotive', 'Services']);
+      expect(filtered.portfolio.revenue).toEqual([{ currency: 'EGP', amount: '900' }]);
+      const adminSummary = await app.inject({ method: 'GET', url: '/api/v1/accounts?portfolio=true' });
+      expect(adminSummary.json().data.portfolio.revenue).toContainEqual({ currency: 'EUR', amount: '999' });
+      await db.fieldPermission.createMany({ data: ['annualRevenue','industry','status'].map(field => ({
+        tenantId, module: 'account', field, roleName: 'SALES_REP', canRead: false, canEdit: false,
+      })) });
+      expect((await portfolio(1)).portfolio).toMatchObject({ revenue: null, industries: [], activeCount: null, atRisk: null });
+      expect((await seller.inject({ method: 'GET', url: '/api/v1/accounts?portfolio=true&industry=Automotive' })).statusCode).toBe(403);
+      await db.fieldPermission.deleteMany({ where: { tenantId, field: { in: ['annualRevenue','industry','status'] } } });
+      await db.account.deleteMany({ where: { tenantId, id: { not: owned.id } } });
       const path = '/api/v1/accounts/' + owned.id;
       bindings = 0;
       const read = await seller.inject({ method: 'GET', url: path });

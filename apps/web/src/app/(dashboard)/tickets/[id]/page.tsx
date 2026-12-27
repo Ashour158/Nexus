@@ -125,6 +125,13 @@ function TicketDetailPageContent() {
   const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canAssign = useAuthStore((s) => s.hasPermission('tickets:assign'));
   const ticketQuery = useTicket(ticketId);
+  const survey = useQuery({
+    queryKey: ['ticket-satisfaction',ticketId,ticketQuery.data?.updatedAt],
+    enabled: Boolean(ticketQuery.data?.resolvedAt || ticketQuery.data?.reopenCount),
+    retry: false,
+    queryFn: () => apiClients.tickets.get<{status:string;score:number|null;respondedAt:string|null} | null>(
+      '/csat/tickets/' + encodeURIComponent(ticketId) + '?optional=true'),
+  });
   const canReadAccount = useAuthStore(s => s.hasPermission('accounts:read'));
   const account = useAccount(canReadAccount ? ticketQuery.data?.accountId ?? '' : '');
   const usersQuery = useUsers({ limit: 100 });
@@ -331,6 +338,14 @@ function TicketDetailPageContent() {
                 <CommentsTab key={ticket.id + ':' + canUpdate} ticketId={ticket.id} userName={userName}
                   canUpdate={canUpdate} hasAccount={Boolean(ticket.accountId)} />
               </div>
+              {tab === 'history' && (ticket.resolvedAt || ticket.reopenCount > 0) && (
+                <p role="status" className="mb-3 text-sm">Customer satisfaction · {survey.isError
+                  ? 'Could not retrieve survey status' : survey.isLoading ? 'Checking…'
+                  : !survey.data ? 'No survey requested'
+                  : survey.data.status === 'RESPONDED' ? 'Responded · ' + survey.data.score + ' / 5'
+                  : survey.data.status === 'PENDING' ? 'Requested · delivery unconfirmed'
+                  : survey.data.status === 'EXPIRED' ? 'Expired' : survey.data.status}</p>
+              )}
               {tab === 'history' && <HistoryTab ticketId={ticket.id} userName={userName} />}
             </div>
           </div>

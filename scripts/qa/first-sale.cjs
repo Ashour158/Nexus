@@ -261,7 +261,32 @@ module.exports = async function walk({ actors, b, base, id }) {
   console.log('Verified discounted line credit, reversal, duplicate protection and restored receivable');
   const deposit = { amount: 2500, currency: 'USD', method: 'BANK_TRANSFER', reference: 'pilot-deposit-' + id };
   await call(reader, paymentPath, deposit, 'POST', 403);
-  const receipt = await call(finance, paymentPath, deposit, 'POST', 201);
+  await bill.reload();
+  await bill.getByRole('button',{name:'Record Payment',exact:true}).click();
+  await bill.getByLabel('Payment amount').fill('2500');
+  await bill.getByLabel('Payment reference').fill(deposit.reference);
+  // Let the server commit, then deliberately lose the acknowledgement.
+  const paymentUrl = base + '/bff/' + paymentPath;
+  let committed;
+  const drop = async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    committed = response.status();
+    await route.abort('failed');
+  };
+  await bill.route(paymentUrl, drop);
+  await Promise.all([
+    bill.waitForEvent('requestfailed', request => request.url() === paymentUrl && request.method() === 'POST'),
+    bill.getByRole('button',{name:'Save payment',exact:true}).click(),
+  ]);
+  await bill.unroute(paymentUrl, drop);
+  assert.equal(committed,201);
+  await bill.reload();
+  await bill.getByRole('button',{name:'Acknowledge receipt'}).click();
+  const receipts = await read(finance, paymentPath);
+  assert.equal(receipts.length,1);
+  const receipt = {data:receipts[0]};
+  console.log('Verified lost payment acknowledgement and ledger recovery after reload');
   const replay = await call(finance, paymentPath, deposit, 'POST', 200);
   assert.equal(replay.data.id, receipt.data.id);
   assert.equal(replay.data.replayed, true);
@@ -334,7 +359,18 @@ module.exports = async function walk({ actors, b, base, id }) {
   await admin.p.getByRole('button', { name: 'Preview rules' }).click();
   await admin.p.getByText(/No eligible owner matched/).waitFor();
   await admin.p.getByText(/Matching quote policies/).waitFor();
-  console.log('Verified setup policy preview');
+  await admin.p.getByRole('link',{name:'Review unassigned leads'}).waitFor();
+  await call(admin, 'crm/assignment-rules', {module:'lead', name:'Pilot fallback', strategy:'ROUND_ROBIN', assigneePool:[self], isActive:true});
+  assert.equal((await read(admin,'crm/assignment-rules?preview=lead&industry=Healthcare&country=Egypt')).owner,self);
+  await admin.p.getByRole('button', { name: 'Preview rules' }).click();
+  await admin.p.getByText(/Proposed owner/).waitFor();
+  const routed = (await call(admin,'crm/leads',{
+    firstName:'Routed',lastName:'Pilot',company:'Fallback test',email:'route'+id+'@example.test',
+    source:'MANUAL',assignmentMode:'auto',gdprConsent:true,
+  })).data;
+  assert.equal(routed.ownerId,self);
+  assert.equal((await read(rep,'crm/leads/'+routed.id)).ownerId,self);
+  console.log('Verified setup policy preview, unassigned queue and eligible fallback');
   return {
     'deals/[id]': dealId, 'products/[id]': product.id, 'invoices/[id]': invoice.id, 'orders/[id]': order.id,
     'quotes/[id]': quote.id, 'rfqs/[id]': rfq.id,

@@ -247,6 +247,11 @@ export default function LeadsPage(): ReactElement {
   const { search, statusFilter, page, queue } = view;
   const [query, setQuery] = useState(search);
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('queue') === 'unassigned') {
+      setView({ search: '', page: 1, statusFilter: 'ALL', queue: 'unassigned' });
+    }
+  }, []);
+  useEffect(() => {
     const timer = setTimeout(() => setQuery(search), 250);
     return () => clearTimeout(timer);
   }, [search]);

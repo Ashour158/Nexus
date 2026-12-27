@@ -99,6 +99,7 @@ function Greeting({ date, name, summary }: { date: Date; name: string; summary: 
 interface DayProps {
   userId: string;
   today: string;
+  workingDays?: number[];
   now: Date;
   stages: StageMap;
   currency: string;
@@ -112,7 +113,7 @@ interface Draft extends CompletionDraft {
   version?: number;
 }
 
-export function MyDay({ userId, now, stages, currency, deals, dealsUnavailable }: DayProps) {
+export function MyDay({ today: dealToday, workingDays, userId, now, stages, currency, deals, dealsUnavailable }: DayProps) {
   const uiLabel = useWorkspaceLabel();
   const today = localDay(now);
   const name = useAuthStore((s) => s.displayName?.trim().split(/\s+/)[0] || '');
@@ -155,7 +156,7 @@ export function MyDay({ userId, now, stages, currency, deals, dealsUnavailable }
     : { task: 'Task', meeting: 'Meeting', call: 'Call', step: 'Cadence', reply: 'Unread reply', approval: 'Approval', lead: 'First touch overdue', deal: 'Deal close' };
   const queue = orderDay([
     ...extraItems,
-    ...myOpen.filter(d => closeDay(d) && closeDay(d) <= today).map((d): AgendaItem => ({
+    ...myOpen.filter(d => closeDay(d) && closeDay(d) <= dealToday).map((d): AgendaItem => ({
       kind: 'deal', id: 'deal-' + d.id, title: d.name, detail: companyName(d) + ' · ' + d.currency, at: closeDay(d),
       target: { dealId: d.id }, href: '/deals/' + d.id,
     })),
@@ -376,11 +377,11 @@ export function MyDay({ userId, now, stages, currency, deals, dealsUnavailable }
                   <input type="date" value={date} required={!!deal.expectedCloseDate} disabled={!canEditDeal || saving}
                     onChange={(e) => edit({ date: e.target.value, version: draft.version ?? deal.version })} />
                 </label>
-                <span className="flag">{closeWarning(date, today)}</span>
+                <span className="flag">{closeWarning(date, dealToday, workingDays)}</span>
               </div>}
               <div><span className="small">{uiLabel("Current task")}</span><p>{active.subject}</p></div>
               {canEditTask && <TaskOutcome draft={draft} edit={edit} disabled={saving} canCreate={canCreateTask}
-                tomorrow={offset(today, 1)} subject={active.subject} />}
+                tomorrow={offset(dealToday, 1)} subject={active.subject} />}
               {entity && canAddNote && <label>{uiLabel("Shared record note")}
                 <textarea rows={2} maxLength={10000} disabled={saving} placeholder={uiLabel("Add context for your team…")} value={note} onChange={(e) => edit({ note: e.target.value })} />
               </label>}

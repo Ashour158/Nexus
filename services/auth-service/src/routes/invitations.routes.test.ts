@@ -54,6 +54,7 @@ function createMockPrisma() {
       create: vi.fn(async () => ({ id: 'usr_new', tenantId: TENANT, email: 'new.person@example.com' })),
     },
     invitation: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       findMany: vi.fn(async () => []),

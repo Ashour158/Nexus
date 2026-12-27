@@ -10,10 +10,11 @@ import {
 } from '@nexus/validation';
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@nexus/security';
 import type { AuthPrisma } from '../prisma.js';
-import { withAuthEmail, withAuthUserId, withResetToken } from '../lib/email-scope.js';
+import { withAuthEmail, withAuthUserId, withResetToken, withWorkspaceSlug } from '../lib/email-scope.js';
 import { hashToken } from '../lib/crypto-utils.js';
 import { rawLookupClientForRoutes } from '../lib/raw-lookup-client.js';
-import { postEmailBroadcast } from '../lib/comm-broadcast.js';
+import { refreshAccess } from '../lib/role-grants.js';
+import { publicOrigin } from '../lib/public-origin.js';
 import { runInTenantScope } from '@nexus/service-utils';
 import { endBrowserSession, issueSession, listWorkspacesForEmail, loginWithKeycloak, loginWithPassword, refreshTokens, registerWorkspace, revokeSession } from '../services/session-auth.js';
 import { z } from 'zod';
@@ -202,90 +203,54 @@ export async function registerAuthRoutes(
       });
 
       r.post('/auth/forgot-password', async (request, reply) => {
-        const parsed = ForgotPasswordSchema.safeParse(request.body);
-        if (!parsed.success) {
-          throw new ValidationError('Invalid body', parsed.error.flatten());
-        }
-        const { email } = parsed.data;
-        // Email-keyed: no tenant is known until this row comes back.
-        const user = await withAuthEmail(rawLookupClientForRoutes(prisma), email, (tx) =>
-          tx.user.findFirst({ where: { email: email.toLowerCase().trim() } })
-        ) as { id: string; tenantId: string; email: string } | null;
+        const parsed = ForgotPasswordSchema.extend({
+          workspaceSlug: z.string().trim().min(1).max(60).optional(),
+        }).safeParse(request.body);
+        if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+        const { workspaceSlug } = parsed.data;
+        const email = parsed.data.email.toLowerCase().trim();
+        const origin = publicOrigin();
+        const raw = rawLookupClientForRoutes(prisma);
+        const tenant = workspaceSlug && await withWorkspaceSlug(raw, workspaceSlug, tx =>
+          tx.tenant.findUnique({ where: { slug: workspaceSlug.toLowerCase() }, select: { id: true } })
+        );
+        // An address alone cannot select between multiple workspaces.
+        const matches = workspaceSlug && !tenant ? [] : await withAuthEmail(raw, email, tx =>
+          tx.user.findMany({
+            where: { email, isActive: true, passwordHash: { not: null }, ...(tenant ? { tenantId: tenant.id } : {}) },
+            select: { id: true, tenantId: true, email: true }, take: 2,
+          })
+        );
+        const user = matches.length === 1 ? matches[0] : undefined;
         if (user) {
           const resetToken = crypto.randomUUID();
-          const expiresAt = new Date(Date.now() + 1000 * 60 * 60); // 1 hour
+          const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+          // One delivery path for invitations and recovery. The token and the
+          // mail request must either both commit or both roll back.
           await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
-            prisma.passwordReset.create({
-              data: { userId: user.id, token: resetToken, expiresAt },
+            prisma.$transaction(async tx => {
+              const reset = await tx.passwordReset.create({
+                data: { userId: user.id, token: hashToken(resetToken), expiresAt },
+              });
+              await tx.outboxMessage.create({
+                data: {
+                  tenantId: user.tenantId, topic: TOPICS.NOTIFICATIONS, aggregateId: reset.id,
+                  eventType: 'notification.requested', status: 'PENDING',
+                  headers: { eventType: 'notification.requested', tenantId: user.tenantId, source: 'auth-service' },
+                  payload: {
+                    tenantId: user.tenantId, channel: 'email', to: user.email, notificationType: 'password.reset',
+                    subject: 'Password reset requested', title: 'Reset your Nexus password',
+                    body: 'Open this link to choose a new password within one hour. If you did not request it, ignore this email.',
+                    actionUrl: origin + '/reset-password?token=' + encodeURIComponent(resetToken),
+                  },
+                },
+              });
             })
           );
-
-          const baseUrl = process.env.FRONTEND_URL ?? 'http://localhost:3000';
-          const resetUrl = `${baseUrl}/reset-password?token=${resetToken}`;
-
-          // Attempt to queue email via comm-service internal endpoint
-          const commUrl = process.env.COMM_SERVICE_URL ?? 'http://localhost:3009';
-          const internalToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
-          let emailQueued = false;
-
-          try {
-            // Deadline inside postEmailBroadcast: a comm-service that accepts and
-            // never answers must not hold this request until the fallback below.
-            const resp = await postEmailBroadcast({
-              commUrl,
-              internalToken,
-              body: {
-                tenantId: user.tenantId,
-                recipients: [user.email],
-                subject: 'Password reset requested',
-                htmlBody: `<p>Click the link below to reset your password:</p><p><a href="${resetUrl}">${resetUrl}</a></p><p>This link expires in 1 hour.</p>`,
-              },
-            });
-            if (resp.ok) {
-              emailQueued = true;
-              request.log.info({ userId: user.id }, 'Password reset email queued via comm-service');
-            }
-          } catch (err) {
-            request.log.warn({ err, userId: user.id }, 'comm-service unreachable for password reset email');
-          }
-
-          // Fallback: write to the local outbox so the relay delivers it later.
-          // The topic and eventType must match what comm-service actually
-          // consumes (TOPICS.EMAIL_SEND / email.send.requested) — the previous
-          // 'comm.email.send' literal had no consumer, so a reset requested
-          // while comm-service was briefly down was silently lost.
-          if (!emailQueued) {
-            try {
-              await runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
-                prisma.outboxMessage.create({
-                data: {
-                  tenantId: user.tenantId,
-                  topic: TOPICS.EMAIL_SEND,
-                  payload: {
-                    to: user.email,
-                    subject: 'Password reset requested',
-                    htmlBody: `<p>Click the link below to reset your password:</p><p><a href="${resetUrl}">${resetUrl}</a></p><p>This link expires in 1 hour.</p>`,
-                    tenantId: user.tenantId,
-                  },
-                  aggregateId: user.id,
-                  eventType: 'email.send.requested',
-                  headers: { eventType: 'email.send.requested', tenantId: user.tenantId },
-                  status: 'PENDING',
-                },
-                })
-              );
-              request.log.info({ userId: user.id }, 'Password reset email written to local outbox');
-            } catch (outboxErr) {
-              request.log.error({ outboxErr, userId: user.id }, 'Failed to write password reset to outbox');
-            }
-          }
-
-          request.log.info({ userId: user.id }, 'Password reset email queued');
         }
-        // Always return same message to prevent user enumeration
         return reply.send({
           success: true,
-          data: { message: 'If an account exists, password reset instructions were sent.' },
+          data: { message: 'If your account is eligible, check your email for password reset instructions.' },
         });
       });
 
@@ -328,32 +293,35 @@ export async function registerAuthRoutes(
         const passwordHash = await hashPassword(newPassword);
         const user = await runInTenantScope(
           { tenantId: targetUser.tenantId, userId: targetUser.id },
-          async () => {
-            const updated = await prisma.user.update({
-              where: { id_tenantId: { id: targetUser.id, tenantId: targetUser.tenantId } },
-              data: { passwordHash },
+          () => prisma.$transaction(async tx => {
+            // Lock the user before consuming the link so two tabs, or two
+            // different unexpired links, cannot both change the password.
+            const updated = await tx.user.update({
+              where: { id_tenantId: { id: targetUser.id, tenantId: targetUser.tenantId }, isActive: true },
+              data: { passwordHash, mustChangePassword: false, accessVersion: { increment: 1 } },
             });
-            await prisma.passwordReset.update({
-              where: { id: resetRecord.id },
-              data: { usedAt: new Date() },
+            const usedAt = new Date();
+            const claimed = await tx.passwordReset.updateMany({
+              where: { id: resetRecord.id, userId: updated.id, token: presentedHash, usedAt: null, expiresAt: { gt: usedAt } },
+              data: { usedAt },
             });
-            // Invalidate all existing sessions for the user
-            await prisma.session.deleteMany({ where: { userId: updated.id } });
-            await prisma.auditLog.create({
+            if (claimed.count !== 1) throw new ValidationError('Invalid or expired reset token');
+            await tx.passwordReset.updateMany({ where: { userId: updated.id, usedAt: null }, data: { usedAt } });
+            await tx.session.deleteMany({ where: { userId: updated.id } });
+            await tx.auditLog.create({
               data: {
-                tenantId: updated.tenantId,
-                userId: updated.id,
-                action: 'PASSWORD_RESET',
-                resource: 'user',
-                resourceId: updated.id,
-                newValue: { resetAt: new Date().toISOString() },
+                tenantId: updated.tenantId, userId: updated.id, action: 'PASSWORD_RESET',
+                resource: 'user', resourceId: updated.id, newValue: { resetAt: usedAt.toISOString() },
               },
             });
             return updated;
-          }
+          })
+        );
+        await refreshAccess(user.tenantId, [user]).catch(() =>
+          request.log.warn({ userId: user.id }, 'Could not refresh access version after password reset')
         );
         // Sync password to Keycloak
-        if (user.keycloakId) {
+        if (user.keycloakId && !user.keycloakId.startsWith('local:')) {
           try {
             await setKeycloakUserPassword(user.keycloakId, newPassword);
           } catch (kcErr) {

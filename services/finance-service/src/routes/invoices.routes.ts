@@ -124,7 +124,16 @@ export async function registerInvoicesRoutes(
             });
           }
           const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
-          return reply.send({ success: true, data: { ...detail, ...balances(invoice), enabledProviders: enabledProviders() } });
+          // A broker acknowledgement proves publication only. Never infer an
+          // email, portal delivery or buyer receipt from the SENT lifecycle state.
+          const event = invoice.sentAt ? await prisma.outboxMessage.findFirst({
+            where: { tenantId:jwt.tenantId, aggregateId:id, correlationId:'invoice.sent:' + id },
+            select: { status:true }, orderBy: { createdAt:'desc' },
+          }) : null;
+          const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
+            event?.status === 'FAILED' ? 'FAILED' :
+            event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
+          return reply.send({ success: true, data: { ...detail, ...balances(invoice), issueEvent, enabledProviders: enabledProviders() } });
         }
       );
 

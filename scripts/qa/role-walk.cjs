@@ -254,6 +254,75 @@ const assert = require('node:assert/strict');
       assert.equal(await p.locator('html').getAttribute('dir'), 'rtl');
       console.log('Verified narrow RTL keyboard navigation', role);
     }
+    if (extended && process.env.NEXUS_DRILL_FIXTURES === '1') {
+      // Same disposable runner checks as the entitlement fixture above.
+      step = 'Invitation and self-service password recovery';
+      const recipient = 'join' + id + '@example.test';
+      const mailbox = (kind, path) => {
+        const link = require('node:child_process').execFileSync('docker', [
+          'exec', '-i', 'nexus-postgres', 'psql', '-XAtq', '-U', 'nexus',
+          '-d', 'nexus_auth', '-v', 'ON_ERROR_STOP=1', '-v', 'email=' + email,
+          '-v', 'recipient=' + recipient, '-v', 'kind=' + kind,
+        ], {encoding:'utf8', input: `
+          SELECT m.payload->>'actionUrl' FROM "OutboxMessage" m
+          JOIN "User" u ON u."tenantId" = m."tenantId"
+          WHERE u.email = :'email' AND m.payload->>'to' = :'recipient'
+          AND m.payload->>'notificationType' = :'kind'
+          ORDER BY m."createdAt" DESC LIMIT 1;`}).trim();
+        assert(link && URL.canParse(link), 'Expected a valid ' + kind + ' link');
+        const url = new URL(link);
+        assert(url.origin === 'https://drill.invalid' && url.pathname === path && url.searchParams.has('token'), kind);
+        return base + url.pathname + url.search;
+      };
+      await api('/invitations', {email:recipient, roleIds:[roles.find(r => r.name === 'SALES_REP').id]});
+      await adminPage.goto(base + '/settings/users');
+      await adminPage.getByLabel('Invitation email', {exact:true}).fill(recipient);
+      await adminPage.getByRole('button', {name:'Find invitation',exact:true}).click();
+      await adminPage.getByText(recipient, {exact:false}).filter({hasText:/Expires/}).first().waitFor();
+      adminPage.once('dialog', dialog => dialog.accept());
+      const [revoked] = await Promise.all([
+        adminPage.waitForResponse(r => r.request().method() === 'DELETE' && r.url().includes('/invitations/')),
+        adminPage.getByRole('button', {name:'Revoke invitation',exact:true}).click(),
+      ]);
+      assert(revoked.ok());
+      await adminPage.getByText('No pending invitations found.',{exact:true}).waitFor();
+      await api('/invitations', {email:recipient, roleIds:[roles.find(r => r.name === 'SALES_REP').id]});
+      const join = await b.newPage();
+      const submit = async (page, endpoint) => {
+        const [r] = await Promise.all([
+          page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/auth/' + endpoint)),
+          page.locator('form button[type=submit]').click(),
+        ]);
+        assert(r.ok(), endpoint + ' ' + r.status());
+      };
+      const fillPasswords = async (page, password) => {
+        await page.locator('form input[type=password]').first().fill(password);
+        await page.locator('form input[type=password]').nth(1).fill(password);
+      };
+      await join.goto(mailbox('organization.invitation', '/accept-invitation'));
+      await join.locator('input[name=firstName]').fill('Pilot');
+      await join.locator('input[name=lastName]').fill('Joiner');
+      await fillPasswords(join, pw);
+      await submit(join, 'invite/accept');
+      await join.close();
+      const recover = await b.newPage();
+      await recover.goto(base + '/forgot-password');
+      await recover.locator('form input[type=email]').fill(recipient);
+      await submit(recover, 'forgot-password');
+      const next = 'Zz4!' + require('crypto').randomBytes(15).toString('hex');
+      await recover.goto(mailbox('password.reset', '/reset-password'));
+      await fillPasswords(recover, next);
+      await submit(recover, 'reset-password');
+      await recover.close();
+      const fresh = await b.newPage();
+      await fresh.goto(base + '/login');
+      await fresh.locator('form input[type=email]').fill(recipient);
+      await fresh.locator('form input[type=password]').fill(next);
+      await submit(fresh, 'login');
+      await fresh.waitForURL(u => u.pathname !== '/login');
+      await fresh.close();
+      console.log('Verified invitation, password recovery and fresh rep login');
+    }
     assert.deepEqual(deniedNotifications, [], 'Notification permissions disagreed with navigation');
     console.log('PASS');
   } catch (e) {

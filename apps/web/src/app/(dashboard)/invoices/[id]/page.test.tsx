@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import InvoiceDetailPage from './page';
 
 const state = vi.hoisted(() => ({
-  pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
+  receipts: [] as object[], pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
@@ -22,7 +22,7 @@ vi.mock('@/hooks/use-invoices', () => ({
     subtotal: 1200, total: 1000, discountAmount: 200, paidAmount: state.paidAmount,
     lineItems: [{ productName: 'Service', quantity: 2, listPrice: 600, unitPrice: 500, discountAmount: 100, total: 1000 }],
   } }),
-  useInvoicePayments: () => ({ data: [], isSuccess: !state.error, isError: state.error, refetch: state.retry }),
+  useInvoicePayments: () => ({ data: state.receipts, isSuccess: !state.error, isError: state.error, refetch: state.retry }),
   useRecordPayment: () => ({ mutate: state.pay }), useVoidInvoice: () => ({}),
 }));
 function renderPage() {
@@ -32,7 +32,7 @@ function renderPage() {
 }
 
 afterEach(() => {
-  cleanup();
+  cleanup(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
   Object.assign(state, { writable: true, error: false, status: 'PARTIAL', paidAmount: 400 });
 });
 
@@ -59,6 +59,32 @@ it('only submits a double click once and keeps a receipt reference for retries',
   expect(state.pay.mock.calls[1]?.[0].data.reference).toBe(first.data.reference);
 });
 
+it('recovers a committed partial receipt after reload without a second POST', () => {
+  renderPage();
+  fireEvent.click(screen.getByText('Record Payment'));
+  fireEvent.change(screen.getByRole('spinbutton'), {target:{value:'100'}});
+  fireEvent.click(screen.getByText('Save payment'));
+  const [{data}] = state.pay.mock.calls[0]!;
+  cleanup();
+  state.receipts = [{ ...data, id:'persisted', status:'COMPLETED', createdAt:'2026-12-01', invoiceId:'invoice1' }];
+  renderPage();
+  expect(screen.getByText(/Receipt already recorded/)).toBeVisible();
+  expect(screen.queryByText('Record Payment')).toBeNull();
+  expect(state.pay).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Acknowledge receipt'));
+  expect(screen.getByText('Record Payment')).toBeVisible();
+});
+it('reuses a saved reference and amount when the original POST cannot be found', () => {
+  renderPage();
+  fireEvent.click(screen.getByText('Record Payment'));
+  fireEvent.change(screen.getByRole('spinbutton'), {target:{value:'100'}});
+  fireEvent.click(screen.getByText('Save payment'));
+  cleanup();
+  renderPage();
+  fireEvent.click(screen.getByText('Retry same receipt'));
+  fireEvent.click(screen.getByText('Save payment'));
+  expect(state.pay.mock.calls[1]?.[0].data).toEqual(state.pay.mock.calls[0]?.[0].data);
+});
 it('reports a failed receipt lookup separately from no receipts', () => {
   state.error = true;
   renderPage();

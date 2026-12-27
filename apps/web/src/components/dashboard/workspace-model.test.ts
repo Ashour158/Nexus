@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Ticket } from '@/hooks/use-tickets';
 import type { Invoice } from '@/hooks/use-invoices';
 import type { Campaign } from '@/hooks/use-campaigns';
-import { assigned, launches, opportunities, order, receivables, support, workspaces } from './workspace-model';
+import { assigned, launches, opportunities, order, collectionBook, receivables, support, workspaces } from './workspace-model';
 
 const today = '2026-12-21';
 const now = Date.parse(today + 'T12:00:00Z');
@@ -47,6 +47,13 @@ describe('role workspaces', () => {
       { subject:'B', status:'OPEN', firstResponseDueAt:today }, { subject:'C', status:'CLOSED' }] as Ticket[];
     expect(support(rows, now).sort(order).map(x => x.rank)).toEqual([4,3]);
     expect(support([{ ...rows[0], assigneeId: 'owner' }] as Ticket[], now)[0].rank).toBeLessThan(3);
+  });
+  it('counts overdue rows beyond position 100 in their own currencies after deductions', () => {
+    const rows = Array.from({length:100}, (_,i) => ({ id:String(i), status:'PAID' })) as Invoice[];
+    const overdue = {id:'101',status:'PARTIAL', dueDate:'2026-12-19', outstandingAmount:'3.655', currency:'KWD'} as Invoice;
+    expect(collectionBook([...rows,overdue],today)).toMatchObject({overdue:1,totals:['KWD 3.655']});
+    expect(collectionBook([...rows,overdue,{...overdue,id:'102',currency:'EGP',outstandingAmount:'25'}],today))
+      .toMatchObject({overdue:2,totals:['EGP 25','KWD 3.655']});
   });
   it('never recommends chasing a settled invoice', () => {
     const rows = [{ status:'SENT', dueDate:'2026-12-20', outstandingAmount:'40' }, { status:'PARTIAL', outstandingAmount:'0' }, { status:'VOID' }] as Invoice[];

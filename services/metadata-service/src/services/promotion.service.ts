@@ -343,11 +343,14 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
     throw new ValidationError(`promotion target '${target.name}' is not a production environment`);
   }
 
-  const where: Row = { tenantId: input.tenantId, environmentId: source.id, status: 'pending' };
+  const where: Row = { tenantId: input.tenantId, environmentId: source.id, status: 'pending', promotionId: null };
   if (input.changeIds?.length) where.id = { in: input.changeIds };
   const changes = await prisma.metadataChange.findMany({ where, orderBy: { createdAt: 'asc' } });
   if (!changes.length) throw new PromotionRefusedError('nothing to promote: no pending changes in ' + source.name);
 
+  if (input.changeIds && input.changeIds.length !== changes.length) {
+    throw new PromotionRefusedError('Selection has changed. Refresh and select the pending changes again.');
+  }
   const targets = new Set(changes.map(c => JSON.stringify([c.objectType, c.objectKey])));
   if (targets.size !== changes.length) throw new PromotionRefusedError('Select one change per object for this promotion.');
   const diff = await computeDiff(prisma, input.tenantId, changes);
@@ -363,24 +366,27 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
     );
   }
 
-  const promotion = await prisma.metadataPromotion.create({
-    data: {
-      tenantId: input.tenantId,
-      sourceEnvironment: source.name,
-      targetEnvironment: target.name,
-      status: 'requested',
-      diff: diff as never,
-      changeIds: changes.map((c) => String(c.id)),
-      requestedBy: input.requestedBy,
-    },
-  });
+  return prisma.$transaction(async tx => {
+    const promotion = await tx.metadataPromotion.create({
+      data: {
+        tenantId: input.tenantId,
+        sourceEnvironment: source.name,
+        targetEnvironment: target.name,
+        status: 'requested',
+        diff: diff as never,
+        changeIds: changes.map((c) => String(c.id)),
+        requestedBy: input.requestedBy,
+      },
+    });
 
-  await prisma.metadataChange.updateMany({
-    where: { tenantId: input.tenantId, id: { in: changes.map((c) => String(c.id)) } },
-    data: { promotionId: String(promotion.id) },
-  });
+    const claim = await tx.metadataChange.updateMany({
+      where: { ...where, id: { in: changes.map((c) => String(c.id)) } },
+      data: { promotionId: String(promotion.id) },
+    });
 
-  return promotion;
+    if (claim.count !== changes.length) throw new PromotionRefusedError('Selection already submitted. Refresh and try again.');
+    return promotion;
+  });
 }
 
 export async function getPromotion(prisma: PromotionPrisma, tenantId: string, id: string): Promise<Row> {

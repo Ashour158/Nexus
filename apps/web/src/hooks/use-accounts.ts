@@ -33,7 +33,17 @@ import { collectPages } from '@/lib/collect-pages';
 
 // ─── Filters / supporting types ─────────────────────────────────────────────
 
+interface AccountPortfolio {
+  industries: string[];
+  revenue: { currency: string; amount: string }[] | null;
+  missingCurrency: number | null;
+  strategic: number | null;
+  activeCount: number | null;
+  atRisk: number | null;
+}
+type AccountPage = PaginatedResult<Account> & { portfolio?: AccountPortfolio };
 export interface AccountListFilters {
+  portfolio?: boolean;
   page?: number;
   limit?: number;
   search?: string;
@@ -123,15 +133,16 @@ export function useAccounts(filters: AccountListFilters = {}) {
     tier: filters.tier,
     status: filters.status,
     industry: filters.industry,
+    portfolio: filters.portfolio || undefined,
     sortBy: filters.sortBy,
     sortDir: filters.sortDir,
   });
-  return useQuery<PaginatedResult<Account>>({
+  return useQuery<AccountPage>({
     queryKey: accountKeys.list(params),
     queryFn: () =>
-      apiClients.accounts.get<PaginatedResult<Account>>('/accounts', { params }),
+      apiClients.accounts.get<AccountPage>('/accounts', { params }),
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
+    placeholderData: filters.portfolio ? undefined : (prev) => prev,
   });
 }
 

@@ -19,9 +19,10 @@ interface TeamProps {
   owners: Map<string, string>;
   currency: string;
   today: string;
+  workingDays?: number[];
 }
 
-export function TeamOverview({ openTotal, records, activities, stages, owners, currency, today }: TeamProps) {
+export function TeamOverview({ workingDays, openTotal, records, activities, stages, owners, currency, today }: TeamProps) {
   const uiLabel = useWorkspaceLabel();
   const [owner, setOwner] = useState('');
   const [stage, setStage] = useState('');
@@ -137,7 +138,7 @@ export function TeamOverview({ openTotal, records, activities, stages, owners, c
               <Link key={d.id} className={closeDay(d) < today ? 'issue urgent' : 'issue'} href={'/deals/' + d.id}>
                 <CompanyMark name={companyName(d)} size={28} />
                 <span><b>{companyName(d)}</b><span className="small">
-                  {closeWarning(closeDay(d), today) || 'Closes ' + dateLabel(closeDay(d))} · {stages.get(d.stageId)?.name}
+                  {closeWarning(closeDay(d), today, workingDays) || 'Closes ' + dateLabel(closeDay(d))} · {stages.get(d.stageId)?.name}
                 </span></span>
                 <ChevronRight size={15} />
               </Link>

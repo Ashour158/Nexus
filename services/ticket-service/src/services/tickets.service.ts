@@ -776,6 +776,12 @@ export function createTicketsService(
             if (err.code === 'P2025') throw stale();
             throw err;
           });
+        if (reopen) {
+          await tx.csatSurvey.updateMany({
+            where: { tenantId, ticketId: id, status: { in: ['PENDING', 'SENT'] } },
+            data: { status: 'EXPIRED', expiresAt: now },
+          });
+        }
         if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen,
           ...(completing ? { disposition, resolution, resolverId: actorId, assigneeId: existing.assigneeId } : {}),
@@ -784,7 +790,7 @@ export function createTicketsService(
           const survey = await csat.createSurveyForResolvedTicket(
             tx as unknown as TicketPrisma,
             tenantId,
-            { ticketId: id, requesterEmail: existing.requesterEmail ?? null }
+            { ticketId: id, requesterEmail: existing.requesterEmail ?? null, resolutionAssigneeId: t.assigneeId }
           );
           if (survey) {
             surveyToken = survey.token;

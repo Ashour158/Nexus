@@ -74,6 +74,43 @@ module.exports = async function governance({ actors, base, req, uid, id, newAdmi
     await call(reviewer,original+'/revert','POST',409,{});
     console.log('Verified sandbox diff, second-admin review, publish, stale rollback refusal and inverse on the live field registry');
   }
+  if (process.env.NEXUS_DRILL_FIXTURES === '1') {
+    const screen=base+'/settings/sandbox-promotions';
+    const button=(parent,name)=>parent.getByRole('button',{name,exact:true});
+    const submit=async(page,control,path)=>{
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/bff/metadata'+path),
+        control.click(),
+      ]);
+      assert(response.ok(), 'Promotion control '+response.status());
+      return (await response.json()).data;
+    };
+    await admin.p.goto(screen);
+    async function stage(label){
+      await admin.p.getByLabel('Field label').fill(label);
+      const draft=await submit(admin.p,button(admin.p,'Stage field'),'/environments/sandbox/changes');
+      await admin.p.getByRole('checkbox',{name:new RegExp(label)}).waitFor();
+      return draft;
+    }
+    const first=await stage('Pilot colour');
+    const second=await stage('Pilot region');
+    await admin.p.getByRole('checkbox',{name:/Pilot colour/}).check();
+    const request=await submit(admin.p,button(admin.p,'Request Promotion'),'/promotions');
+    assert.deepEqual(request.changeIds,[first.id]);
+    await reviewer.p.goto(screen);
+    const pane=reviewer.p.locator('[data-promotion="'+request.id+'"]');
+    const path='/promotions/'+request.id;
+    await submit(reviewer.p,button(pane,'Approve'),path+'/approve');
+    await submit(reviewer.p,button(pane,'Apply to Production'),path+'/apply');
+    const fields=()=>req(reviewer,'metadata/custom-fields?entityType=contact');
+    const live=await fields();
+    assert(live.some(row=>row.name==='Pilot colour') && !live.some(row=>row.name==='Pilot region'));
+    await submit(reviewer.p,button(pane,'Revert'),path+'/revert');
+    assert(!(await fields()).some(row=>row.name==='Pilot colour'));
+    const staged=await req(admin,'metadata/environments/sandbox/changes?status=pending');
+    assert(staged.some(row=>row.id===second.id));
+    console.log('Verified UI selective staging, independent approval, publish and revert');
+  }
   const root = 'metadata/custom-modules';
   const capacity = await req(admin, root + '/capacity');
   assert.ok(capacity.allowed, 'QA plan requires a free custom_modules slot');

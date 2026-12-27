@@ -23,7 +23,7 @@ function createMockPrisma() {
     user: {
       upsert: vi.fn(),
       findUnique: vi.fn(),
-      // forgot-password looks the account up with findFirst
+      findMany: vi.fn(async () => []),
       findFirst: vi.fn(),
     },
     session: {
@@ -39,7 +39,7 @@ function createMockPrisma() {
       create: vi.fn(),
     },
     passwordReset: {
-      create: vi.fn(),
+      create: vi.fn(async () => ({id:'reset-1'})),
     },
     outboxMessage: {
       create: vi.fn(),
@@ -102,10 +102,10 @@ describe('auth routes', () => {
     expect(body.data.message).toContain('password reset');
   });
 
-  it('binds password reset fallback delivery to the matched user workspace', async () => {
+  it('binds transactional password reset delivery to the matched user workspace', async () => {
     const app = createTestApp(prisma, keyStore);
     const email = 'test@example.com';
-    prisma.user.findFirst.mockResolvedValue({ id: 'user', tenantId: 'matched', email });
+    prisma.user.findMany.mockResolvedValue([{ id: 'user', tenantId: 'matched', email }]);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
     try {
       const res = await app.inject({ method: 'POST', url: '/api/v1/auth/forgot-password',
@@ -135,7 +135,7 @@ describe('auth routes', () => {
       'test@example.com'
     );
     expect(pinStatement.mock.invocationCallOrder[0]).toBeLessThan(
-      prisma.user.findFirst.mock.invocationCallOrder[0]
+      prisma.user.findMany.mock.invocationCallOrder[0]
     );
   });
 });

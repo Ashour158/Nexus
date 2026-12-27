@@ -63,6 +63,7 @@ function createMockPrisma() {
       create: vi.fn(async () => ({ id: 'usr_new', tenantId: TENANT, email: 'new.person@example.com' })),
     },
     invitation: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       findMany: vi.fn(async () => []),
@@ -408,9 +409,13 @@ describe('listInvitations', () => {
     ]);
 
     const all = await service.listInvitations(TENANT);
-    expect(all.map((row) => row.status)).toEqual(['PENDING', 'EXPIRED', 'ACCEPTED']);
+    expect(all.invitations.map((row) => row.status)).toEqual(['PENDING', 'EXPIRED', 'ACCEPTED']);
 
+    prisma.invitation.findMany.mockResolvedValue([invitationRow({ id: 'inv_pending' })]);
     const pending = await service.listInvitations(TENANT, { status: 'PENDING' });
-    expect(pending.map((row) => row.id)).toEqual(['inv_pending']);
+    expect(prisma.invitation.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { tenantId: TENANT, acceptedAt: null, revokedAt: null, expiresAt: { gt: NOW } },
+    }));
+    expect(pending.invitations.map((row) => row.id)).toEqual(['inv_pending']);
   });
 });

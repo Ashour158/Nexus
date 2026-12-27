@@ -402,6 +402,82 @@ describeWithDb('auth bootstrap under RLS', OWNER_URL && APP_URL, () => {
     });
   });
 
+  it('delivers a usable invitation and reset request through the tenant mail outbox', async () => {
+    const { createInvitationsService } = await import('../services/invitations.service.js');
+    const { registerRawLookupClient } = await import('../lib/raw-lookup-client.js');
+    const { registerAuthRoutes } = await import('../routes/auth.js');
+    const { default: Fastify } = await import('fastify');
+    const raw = appClient as unknown as AuthPrisma;
+    registerRawLookupClient(raw);
+    const scoped = createTenantScopedClient(raw);
+    const frontendUrl = 'https://pilot.example.test';
+    const service = createInvitationsService({ prisma: scoped, keyStore, frontendUrl });
+    const email = 'pilot-' + crypto.randomUUID() + '@example.test';
+    const role = await owner.role.upsert({
+      where: { tenantId_name: { tenantId: tenantA, name: 'SALES_REP' } },
+      create: { tenantId: tenantA, name: 'SALES_REP', isSystem: true }, update: {},
+    });
+    const asAdmin = <T>(fn: () => Promise<T>) => runInTenantScope({ tenantId: tenantA, userId: userPlain }, fn);
+    const invite = () => asAdmin(() => service.createInvitation(tenantA, userPlain, {
+      email, roleIds: [role.id], firstName: 'Sales', lastName: 'Pilot',
+    }, ['*']));
+    const mailLink = async (kind: string) => {
+      const mail = await owner.outboxMessage.findFirstOrThrow({
+        where: { tenantId: tenantA, eventType: 'notification.requested', AND: [
+          { payload: { path: ['to'], equals: email } },
+          { payload: { path: ['notificationType'], equals: kind } },
+        ] }, orderBy: { createdAt: 'desc' },
+      });
+      const url = new URL((mail.payload as {actionUrl:string}).actionUrl);
+      expect(url.origin).toBe(frontendUrl);
+      expect(url.pathname).toBe(kind === 'password.reset' ? '/reset-password' : '/accept-invitation');
+      const token = url.searchParams.get('token');
+      if (!token) throw Error('Missing mail credential');
+      return token;
+    };
+    const first = await invite();
+    const revoked = await mailLink('organization.invitation');
+    await owner.invitation.createMany({ data: Array.from({length: 201}, (_, index) => ({
+      tenantId: tenantA, email: index + '-' + email, tokenHash: hashToken(crypto.randomUUID()),
+      roleIds: [role.id], acceptedAt: new Date(), expiresAt: new Date(Date.now()+60000),
+      createdAt: new Date(Date.now()+index+1000),
+    })) });
+    const pending = await asAdmin(() => service.listInvitations(tenantA, { status: 'PENDING' }));
+    expect(pending.invitations.some(x => x.id === first.invitation.id)).toBe(true);
+    expect((await asAdmin(() => service.listInvitations(tenantA, { status:'ACCEPTED', page: 9, limit: 25 }))).total).toBeGreaterThan(200);
+    await asAdmin(() => service.revokeInvitation(tenantA, userPlain, first.invitation.id));
+    await expect(service.previewInvitation(revoked)).rejects.toThrow(/withdrawn/i);
+    await invite();
+    const token = await mailLink('organization.invitation');
+    expect((await service.previewInvitation(token)).organisationSlug).toBe(slugA);
+    const request = { requestContext: { set: () => undefined } } as never;
+    const accepted = await service.acceptInvitation(request, { token, password: plainPassword }, {});
+    expect('accessToken' in accepted).toBe(true);
+    await expect(service.acceptInvitation(request, { token, password: plainPassword }, {})).rejects.toThrow();
+    const app = Fastify();
+    const previous = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = frontendUrl;
+    try {
+      await registerAuthRoutes(app, scoped, keyStore, null as never, null as never);
+      const response = await app.inject({ method:'POST', url:'/api/v1/auth/forgot-password', payload:{ email, workspaceSlug: slugA } });
+      expect(response.statusCode).toBe(200);
+      const reset = await mailLink('password.reset');
+      const user = await owner.user.findFirstOrThrow({where:{tenantId:tenantA,email}});
+      expect(await owner.passwordReset.count({where:{userId:user.id,token:hashToken(reset)}})).toBe(1);
+      const newPassword = 'Now-Changed-77-Pilot!';
+      const useLink = () => app.inject({method:'POST',url:'/api/v1/auth/reset-password', payload:{token:reset,newPassword}});
+      const results = await Promise.all([useLink(),useLink()]);
+      expect(results.filter(r => r.statusCode === 200)).toHaveLength(1);
+      expect(await owner.session.count({where:{userId:user.id}})).toBe(0);
+      const signedIn = await loginWithPassword(keyStore, scoped, request, email, newPassword, {}, slugA);
+      expect('accessToken' in signedIn).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = previous;
+      await app.close();
+    }
+  }, 30000);
+
   // ------------------------------------------------------------- catalog guard
   describe('the catalog guard', () => {
     const PROTECTED = ['Tenant', 'Session', 'PasswordReset', 'MfaConfiguration'];

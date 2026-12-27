@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  salesCalendar,
   isTenantScopedClient,
   resolveRecordScope,
   checkPermission,
@@ -477,6 +478,8 @@ export async function registerDealsRoutes(
           // Complete dashboard source. Reuse ownership, field masking and sharing
           // from the normal register before including any record in an aggregate.
           const snapshotQuery = request.query as { view?: string; projection?: string; weeks?: string };
+          const { timeZone, workingDays } = salesCalendar(jwt.tenantId);
+          const calendar = { timeZone, workingDays };
           if (snapshotQuery.view === 'salesSnapshot') {
             const snapshot = await salesSnapshot(jwt, request.headers.authorization,
               snapshotQuery.projection === 'report',
@@ -485,7 +488,7 @@ export async function registerDealsRoutes(
               snapshotQuery.projection === 'dashboard');
             const { rows, totals } = snapshot;
             return reply.send({ success: true, data: {
-              data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
+              calendar, data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
               hasNextPage: false, hasPrevPage: false, openTotals: Object.fromEntries([...totals].map(([key, value]) => [key, value.toNumber()])),
             } });
           }
@@ -518,7 +521,7 @@ export async function registerDealsRoutes(
             result.data as unknown as Record<string, unknown>[],
             access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
           );
-          return reply.send({ success: true, data: { ...result, data: filtered } });
+          return reply.send({ success: true, data: { ...result, calendar, data: filtered } });
         }
       );
 

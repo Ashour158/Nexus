@@ -1,6 +1,6 @@
 import type { Activity, Deal, Stage } from '@nexus/shared-types';
 import type { UserRef } from '@/hooks/use-users';
-import { cairoDay, pending } from '@/components/dashboard/sales-model';
+import { salesDay, pending } from '@/components/dashboard/sales-model';
 import { parseDecimal } from '@/lib/format';
 
 export type RegisterDeal = Deal & {
@@ -63,7 +63,7 @@ export function sortDeals(rows: Deal[], key: RegisterSort, ascending: boolean) {
   });
 }
 
-export function closeLabel(value: string | null, open: boolean, today = cairoDay(new Date())) {
+export function closeLabel(value: string | null, open: boolean, today = salesDay(new Date())) {
   const date = value && new Date(value.slice(0, 10) + 'T00:00:00Z');
   if (!date || Number.isNaN(date.getTime())) return { text: '—', late: 0 };
   const start = Date.parse(today);

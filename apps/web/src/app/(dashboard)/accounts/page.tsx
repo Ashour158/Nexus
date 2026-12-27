@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Building2, List, Map as MapIcon, Search, ShieldCheck, TrendingUp, Users } from 'lucide-react';
 import type { Account } from '@nexus/shared-types';
 import { useRouter } from 'next/navigation';
+import { industries as standardIndustries } from '@/lib/profile-options';
 import { formatCurrency, formatDate } from '@/lib/format';
 
 const AccountMapView = dynamic(() => import('./map-view'), { ssr: false, loading: () => <div className="p-10 text-center text-sm text-on-surface-variant">Loading map…</div> });
@@ -114,6 +115,7 @@ export default function AccountsPage(): ReactElement {
   ]);
 
   const { data, isLoading, isError, error } = useAccounts({
+    portfolio: true,
     search: search || undefined,
     industry: industry || undefined,
     tier: tier || undefined,
@@ -133,19 +135,12 @@ export default function AccountsPage(): ReactElement {
     return m;
   }, [users.data]);
 
-  const industries = useMemo(() => {
-    const set = new Set<string>();
-    for (const a of accounts) if (a.industry) set.add(a.industry);
-    return Array.from(set).sort();
-  }, [accounts]);
-
-  const accountStats = useMemo(() => {
-    const totalArr = accounts.reduce((sum, account) => sum + Number(account.annualRevenue ?? 0), 0);
-    const strategic = accounts.filter((account) => account.tier === 'STRATEGIC').length;
-    const activeCount = accounts.filter((account) => account.status === 'ACTIVE').length;
-    const atRisk = accounts.filter((account) => account.status === 'AT_RISK').length;
-    return { totalArr, strategic, activeCount, atRisk };
-  }, [accounts]);
+  const accountStats = data?.portfolio;
+  const industries = accountStats?.industries ?? [];
+  const revenue = accountStats?.revenue;
+  const revenueLabel = revenue?.map(r => formatCurrency(r.amount, r.currency)).join(' · ') || '—';
+  const industryOptions = [{ label: 'Unspecified', value: '' }, ...standardIndustries,
+    ...industries.filter(value => !standardIndustries.some(o => o.value === value)).map(value => ({ value, label: value }))];
 
   const canRead = hasPermission('accounts:read');
   const canUpdate = hasPermission('accounts:update');
@@ -209,11 +204,11 @@ export default function AccountsPage(): ReactElement {
           </>
         }
         metrics={
-          isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
-            <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
-            <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic} note="High-priority accounts" tone="orange" />
-            <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />
-            <CRMMetricCard icon={Building2} label={uiLabel("At Risk")} value={accountStats.atRisk} note="Need attention" tone="amber" />
+          isError || !accountStats ? <p role="status">{isLoading ? 'Loading totals…' : 'Totals unavailable'}</p> : <CRMMetricGrid>
+            <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={revenueLabel} note={accountStats.missingCurrency ? accountStats.missingCurrency + ' without currency excluded' : 'All matching accounts'} />
+            <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic ?? '—'} note="High-priority accounts" tone="orange" />
+            <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount ?? '—'} note="Accounts in motion" tone="emerald" />
+            <CRMMetricCard icon={Building2} label={uiLabel("At Risk")} value={accountStats.atRisk ?? '—'} note="Need attention" tone="amber" />
           </CRMMetricGrid>
         }
       />
@@ -398,9 +393,9 @@ export default function AccountsPage(): ReactElement {
                   ) : null}
                   {accountCols.visibleKeys.includes('industry') ? (
                     <td className="px-4 py-2 text-on-surface-variant">
-                      <EditableCell value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { industry: v || null } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
+                      <EditableSelectCell options={industryOptions} value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { industry: v || null } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
                         {a.industry ?? '—'}
-                      </EditableCell>
+                      </EditableSelectCell>
                     </td>
                   ) : null}
                   {accountCols.visibleKeys.includes('arr') ? (
@@ -413,7 +408,7 @@ export default function AccountsPage(): ReactElement {
                         }}
                         disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
-                        {a.annualRevenue ? formatCurrency(a.annualRevenue, 'USD') : '—'}
+                        {a.annualRevenue != null && a.currency ? formatCurrency(a.annualRevenue, a.currency) : '—'}
                       </EditableCell>
                     </td>
                   ) : null}
@@ -442,7 +437,7 @@ export default function AccountsPage(): ReactElement {
                         onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { ownerId: v } })}
                         disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
-                        {ownerMap.get(a.ownerId) ?? a.ownerId.slice(0, 6)}
+                        {ownerMap.get(a.ownerId) ?? 'Unavailable'}
                       </EditableSelectCell>
                     </td>
                   ) : null}

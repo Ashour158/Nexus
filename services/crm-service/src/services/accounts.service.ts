@@ -51,6 +51,41 @@ interface ListPagination {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+// Fold complete readable rows, or grouped administrator results, without
+// projecting hidden values into totals or dropdown choices.
+export function accountPortfolio(hidden: ReadonlySet<string>, industry?: string) {
+  const industries = new Set<string>();
+  const totals = new Map<string, Prisma.Decimal>();
+  const canPrice = !hidden.has('annualRevenue') && !hidden.has('currency');
+  let missingCurrency = 0, strategic = 0, activeCount = 0, atRisk = 0;
+  return {
+    include(row: Pick<Account, 'status' | 'tier' | 'industry' | 'currency' | 'annualRevenue'>, count = 1, priced = 1) {
+      if (row.industry && !hidden.has('industry')) industries.add(row.industry);
+      if (industry && industry !== row.industry) return false;
+      if (row.tier === 'STRATEGIC') strategic += count;
+      if (row.status === 'ACTIVE') activeCount += count;
+      if (row.status === 'AT_RISK') atRisk += count;
+      if (canPrice && row.annualRevenue != null) {
+        const code = row.currency?.trim().toUpperCase();
+        if (!code || !/^[A-Z]{3}$/.test(code)) missingCurrency += priced;
+        else totals.set(code, (totals.get(code) ?? new Prisma.Decimal(0)).plus(row.annualRevenue));
+      }
+      return true;
+    },
+    result() {
+      return {
+        industries: [...industries].sort(),
+        revenue: canPrice ? [...totals].sort(([a], [b]) => a.localeCompare(b))
+          .map(([currency, amount]) => ({ currency, amount: amount.toFixed() })) : null,
+        missingCurrency: canPrice ? missingCurrency : null,
+        strategic: hidden.has('tier') ? null : strategic,
+        activeCount: hidden.has('status') ? null : activeCount,
+        atRisk: hidden.has('status') ? null : atRisk,
+      };
+    },
+  };
+}
+
 function buildWhere(
   tenantId: string,
   filters: AccountListFilters
@@ -223,8 +258,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       filters: AccountListFilters,
       pagination: ListPagination,
       access?: ReadAccessContext,
-      readable?: (rows: Account[]) => Promise<Account[]>
-    ): Promise<PaginatedResult<Account>> {
+      readable?: (rows: Account[]) => Promise<Account[]>,
+      portfolioFields?: ReadonlySet<string>
+    ): Promise<PaginatedResult<Account> & { portfolio?: ReturnType<ReturnType<typeof accountPortfolio>['result']> }> {
       // Ownership scope is intersected into the tenant+filter where (additive).
       const where = {
         tenantId,
@@ -234,6 +270,10 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       const orderBy: Prisma.AccountOrderByWithRelationInput = {
         [sortField]: pagination.sortDir,
       };
+      const portfolio = portfolioFields && accountPortfolio(portfolioFields, filters.industry);
+      const universe = portfolio && filters.industry
+        ? { tenantId, AND: [buildWhere(tenantId, { ...filters, industry: undefined }), access?.ownershipWhere ?? {}] }
+        : where;
       if (readable) {
         // Sharing rules can inspect arbitrary fields. Apply them before counting
         // or offsetting and retain only the requested page. Never cache across users.
@@ -243,10 +283,11 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         let cursor: string | undefined;
         for (;;) {
           const batch: Account[] = await prisma.account.findMany({
-            where, orderBy: [orderBy, { id: pagination.sortDir }], take: 500,
+            where: universe, orderBy: [orderBy, { id: pagination.sortDir }], take: 500,
             ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
           });
           for (const row of await readable(batch)) {
+            if (portfolio && !portfolio.include(row)) continue;
             if (total >= offset && page.length < pagination.limit) page.push(row);
             total++;
           }
@@ -254,7 +295,26 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
           cursor = batch[batch.length - 1]!.id;
         }
         const masked = await maskFieldPermissions(prisma, tenantId, 'account', page, access?.roles);
-        return toPaginatedResult(masked as Account[], total, pagination.page, pagination.limit);
+        return { ...toPaginatedResult(masked as Account[], total, pagination.page, pagination.limit),
+          ...(portfolio && { portfolio: portfolio.result() }) };
+      }
+      if (portfolio) {
+        // Administrators need no row-by-row sharing checks. Keep the work in
+        // PostgreSQL, preserving the tenant and ownership intersection.
+        const groups = await prisma.account.groupBy({
+          by: ['currency', 'industry', 'status', 'tier'], where: universe,
+          _count: { _all: true, annualRevenue: true }, _sum: { annualRevenue: true },
+        });
+        let total = 0;
+        for (const group of groups) {
+          if (portfolio.include({ ...group, annualRevenue: group._sum.annualRevenue },
+              group._count._all, group._count.annualRevenue)) total += group._count._all;
+        }
+        const rows = await prisma.account.findMany({
+          where, skip: (pagination.page - 1) * pagination.limit, take: pagination.limit,
+          orderBy: [orderBy, { id: pagination.sortDir }],
+        });
+        return { ...toPaginatedResult(rows, total, pagination.page, pagination.limit), portfolio: portfolio.result() };
       }
       // RR-H13: cache-aside; key folds tenant + filters + pagination + ownership
       // scope + roles so RBAC-scoped / field-masked results never leak.

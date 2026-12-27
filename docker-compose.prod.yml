@@ -8,6 +8,7 @@
 
 x-release-metadata: &release-metadata
   AUDIT_RECOVERY_KEY: ${AUDIT_RECOVERY_KEY:-}
+  AUDIT_SPOOL_DIR: /var/lib/nexus/audit-spool
   NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
   NEXUS_GOVERNANCE_FAIL_CLOSED: "true"
   GIT_SHA: ${GIT_SHA:-release-sha-required}
@@ -237,6 +238,8 @@ services:
 
   # ─── App Services ────────────────────────────────────────────────────────
   auth-service:
+    volumes:
+      - audit_spool_auth_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -268,6 +271,8 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   crm-service:
+    volumes:
+      - audit_spool_crm_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -293,6 +298,8 @@ services:
         reservations: { cpus: '0.5', memory: 512M }
 
   finance-service:
+    volumes:
+      - audit_spool_finance_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -308,6 +315,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   billing-service:
+    volumes:
+      - audit_spool_billing_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -323,6 +332,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   activities-service:
+    volumes:
+      - audit_spool_activities_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -338,6 +349,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   notes-service:
+    volumes:
+      - audit_spool_notes_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -353,6 +366,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   notification-service:
+    volumes:
+      - audit_spool_notification_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -368,6 +383,8 @@ services:
         limits: { cpus: '0.25', memory: 256M }
 
   realtime-service:
+    volumes:
+      - audit_spool_realtime_service:/var/lib/nexus/audit-spool
     depends_on:
       redis:
         condition: service_healthy
@@ -381,6 +398,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   search-service:
+    volumes:
+      - audit_spool_search_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -396,6 +415,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   workflow-service:
+    volumes:
+      - audit_spool_workflow_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -411,6 +432,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   analytics-service:
+    volumes:
+      - audit_spool_analytics_service:/var/lib/nexus/audit-spool
     depends_on:
       redis:
         condition: service_healthy
@@ -424,6 +447,8 @@ services:
         limits: { cpus: '1.0', memory: 1G }
 
   comm-service:
+    volumes:
+      - audit_spool_comm_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -439,6 +464,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   storage-service:
+    volumes:
+      - audit_spool_storage_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -456,6 +483,8 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   integration-service:
+    volumes:
+      - audit_spool_integration_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -471,6 +500,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   blueprint-service:
+    volumes:
+      - audit_spool_blueprint_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -499,6 +530,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   approval-service:
+    volumes:
+      - audit_spool_approval_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -514,6 +547,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   data-service:
+    volumes:
+      - audit_spool_data_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -529,6 +564,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   document-service:
+    volumes:
+      - audit_spool_document_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -544,6 +581,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   chatbot-service:
+    volumes:
+      - audit_spool_chatbot_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -559,6 +598,8 @@ services:
         limits: { cpus: '1.0', memory: 1G }
 
   cadence-service:
+    volumes:
+      - audit_spool_cadence_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -574,6 +615,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   campaign-service:
+    volumes:
+      - audit_spool_campaign_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -589,6 +632,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   territory-service:
+    volumes:
+      - audit_spool_territory_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -604,6 +649,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   planning-service:
+    volumes:
+      - audit_spool_planning_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -619,6 +666,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   reporting-service:
+    volumes:
+      - audit_spool_reporting_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -636,6 +685,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   portal-service:
+    volumes:
+      - audit_spool_portal_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -651,6 +702,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   knowledge-service:
+    volumes:
+      - audit_spool_knowledge_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -666,6 +719,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   incentive-service:
+    volumes:
+      - audit_spool_incentive_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -681,6 +736,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   email-sync-service:
+    volumes:
+      - audit_spool_email_sync_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -696,6 +753,8 @@ services:
         limits: { cpus: '0.25', memory: 256M }
 
   metadata-service:
+    volumes:
+      - audit_spool_metadata_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -711,6 +770,8 @@ services:
         limits: { cpus: '0.5', memory: 512M }
 
   ticket-service:
+    volumes:
+      - audit_spool_ticket_service:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -738,6 +799,8 @@ services:
     restart: always
     environment:
       <<: *release-metadata
+      AUDIT_SPOOL_DIR: ""
+      AUDIT_RECOVERY_KEY: ""
       NEXUS_REGISTRATION_MODE: ${NEXUS_REGISTRATION_MODE:-public}
       NEXUS_LEGAL_APPROVAL: ${NEXUS_LEGAL_APPROVAL:-}
       NEXUS_TERMS_URL: ${NEXUS_TERMS_URL:-}
@@ -759,6 +822,8 @@ services:
 
   # ─── Observability ────────────────────────────────────────────────────────
   outbox-relay:
+    volumes:
+      - audit_spool_outbox_relay:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -797,6 +862,8 @@ services:
         reservations: { cpus: '0.25', memory: 256M }
 
   audit-consumer:
+    volumes:
+      - audit_spool_audit_consumer:/var/lib/nexus/audit-spool
     depends_on:
       pgbouncer:
         condition: service_healthy
@@ -899,3 +966,35 @@ volumes:
   kafka_data:
   alertmanager_data:
   opensearch_data:
+  audit_spool_activities_service:
+  audit_spool_analytics_service:
+  audit_spool_approval_service:
+  audit_spool_audit_consumer:
+  audit_spool_auth_service:
+  audit_spool_billing_service:
+  audit_spool_blueprint_service:
+  audit_spool_cadence_service:
+  audit_spool_campaign_service:
+  audit_spool_chatbot_service:
+  audit_spool_comm_service:
+  audit_spool_crm_service:
+  audit_spool_data_service:
+  audit_spool_document_service:
+  audit_spool_email_sync_service:
+  audit_spool_finance_service:
+  audit_spool_incentive_service:
+  audit_spool_integration_service:
+  audit_spool_knowledge_service:
+  audit_spool_metadata_service:
+  audit_spool_notes_service:
+  audit_spool_notification_service:
+  audit_spool_outbox_relay:
+  audit_spool_planning_service:
+  audit_spool_portal_service:
+  audit_spool_realtime_service:
+  audit_spool_reporting_service:
+  audit_spool_search_service:
+  audit_spool_storage_service:
+  audit_spool_territory_service:
+  audit_spool_ticket_service:
+  audit_spool_workflow_service:

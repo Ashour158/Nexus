@@ -69,10 +69,12 @@ type TeamRepRow = {
   adjustedAt: string | null;
   override: number | null;
   attainment: number | null;
+  reason?: string | null;
   submitted: boolean;
 };
 
 type TeamSummaryPayload = {
+  accuracyUnavailable?: string | null;
   accuracy?: {
     won: number; sellerAbsoluteError: number; managerAbsoluteError: number; excluded: number;
     sellerWape: number | null; managerWape: number | null;
@@ -501,8 +503,8 @@ function AuthorizedForecastPage() {
                     {' '}· After overrides {fmt(r.managerDelta, teamData.baseCurrency)}
                   </li>)}
                 </ul>
-              </details> : teamData.frozenAt && periods.indexOf(period) >= 4 &&
-                <p>Forecast error needs a pre-close snapshot and comparable bookings.</p>}
+              </details> : teamData.accuracyUnavailable &&
+                <p className="mt-2 text-sm" role="status">Forecast comparison · {teamData.accuracyUnavailable}</p>}
               {teamData.frozenAt && <p>Team forecast frozen {new Date(teamData.frozenAt).toLocaleString()}. The CRM overview shows current deals.</p>}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
@@ -530,7 +532,7 @@ function AuthorizedForecastPage() {
                   <tbody>
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
-                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
+                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}{rep.reason && <p className="text-xs text-warning">{rep.reason}</p>}</td>
                         <td className="px-4 py-3 text-end text-on-surface"> {rep.submitted ? fmt(rep.repCommit, teamData.baseCurrency) : 'Not submitted'}</td>
                         <td className="px-4 py-3 text-end">{rep.override == null ? '—' :
                           (rep.adjustmentDelta > 0 ? '+' : '') + fmt(rep.adjustmentDelta, teamData.baseCurrency)}</td>

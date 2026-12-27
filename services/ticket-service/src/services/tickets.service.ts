@@ -670,9 +670,12 @@ export function createTicketsService(
     },
 
     async transition(tenantId: string, id: string, actorId: string | undefined, to: TicketStatus,
-      disposition?: 'ANSWERED' | 'DUPLICATE' | 'INVALID' | 'SELF_SERVICE', resolution?: string) {
+      disposition?: 'ANSWERED' | 'DUPLICATE' | 'INVALID' | 'SELF_SERVICE', resolution?: string,
+      expectedUpdatedAt?: string) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
+      const stale = () => new NexusError('CONFLICT', 'Ticket changed. Review the latest status and assignee before continuing.', 409);
+      if (expectedUpdatedAt && Date.parse(expectedUpdatedAt) !== existing.updatedAt.getTime()) throw stale();
       const from = existing.status as TicketStatus;
       if (!canTransition(from, to)) {
         throw new BusinessRuleError(`Invalid ticket transition ${from} → ${to}`, {
@@ -742,7 +745,11 @@ export function createTicketsService(
             });
           }
         }
-        const t = await tx.ticket.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data });
+        const t = await tx.ticket.update({ where: { id, tenantId, deletedAt: null, updatedAt: existing.updatedAt }, data })
+          .catch((err: {code?: string}) => {
+            if (err.code === 'P2025') throw stale();
+            throw err;
+          });
         if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'status_changed', actorId, { from, to, reopen,
           ...(completing ? { disposition, resolution, resolverId: actorId, assigneeId: existing.assigneeId } : {}),

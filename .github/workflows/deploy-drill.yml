@@ -191,6 +191,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Recover audit records without Redis or Kafka across a container restart
+        timeout-minutes: 4
+        run: bash scripts/qa/audit-spool-drill.sh "$(docker inspect -f '{{.Image}}' nexus-crm)"
       - name: Exercise eight roles against the running release
         timeout-minutes: 12
         env:

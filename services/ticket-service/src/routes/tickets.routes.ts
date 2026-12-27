@@ -90,6 +90,7 @@ const AssignBody = z
 
 const TransitionBody = z.object({
   status: z.enum(STATUSES),
+  expectedUpdatedAt: z.string().datetime().optional(),
   disposition: z.enum(['ANSWERED', 'DUPLICATE', 'INVALID', 'SELF_SERVICE']).optional(),
   resolution: z.string().trim().min(5).max(1000).optional(),
 });
@@ -246,8 +247,8 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
   app.post('/api/v1/tickets/:id/transition', { preHandler: requirePermission(R.UPDATE) }, async (request, reply) => {
     const { tenantId, actorId } = ctx(request);
     const { id } = Id.parse(request.params);
-    const { status, disposition, resolution } = TransitionBody.parse(request.body);
-    const data = await tickets.transition(tenantId, id, actorId, status, disposition, resolution);
+    const { status, disposition, resolution, expectedUpdatedAt } = TransitionBody.parse(request.body);
+    const data = await tickets.transition(tenantId, id, actorId, status, disposition, resolution, expectedUpdatedAt);
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
   });

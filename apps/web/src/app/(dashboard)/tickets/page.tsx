@@ -212,7 +212,7 @@ function TicketRegister() {
                     value={row.status}
                     options={options}
                     onSave={(v) => {
-                      if (v !== row.status) transitionTicket.mutate({ id: row.id, status: v });
+                      if (v !== row.status) transitionTicket.mutate({ id: row.id, status: v, expectedUpdatedAt: row.updatedAt });
                     }}
                   >
                     <TicketStatusPill status={row.status} />

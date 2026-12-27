@@ -89,7 +89,12 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     expect(surveyResponse.statusCode).toBe(200);
     const survey = surveyResponse.json().data;
     expect(survey).toBeTruthy();
-    expect(survey.status).toBe('SENT');
+    expect(survey.status).toBe('PENDING');
+    expect(survey.sentAt).toBeNull();
+    const beforeResponse = await ctx.app.inject({
+      method: 'GET', url: '/api/v1/csat/summary', headers: authHeader(ctx.app),
+    });
+    expect(beforeResponse.json().data).toMatchObject({sent:0, pending:1, responded:0});
     expect(survey.requesterEmail).toBe('customer@example.com');
     expect(survey.token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
 
@@ -220,6 +225,43 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
 
     const surveys = await ctx.prisma.csatSurvey.findMany({ where: { ticketId: ticket.id } });
     expect(surveys).toHaveLength(1);
+  });
+
+  it('counts expired unanswered links and replaces them only after a fresh resolution', async () => {
+    const ticket = await createTicket();
+    await resolve(ticket.id);
+    await ctx.prisma.csatSurvey.updateMany({
+      where: {ticketId:ticket.id}, data:{expiresAt:new Date(Date.now()-60000)},
+    });
+    const summary = await ctx.app.inject({
+      method:'GET', url:'/api/v1/csat/summary', headers:authHeader(ctx.app),
+    });
+    expect(summary.json().data).toMatchObject({pending:0, expired:1, sent:0});
+    const reopen = await ctx.app.inject({
+      method:'POST', url:`/api/v1/tickets/${ticket.id}/transition`, headers:authHeader(ctx.app),
+      payload:{status:'OPEN'},
+    });
+    expect(reopen.statusCode).toBe(200);
+    await resolve(ticket.id);
+    const surveys = await ctx.prisma.csatSurvey.findMany({where:{ticketId:ticket.id}});
+    expect(surveys.map(s => s.status).sort()).toEqual(['EXPIRED','PENDING']);
+    expect(new Set(surveys.map(s => s.token)).size).toBe(2);
+  });
+
+  it('rejects a stale resolution before writes, history and survey dispatch', async () => {
+    const ticket = await createTicket();
+    const result = await ctx.app.inject({
+      method:'POST', url:`/api/v1/tickets/${ticket.id}/transition`, headers:authHeader(ctx.app),
+      payload:{status:'RESOLVED', expectedUpdatedAt:new Date(0).toISOString(),
+        disposition:'DUPLICATE',resolution:'Superseded ticket'},
+    });
+    expect(result.statusCode).toBe(409);
+    expect(ctx.producer.eventsOfType('ticket.status_changed')).toHaveLength(0);
+    expect(ctx.producer.eventsOfType('ticket.csat.requested')).toHaveLength(0);
+    const unchanged = await ctx.app.inject({
+      method:'GET', url:`/api/v1/tickets/${ticket.id}`, headers:authHeader(ctx.app),
+    });
+    expect(unchanged.json().data).toMatchObject({status:'NEW',resolvedAt:null});
   });
 
   it('blocks unanswered closure and audits exceptions without CSAT', async () => {

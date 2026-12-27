@@ -26,6 +26,8 @@ it.skipIf(!url)('trains, activates and restores only the caller tenant’s model
   const ownerId = randomUUID();
   const app = Fastify();
   const principals = {
+    reviewer: { tenantId, sub: ownerId, permissions: [PERMISSIONS.SETTINGS.READ, 'deals:read:own'], roles: ['SALES_REP'] },
+    outsider: { tenantId: otherTenant, sub: ownerId, permissions: [PERMISSIONS.SETTINGS.READ, 'deals:read:own'], roles: ['SALES_REP'] },
     admin: { tenantId, sub: ownerId, permissions: [PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.WRITE] },
     other: { tenantId: otherTenant, sub: randomUUID(), permissions: [PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.WRITE] },
     seller: { tenantId, sub: randomUUID(), permissions: [PERMISSIONS.DEALS.READ] },
@@ -119,9 +121,36 @@ it.skipIf(!url)('trains, activates and restores only the caller tenant’s model
     expect(visible.body).not.toContain('rolledBackBy');
     expect(visible.body).not.toContain('coefficients');
     expect((await call('other')).json().data).toHaveLength(1);
+    const review = (actor: keyof typeof principals) => app.inject({
+      method: 'GET', url: '/api/v1/ai/models?outcomes=deals', headers: { actor },
+    });
+    expect((await review('admin')).statusCode).toBe(403);
+    expect((await review('seller')).statusCode).toBe(403);
+    const actualCloseDate = new Date(Date.now() - 24 * 3600_000);
+    const scored = new Date(actualCloseDate.getTime() - 3600_000);
+    await db.deal.createMany({ data: Array.from({ length: 5 }, (_, index) => ({
+      name: 'Private outcome ' + index, ownerId: index === 3 ? principals.seller.sub : ownerId,
+      tenantId, accountId: account.id, pipelineId: pipeline.id, stageId: stage.id,
+      createdAt: new Date(scored.getTime() - 3600_000), actualCloseDate, aiWinProbability: 0.75,
+      status: 'WON' as const, aiScoredAt: index === 1 ? actualCloseDate : scored, isWorkspaceSample: index === 4,
+      aiInsights: { probability: index === 2 ? 0.15 : 0.75, modelVersion: 2, lowData: false },
+    })) });
+    const measured = await review('reviewer');
+    expect(measured.statusCode).toBe(200);
+    expect(measured.json().data).toMatchObject({ reviewed: 3, excluded: { timing: 1, evidence: 1 },
+      cohorts: [{ modelVersion: 2, sample: 1, wins: 1, predicted: 0.75, observed: 1, brier: 0.0625 }] });
+    expect(measured.body).not.toContain('Private outcome');
+    expect(measured.body).not.toContain(ownerId);
+    await db.fieldPermission.create({ data: {
+      tenantId, module: 'deal', field: 'aiInsights', roleName: 'SALES_REP', canRead: false,
+    } });
+    expect((await review('reviewer')).statusCode).toBe(403);
+    expect((await review('outsider')).json().data).toMatchObject({ reviewed: 0, cohorts: [] });
+
   } finally {
     await app.close();
     try {
+      await db.fieldPermission.deleteMany({ where });
       await db.aiModel.deleteMany({ where });
       await db.lead.deleteMany({ where });
       await db.deal.deleteMany({ where });

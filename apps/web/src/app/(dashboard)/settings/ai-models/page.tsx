@@ -65,7 +65,55 @@ function Metrics({ values }: { values?: AiModel['metrics'] }) {
   </>;
 }
 
+type OutcomeSummary = {
+  asOf: string; since: string; reviewed: number;
+  excluded: { timing: number; evidence: number };
+  cohorts: { modelVersion: number | null; sample: number; wins: number; predicted: number; observed: number; brier: number }[];
+};
+
+function OutcomeReview({ token }: { token: string | null | undefined }) {
+  const [summary, setSummary] = useState<OutcomeSummary | null>(null);
+  const [message, setMessage] = useState('Checking closed deals...');
+  useEffect(() => {
+    const controller = new AbortController();
+    setSummary(null);
+    if (!token) {
+      setMessage('Sign in to review outcomes.');
+      return;
+    }
+    void fetch('/api/ai/models?outcomes=deals', {
+      headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) throw new Error(String(response.status));
+      const result = await response.json();
+      if (!Array.isArray(result.data?.cohorts)) throw new Error();
+      if (!controller.signal.aborted) setSummary(result.data);
+    }).catch(error => {
+      if (!controller.signal.aborted) setMessage(error.message === '403'
+        ? 'Your role cannot review deal outcome fields.' : 'Could not verify closed deals. Refresh to retry.');
+    });
+    return () => controller.abort();
+  }, [token]);
+  const percent = (value: number) => (value * 100).toFixed(1) + '%';
+  return <section className="mb-5 space-y-2 rounded-md border border-outline-variant p-4 text-sm" aria-label="Deal prediction results">
+    <h2 className="font-semibold">Predicted wins and actual outcomes</h2>
+    {!summary ? <p role="status">{message}</p> : <>
+      <p>Reviewed {summary.reviewed} accessible deals from {summary.since.slice(0, 10)} to {summary.asOf.slice(0, 10)}.
+        {' '}The review checks up to 1,000 recent dated closures and uses the last saved score before close.</p>
+      {summary.cohorts.map(row => <div key={row.modelVersion ?? 'default'}>
+        <strong>{row.modelVersion == null ? 'Default estimates' : 'Deal model v' + row.modelVersion}</strong>
+        {' '}/ {row.wins} wins in {row.sample} / Predicted {percent(row.predicted)} / Actual {percent(row.observed)}
+        {' '}/ Brier {row.brier.toFixed(3)}
+      </div>)}
+      {!summary.cohorts.length && <p>No verified scores before close yet.</p>}
+      <p>Excluded {summary.excluded.timing} without a valid pre-close time and {summary.excluded.evidence} without matching score evidence.
+        {' '}These are observed outcomes. Small samples can change sharply with each close.</p>
+    </>}
+  </section>;
+}
+
 function ModelList() {
+  const canReview = useAuthStore(s => s.hasPermission('deals:read'));
   const canTrain = useAuthStore(s => s.hasPermission('settings:write'));
   const accessToken = useAuthStore((s) => s.accessToken);
   const [models, setModels] = useState<AiModel[]>([]);
@@ -168,6 +216,7 @@ function ModelList() {
         </div>
       ) : null}
 
+      {canReview && !error && !loading && <OutcomeReview token={accessToken} />}
       {lastResult ? (
         <div
           className={`mb-4 rounded-lg border px-4 py-3 text-sm ${

@@ -12,6 +12,7 @@ import { apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useRecordVisibility } from '@/hooks/use-record-visibility';
+import { recordUnavailable } from '@/lib/finance-read';
 import { useContact } from '@/hooks/use-contacts';
 import { useDeal } from '@/hooks/use-deals';
 import { notify } from '@/lib/toast';
@@ -58,6 +59,9 @@ export function OutreachActions({ target }: { target: OutreachTarget }) {
   });
   if (accountId && access.failed) {
     return <Button variant="secondary" onClick={() => void access.retry()}>{label('Retry account access')}</Button>;
+  }
+  if (accountId && access.readableId && account.isError && !recordUnavailable(account.error)) {
+    return <Button variant="secondary" onClick={() => void account.refetch()}>{label('Retry account details')}</Button>;
   }
   if (accountId && (!access.readableId || account.isFetching || account.isError)) {
     return <p role="status" className="px-4 py-3 text-sm">{access.pending || account.isFetching ? label('Checking account access…') : label('Account unavailable in your scope')}</p>;

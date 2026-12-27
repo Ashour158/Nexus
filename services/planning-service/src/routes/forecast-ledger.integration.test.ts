@@ -174,19 +174,19 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
     // All three snapshots were imported after close. Only the synthetic
     // pre-close capture can participate in a historical evaluation.
     const measured = (jwt: JwtPayload) => readLedger(db,jwt,'2025-10','token',true,true);
-    expect((await measured(admin)).accuracy).toBeNull();
+    expect((await measured(admin)).accuracyUnavailable).toContain('before the period closed');
     await db.forecastFreeze.updateMany({where:{tenantId,period:'2025-10'},data:{createdAt:new Date('2025-10-15T00:00:00Z')}});
-    expect((await measured(admin)).accuracy).toBeNull();
+    expect((await measured(admin)).accuracyUnavailable).toContain('could not be loaded');
     outage = '';
     expect((await measured(admin)).accuracy).toMatchObject({
       wonSince:'2025-10-15T00:00:00.000Z', excluded:1, won:148,
       sellerAbsoluteError:452,managerAbsoluteError:562,sellerWape:305.41,managerWape:379.73,
       rows:[{repId:'seller',sellerDelta:452,managerDelta:562}],
     });
-    expect((await measured(manager('west'))).accuracy).toBeNull();
+    expect((await measured(manager('west'))).accuracyUnavailable).toContain('reporting scope');
     expect((await measured(manager('east'))).accuracy).toBeNull();
     outage = 'fx';
-    expect((await measured(admin)).accuracy).toBeNull();
+    expect((await measured(admin)).accuracyUnavailable).toContain('exchange rates');
     outage = 'delay';
     expect((await measured(admin)).accuracy).toBeNull();
     outage = 'crm';

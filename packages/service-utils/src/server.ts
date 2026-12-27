@@ -1,7 +1,7 @@
 import { checkUserAccess } from './user-access.js';
 import { checkCommercialAccess } from './commercial-access.js';
 import { createdReference, recordSources, registerReference } from './record-reference.js';
-import Fastify, { type FastifyInstance, type RawServerDefault } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply, type RawServerDefault } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
@@ -38,6 +38,7 @@ import {
   type AuditPublisher,
 } from './audit-trail.js';
 import { auditRecovery } from './audit-recovery.js';
+import { auditSpool } from './audit-spool.js';
 import { registerBodyGuards } from './input-guard.js';
 import { isInternalServiceRoute, pathOnly } from './internal-service-route.js';
 import {
@@ -640,7 +641,11 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // recorded. Publishing never fails the customer's request; gaps are logged and
   // counted (see audit-trail.ts).
   const recoveryKey = process.env.AUDIT_RECOVERY_KEY || process.env.ENCRYPTION_MASTER_KEY;
+  const spool = process.env.AUDIT_SPOOL_DIR
+    ? await auditSpool(process.env.AUDIT_SPOOL_DIR, config.name, recoveryKey)
+    : undefined;
   const auditTrail = createAuditTrail({
+    spool,
     recovery: !config.auditPublisher && rateLimitRedis && recoveryKey
       ? auditRecovery(rateLimitRedis, config.name, recoveryKey)
       : undefined,
@@ -654,7 +659,7 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   // finishes before startService reaches process.exit (see audit-trail.ts).
   registerAuditTrailShutdown(app, auditTrail);
 
-  app.addHook('onResponse', async (request, reply) => {
+  const recordMutation = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!auditTrail.enabled) return;
     if (!isMutatingMethod(request.method)) return;
     const path = pathOnly(request.url);
@@ -671,7 +676,7 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
     const routePattern =
       (request as unknown as { routeOptions?: { url?: string } }).routeOptions?.url ?? path;
 
-    auditTrail.record({
+    await auditTrail.record({
       id: crypto.randomUUID(),
       timestamp: new Date().toISOString(),
       action: `${request.method.toLowerCase()} ${routePattern}`,
@@ -693,7 +698,17 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
         : {}),
       correlationId: request.id,
     });
-  });
+  };
+  if (spool) {
+    // An acknowledged HTTP mutation must survive a source restart even
+    // while both Kafka and Redis are unavailable.
+    app.addHook('onSend', async (request, reply, payload) => {
+      await recordMutation(request, reply);
+      return payload;
+    });
+  } else {
+    app.addHook('onResponse', recordMutation);
+  }
 
   // Reject prototype-pollution keys and non-JSON bodies before any handler or
   // route validator sees them (see input-guard.ts).

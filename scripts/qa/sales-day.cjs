@@ -43,17 +43,30 @@ module.exports = async function salesDay(input) {
   for (const a of [manager, seller, reader, admin]) assert.equal(new URL(a.p.url()).origin, origin);
   const failed = [], results = [];
   const log = data => console.log(JSON.stringify({probe:'sales-day',...data}));
+  // One action is one deliberate UI interaction, irrespective of keystrokes.
+  // Exclude fixture creation, direct API replays and scripted page visits.
+  let actions, started;
+  const act = async (type, perform) => {
+    if (!actions.length) started = performance.now();
+    actions.push(type);
+    return perform();
+  };
+  const measure = () => ({
+    steps:actions.length, actions:[...actions],
+    interactionMs:actions.length ? Math.round(performance.now()-started) : null,
+  });
   let stage = '';
   const check = async (name, fn) => {
     const t = Date.now();
+    actions = [];
     stage = 'begin';
     try {
       const extra = await fn();
       results.push(name);
-      log({name,status:'pass',ms:Date.now()-t,...extra});
+      log({name,status:'pass',ms:Date.now()-t,...measure(),...extra});
     } catch (e) {
       failed.push(name);
-      log({name,status:'fail',stage,ms:Date.now()-t,error:e.name,
+      log({name,status:'fail',stage,ms:Date.now()-t,...measure(),error:e.name,
         line:Number(e.stack?.match(/sales-day\.cjs:(\d+)/)?.[1])||0,
         http:Number(String(e.message).match(/\b([45]\d\d)\b/)?.[1])||undefined});
     }
@@ -70,12 +83,12 @@ module.exports = async function salesDay(input) {
     const p = await go(actor,viaLink?'/dashboard':'/dashboard/sales');
     if (viaLink) {
       const nav = p.getByRole('navigation',{name:'Workspace actions'});
-      await nav.locator('a[href="/dashboard/sales"]').click();
+      await act('open-sales',()=>nav.locator('a[href="/dashboard/sales"]').click());
       await p.waitForURL(u=>u.pathname==='/dashboard/sales');
     }
     const control=btn(p.locator('.sales-dashboard'),'My day');
     await control.waitFor();
-    if(await control.getAttribute('aria-pressed')!=='true') await control.click();
+    if(await control.getAttribute('aria-pressed')!=='true') await act('my-day',()=>control.click());
     const grid=p.locator('.sales-dashboard .dayGrid:visible');
     await grid.waitFor();
     return grid;
@@ -83,7 +96,7 @@ module.exports = async function salesDay(input) {
   const row=(grid,title)=>grid.locator('button.taskLine').filter({hasText:title});
   const choose=async(grid,title)=>{
     const item=row(grid,title);
-    await item.click();
+    await act('select-item',()=>item.click());
     assert.equal(await item.getAttribute('aria-pressed'),'true');
     const panel=grid.locator('.taskDetail');
     await panel.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -133,7 +146,7 @@ module.exports = async function salesDay(input) {
     assert(index(call.subject)>=0 && index(call.subject)<index(task.subject));
     const panel=await choose(grid,call.subject);
     await btn(panel,'Log Call').waitFor();
-    await btn(grid,'Next item').press('Enter');
+    await act('advance',()=>btn(grid,'Next item').press('Enter'));
     assert.equal(await row(grid,call.subject).getAttribute('aria-pressed'),'false');
     assert.equal(await grid.locator('button.taskLine[aria-pressed=true]').count(),1);
   });
@@ -165,7 +178,8 @@ module.exports = async function salesDay(input) {
       const panel=await choose(grid,task.subject);
       const before=await read(seller,task);
       stage='snooze action';
-      const {data,request}=await wire(seller,'PATCH','/activities/'+task.id+'/reschedule',()=>btn(panel,'+30 min').click());
+      const {data,request}=await wire(seller,'PATCH','/activities/'+task.id+'/reschedule',()=>act('snooze',()=>btn(panel,'+30 min').click()));
+      const snooze = measure();
       assert.equal(request.headers()['if-match'],JSON.stringify(before.updatedAt));
       assert.equal(Date.parse(data.dueDate)-Date.parse(before.dueDate),1800000);
       await grid.getByText(/Rescheduled/).first().waitFor();
@@ -178,6 +192,7 @@ module.exports = async function salesDay(input) {
       await time.waitFor();
       assert.equal(Date.parse(await time.getAttribute('datetime')),Date.parse(data.dueDate));
       assert.equal((await read(seller,task)).dueDate,data.dueDate);
+      return {snooze};
     } finally { if(prior)await p.setViewportSize(prior); }
   });
 
@@ -186,11 +201,12 @@ module.exports = async function salesDay(input) {
     stage='outcome selection';
     const grid=await day(seller,false);
     const panel=await choose(grid,task.subject);
-    await panel.getByLabel('Task outcome').selectOption('NO_ANSWER');
+    await act('choose-outcome',()=>panel.getByLabel('Task outcome').selectOption('NO_ANSWER'));
     const subject='Sales day return call '+id;
-    await panel.getByLabel('Follow-up task').fill(subject);
+    await act('name-callback',()=>panel.getByLabel('Follow-up task').fill(subject));
     stage='complete and schedule';
-    const {request}=await wire(seller,'POST','/activities/'+task.id+'/complete',()=>btn(panel,'Complete and schedule').click());
+    const {request}=await wire(seller,'POST','/activities/'+task.id+'/complete',()=>act('schedule',()=>btn(panel,'Complete and schedule').click()));
+    const completion=measure();
     const body=request.postDataJSON();
     assert.equal(body.outcome,'NO_ANSWER');
     assert(body.followUp?.requestId && Date.parse(body.followUp.dueDate)>Date.now());
@@ -205,6 +221,7 @@ module.exports = async function salesDay(input) {
     const page=await req(seller,'crm/activities?accountId='+acc.id+'&limit=100');
     assert.equal(page.total,page.data.length);
     const follow=page.data.filter(a=>a.customFields?.followUpOf===task.id);
+    log({stage:'callback-reconciliation',scheduled:follow.length,duplicates:Math.max(0,follow.length-1)});
     assert.equal(follow.length,1);
     assert.equal(follow[0].subject,subject);
     assert.equal(follow[0].ownerId,uid(seller));
@@ -217,7 +234,7 @@ module.exports = async function salesDay(input) {
     stage='verify customer timeline after reload';
     const accountPage = await go(seller, '/accounts/' + acc.id);
     const {data:timeline} = await wire(seller, 'GET', '/accounts/' + acc.id + '/timeline',
-      () => btn(accountPage, 'Timeline').click());
+      () => act('verify-timeline',()=>btn(accountPage, 'Timeline').click()));
     const original = timeline.data.filter(e => e.id === 'activity:' + task.id);
     const callbacks = timeline.data.filter(e => e.id === 'activity:' + follow[0].id);
     assert.equal(original.length, 1);
@@ -231,7 +248,7 @@ module.exports = async function salesDay(input) {
       await entry.waitFor();
       assert.equal(await entry.count(), 1);
     }
-    return {callbacks:follow.length, timelineCallbacks:callbacks.length};
+    return {completion,callbacks:follow.length, timelineCallbacks:callbacks.length,duplicateCallbacks:Math.max(0,follow.length-1)};
   });
 
   await check('Manager transfer and recipient My Day',async()=>{
@@ -243,10 +260,12 @@ module.exports = async function salesDay(input) {
     const panel=await choose(grid,transfer.subject);
     stage='eligible assignees';
     const select=panel.getByLabel('New owner');
-    await select.selectOption(uid(seller));
+    await act('choose-owner',()=>select.selectOption(uid(seller)));
     assert.equal(await select.locator('option[value="'+uid(reader)+'"]').count(),0);
     stage='transfer task';
-    const {data,request}=await wire(manager,'PATCH','/activities/'+transfer.id,()=>btn(panel,'Reassign').click());
+    const {data,request}=await wire(manager,'PATCH','/activities/'+transfer.id,()=>act('transfer',()=>btn(panel,'Reassign').click()));
+    const transferTime=performance.now();
+    const transferMetrics=measure();
     assert.equal(request.headers()['if-match'],JSON.stringify(transfer.updatedAt));
     assert.equal(data.ownerId,uid(seller));
     await row(grid,transfer.subject).waitFor({state:'detached'});
@@ -263,12 +282,14 @@ module.exports = async function salesDay(input) {
     try {
       const received=await day(seller,false);
       await row(received,transfer.subject).waitFor();
+      const visibleMs=Math.round(performance.now()-transferTime);
       assert.equal(await row(received,transfer.subject).count(),1);
       const handedOff=await choose(received,transfer.subject);
       await handedOff.getByText('Account unavailable in your scope',{exact:true}).waitFor();
       assert.equal(await handedOff.getByText(company.name,{exact:true}).count(),0);
       assert.equal(await btn(handedOff,'Log Call').count(),0);
       assert.equal(detailRequests,0,'Private account fetched from My Day');
+      return {transfer:transferMetrics,recipientVisibleMs:visibleMs};
     } finally {
       seller.p.off('request',observe);
     }
@@ -297,7 +318,7 @@ module.exports = async function salesDay(input) {
     await p.getByRole('heading',{name:'AI Models',exact:true}).waitFor();
     await btn(p,'Retrain lead_conversion').waitFor();
     stage='admin deal training';
-    const {data:result}=await wire(admin,'POST',models+'/retrain',()=>btn(p,'Retrain deal_win').click());
+    const {data:result}=await wire(admin,'POST',models+'/retrain',()=>act('retrain',()=>btn(p,'Retrain deal_win').click()));
     assert.equal(result.kind,'deal_win');
     assert.equal(typeof result.trained,'boolean');
     if (!result.trained) {
@@ -315,12 +336,12 @@ module.exports = async function salesDay(input) {
     const modelRow=p.locator('tbody tr').filter({hasText:'deal win'}).filter({has:btn(p,'Roll back')});
     await modelRow.getByText(/Held out/).waitFor();
     stage='rollback cancellation';
-    await btn(modelRow,'Roll back').click();
-    await btn(modelRow,'Cancel').click();
+    await act('review-rollback',()=>btn(modelRow,'Roll back').click());
+    await act('cancel-rollback',()=>btn(modelRow,'Cancel').click());
     assert.equal((await list()).find(m=>m.kind==='deal_win' && m.isActive)?.id,current.id);
     stage='rollback and replay';
-    await btn(modelRow,'Roll back').click();
-    await wire(admin,'POST',models+'/rollback',()=>btn(modelRow,'Confirm rollback').click());
+    await act('review-rollback',()=>btn(modelRow,'Roll back').click());
+    await wire(admin,'POST',models+'/rollback',()=>act('confirm-rollback',()=>btn(modelRow,'Confirm rollback').click()));
     await direct(admin,'POST',models+'/rollback',{activeId:current.id},409);
     const {data:after}=await wire(admin,'GET',models,()=>p.reload({waitUntil:'domcontentloaded'}));
     assert.deepEqual(identity(after.filter(m=>m.isActive)),identity(before.filter(m=>m.isActive)));

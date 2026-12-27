@@ -27,6 +27,10 @@
  * copy of customer PII; the record identity plus the change event stream is
  * enough to reconstruct intent.
  *
+ * With a disk spool, the HTTP hook waits for an encrypted local write before
+ * sending the response. Kafka remains asynchronous. If local storage fails,
+ * count it and use the bounded legacy queue with optional Redis recovery.
+ *
  * FAILURE MODE: publishing is asynchronous and bounded. An audit publish
  * failure NEVER fails the customer's request (losing a write because the audit
  * pipeline is down is worse than a gap in the trail), but it is logged and
@@ -105,6 +109,7 @@ export interface AuditTrailLogger {
 }
 
 export interface AuditTrailOptions {
+  spool?: AuditRecovery;
   recovery?: AuditRecovery;
   publisher?: AuditPublisher;
   topic?: string;
@@ -208,6 +213,9 @@ export class AuditTrail {
   private readonly logger: AuditTrailLogger;
   private readonly autoDrain: boolean;
   private readonly recovery?: AuditRecovery;
+  private readonly spool?: AuditRecovery;
+  private diskReplay?: Promise<void>;
+  private diskRetryAfter = 0;
   private replayTimer?: ReturnType<typeof setInterval>;
   private replaying?: Promise<void>;
   private retryAfter = 0;
@@ -230,13 +238,30 @@ export class AuditTrail {
     this.logger = options.logger ?? {};
     this.autoDrain = options.autoDrain ?? true;
     this.recovery = options.recovery;
-    if (this.enabled && this.recovery && this.autoDrain) {
+    this.spool = options.spool;
+    if (this.enabled && (this.recovery || this.spool) && this.autoDrain) {
       this.replayTimer = setInterval(() => { void this.replay(); }, 5000);
       this.replayTimer.unref?.();
+      if (this.spool) void this.replayDisk();
     }
   }
 
-  replay(): Promise<void> {
+  async replay(): Promise<void> {
+    // A wedged Redis connection cannot block disk replay.
+    await Promise.all([this.replayDisk(), this.replayRedis()]);
+  }
+
+  private replayDisk(): Promise<void> {
+    if (this.diskReplay) return this.diskReplay;
+    if (!this.spool || this.closing || Date.now() < this.diskRetryAfter) return Promise.resolve();
+    this.diskReplay = this.replayBatch(this.spool).catch(() => {
+      auditEventsTotal.inc({ outcome: 'spool_replay_error' });
+      this.logError('Audit disk spool claim, decryption or acknowledgement failed', {});
+    }).finally(() => { this.diskReplay = undefined; });
+    return this.diskReplay;
+  }
+
+  private replayRedis(): Promise<void> {
     if (this.replaying) return this.replaying;
     if (!this.recovery || this.closing || Date.now() < this.retryAfter) return Promise.resolve();
     this.replaying = this.replayBatch(this.recovery).catch(() => {
@@ -251,13 +276,14 @@ export class AuditTrail {
       const item = await store.claim(this.publishTimeoutMs + 15000);
       if (!item) return;
       if (await this.publishWithDeadline(item.event) !== 'published') {
-        this.retryAfter = Date.now() + 5000;
+        if (store === this.spool) this.diskRetryAfter = Date.now() + 5000;
+        else this.retryAfter = Date.now() + 5000;
         auditEventsTotal.inc({ outcome: 'replay_delayed' });
         return;
       }
       await item.acknowledge();
       this.published++;
-      auditEventsTotal.inc({ outcome: 'recovered' });
+      auditEventsTotal.inc({ outcome: store === this.spool ? 'spool_published' : 'recovered' });
     }
   }
 
@@ -274,9 +300,20 @@ export class AuditTrail {
     }
   }
 
-  /** Enqueue an event. Never throws, never blocks the caller. */
-  record(event: AuditTrailEvent): void {
+  /** Await local durability when configured. Never wait on the broker here. */
+  async record(event: AuditTrailEvent): Promise<void> {
     if (!this.enabled) return;
+    if (this.spool && !this.closing) {
+      try {
+        await this.spool.save(event);
+        auditEventsTotal.inc({ outcome: 'spooled' });
+        if (this.autoDrain) void this.replayDisk();
+        return;
+      } catch {
+        auditEventsTotal.inc({ outcome: 'spool_write_error' });
+        this.logError('Audit disk spool unavailable, using fallback queue', { eventId: event.id });
+      }
+    }
     if (this.closing) {
       // A shutdown flush is in progress or done: this event cannot reach the
       // broker before the process exits, so it is a counted, logged loss rather
@@ -345,7 +382,7 @@ export class AuditTrail {
   private async flushOnClose(): Promise<void> {
     const publishedBefore = this.published;
     const failedBefore = this.failed;
-    await Promise.all([this.drain(), this.replaying]);
+    await Promise.all([this.drain(), this.replaying, this.diskReplay]);
 
     // A `record()` that landed between the drain's last queue check and the
     // drain promise clearing is still in the queue and can no longer be

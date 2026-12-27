@@ -136,6 +136,7 @@ function TicketDetailPageContent() {
 
   const transition = useTransitionTicket();
   const [finish, setFinish] = useState<TicketStatus | null>(null);
+  const [finishRevision, setFinishRevision] = useState('');
   const [disposition, setDisposition] = useState('ANSWERED');
   const [resolution, setResolution] = useState('');
   const finishing = useRef(false);
@@ -229,9 +230,13 @@ function TicketDetailPageContent() {
                 disabled={transition.isPending || nextStatuses.length === 0}
                 onChange={(e) => {
                   const to = e.target.value as TicketStatus;
-                  if (to === 'RESOLVED' || (to === 'CLOSED' && !ticket.resolvedAt)) { setFinish(to); return; }
+                  if (to === 'RESOLVED' || (to === 'CLOSED' && !ticket.resolvedAt)) {
+                    setFinishRevision(ticket.updatedAt);
+                    setFinish(to);
+                    return;
+                  }
                   setFinish(null);
-                  if (to) transition.mutate({ id: ticket.id, status: to });
+                  if (to) transition.mutate({ id: ticket.id, status: to, expectedUpdatedAt: ticket.updatedAt });
                 }}
               >
                 <option value="">{nextStatuses.length ? 'Select…' : 'No moves'}</option>
@@ -256,14 +261,17 @@ function TicketDetailPageContent() {
                 <textarea className="w-full rounded border p-2" maxLength={1000} value={resolution} onChange={e=>setResolution(e.target.value)} placeholder="Describe the outcome in at least five characters" />
               </label>
               {!ticket.assigneeId && <p>Assign a resolver first.</p>}
+              {finishRevision !== ticket.updatedAt && (
+                <p role="alert">This ticket changed while you were writing. Review the latest details and select the status again. Your note will be kept.</p>
+              )}
               {disposition === 'ANSWERED' ? !ticket.firstRespondedAt && <p>Save a public reply before marking this answered.</p> : <p>Exception recorded in history. No new satisfaction survey will be requested.</p>}
               <div className="flex gap-4">
                 <button type="button" className="rounded bg-primary px-3 py-2 text-white disabled:opacity-50"
-                  disabled={!ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
+                  disabled={finishRevision !== ticket.updatedAt || !ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
                   onClick={()=>{
                     if (finishing.current) return;
                     finishing.current = true;
-                    transition.mutate({id: ticket.id, status: finish, disposition, resolution: resolution.trim()}, {
+                    transition.mutate({id: ticket.id, status: finish, expectedUpdatedAt: finishRevision, disposition, resolution: resolution.trim()}, {
                       onSuccess:()=>{setFinish(null);setDisposition('ANSWERED');setResolution('');},
                       onSettled:()=>{ finishing.current = false; },
                     });

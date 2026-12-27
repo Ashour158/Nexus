@@ -280,16 +280,36 @@ export async function readLedger(prisma: PlanningPrisma, jwt: JwtPayload, key: s
     ledger = await liveLedger(prisma, jwt, period, roots, crm);
   }
   let accuracy: ReturnType<typeof evaluateCommitments> = null;
+  let accuracyUnavailable: string | null = null;
+  if (measure && !writablePeriod(period) && (!freeze || !writablePeriod(period, freeze.createdAt))) {
+    accuracyUnavailable = 'No forecast was captured before the period closed.';
+  }
   if (measure && freeze && !writablePeriod(period) && writablePeriod(period, freeze.createdAt)) {
     const source = await readCrm(jwt, period, auth, freeze.createdAt.toISOString()).catch(error => {
       if (error.statusCode !== 503) throw error;
       return null;
     });
+    if (source?.scopedOwners) {
+      const stillVisible = new Set(source.scopedOwners);
+      if (ledger.reps.some(rep => !stillVisible.has(rep.repId))) {
+        throw new LedgerError(403, 'Forecast access changed. Refresh to see the current reporting scope.');
+      }
+    }
     if (source) accuracy = evaluateCommitments(ledger, freeze.createdAt, source);
+    if (!accuracy) {
+      accuracyUnavailable = !source ? 'Current booking data could not be loaded. Retry the comparison.' :
+        !source.fxAsOf || !source.baseCurrency || ledger.baseCurrency !== source.baseCurrency
+          ? 'Current exchange rates and the frozen base currency must match before comparing bookings.' :
+        source.wonSince !== freeze.createdAt.toISOString() ? 'The booking source did not confirm the forecast cutoff.' :
+        !ledger.reps.some(row => row.submitted) ? 'No submitted commitments are visible in your reporting scope.' :
+        source.data.some(row => row.excludedFx?.won && ledger.reps.some(rep => rep.repId === row.ownerId))
+          ? 'Some booked wins lack exchange rates. Review the currency settings.' :
+        'The booking source could not verify fresh, comparable closing data. Refresh before comparing.';
+    }
   }
   const sum = (key: 'repCommit' | 'finalForecast') => ledger.reps.some(row => row[key] == null) ? null :
     ledger.reps.reduce((total, row) => total.plus(row[key]!), new Decimal(0)).toNumber();
-  return { ...ledger, accuracy, coverageCheck: checkCoverage(ledger), frozenAt: freeze?.createdAt ?? null,
+  return { ...ledger, accuracy, accuracyUnavailable, coverageCheck: checkCoverage(ledger), frozenAt: freeze?.createdAt ?? null,
     totals: { repTotal: sum('repCommit'), managerTotal: sum('finalForecast') } };
 }
 

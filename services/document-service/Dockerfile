@@ -45,6 +45,7 @@ RUN apk add --no-cache openssl chromium nss freetype harfbuzz ttf-freefont font-
  && if [ ! -x /usr/bin/chromium ]; then ln -s /usr/bin/chromium-browser /usr/bin/chromium; fi \
  && ln -sf /app/node_modules /node_modules
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium PUPPETEER_SKIP_DOWNLOAD=true
+RUN mkdir -p /var/lib/nexus/audit-spool && chown 1001:1001 /var/lib/nexus/audit-spool && chmod 0700 /var/lib/nexus/audit-spool
 USER service
 RUN /usr/bin/chromium --version
 EXPOSE 3016

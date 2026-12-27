@@ -18,17 +18,34 @@ export interface AuditRecovery {
   claim(leaseMs: number): Promise<{ event: AuditTrailEvent; acknowledge(): Promise<void> } | null>;
 }
 
-export function auditRecovery(redis: Pick<Redis, 'eval' | 'zrem'>, service: string, secret: string): AuditRecovery {
-  const bucket = 'audit:retry:v1:' + service;
+export function auditCodec(bucket: string, secret: string) {
   const key = Buffer.from(hkdfSync('sha256', secret, 'nexus-audit-v1', bucket, 32));
   const context = Buffer.from(bucket);
   return {
-    async save(event) {
+    seal(event: AuditTrailEvent) {
       const iv = randomBytes(12);
       const cipher = createCipheriv('aes-256-gcm', key, iv);
       cipher.setAAD(context);
       const body = Buffer.concat([cipher.update(JSON.stringify(event)), cipher.final()]);
-      const value = Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+      return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+    },
+    open(value: string) {
+      const packet = Buffer.from(value, 'base64');
+      const decipher = createDecipheriv('aes-256-gcm', key, packet.subarray(0, 12));
+      decipher.setAAD(context);
+      decipher.setAuthTag(packet.subarray(12, 28));
+      const json = Buffer.concat([decipher.update(packet.subarray(28)), decipher.final()]);
+      return JSON.parse(json.toString('utf8')) as AuditTrailEvent;
+    },
+  };
+}
+
+export function auditRecovery(redis: Pick<Redis, 'eval' | 'zrem'>, service: string, secret: string): AuditRecovery {
+  const bucket = 'audit:retry:v1:' + service;
+  const codec = auditCodec(bucket, secret);
+  return {
+    async save(event) {
+      const value = codec.seal(event);
       if (value.length > 65536 || await redis.eval(SAVE, 1, bucket, Date.now(), value) !== 1) {
         throw new Error('Audit recovery capacity exceeded');
       }
@@ -37,13 +54,8 @@ export function auditRecovery(redis: Pick<Redis, 'eval' | 'zrem'>, service: stri
       const now = Date.now();
       const value = await redis.eval(CLAIM, 1, bucket, now, now + leaseMs);
       if (typeof value !== 'string') return null;
-      const packet = Buffer.from(value, 'base64');
-      const decipher = createDecipheriv('aes-256-gcm', key, packet.subarray(0, 12));
-      decipher.setAAD(context);
-      decipher.setAuthTag(packet.subarray(12, 28));
-      const json = Buffer.concat([decipher.update(packet.subarray(28)), decipher.final()]);
       return {
-        event: JSON.parse(json.toString('utf8')) as AuditTrailEvent,
+        event: codec.open(value),
         async acknowledge() { await redis.zrem(bucket, value); },
       };
     },

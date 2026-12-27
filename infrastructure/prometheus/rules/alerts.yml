@@ -108,6 +108,52 @@ groups:
 
   - name: nexus-audit
     rules:
+      # Counters are instantiated on the first event. Include newly appeared
+      # non-zero series even when increase() has no baseline sample.
+      - alert: NexusAuditSpoolError
+        expr: |
+          (increase(nexus_audit_events_total{job="nexus-services",outcome=~"spool_write_error|spool_replay_error"}[10m]) > 0)
+          or
+          ((nexus_audit_events_total{job="nexus-services",outcome=~"spool_write_error|spool_replay_error"} > 0)
+            unless nexus_audit_events_total{job="nexus-services",outcome=~"spool_write_error|spool_replay_error"} offset 10m)
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Audit disk recovery degraded on {{ $labels.instance }}'
+          description: 'Inspect {{ $labels.outcome }}, volume owner, free blocks and inodes, and key version. Preserve the volume. See docs/runbooks/audit-spool.md.'
+
+      - alert: NexusAuditReplayDelayed
+        expr: |
+          sum by (instance) (
+            increase(nexus_audit_events_total{job="nexus-services",outcome=~"replay_error|replay_delayed"}[5m])
+          ) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Audit delivery retries on {{ $labels.instance }}'
+          description: 'Check Kafka acknowledgements, Redis availability and the disk queue. Reconcile destination IDs before closing. See docs/runbooks/audit-spool.md.'
+
+      # A growth signal, not an inventory. A restart or a second replica
+      # publishing from the same directory changes the per-instance baseline.
+      - alert: NexusAuditSpoolGrowing
+        expr: |
+          (
+            sum by (instance) (increase(nexus_audit_events_total{job="nexus-services",outcome="spooled"}[5m]))
+            -
+            (
+              sum by (instance) (increase(nexus_audit_events_total{job="nexus-services",outcome="spool_published"}[5m]))
+              or
+              0 * sum by (instance) (increase(nexus_audit_events_total{job="nexus-services",outcome="spooled"}[5m]))
+            )
+          ) > 500
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Audit backlog growing on {{ $labels.instance }}'
+          description: 'Net growth exceeded 500 entries in five minutes. Measure remaining slots and restore delivery. See docs/runbooks/audit-spool.md.'
+
       # The audit trail is a compliance path, so a dropped or timed-out publish is
       # a gap in the trail rather than a performance detail. Nothing else about a
       # gap is visible: the customer's request still succeeds and the service

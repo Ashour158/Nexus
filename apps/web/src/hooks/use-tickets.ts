@@ -325,16 +325,25 @@ export function useAssignTicket() {
 
 export function useTransitionTicket() {
   const qc = useQueryClient();
-  return useMutation<Ticket, Error, { id: string; status: TicketStatus; disposition?: string; resolution?: string }>({
-    mutationFn: ({ id, status, disposition, resolution }) =>
-      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status, disposition, resolution }),
+  return useMutation<Ticket, Error, { id: string; status: TicketStatus; expectedUpdatedAt: string; disposition?: string; resolution?: string }>({
+    mutationFn: ({ id, status, expectedUpdatedAt, disposition, resolution }) =>
+      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status, expectedUpdatedAt, disposition, resolution }),
     onSuccess: (_t, { id }) => {
       qc.invalidateQueries({ queryKey: ticketKeys.detail(id) });
       qc.invalidateQueries({ queryKey: ticketKeys.lists() });
       qc.invalidateQueries({ queryKey: ticketKeys.history(id) });
       notify.success('Status updated');
     },
-    onError: (err) => notify.error('Failed to change status', err.message),
+    onError: (err, { id }) => {
+      const failure = err as Error & { status?:number; response?: {status?:number}; code?:string };
+      if (failure.status === 409 || failure.response?.status === 409 || failure.code === 'CONFLICT') {
+        void qc.invalidateQueries({ queryKey: ticketKeys.detail(id) });
+        void qc.invalidateQueries({ queryKey: ticketKeys.lists() });
+        notify.error('Ticket changed', 'Review the latest status and assignee before continuing.');
+        return;
+      }
+      notify.error('Failed to change status', err.message);
+    },
   });
 }
 

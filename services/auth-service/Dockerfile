@@ -33,6 +33,7 @@ COPY --from=builder --chown=service:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=service:nodejs /app/packages ./packages
 
 RUN apk add --no-cache openssl && ln -sf /app/node_modules /node_modules
+RUN mkdir -p /var/lib/nexus/audit-spool && chown 1001:1001 /var/lib/nexus/audit-spool && chmod 0700 /var/lib/nexus/audit-spool
 USER service
 EXPOSE 3000
 ENV NODE_ENV=production PORT=3000

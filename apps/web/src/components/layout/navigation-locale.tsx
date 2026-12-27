@@ -11,6 +11,8 @@ const labels: Record<string, string> = {
   ...arabic.nav,
   'Checking account access…': 'جارٍ التحقق من صلاحية الوصول إلى الحساب…',
   'Retry account access': 'إعادة التحقق من صلاحية الوصول إلى الحساب',
+  'Retry account details': 'إعادة تحميل بيانات الحساب',
+  'Retry record lookup': 'إعادة محاولة تحميل السجل',
   'Account unavailable in your scope': 'الحساب خارج نطاق صلاحياتك',
   'Retry customer names': 'إعادة تحميل أسماء العملاء',
   'Retry customer name': 'إعادة تحميل اسم العميل',

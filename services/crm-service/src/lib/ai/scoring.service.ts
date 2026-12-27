@@ -205,7 +205,7 @@ async function assembleDealFeatureInput(
   dealId: string
 ): Promise<{ input: DealFeatureInput; healthRecs: string[] } | null> {
   const deal = await prisma.deal.findFirst({
-    where: { id: dealId, tenantId },
+    where: { id: dealId, tenantId, status: 'OPEN', deletedAt: null },
     include: { stage: true },
   });
   if (!deal) return null;

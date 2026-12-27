@@ -23,6 +23,9 @@ export function RecordBoundary({ collection, children }: { collection: RecordCol
         <h1 className="font-semibold">{ar ? 'السجل غير متاح' : 'Record unavailable'}</h1>
         <p>{ar ? 'قد يكون السجل محذوفًا أو لم تتم مشاركته معك. اطلب من المالك التحقق من الوصول.'
           : 'This record may have been removed or may not be shared with you. Ask the owner to check access.'}</p>
+        {access.canRecheck && <button type="button" className="text-primary underline" onClick={() => void access.retry()}>
+          {ar ? 'إعادة التحقق من المشاركة' : 'Check sharing again'}
+        </button>}
       </>}
       <Link className="block text-primary underline" href={'/' + collection}>{ar ? 'العودة إلى القائمة' : 'Back to list'}</Link>
     </section>

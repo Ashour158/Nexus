@@ -49,3 +49,22 @@ it('retries an unavailable scope check before requesting customer contact detail
   expect(probe.detail).toHaveBeenCalledTimes(1);
   expect(probe.detail).toHaveBeenCalledWith('/accounts/manager-account', expect.objectContaining({quietAccessDenied:true}));
 });
+
+it('recovers from a failed customer lookup without misreporting a permissions problem', async () => {
+  probe.check.mockResolvedValue({readable:true});
+  probe.detail.mockRejectedValueOnce({response:{status:503}});
+  mount();
+  fireEvent.click(await screen.findByRole('button', {name:'Retry account details'}));
+  expect(await screen.findByText('5550100')).toBeTruthy();
+  expect(probe.detail).toHaveBeenCalledTimes(2);
+});
+
+it.each([403,404])('keeps details private when the account becomes inaccessible after preflight (%i)', async status => {
+  probe.check.mockResolvedValue({readable:true});
+  probe.detail.mockRejectedValueOnce({response:{status}});
+  mount();
+  expect(await screen.findByText('Account unavailable in your scope')).toBeTruthy();
+  expect(screen.queryByRole('button', {name:'Retry account details'})).toBeNull();
+  expect(screen.queryByText('5550100')).toBeNull();
+  expect(probe.detail).toHaveBeenCalledTimes(1);
+});

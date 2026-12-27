@@ -142,16 +142,6 @@
       "added_in": "bc7d128f"
     },
     {
-      "file": "services/metadata-service/src/services/promotion.service.ts",
-      "site": "metadataChange.updateMany",
-      "occurrence": 1,
-      "line": 424,
-      "reason": "The gate cannot follow this receiver yet (could not be resolved: `prisma` is not bound, imported or a parameter in services/metadata-service/src/index.ts). Carried here as the gate's own debt: the next fix is to make the resolver follow this client, and the site is then judged on what it finds.",
-      "owner": "tenant-binding campaign (Instinct agent)",
-      "added": "2026-12-16",
-      "added_in": "bc7d128f"
-    },
-    {
       "file": "services/search-service/src/routes/saved-search.routes.ts",
       "site": "recentSearch.deleteMany",
       "occurrence": 1,

@@ -380,7 +380,7 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
     });
 
     const claim = await tx.metadataChange.updateMany({
-      where: { ...where, id: { in: changes.map((c) => String(c.id)) } },
+      where: { ...where, tenantId: input.tenantId, id: { in: changes.map((c) => String(c.id)) } },
       data: { promotionId: String(promotion.id) },
     });
 
@@ -618,8 +618,10 @@ export async function discardChanges(
 ): Promise<{ discarded: number }> {
   const env = await resolveEnv(prisma, tenantId, environment);
   if (env.kind === 'production') throw new PromotionRefusedError('production has no staged changes to discard');
-  const where: Row = { tenantId, environmentId: env.id, status: 'pending' };
-  if (changeIds?.length) where.id = { in: changeIds };
-  const result = await prisma.metadataChange.updateMany({ where, data: { status: 'discarded' } });
+  const result = await prisma.metadataChange.updateMany({
+    where: { tenantId, environmentId: env.id, status: 'pending', promotionId: null,
+      ...(changeIds ? { id: { in: changeIds } } : {}) },
+    data: { status: 'discarded' },
+  });
   return { discarded: result.count };
 }

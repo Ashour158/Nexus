@@ -195,6 +195,7 @@ suite('environment promotion', () => {
       },
     });
     const promotion = await requestPromotion(db, { tenantId, source: 'sandbox', requestedBy: 'user-requester' });
+    expect(await discardChanges(db, tenantId, 'sandbox', 'user-requester')).toEqual({ discarded: 0 });
     await approvePromotion(db, tenantId, String(promotion.id), 'user-approver');
     await applyPromotion(db, tenantId, String(promotion.id), 'user-approver');
 

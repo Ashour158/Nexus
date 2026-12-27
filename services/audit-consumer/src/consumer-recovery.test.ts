@@ -91,3 +91,15 @@ it.each(['append', 'commit'])('retries the failed audit offset after a lost %s w
     await audit.stop();
   }
 });
+
+it('does not start a runner when subscription completes during shutdown', async () => {
+  const audit = new AuditConsumer('audit-stop-test');
+  let finish!: () => void;
+  mocks.broker.subscribe.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const starting = audit.start({ connect: false });
+  await audit.stop();
+  finish();
+  await starting;
+  expect(mocks.broker.run).not.toHaveBeenCalled();
+  expect(audit.isRunning()).toBe(false);
+});

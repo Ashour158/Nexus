@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { startConsumerUnderDeadline } from './broker-startup.js';
 
 /** A connect that never settles: no broker exists, and none is coming. */
@@ -85,5 +85,56 @@ describe('startConsumerUnderDeadline', () => {
     expect(subscribeAndRun).not.toHaveBeenCalled();
     expect(startup.health().ok).toBe(false);
     expect(startup.health().message).toBe('kafka consumer stopped');
+  });
+});
+
+describe('subscription recovery after Kafka connects', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('backs off on a cold topic, caps retries and becomes healthy only after run resolves', async () => {
+    vi.useFakeTimers();
+    const connect = vi.fn(async () => {});
+    const coldTopic = Object.assign(new Error('This server does not host this topic-partition'), {
+      code: 3, retriable: true,
+    });
+    let finish!: () => void;
+    const running = new Promise<void>(resolve => { finish = resolve; });
+    const subscribeAndRun = vi.fn(() => running)
+      .mockRejectedValueOnce(coldTopic)
+      .mockRejectedValueOnce(coldTopic)
+      .mockRejectedValueOnce(coldTopic);
+    const startup = await startConsumerUnderDeadline({
+      connect, subscribeAndRun, retryInitialDelayMs: 10, retryMaxDelayMs: 15,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(startup.health().message).toContain('topic-partition');
+    expect(startup.health().ok).toBe(false);
+    for (const [i, delay] of [10, 15, 15].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(subscribeAndRun).toHaveBeenCalledTimes(i + 1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(subscribeAndRun).toHaveBeenCalledTimes(4);
+    expect(startup.isSubscribed()).toBe(false);
+    finish();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(startup.health().ok).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(subscribeAndRun).toHaveBeenCalledTimes(4);
+    startup.broker.stop();
+    expect(startup.isSubscribed()).toBe(false);
+    expect(startup.health().message).toContain('stopped');
+  });
+
+  it('cancels a pending subscription retry when stopped after connection', async () => {
+    vi.useFakeTimers();
+    const subscribeAndRun = vi.fn().mockRejectedValue(new Error('no leader'));
+    const startup = await startConsumerUnderDeadline({ connect: async () => {}, subscribeAndRun });
+    await vi.advanceTimersByTimeAsync(0);
+    startup.broker.stop();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(subscribeAndRun).toHaveBeenCalledTimes(1);
+    expect(startup.health().message).toContain('stopped');
   });
 });

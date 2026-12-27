@@ -275,6 +275,8 @@ const assert = require('node:assert/strict');
         return base + url.pathname + url.search;
       };
       await api('/invitations', {email:recipient, roleIds:[roles.find(r => r.name === 'SALES_REP').id]});
+      await adminPage.setViewportSize({width:1280,height:900});
+      await adminPage.context().addCookies([{name:'NEXUS_LOCALE',value:'en',url:base+'/'}]);
       await adminPage.goto(base + '/settings/users');
       await adminPage.getByLabel('Invitation email', {exact:true}).fill(recipient);
       await adminPage.getByRole('button', {name:'Find invitation',exact:true}).click();

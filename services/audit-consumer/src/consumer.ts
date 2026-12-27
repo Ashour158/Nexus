@@ -10,6 +10,7 @@ export class AuditConsumer {
   private consumer: Consumer;
   private prisma: PrismaClient;
   private running = false;
+  private stopped = false;
 
   constructor(groupId: string) {
     this.consumer = getKafkaClient().consumer({
@@ -40,12 +41,14 @@ export class AuditConsumer {
    * `restart: always` turned that into a crash loop whose /health never answered.
    */
   async start(options: { connect?: boolean } = {}): Promise<void> {
+    if (this.stopped) return;
     if (options.connect !== false) await this.consumer.connect();
+    if (this.stopped) return;
     // With no committed offset a recovering group must read retained records,
     // including events published while the consumer was joining. Existing
     // offsets still take precedence and AuditLog.id deduplicates redelivery.
     await this.consumer.subscribe({ topic: TOPIC, fromBeginning: true });
-    this.running = true;
+    if (this.stopped) return;
 
     await this.consumer.run({
       autoCommit: false,
@@ -75,6 +78,7 @@ export class AuditConsumer {
         }
       },
     });
+    this.running = !this.stopped;
   }
 
   private async processMessage(message: EachMessagePayload['message']): Promise<void> {
@@ -143,6 +147,7 @@ export class AuditConsumer {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     this.running = false;
     await this.consumer.disconnect();
     await this.prisma.$disconnect();

@@ -7,10 +7,10 @@ import { PaymentSchedulePanel, ScheduleHistory } from './PaymentSchedulePanel';
 import { ContractSettlementDialog } from './ContractSettlementDialog';
 
 vi.mock('@/lib/api-client', () => ({
-  apiClients: { finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } },
+  apiClients: { tickets: { get: vi.fn() }, finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } },
 }));
 vi.mock('@/stores/auth.store', () => ({
-  useAuthStore: (select: (s: unknown) => unknown) => select({ tenantId: 'tenant', hasPermission: () => true }),
+  useAuthStore: (select: (s: unknown) => unknown) => select({ tenantId: 'tenant', userId: 'finance', hasPermission: () => true }),
 }));
 vi.mock('@/hooks/use-deals', () => ({
   useDeals: () => ({ data: { data: [
@@ -43,6 +43,7 @@ describe('settlement controls', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(api.get).mockResolvedValue(null);
+    vi.mocked(apiClients.tickets.get).mockResolvedValue({ risk: 'REVIEW' });
   });
   afterEach(cleanup);
 
@@ -145,6 +146,7 @@ describe('settlement controls', () => {
   it('limits renewal choices to this account and saves the exact uplift', async () => {
     mount(<ContractSettlementDialog contract={contract} />);
     fireEvent.click(await button('Manage renewal'));
+    await screen.findByText(/Open support issues/);
     expect(screen.queryByText('Different customer')).toBeNull();
     expect(await button('Get renewal quote')).toBeDisabled();
     fill('Renewal deal', 'deal');

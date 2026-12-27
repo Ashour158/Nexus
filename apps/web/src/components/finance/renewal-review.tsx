@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { RenewalSupport } from './renewal-support';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { PaginatedResult } from '@nexus/shared-types';
@@ -80,6 +81,7 @@ function RenewalContext({ contract }: { contract: RenewalContract }) {
     },
   });
   return <div className="mt-1 space-y-1">
+    <RenewalSupport contract={contract} />
     <p>Last account or renewal contact · {last.isError ? 'Unavailable' : last.data ?? 'Checking…'}</p>
     <p>Next renewal task · {next.isError ? 'Unavailable' : next.isLoading ? 'Checking…' : next.data ?
       next.data.subject + ' · ' + (next.data.dueDate ? formatDateTime(next.data.dueDate) : 'No due date') : 'None scheduled'}</p>
@@ -106,7 +108,7 @@ export function RenewalReview({ contract, now }: { contract: RenewalContract & {
       {' by '}{new Date(notice * day).toISOString().slice(0, 10)}
     </p>
     <button className="text-primary underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? 'Hide' : 'Show'} contact, task and quote
+      {expanded ? 'Hide' : 'Show'} contact, task, quote and support risk
     </button>
     {expanded && <RenewalContext contract={contract} />}
   </div>;

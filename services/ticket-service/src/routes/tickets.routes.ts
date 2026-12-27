@@ -178,6 +178,38 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
       return reply.code(201).send({ success: true, data: { number: ticket.number } });
     });
 
+  // Contract readers can check for a support handoff without ticket browsing.
+  // Re-authorize both records on every check, including their current link.
+  app.get('/api/v1/tickets/renewal-risk', {
+    preHandler: [requirePermission(PERMISSIONS.CONTRACTS.READ), requirePermission(PERMISSIONS.ACCOUNTS.READ)],
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { tenantId } = ctx(request);
+    const key = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+    const { contractId, accountId } = z.object({ contractId: key, accountId: key }).strict().parse(request.query);
+    const finance = (process.env.FINANCE_SERVICE_URL ?? 'http://localhost:3002').replace(/\/$/, '');
+    const crm = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
+    const headers = { authorization: request.headers.authorization ?? '', 'x-tenant-id': tenantId };
+    const signal = AbortSignal.timeout(5000);
+    const unavailable = (status: number) => reply.code(status).send({
+      success: false, error: { code: 'SUPPORT_UNAVAILABLE', message: 'Could not verify renewal support risk.', requestId: request.id },
+    });
+    for (const [url, schema] of [
+      [finance + '/api/v1/contracts/' + contractId, z.object({
+        id: z.literal(contractId), accountId: z.literal(accountId), tenantId: z.literal(tenantId), status: z.literal('ACTIVE'),
+      })],
+      [crm + '/api/v1/accounts/' + accountId, z.object({ id: z.literal(accountId), tenantId: z.literal(tenantId) })],
+    ] as const) {
+      const response = await fetch(url, { headers, signal, redirect: 'error' }).catch(() => null);
+      if (!response || response.status >= 500 || response.status === 429) return unavailable(503);
+      if (!response.ok) return unavailable(403);
+      const payload = await response.json().catch(() => null);
+      if (!z.object({ success: z.literal(true), data: schema }).safeParse(payload).success) return unavailable(403);
+    }
+    const risk = await tickets.renewalRisk(tenantId, accountId);
+    return reply.send({ success: true, data: { risk } });
+  });
+
   // SLA queue view. Registered before `/:id` so `sla-status` is not captured as
   // a ticket id. `status`=at_risk|breached selects the queue.
   app.get('/api/v1/tickets/sla-status', { preHandler: requirePermission(R.READ) }, async (request, reply) => {

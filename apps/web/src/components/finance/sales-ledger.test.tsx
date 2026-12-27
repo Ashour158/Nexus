@@ -10,6 +10,7 @@ import type { Quote } from '@/hooks/use-quotes';
 
 const client = vi.hoisted(() => ({
   finance: { get: vi.fn() },
+  tickets: { get: vi.fn() },
   activities: { get: vi.fn(), post: vi.fn() },
   comms: { get: vi.fn(), post: vi.fn() },
 }));
@@ -124,6 +125,19 @@ describe('renewals', () => {
       term('later', 30, 31), { ...term('done', 90, 1), status: 'RENEWED' }], now);
     expect(agenda.due.map(t => t.id)).toEqual(['90', '30', '60']);
     expect(agenda.expiring.map(t => t.id)).toEqual(['30']);
+  });
+  it('treats missing support evidence as unknown until a fresh authorized check succeeds', async () => {
+    client.tickets.get.mockRejectedValueOnce(new Error('forbidden')).mockResolvedValueOnce({ risk: 'ESCALATE' });
+    mount(<RenewalReview contract={{ ...term('renew', 90, 60), renewalDealId: null }} now={now} />);
+    expect(client.tickets.get).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Show contact/ }));
+    await screen.findByText(/Support status unavailable/);
+    expect(screen.queryByText(/No open support/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry support check' }));
+    await screen.findByText(/Escalate open support/);
+    expect(client.tickets.get).toHaveBeenLastCalledWith('/tickets/renewal-risk', expect.objectContaining({
+      params: { contractId: 'renew', accountId: 'a' },
+    }));
   });
   it('isolates the current offer and next task from other contracts', async () => {
     const contract = term('renew', 90, 60);

@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { Decimal } from 'decimal.js';
 import Link from 'next/link';
+import { RenewalSupport } from './renewal-support';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -49,6 +50,7 @@ function RenewalTerms({ contract }: { contract: RenewalContract }) {
   });
   return (
     <form className="space-y-3" onSubmit={e => { e.preventDefault(); if (dealId && !save.isPending) save.mutate(); }}>
+      <RenewalSupport contract={contract} />
       <label className={labelStyle}>
         <span>Find a deal for this account</span>
         <Input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by deal name" />

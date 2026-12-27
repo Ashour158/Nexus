@@ -1398,6 +1398,7 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       CAMPAIGN_SERVICE_URL: http://campaign-service:3025
       KNOWLEDGE_SERVICE_URL: http://knowledge-service:3023
+      FINANCE_SERVICE_URL: http://finance-service:3002
       CRM_SERVICE_URL: http://crm-service:3001
       AUTH_SERVICE_URL: http://auth-service:3000
       PORT: '3029'

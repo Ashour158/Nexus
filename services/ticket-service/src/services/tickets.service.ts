@@ -286,6 +286,29 @@ export function createTicketsService(
   }
 
   return {
+    async renewalRisk(tenantId: string, accountId: string) {
+      // Probe all unresolved cases for the account, independently of pagination.
+      // A paused clock cannot create a new SLA breach. An existing breach stands.
+      const where = { tenantId, accountId, deletedAt: null, status: { notIn: ['RESOLVED', 'CLOSED'] as TicketStatus[] } };
+      const now = new Date();
+      const urgent = await prisma.ticket.findFirst({
+        where: {
+          ...where,
+          OR: [
+            { priority: { in: ['HIGH', 'URGENT'] } },
+            { reopenCount: { gt: 0 } },
+            { slaBreached: true },
+            { slaPausedAt: null, firstRespondedAt: null, firstResponseDueAt: { lt: now } },
+            { slaPausedAt: null, resolvedAt: null, resolutionDueAt: { lt: now } },
+          ],
+        },
+        select: { status: true },
+      });
+      if (urgent) return 'ESCALATE' as const;
+      const open = await prisma.ticket.findFirst({ where, select: { status: true } });
+      return open ? 'REVIEW' as const : 'NO_OPEN_CASES' as const;
+    },
+
     async listTickets(tenantId: string, f: TicketListFilters) {
       const where: Record<string, unknown> = { tenantId, deletedAt: null };
       if (f.status) where.status = f.status;

@@ -6,7 +6,7 @@ import type {
   PaginatedResult,
   TimelineEvent,
 } from '@nexus/shared-types';
-import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
+import { BusinessRuleError, NotFoundError, isTenantScopedClient } from '@nexus/service-utils';
 import type {
   AccountListQuery,
   CreateAccountInput,
@@ -502,23 +502,19 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       }
       if (data.tags !== undefined) { update.tags = data.tags; oldValues.tags = existing.tags; }
 
-      // FieldPermission: strip fields the caller may not write (fail-open).
-      const permResult = await applyFieldPermissions(
-        prisma,
-        tenantId,
-        'account',
-        update as Record<string, unknown>,
-        roles
-      );
-      const safeUpdate = permResult.update as Prisma.AccountUpdateInput;
-
-      // Validation rules run against the post-write record (existing + patch).
-      await enforceValidationRules(
-        prisma,
-        tenantId,
-        'account',
-        mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
-      );
+      const validate = async (db: CrmPrisma) => {
+        const permResult = await applyFieldPermissions(db, tenantId, 'account', update as Record<string, unknown>, roles);
+        const safeUpdate = permResult.update as Prisma.AccountUpdateInput;
+        await enforceValidationRules(
+          db, tenantId, 'account',
+          mergeForValidation(existing as Record<string, unknown>, safeUpdate as Record<string, unknown>)
+        );
+        return { permResult, safeUpdate };
+      };
+      // Only local policy reads share this tenant binding. Custom fields can consult metadata over HTTP.
+      const { permResult, safeUpdate } = isTenantScopedClient(prisma)
+        ? await prisma.$transaction(tx => validate(tx as unknown as CrmPrisma))
+        : await validate(prisma);
 
       await validateCustomFields(prisma,tenantId,'account',safeUpdate.customFields===undefined?existing.customFields:safeUpdate.customFields);
 

@@ -7,6 +7,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
+  isTenantScopedClient,
+  resolveRecordScope,
   NotFoundError,
   PERMISSIONS,
   requirePermission,
@@ -430,19 +432,25 @@ export async function registerAccountsRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
-          // Authorize on unmasked ownership, territory and record ID. Only mask
-          // after both permission scope and the sharing policy have admitted the row.
-          const account = await prisma.account.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
-          if (!account) throw new NotFoundError('Account', id);
-          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization,
-            undefined, { requireCompleteTeam: true });
-          const subordinates = account.ownerId !== jwt.sub
-            ? access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
-            : undefined;
-          if (!await canReadAccountDetail(prisma, jwt, account, subordinates)) {
+          const own = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own';
+          const detail = async (db: CrmPrisma) => {
+            const account = await db.account.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
+            if (!account) throw new NotFoundError('Account', id);
+            const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization,
+              undefined, { requireCompleteTeam: true });
+            // Only explicit grants extend own scope. Team lookup stays outside pooled transactions.
+            const subordinates = !own && account.ownerId !== jwt.sub
+              ? access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
+              : undefined;
+            if (!await canReadAccountDetail(db, jwt, account, subordinates)) return null;
+            return maskFieldPermissions(db, jwt.tenantId, 'account', account, access.roles);
+          };
+          const data = own && isTenantScopedClient(prisma)
+            ? await prisma.$transaction(tx => detail(tx as unknown as CrmPrisma))
+            : await detail(prisma);
+          if (!data) {
             return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
           }
-          const data = await maskFieldPermissions(prisma, jwt.tenantId, 'account', account, access.roles);
           return reply.send({ success: true, data });
         }
       );
@@ -457,10 +465,22 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
-          // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          // Runs BEFORE the review intercept and the write.
-          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization);
+          const authorize = async (db: CrmPrisma) => {
+            await requireEditableInput(db, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
+            return guardRecordWrite(db, jwt, 'account', id, request.headers.authorization);
+          };
+          // Keep all guards and share one tenant binding on owner edits. Pin ownership
+          // for these reads so a concurrent transfer cannot trigger HTTP inside the transaction.
+          const local = isTenantScopedClient(prisma) &&
+            resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own'
+            ? await prisma.$transaction(async tx => {
+              const owned = await tx.account.findFirst({
+                where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub, deletedAt: null }, select: { id: true },
+              });
+              return owned ? authorize(tx as unknown as CrmPrisma) : undefined;
+            }, { isolationLevel: 'RepeatableRead' })
+            : undefined;
+          const guard = local ?? await authorize(prisma);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
@@ -483,7 +503,8 @@ export async function registerAccountsRoutes(
             id,
             data: parsed.data as Record<string, unknown>,
           });
-          return reply.send({ success: true, data: account });
+          const data = await maskFieldPermissions(prisma, jwt.tenantId, 'account', account as Record<string, unknown>, jwt.roles ?? []);
+          return reply.send({ success: true, data });
         }
       );
 

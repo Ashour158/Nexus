@@ -1,3 +1,4 @@
+import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
@@ -14,7 +15,11 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
       !/^\/(qa_[a-z0-9_]+|nexus_suite_crm_service|nexus_crm|nexus_verify_crm)$/.test(target.pathname)) {
     throw Error('Expected isolated local CRM database');
   }
-  const db = new PrismaClient({ datasources: { db: { url } } });
+  const db = new PrismaClient({ datasources: { db: { url } }, log: [{ emit: 'event', level: 'query' }] });
+  let bindings = 0;
+  db.$on('query', ({ query }) => {
+    if (query.startsWith('SELECT set_config(')) bindings++;
+  });
   const tenantId = randomUUID(), ownerId = randomUUID(), reviewer = randomUUID();
   const app = Fastify();
   const publish = vi.fn().mockResolvedValue(null);
@@ -29,6 +34,42 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
     });
     await registerAccountsRoutes(app, db as never, { publish } as never);
     await registerReviewRoutes(app, db as never, { publish } as never);
+    const seller = Fastify();
+    seller.addHook('preHandler', (request, _reply, done) => {
+      Object.assign(request, { user: { tenantId, sub: ownerId, email: 'seller@example.invalid',
+        roles: ['SALES_REP'], permissions: ['accounts:read:own', 'accounts:update'] } });
+      runInTenantScope({ tenantId }, done);
+    });
+    try {
+      const scoped = createTenantScopedClient(db, { onMissingTenant: 'throw' });
+      await registerAccountsRoutes(seller, scoped as never, { publish: vi.fn().mockResolvedValue(null) } as never);
+      const owned = await db.account.create({ data: { tenantId, ownerId, name: 'Seller account', phone: '123456789' } });
+      await db.fieldPermission.create({ data: {
+        tenantId, module: 'account', field: 'phone', roleName: 'SALES_REP', canRead: false, canEdit: false,
+      } });
+      const path = '/api/v1/accounts/' + owned.id;
+      bindings = 0;
+      const read = await seller.inject({ method: 'GET', url: path });
+      expect(read.statusCode, read.body).toBe(200);
+      expect(read.body).not.toContain('123456789');
+      expect(bindings).toBe(1);
+      const edit = () => seller.inject({
+        method: 'PATCH', url: path, payload: { description: 'Edited' },
+        headers: { 'if-match': '"' + owned.updatedAt.toISOString() + '"' },
+      });
+      bindings = 0;
+      const saved = await edit();
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect(saved.json().data.description).toBe('Edited');
+      expect(saved.body).not.toContain('123456789');
+      expect(bindings).toBeLessThanOrEqual(7);
+      expect((await edit()).statusCode).toBe(412);
+      await db.account.update({ where: { id: owned.id }, data: { ownerId: reviewer } });
+      expect((await edit()).statusCode).toBe(403);
+      expect((await seller.inject({ method: 'GET', url: path })).statusCode).toBe(403);
+    } finally {
+      await seller.close();
+    }
     const account = await db.account.create({ data: { tenantId, ownerId, name: 'Before' } });
     const recordId = account.id;
     await db.reviewProcessConfig.create({ data: { tenantId, module: 'account', fields: ['name'] } });

@@ -83,7 +83,7 @@ function isEmpty(v: unknown): boolean {
 }
 
 /** Normalise a field's `options` JSON into a set of allowed string values. */
-function optionValues(options: unknown): Set<string> {
+export function optionValues(options: unknown): Set<string> {
   const out = new Set<string>();
   if (!Array.isArray(options)) return out;
   for (const opt of options) {

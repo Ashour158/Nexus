@@ -1,0 +1,122 @@
+import { z } from 'zod';
+import { NexusError, ValidationError } from '@nexus/service-utils';
+import type { TicketPrisma } from '../prisma.js';
+import type { TicketServiceEntry } from '../../../../node_modules/.prisma/ticket-client/index.js';
+
+const currencies = new Set(Intl.supportedValuesOf('currency'));
+const digits = (currency: string) => new Intl.NumberFormat('en', {
+  style: 'currency', currency,
+}).resolvedOptions().maximumFractionDigits ?? 2;
+
+export const entrySchema = z.union([
+  z.object({
+    requestId: z.string().uuid(),
+    category: z.enum(['LABOR', 'PARTS', 'TRAVEL', 'VENDOR', 'OTHER', 'REVENUE']),
+    sourceLine: z.string().trim().toUpperCase().min(3).max(120).regex(/^[A-Z0-9][A-Z0-9_.:/#-]*$/),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    amount: z.string().regex(/^(?:0|[1-9]\d{0,15})(?:\.\d{1,3})?$/),
+  }).strict().refine(row => currencies.has(row.currency) && /[1-9]/.test(row.amount)
+    && (row.amount.split('.')[1]?.length ?? 0) <= digits(row.currency)),
+  z.object({
+    requestId: z.string().uuid(), reversalOfId: z.string().cuid(), reason: z.string().trim().min(3).max(250),
+  }).strict(),
+]);
+
+type Entry = z.infer<typeof entrySchema>;
+type Amount = Pick<TicketServiceEntry, 'currency' | 'category'> & { amount: string; sign: 1 | -1 };
+const units = (amount: string) => {
+  const [whole, fraction = ''] = amount.split('.');
+  return BigInt(whole + fraction.padEnd(3, '0'));
+};
+function money(value: bigint, currency: string) {
+  const abs = value < 0n ? -value : value;
+  const decimal = (abs % 1000n).toString().padStart(3, '0').slice(0, digits(currency));
+  return (value < 0n ? '-' : '') + String(abs / 1000n) + (decimal ? '.' + decimal : '');
+}
+
+export function summarizeEntries(lines: Amount[]) {
+  const buckets = new Map<string, { costs: bigint; revenue: bigint }>();
+  for (const line of lines) {
+    const row = buckets.get(line.currency) ?? { costs: 0n, revenue: 0n };
+    row[line.category === 'REVENUE' ? 'revenue' : 'costs'] += units(line.amount) * BigInt(line.sign);
+    buckets.set(line.currency, row);
+  }
+  return [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([currency, totals]) => ({
+    currency, costs: money(totals.costs, currency), revenue: money(totals.revenue, currency),
+    contribution: totals.revenue > 0n && totals.costs > 0n ? money(totals.revenue - totals.costs, currency) : null,
+  }));
+}
+
+function conflict(): never {
+  throw new NexusError('CONFLICT', 'Reference already posted, entry already reversed or request changed. Check the ledger.', 409);
+}
+function unavailable(): never {
+  throw new NexusError('NOT_FOUND', 'Ticket or service entry unavailable.', 404);
+}
+
+export function createServiceLedger(prisma: TicketPrisma) {
+  return {
+    async recordServiceEntry(tenantId: string, ticketId: string, actorId: string, body: unknown) {
+      const input = entrySchema.safeParse(body);
+      if (!input.success) throw new ValidationError('Check the source line, currency, positive amount and decimal places.', input.error.flatten());
+      const action: Entry = input.data;
+      return prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Ticket"
+          WHERE "tenantId" = ${tenantId} AND id = ${ticketId} AND "deletedAt" IS NULL FOR UPDATE`;
+        if (!rows.length) return unavailable();
+        const { requestId } = action;
+        const prior = await tx.ticketServiceEntry.findFirst({ where: { tenantId, requestId } });
+        if (prior) {
+          const same = 'reversalOfId' in action
+            ? prior.reversalOfId === action.reversalOfId && prior.reason === action.reason
+            : prior.sourceLine === action.sourceLine && prior.amount.eq(action.amount)
+              && prior.category === action.category && prior.currency === action.currency;
+          if (!same || prior.actorId !== actorId || prior.ticketId !== ticketId) return conflict();
+          return { id: prior.id, replay: true };
+        }
+        let data;
+        if ('reversalOfId' in action) {
+          const original = await tx.ticketServiceEntry.findFirst({
+            where: { tenantId, ticketId, id: action.reversalOfId, reversalOfId: null },
+          });
+          if (!original) return unavailable();
+          data = { ...action, amount: original.amount, currency: original.currency, category: original.category };
+        } else {
+          data = action;
+        }
+        const entry = await tx.ticketServiceEntry.create({ data: { ...data, tenantId, ticketId, actorId } });
+        return { id: entry.id, replay: false };
+      }).catch((err: unknown) => {
+        if ((err as { code?: string }).code === 'P2002') return conflict();
+        throw err;
+      });
+    },
+
+    async serviceLedger(tenantId: string, ticketId: string, page: number) {
+      return prisma.$transaction(async tx => {
+        const ticket = await tx.ticket.findFirst({ where: { tenantId, id: ticketId, deletedAt: null }, select: { id: true } });
+        if (!ticket) return unavailable();
+        const where = { tenantId, ticketId };
+        const amounts: Amount[] = [];
+        for (const sign of [1, -1] as const) {
+          const grouped = await tx.ticketServiceEntry.groupBy({
+            by: ['currency', 'category'], where: { ...where, reversalOfId: sign === 1 ? null : { not: null } },
+            _sum: { amount: true },
+          });
+          for (const group of grouped) {
+            amounts.push({ currency: group.currency, category: group.category, sign, amount: group._sum.amount!.toFixed(3) });
+          }
+        }
+        const entries = await tx.ticketServiceEntry.findMany({
+          where, skip: (page - 1) * 25, take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, actorId: true, category: true, currency: true, amount: true, sourceLine: true,
+            createdAt: true, reason: true, reversal: { select: { id: true } }, reversalOf: { select: { sourceLine: true } } },
+        });
+        return { totals: summarizeEntries(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
+          id: row.id, actorId: row.actorId, category: row.category, currency: row.currency, amount: row.amount.toFixed(digits(row.currency)),
+          sourceLine: row.sourceLine ?? row.reversalOf?.sourceLine, reason: row.reason, reversed: !!row.reversal, createdAt: row.createdAt,
+        })) };
+      }, { isolationLevel: 'RepeatableRead' });
+    },
+  };
+}

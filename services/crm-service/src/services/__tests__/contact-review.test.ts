@@ -9,10 +9,10 @@ function fixture(dismissed: boolean) {
     contact: { findMany: vi.fn().mockResolvedValue([{ id: 'a', ...shared }, { id: 'b', ...shared }]) },
     duplicateGroup: {
       findMany: vi.fn().mockResolvedValueOnce(dismissed ? [{ records }] : []).mockResolvedValue([]),
+      deleteMany: vi.fn(),
       create: vi.fn().mockResolvedValue({ id: 'pair' }),
       findUnique: vi.fn().mockResolvedValue({ entityType: 'contact', status: 'pending', tenantId: 't', records }),
     },
-    duplicateRecord: { createMany: vi.fn() },
   };
   return { db, svc: createDedupService(db as unknown as CrmPrisma) };
 }
@@ -20,9 +20,19 @@ function fixture(dismissed: boolean) {
 describe('Contact duplicate resolution', () => {
   it('loads the account relation and stores pending matches', async () => {
     const { db, svc } = fixture(false);
+    db.duplicateGroup.findMany.mockResolvedValueOnce([{ id: 'previous' }]);
     await expect(svc.runContactScan('t')).resolves.toEqual({ groups: 1 });
     expect(db.contact.findMany.mock.calls[0][0].select.account).toBeTruthy();
-    expect(db.duplicateRecord.createMany.mock.calls[0][0].data).toHaveLength(2);
+    expect(db.duplicateGroup.deleteMany).toHaveBeenCalledWith({
+      where: { tenantId: 't', entityType: 'contact', status: 'pending', id: { in: ['previous'] } },
+    });
+    expect(db.duplicateGroup.create).toHaveBeenCalledWith({ data: {
+      tenantId: 't', entityType: 'contact', status: 'pending',
+      records: { create: [
+        { recordId: 'a', isMaster: true, score: expect.any(Number) },
+        { recordId: 'b', isMaster: false, score: expect.any(Number) },
+      ] },
+    } });
   });
 
   it('keeps dismissed groups out of rescans regardless of record order', async () => {

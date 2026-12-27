@@ -75,6 +75,7 @@ model Ticket {
   updatedAt          DateTime        @updatedAt
   deletedAt          DateTime?
 
+  serviceEntries TicketServiceEntry[]
   comments    TicketComment[]
   events      TicketEvent[]
   csatSurveys CsatSurvey[]
@@ -90,6 +91,31 @@ model Ticket {
   // Cross-tenant SLA breach sweep: unbreached, still-open tickets past a due date.
   @@index([slaBreached, firstResponseDueAt])
   @@index([slaBreached, resolutionDueAt])
+}
+
+/// Posted ticket-level financial evidence. Corrections append an equal reversal.
+model TicketServiceEntry {
+  id            String   @id @default(cuid())
+  tenantId      String
+  ticketId      String
+  ticket        Ticket   @relation(fields: [ticketId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  actorId       String
+  requestId     String
+  category      String
+  amount        Decimal  @db.Decimal(19, 3)
+  currency      String
+  sourceLine    String?
+  reason        String?
+  reversalOfId  String?
+  reversalOf    TicketServiceEntry? @relation("Reversal", fields: [reversalOfId, ticketId, tenantId], references: [id, ticketId, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  reversal      TicketServiceEntry? @relation("Reversal")
+  createdAt     DateTime @default(now())
+
+  @@unique([id, ticketId, tenantId])
+  @@unique([reversalOfId, ticketId, tenantId])
+  @@unique([tenantId, requestId])
+  @@unique([tenantId, sourceLine])
+  @@index([tenantId, ticketId, createdAt, id])
 }
 
 model TicketComment {

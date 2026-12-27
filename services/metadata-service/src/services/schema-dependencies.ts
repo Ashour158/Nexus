@@ -1,6 +1,7 @@
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma, type CustomModuleField } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import { readRollupConfig } from './field-config.js';
+import { optionValues } from './custom-record-validator.js';
 import { referencesField } from './formula-engine.js';
 
 export function changesFieldIdentity(
@@ -81,4 +82,47 @@ export async function assertSchemaChangeSafe(
     select: { name: true },
   });
   if (view) block('Update shared view ' + view.name + ' first.');
+}
+
+/** Protect saved picklist values on direct edits, import previews and imports.
+ * The same option identity as record validation allows label-only changes.
+ */
+export async function assertOptionChangeSafe(
+  db: Prisma.TransactionClient, field: CustomModuleField,
+  next: { type?: string; options?: unknown; defaultValue?: unknown },
+) {
+  const type = (next.type ?? field.type).toUpperCase();
+  if (!['PICKLIST', 'MULTISELECT'].includes(type) ||
+      (next.options === undefined && next.defaultValue === undefined)) return;
+  const sameType = type === field.type.toUpperCase();
+  const previous = sameType ? optionValues(field.options) : new Set<string>();
+  const allowed = optionValues(next.options === undefined ? field.options : next.options);
+  const block = (message: string) => {
+    throw new ValidationError('Cannot change ' + field.apiName + '. ' + message, {});
+  };
+  if (!allowed.size) {
+    // An empty option set accepts arbitrary strings in the record validator.
+    if (previous.size) block('Keep at least one valid option to retain value restrictions.');
+    return;
+  }
+  const fallback = next.defaultValue === undefined ? field.defaultValue : next.defaultValue;
+  if (fallback != null && fallback !== '') {
+    const values = type === 'MULTISELECT' && Array.isArray(fallback) ? fallback : [fallback];
+    if (values.some(value => !allowed.has(String(value)))) {
+      block('Replace the default with an allowed option first.');
+    }
+  }
+  // Identity changes already require an empty field. Reordering or adding
+  // choices does not narrow an existing finite set.
+  if (!sameType || (previous.size && [...previous].every(value => allowed.has(value)))) return;
+
+  // JSONB containment tests a scalar choice or every member of a multiselect.
+  // Check even archived records without reading values into the application.
+  const invalid = await db.$queryRaw<{ found: number }[]>`
+    SELECT 1 AS found FROM "CustomRecord"
+    WHERE "tenantId" = ${field.tenantId} AND "moduleId" = ${field.moduleId}
+      AND (data -> ${field.apiName}::text) NOT IN ('null'::jsonb, '""'::jsonb, '[]'::jsonb)
+      AND NOT ((data -> ${field.apiName}::text) <@ ${JSON.stringify([...allowed])}::jsonb)
+    LIMIT 1`;
+  if (invalid.length) block('Migrate saved choices, including archived records, before removing options.');
 }

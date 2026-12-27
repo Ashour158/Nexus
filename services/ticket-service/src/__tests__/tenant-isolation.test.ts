@@ -13,6 +13,7 @@
  * instead of the tenant's data, which is the production bug this fixes.
  */
 
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createService,
@@ -115,6 +116,47 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
 
   const listTickets = (tenantId: string) =>
     app.inject({ method: 'GET', url: '/api/v1/tickets', headers: { authorization: tokenFor(tenantId) } });
+
+  it('serializes service postings, scopes the evidence and reverses only once', async () => {
+    const ticket = (await createTicket('tenant-a', 'Service delivery')).json().data;
+    const url = '/api/v1/tickets/' + ticket.id + '/service-ledger';
+    const grant = (tenantId: string, extra: string[]) => 'Bearer ' + jwt().sign({
+      sub: 'controller', tenantId, roles: ['ADMIN'], email: 'finance@example.invalid',
+      permissions: ['tickets:read', 'billing:read', ...extra],
+    });
+    const reader = grant('tenant-a', []);
+    const writer = grant('tenant-a', ['tickets:update', 'billing:manage']);
+    const foreign = grant('tenant-b', ['tickets:update', 'billing:manage']);
+    const read = (authorization: string) => app.inject({ method: 'GET', url, headers: { authorization } });
+    const post = (payload: object, authorization = writer) => app.inject({ method: 'POST', url, headers: { authorization }, payload });
+    const expense = { requestId: randomUUID(), category: 'LABOR', sourceLine: 'GL-177/1', amount: '12.345', currency: 'KWD' };
+    expect((await read(tokenFor('tenant-a'))).statusCode).toBe(403);
+    expect((await read(foreign)).statusCode).toBe(404);
+    expect((await post(expense, foreign)).statusCode).toBe(404);
+    expect((await post(expense, reader)).statusCode).toBe(403);
+    const pair = await Promise.all([post(expense), post(expense)]);
+    expect(pair.map(res => res.statusCode).sort()).toEqual([200, 201]);
+    const original = pair[0].json().data.id;
+    expect(pair[1].json().data.id).toEqual(original);
+    expect((await post({ ...expense, amount: '12.346' })).statusCode).toBe(409);
+    expect((await post({ ...expense, sourceLine: 'gl-177/1', requestId: randomUUID() })).statusCode).toBe(409);
+    expect((await post({ ...expense, category: 'REVENUE', amount: '16', sourceLine: 'GL-178/1', requestId: randomUUID() })).statusCode).toBe(201);
+    const statement = (await read(reader)).json().data;
+    expect(statement.totals).toEqual([{ currency: 'KWD', revenue: '16.000', costs: '12.345', contribution: '3.655' }]);
+    expect(statement.entries).toHaveLength(2);
+    expect(statement.entries[0].actorId).toBe('controller');
+    expect(await appClient.ticketServiceEntry.count()).toBe(0);
+    const reverse = { requestId: randomUUID(), reversalOfId: original, reason: 'Wrong cost center' };
+    const attempts = await Promise.all([post(reverse), post({ ...reverse, requestId: randomUUID() })]);
+    expect(attempts.map(res => res.statusCode).sort()).toEqual([201, 409]);
+    const reversal = attempts.find(res => res.statusCode === 201)!.json().data.id;
+    expect((await post({ ...reverse, reversalOfId: reversal, requestId: randomUUID() })).statusCode).toBe(404);
+    const final = (await read(reader)).json().data;
+    expect(final.totals[0]).toEqual({ currency: 'KWD', costs: '0.000', revenue: '16.000', contribution: null });
+    expect(final.entries).toHaveLength(3);
+    expect(final.entries).toContainEqual(expect.objectContaining({ reason: reverse.reason, sourceLine: expense.sourceLine }));
+    expect((await read(foreign)).statusCode).toBe(404);
+  });
 
   it('NEGATIVE CONTROL: the app role with no tenant bound sees nothing', async () => {
     const rows = await appClient.$queryRawUnsafe('SELECT id FROM "Ticket"');

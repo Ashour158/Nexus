@@ -189,3 +189,12 @@ it('allows marketers only the campaign handoff, never general ticket access', ()
   }
   expect(evaluateRouteAccess(perms('MARKETING'), 'POST', '/api/v1/tickets').allowed).toBe(false);
 });
+
+it('routes contract reviewers to the support signal without granting any ticket browsing', () => {
+  const route = '/api/v1/tickets/renewal-risk';
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', route + '?contractId=a').allowed).toBe(true);
+  expect(evaluateRouteAccess(perms('CUSTOMER_SUCCESS'), 'GET', route).allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'POST', route).allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', '/api/v1/tickets').allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', '/api/v1/tickets/t1/service-ledger').allowed).toBe(false);
+});

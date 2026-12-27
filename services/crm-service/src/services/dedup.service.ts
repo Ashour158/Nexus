@@ -429,18 +429,23 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
       const keys = new Set(dismissed.map(g => g.records.map(r => r.recordId).sort().join(',')));
       groups = groups.filter(g => !keys.has(g.records.map(r => r.id).sort().join(',')));
     }
-    const existing = await p.duplicateGroup.findMany({ where: { tenantId, entityType, status: 'pending' }, select: { id: true } });
-    if (existing.length) await p.duplicateGroup.deleteMany({ where: { id: { in: existing.map((g: { id: string }) => g.id) } } });
+    const existing = await prisma.duplicateGroup.findMany({
+      where: { tenantId, entityType, status: 'pending' }, select: { id: true },
+    });
+    if (existing.length) await prisma.duplicateGroup.deleteMany({
+      where: { tenantId, entityType, status: 'pending', id: { in: existing.map(g => g.id) } },
+    });
 
     for (const group of groups) {
-      const created = await p.duplicateGroup.create({ data: { tenantId, entityType, status: 'pending' } });
-      await p.duplicateRecord.createMany({
-        data: group.records.map((r, i) => ({
-          groupId: created.id,
-          recordId: r.id,
-          score: r.score,
-          isMaster: i === 0,
-        })),
+      // DuplicateRecord inherits tenancy from its parent. A nested write binds
+      // every match to this tenant's new group and commits them atomically.
+      await prisma.duplicateGroup.create({
+        data: {
+          tenantId, entityType, status: 'pending',
+          records: { create: group.records.map((r, i) => ({
+            recordId: r.id, score: r.score, isMaster: i === 0,
+          })) },
+        },
       });
     }
 
@@ -538,10 +543,10 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
 
       // Reparent the duplicate's child records to the master (DI-08). Optional-FK
       // relations with no (dealId, contactId) uniqueness can be bulk-updated safely.
-      await tx.activity.updateMany({ where: { contactId: { in: duplicateIds } }, data: { contactId: masterId } });
-      await tx.note.updateMany({ where: { contactId: { in: duplicateIds } }, data: { contactId: masterId } });
+      await tx.activity.updateMany({ where: { tenantId, contactId: { in: duplicateIds } }, data: { contactId: masterId } });
+      await tx.note.updateMany({ where: { tenantId, contactId: { in: duplicateIds } }, data: { contactId: masterId } });
       await tx.quoteProjection.updateMany({ where: { tenantId, contactId: { in: duplicateIds } }, data: { contactId: masterId } });
-      await tx.emailThread.updateMany({ where: { contactId: { in: duplicateIds } }, data: { contactId: masterId } });
+      await tx.emailThread.updateMany({ where: { tenantId, contactId: { in: duplicateIds } }, data: { contactId: masterId } });
       // Polymorphic activity/note rows (entityType/entityId) that point at a contact.
       await tx.activity.updateMany({ where: { tenantId, entityType: { in: ['contact', 'CONTACT'] }, entityId: { in: duplicateIds } }, data: { entityId: masterId } });
       await tx.note.updateMany({ where: { tenantId, entityType: { in: ['contact', 'CONTACT'] }, entityId: { in: duplicateIds } }, data: { entityId: masterId } });

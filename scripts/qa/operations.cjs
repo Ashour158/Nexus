@@ -94,4 +94,52 @@ module.exports = async function operations({ actors, base, id }) {
   await support.getByText('Reopened 1×',{exact:true}).waitFor();
   assert.equal((await get(detailPath)).assigneeId,agent.sub);
   console.log('Verified support assignment, first response, resolution, pending survey and persisted reopen');
+
+  if (process.env.NEXUS_EXTENDED_QA !== '1') return;
+  // Isolated accounting references only. Never attach customer data or issue an invoice.
+  const ledgerPath = detailPath + '/service-ledger';
+  assert.equal(await button(support, 'Show service costs and contribution').count(), 0);
+  const denied = await support.request.get(base + ledgerPath, {
+    headers: { Authorization: 'Bearer ' + token }, maxRedirects: 0,
+  });
+  assert.equal(denied.status(), 403);
+  const admin = actors.ADMIN.p;
+  await admin.goto(base + '/tickets/' + ticketId);
+  const openLedger = async () => button(admin, 'Show service costs and contribution').click();
+  await openLedger();
+  await admin.getByText('No financial evidence posted.', { exact: true }).waitFor();
+  const submit = async name => {
+    const [response] = await Promise.all([
+      admin.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === ledgerPath),
+      button(admin, name).click(),
+    ]);
+    assert.equal(response.status(), 201);
+    assert.equal((await response.json()).data.replay, false);
+  };
+  const record = async (kind, amount, reference) => {
+    await admin.locator('select[name="category"]').selectOption(kind);
+    await admin.locator('select[name="currency"]').selectOption('KWD');
+    await admin.getByLabel('Actual amount', { exact: true }).fill(amount);
+    await admin.getByLabel('Unique accounting line reference', { exact: true }).fill(reference);
+    await submit('Record entry');
+    await button(admin, 'Reverse ' + reference).waitFor();
+  };
+  const costReference = 'DRILL-COST-' + id;
+  await record('LABOR', '12.345', costReference);
+  await admin.getByText(/Needs both revenue and cost evidence/).waitFor();
+  await record('REVENUE', '16.000', 'DRILL-GL-' + id);
+  await admin.getByText(/Contribution 3\.655/).waitFor();
+  await admin.reload();
+  await openLedger();
+  await admin.getByText(/Contribution 3\.655/).waitFor();
+  await button(admin, 'Reverse ' + costReference).click();
+  await admin.getByLabel('Reason for reversal', { exact: true }).fill('Correct isolated test allocation');
+  await submit('Confirm reversal');
+  await admin.getByText('Correct isolated test allocation', { exact: true }).waitFor();
+  await admin.reload();
+  await openLedger();
+  await admin.getByText(/Costs 0\.000 .*Contribution Needs both/).waitFor();
+  assert.equal(await button(admin, 'Reverse ' + costReference).count(), 0);
+  console.log('Verified ticket ledger, exact KWD contribution, persisted reversal and support denial');
+
 };

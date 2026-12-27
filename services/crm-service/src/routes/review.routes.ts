@@ -1,3 +1,5 @@
+import { visibleReviews } from '../lib/review-visibility.js';
+import { reviewedEdit, reviewEvents } from '../lib/review-events.js';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { NexusError, PERMISSIONS, requirePermission, checkPermission, ValidationError } from '@nexus/service-utils';
@@ -63,11 +65,11 @@ const ApproveBody = z.object({ comment: z.string().max(2000).optional() });
 export async function registerReviewRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
-  producer: NexusProducer
+  _producer: NexusProducer
 ): Promise<void> {
   async function applyApprovedChange(
     db: CrmPrisma, module: ReviewModule, recordId: string, changes: Record<string, unknown>,
-    reviewer: JwtPayload, revision: Date,
+    reviewer: JwtPayload, revision: Date, producer: NexusProducer,
   ) {
     const ifMatch = '"' + revision.toISOString() + '"';
     const actor = [reviewer.sub, reviewer.email, reviewer.roles, ifMatch] as const;
@@ -197,17 +199,31 @@ export async function registerReviewRoutes(
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) },
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
-          const { module, status } = request.query as { module?: string; status?: string };
+          const { module, status, before } = request.query as { module?: string; status?: string; before?: string };
+          // A filtered page may contain no readable requests. Continue from
+          // its timestamp boundary without exposing another user's review ID.
+          if (before !== undefined && (typeof before !== 'string' || !/^[0-9]{1,14}[.][1-9][0-9]{0,7}$/.test(before))) {
+            throw new ValidationError('Invalid review cursor', {});
+          }
+          const [millis, tied = 0] = before?.split('.').map(Number) ?? [];
           const rows = await prisma.pendingChange.findMany({
             where: {
               tenantId: jwt.tenantId,
               status: status === 'APPROVED' || status === 'REJECTED' ? status : 'PENDING',
               ...(module ? { module } : {}),
+              ...(millis !== undefined && { createdAt: { lte: new Date(millis) } }),
             },
-            orderBy: { createdAt: 'desc' },
-            take: 200,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            skip: tied,
+            take: 201,
           });
-          return reply.send({ success: true, data: rows });
+          const page = rows.slice(0, 200);
+          const last = page.at(-1)?.createdAt.getTime();
+          const nextCursor = rows.length > 200 && last !== undefined
+            ? last + '.' + (page.filter(row => row.createdAt.getTime() === last).length + (millis === last ? tied : 0))
+            : null;
+          const data = await visibleReviews(prisma, jwt, page, request.headers.authorization);
+          return reply.header('Cache-Control', 'private, no-store').send({ success: true, data, nextCursor });
         }
       );
 
@@ -222,10 +238,13 @@ export async function registerReviewRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const pending = await prisma.pendingChange.findFirst({ where: { id, tenantId: jwt.tenantId } });
           if (!pending) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
+          const [view] = await visibleReviews(prisma, jwt, [pending], request.headers.authorization);
+          if (!view) throw new NexusError('FORBIDDEN', 'This review is unavailable for your role.', 403);
           if (pending.status !== 'PENDING') {
             return reply.code(409).send({ success: false, error: { code: 'CONFLICT', message: `Already ${pending.status}`, requestId: request.id } });
           }
 
+          if (!view.canReject) throw new NexusError('FORBIDDEN', 'You cannot decide this review.', 403);
           if (pending.submittedById === jwt.sub) {
             throw new NexusError('FORBIDDEN', 'Another reviewer must approve this change.', 403);
           }
@@ -253,9 +272,12 @@ export async function registerReviewRoutes(
                 return Reflect.get(target, key);
               },
             }) as unknown as CrmPrisma;
-            const record = await applyApprovedChange(db, module, pending.recordId, changes, jwt, revision);
-            const pendingChange = await tx.pendingChange.findFirstOrThrow({ where: { id, tenantId: jwt.tenantId } });
-            return { pendingChange, record };
+            const recordId = pending.recordId;
+            const events = reviewEvents(id, jwt.tenantId, recordId);
+            await reviewedEdit.run({ tenantId: jwt.tenantId, module, recordId }, () =>
+              applyApprovedChange(db, module, recordId, changes, jwt, revision, events.producer));
+            if (events.messages.length) await tx.outboxMessage.createMany({ data: events.messages });
+            return { pendingChange: { id, status: 'APPROVED' }, record: { id: recordId } };
           });
           return reply.send({ success: true, data: result });
         }
@@ -272,9 +294,12 @@ export async function registerReviewRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const pending = await prisma.pendingChange.findFirst({ where: { id, tenantId: jwt.tenantId } });
           if (!pending) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
+          const [view] = await visibleReviews(prisma, jwt, [pending], request.headers.authorization);
+          if (!view) throw new NexusError('FORBIDDEN', 'This review is unavailable for your role.', 403);
           if (pending.status !== 'PENDING') {
             return reply.code(409).send({ success: false, error: { code: 'CONFLICT', message: `Already ${pending.status}`, requestId: request.id } });
           }
+          if (!view.canReject) throw new NexusError('FORBIDDEN', 'You cannot decide this review.', 403);
           const decision = await prisma.pendingChange.updateMany({
             where: { id, tenantId: jwt.tenantId, status: 'PENDING' },
             data: {
@@ -285,8 +310,7 @@ export async function registerReviewRoutes(
             },
           });
           if (decision.count !== 1) throw new NexusError('CONFLICT', 'Already reviewed.', 409);
-          const updated = await prisma.pendingChange.findFirstOrThrow({ where: { id, tenantId: jwt.tenantId } });
-          return reply.send({ success: true, data: updated });
+          return reply.send({ success: true, data: { id, status: 'REJECTED' } });
         }
       );
     },

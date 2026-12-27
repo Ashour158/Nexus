@@ -23,7 +23,8 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
     app.addHook('onRequest', async request => {
       Object.assign(request, { user: {
         tenantId, sub: request.headers.actor ?? ownerId, email: 'test@example.invalid',
-        roles: ['ADMIN'], permissions: request.headers.restricted ? ['settings:update'] : ['*'],
+        roles: request.headers.masked ? ['SALES_REP'] : ['ADMIN'],
+        permissions: request.headers.restricted ? ['settings:update', 'settings:read'] : ['*'],
       } });
     });
     await registerAccountsRoutes(app, db as never, { publish } as never);
@@ -48,6 +49,23 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
     const id = held.json().pendingChangeId;
     expect((await decide(id, 'approve', ownerId)).statusCode).toBe(403);
     expect((await decide(id, 'approve', reviewer, true)).statusCode).toBe(403);
+    expect((await decide(id, 'reject', reviewer, true)).statusCode).toBe(403);
+    const list = (headers: Record<string, string>) => app.inject({
+      method: 'GET', url: '/api/v1/review/pending', headers,
+    });
+    expect((await list({ restricted: 'yes' })).json().data).toEqual([]);
+    expect((await list({ actor: reviewer, masked: 'yes' })).json().data).toEqual([]);
+    await db.fieldPermission.create({ data: {
+      tenantId, module: 'account', field: 'name', roleName: 'SALES_REP', canRead: false, canEdit: false,
+    } });
+    const masked = await list({ masked: 'yes' });
+    expect(masked.json().data).toEqual([expect.objectContaining({
+      changes: {}, displayName: null, restricted: true, canApprove: false, canReject: false,
+    })]);
+    expect(masked.body).not.toMatch(/Before|After/);
+    expect((await app.inject({ method: 'POST', url: '/api/v1/review/' + id + '/reject',
+      headers: { masked: 'yes' }, payload: {} })).statusCode).toBe(403);
+    expect((await list({ actor: reviewer })).json().data[0]).toMatchObject({ canApprove: true, stale: false });
     const changed = await db.account.update({ where: { id: recordId }, data: { name: 'Concurrent edit' } });
     expect((await decide(id, 'approve', reviewer)).statusCode).toBe(412);
     expect(await db.pendingChange.findUnique({ where: { id } })).toMatchObject({ status: 'PENDING' });
@@ -57,6 +75,13 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
     const direct = await submit(true, changed.updatedAt);
     expect(direct.statusCode).toBe(201);
     const fresh = direct.json().data.id;
+    // A late outbox collision must roll back both the approval and the business write.
+    const collision = fresh + '-0000';
+    await db.outboxMessage.create({ data: { id: collision, topic: 'test', tenantId, payload: {} } });
+    expect((await decide(fresh, 'approve', reviewer)).statusCode).toBe(500);
+    expect(await db.pendingChange.findUnique({ where: { id: fresh } })).toMatchObject({ status: 'PENDING' });
+    expect(await db.account.findUnique({ where: { id: recordId } })).toMatchObject({ name: 'Concurrent edit' });
+    await db.outboxMessage.delete({ where: { id: collision } });
     const results = await Promise.all([decide(fresh, 'approve', reviewer), decide(fresh, 'reject', reviewer)]);
     expect(results.map(r => r.statusCode).sort()).toEqual([200,409]);
     const won = results[0]!.statusCode === 200;
@@ -70,17 +95,33 @@ it.skipIf(!url)('binds both account review entry points to a revision and serial
       const retry = await submit(false, changed.updatedAt);
       expect((await decide(retry.json().pendingChangeId, 'approve', reviewer)).statusCode).toBe(200);
     }
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).not.toHaveBeenCalled();
+    expect(await db.outboxMessage.findMany({ where: { tenantId, aggregateId: recordId } }))
+      .toEqual([expect.objectContaining({ eventType: 'account.updated', status: 'PENDING' })]);
     const legacy = await db.pendingChange.create({ data: {
       tenantId, module: 'account', recordId, submittedById: ownerId, changes: { name: 'Old draft' },
     } });
     expect((await decide(legacy.id, 'approve', reviewer)).statusCode).toBe(412);
     expect((await decide(legacy.id, 'reject', reviewer)).statusCode).toBe(200);
     expect(await db.account.findUnique({ where: { id: recordId } })).toMatchObject({ name: 'After' });
+    const createdAt = new Date(5000);
+    await db.pendingChange.createMany({ data: Array.from({ length: 201 }, () => ({
+      tenantId, recordId, module: 'account', submittedById: ownerId, changes: { name: 'Test' }, createdAt,
+    })) });
+    const first = (await list({ actor: reviewer })).json();
+    expect(first.data).toHaveLength(200);
+    const second = await app.inject({
+      method: 'GET', url: '/api/v1/review/pending?before=' + first.nextCursor, headers: { actor: reviewer },
+    });
+    expect(second.json().data).toHaveLength(1);
+    expect(second.json().nextCursor).toBeNull();
+    expect(new Set([...first.data, ...second.json().data].map(row => row.id)).size).toBe(201);
   } finally {
     directory.mockRestore();
     await app.close();
     await db.pendingChange.deleteMany({ where: { tenantId } });
+    await db.fieldPermission.deleteMany({ where: { tenantId } });
+    await db.outboxMessage.deleteMany({ where: { tenantId } });
     await db.reviewProcessConfig.deleteMany({ where: { tenantId } });
     await db.fieldChangeLog.deleteMany({ where: { tenantId } });
     await db.account.deleteMany({ where: { tenantId } });

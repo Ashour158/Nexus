@@ -28,35 +28,57 @@ function interleaved(size: number, cursor: string, preferProjection: boolean) {
   const lane = Prisma.sql`crm_activity_projection_v1(topic, "tenantId", "aggregateId", "eventType", headers, payload)`;
   const tenant = Prisma.sql`COALESCE("tenantId", headers->>'tenantId', '')`;
   return Prisma.sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT candidate.id, candidate."createdAt", candidate."aggregateId", lanes.projection
+      FROM (VALUES (false), (true)) AS lanes(projection)
+      CROSS JOIN LATERAL (
+        SELECT ${lane} AS kind, ${tenant} AS owner, id, "createdAt", "aggregateId"
+        FROM "OutboxMessage"
+        WHERE status IN ('PENDING', 'PROCESSING')
+          AND (${lane}, ${tenant}) >= (lanes.projection, t.tenant)
+        ORDER BY 1, 2, "createdAt", id
+        LIMIT ${size}
+      ) candidate
+      WHERE candidate.kind = lanes.projection AND candidate.owner = t.tenant
+    ), prerequisite AS MATERIALIZED (
+      -- A new task can enqueue a projection AND an ordinary Activity event.
+      -- Pull only the earliest predecessor of the ordinary head forward,
+      -- even when it is buried behind a million unrelated projections.
+      -- Include live leases so another relay cannot pass a claimed predecessor.
+      SELECT blocker.* FROM (
+        SELECT * FROM candidates WHERE NOT projection ORDER BY "createdAt", id LIMIT 1
+      ) head
+      CROSS JOIN LATERAL (
+        SELECT id, "createdAt", "aggregateId" FROM "OutboxMessage"
+        WHERE status IN ('PENDING', 'PROCESSING')
+          AND "aggregateId" = head."aggregateId"
+          AND ${tenant} = t.tenant AND ${lane} = (NOT head.projection)
+          AND ("createdAt", id) < (head."createdAt", head.id)
+        ORDER BY "createdAt", id LIMIT 1
+      ) blocker
+    )
     SELECT id, projection, row_number() OVER (
       ORDER BY ordinal, (projection = preferred) DESC
     ) AS ordinal, preferred
     FROM (
       SELECT id, projection, row_number() OVER lane_window AS ordinal,
-             bool_or(fenced) OVER lane_window AS stalled,
+             bool_or(EXISTS (
+               SELECT 1 FROM "OutboxMessage"
+               WHERE status IN ('PENDING', 'PROCESSING')
+                 AND "aggregateId" = candidate."aggregateId"
+                 AND ${tenant} = t.tenant
+                 AND ${lane} = (NOT candidate.projection)
+                 AND ("createdAt", id) < (candidate."createdAt", candidate.id)
+             )) OVER lane_window AS stalled,
              CASE WHEN t.tenant <= ${cursor} THEN NOT ${preferProjection}
                   ELSE ${preferProjection} END AS preferred
-      FROM (VALUES (false), (true)) AS lanes(projection)
-      CROSS JOIN LATERAL (
-        SELECT candidate.id, candidate."createdAt", EXISTS (
-          SELECT 1 FROM "OutboxMessage"
-          WHERE status IN ('PENDING', 'PROCESSING')
-            AND "aggregateId" = candidate."aggregateId"
-            AND ${tenant} = t.tenant
-            AND ${lane} = (NOT lanes.projection)
-            AND ("createdAt", id) < (candidate."createdAt", candidate.id)
-        ) AS fenced
-        FROM (
-          SELECT ${lane} AS kind, ${tenant} AS owner, id, "createdAt", "aggregateId"
-          FROM "OutboxMessage"
-          WHERE status IN ('PENDING', 'PROCESSING')
-            AND (${lane}, ${tenant}) >= (lanes.projection, t.tenant)
-          ORDER BY 1, 2, "createdAt", id
-          LIMIT ${size}
-        ) candidate
-        WHERE candidate.kind = lanes.projection AND candidate.owner = t.tenant
-      ) bounded
-      WINDOW lane_window AS (PARTITION BY projection ORDER BY "createdAt", id)
+      FROM (
+        SELECT c.*, false AS promoted FROM candidates c
+        WHERE NOT EXISTS (SELECT 1 FROM prerequisite p WHERE p.id = c.id)
+        UNION ALL
+        SELECT p.*, true AS projection, true AS promoted FROM prerequisite p
+      ) candidate
+      WINDOW lane_window AS (PARTITION BY projection ORDER BY promoted DESC, "createdAt", id)
     ) ranked WHERE NOT stalled
   `;
 }

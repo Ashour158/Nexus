@@ -239,6 +239,11 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   if (method.toUpperCase() === 'POST' && /^\/knowledge\/articles\/[^/]+\/(view|helpful)$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['knowledge'], read: [], write: [PERMISSIONS.KNOWLEDGE.READ] };
   }
+  // Only the risk classification is available to contract readers. Ticket
+  // routes also re-authorize the linked contract and account as this user.
+  if (kind === 'read' && calendarPath === '/tickets/renewal-risk') {
+    return { enforced: true, kind, resources: ['contracts'], read: [PERMISSIONS.CONTRACTS.READ], write: [] };
+  }
   // This create-only action accepts a verified campaign member, never a
   // general ticket payload. The ticket service verifies visibility and tenant.
   if (method.toUpperCase() === 'POST' && calendarPath === '/tickets/campaign-handoff') {

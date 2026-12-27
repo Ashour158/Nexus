@@ -1,3 +1,4 @@
+import { reviewedEdit } from './lib/review-events.js';
 import { activityVisibility } from './lib/private-coaching.js';
 import { activityEventScope } from './lib/activity-events.js';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
@@ -100,6 +101,9 @@ export async function publishMutationEvent(
 
   const tenantId = record.tenantId as string | undefined;
   if (!tenantId) return;
+  const review = reviewedEdit.getStore();
+  if (operation === 'update' && review?.tenantId === tenantId &&
+      review.module === model.toLowerCase() && review.recordId === record.id) return;
 
   const isDelete = operation === 'delete';
   const payload = isDelete

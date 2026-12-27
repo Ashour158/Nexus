@@ -1,4 +1,4 @@
-import { assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
+import { assertOptionChangeSafe, assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
 import { ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
 import type { MetadataPrisma } from '../prisma.js';
@@ -529,6 +529,7 @@ export function createConfigService(prisma: MetadataPrisma) {
                 if (changesFieldIdentity(ex, incF)) {
                   await assertSchemaChangeSafe(db, tenantId, ex.moduleId, ex);
                 }
+                await assertOptionChangeSafe(db, ex, incF);
                 if (write) {
                   await db.customModuleField.update({
                     where: { id: ex.id },

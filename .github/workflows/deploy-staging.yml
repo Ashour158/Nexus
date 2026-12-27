@@ -88,6 +88,7 @@ jobs:
             [[ "$(git rev-parse HEAD)" == "$IMAGE_TAG_VALUE" ]] || exit 1
             # END pinned staging checkout
 
+            bash scripts/prod/staging-audit-key.sh
             # Prepare the synthetic pilot before changing any application service.
             export NEXUS_EXTERNAL_PROVIDERS_ENABLED=false
             export NEXUS_ENV_FILE=/etc/nexus/staging.env

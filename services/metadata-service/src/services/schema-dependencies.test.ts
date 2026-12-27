@@ -23,6 +23,7 @@ function setup() {
     relatedListConfig: { findFirst: vi.fn() },
     customColumnView: { findFirst: vi.fn() },
     globalPicklistSet: { findMany: vi.fn().mockResolvedValue([]) },
+    $queryRaw: vi.fn(),
     $transaction: vi.fn(async fn => fn(db)),
   };
   const service = createCustomModulesService(db as never);
@@ -152,4 +153,44 @@ it('validates the schema and writes records inside one serializable transaction 
   await expect(records.updateRecord('tenant', 'm', 'r', { amount: 3 })).rejects.toMatchObject({
     code: 'CONFLICT', message: 'The record or schema changed. Reload and retry.',
   });
+});
+
+it.each(['PICKLIST', 'MULTISELECT'])('prevents %s options from orphaning tenant records', async type => {
+  const { db, service } = setup();
+  db.customModuleField.findFirst.mockResolvedValue({ ...field, type, options: ['Draft', 'Final'] });
+  db.$queryRaw.mockResolvedValueOnce([{ found: 1 }]).mockResolvedValueOnce([]);
+  const remove = () => service.updateField('tenant', 'm', 'f', { options: ['Final'] });
+  await expect(remove()).rejects.toThrow(/archived records/);
+  expect(db.customModuleField.update).not.toHaveBeenCalled();
+  expect(db.$queryRaw.mock.calls[0]?.slice(1)).toEqual(['tenant', 'm', 'amount', 'amount', '["Final"]']);
+  await remove();
+  expect(db.customModuleField.update).toHaveBeenCalledOnce();
+});
+
+it('preserves restrictions and default choices while allowing labels and additions', async () => {
+  const { db, service } = setup();
+  db.customModuleField.findFirst.mockResolvedValue({
+    ...field, type: 'MULTISELECT', options: ['Draft', 'Final'], defaultValue: ['Draft', 'Final'],
+  });
+  const set = (options: unknown) => service.updateField('tenant', 'm', 'f', { options });
+  await expect(set([])).rejects.toThrow(/retain value restrictions/);
+  await expect(set([{ label: 'Final' }])).rejects.toThrow(/default/);
+  expect(db.customModuleField.update).not.toHaveBeenCalled();
+  await set([{ value: 'Final', label: 'Approved' }, 'Draft', 'New']);
+  expect(db.customModuleField.update).toHaveBeenCalledOnce();
+  expect(db.$queryRaw).not.toHaveBeenCalled();
+});
+
+it.each(['DRY_RUN', 'APPLY'] as const)('blocks unsafe option changes in %s', async mode => {
+  const { db } = setup();
+  const pick = { ...field, type: 'PICKLIST', options: ['Draft', 'Final'] };
+  db.customModuleField.findMany.mockResolvedValue([pick]);
+  db.$queryRaw.mockResolvedValue([{ found: 1 }]);
+  const bundle = { version: '1.0', entities: { customModules: [
+    { ...moduleRow, fields: [{ ...pick, options: ['Final'] }] },
+  ] } };
+  await expect(createConfigService(db as never).importConfig('tenant', {
+    mode, conflict: 'OVERWRITE', bundle: bundle as never,
+  })).rejects.toThrow(/Migrate saved choices/);
+  expect(db.customModuleField.update).not.toHaveBeenCalled();
 });

@@ -5,6 +5,7 @@ import type { TicketPrisma } from '../prisma.js';
 import { canTransition, isReopen, type TicketStatus } from '../lib/state-machine.js';
 import { computeDueDate, getBusinessHoursConfig, resumeDeadline } from '../lib/business-hours.js';
 import { resolveRoute, type RoutingDecision } from '../lib/routing.js';
+import { createServiceLedger } from './service-ledger.js';
 import { createCsatService } from './csat.service.js';
 
 /** Domain topic for ticket events (no CRM topic fits; use a dedicated one). */
@@ -286,6 +287,8 @@ export function createTicketsService(
   }
 
   return {
+    ...createServiceLedger(prisma),
+
     async renewalRisk(tenantId: string, accountId: string) {
       // Probe all unresolved cases for the account, independently of pagination.
       // A paused clock cannot create a new SLA breach. An existing breach stands.

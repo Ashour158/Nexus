@@ -78,6 +78,24 @@ it.skipIf(!url)('seeks past a large CRM tenant, breaks ties by id and rotates ac
       }
       expect(cycle).toEqual(['live1', 'other', 'p00001', 'other', 'live1']);
 
+      // An ordinary Activity references a projection at the end of the import.
+      // Its oldest revision must be promoted, without duplicating it in a batch
+      // or bypassing it when leased. The next account edit resumes after both.
+      await tx.$executeRaw`UPDATE "OutboxMessage" SET "aggregateId" = 'activity10000' WHERE id = 'live1'`;
+      await tx.$executeRaw`INSERT INTO "OutboxMessage"
+        (id, topic, "tenantId", "aggregateId", "eventType", headers, payload, "createdAt", status)
+        SELECT 'prior', topic, "tenantId", "aggregateId", "eventType", headers,
+          payload || '{"version":"1"}', "createdAt", 'PROCESSING'
+        FROM "OutboxMessage" WHERE id = 'p10000'`;
+      await tx.$executeRaw`UPDATE "OutboxMessage" SET "createdAt" = now() - interval '12 hours' WHERE id = 'p10000'`;
+      const protectedPage = await crmBatch(tx, '', 4, true);
+      expect(protectedPage.rows.map(r => r.id)).toEqual(['prior','other','p00001','p00002']);
+      expect(protectedPage.rows[0]).toMatchObject({ dispatchProjection: true, status: 'PROCESSING' });
+      await tx.$executeRaw`UPDATE "OutboxMessage" SET status = 'SENT' WHERE id = 'prior'`;
+      expect((await crmBatch(tx, '', 4, true)).rows.map(r => r.id)).toEqual(['p10000','other','p00001','p00002']);
+      await tx.$executeRaw`UPDATE "OutboxMessage" SET status = 'SENT' WHERE id = 'p10000'`;
+      expect((await crmBatch(tx, '', 4, true)).rows.map(r => r.id)).toEqual(['live1','other','p00001','live2']);
+
       // A lease on an earlier projection fences the matching aggregate and
       // the remainder of that ordered lane. An unrelated tenant still moves.
       await tx.$executeRaw`UPDATE "OutboxMessage" SET status = 'PROCESSING' WHERE id = 'p00001'`;
@@ -119,7 +137,8 @@ function setup(rows: CrmRow[], ready = true, maxRetries = 1) {
   const svc = {
     name: 'crm',
     prisma: { $queryRaw: query, outboxMessage: { findMany, updateMany, update },
-      $transaction: (pending: Promise<unknown>[]) => Promise.all(pending) } as unknown as PrismaClient,
+      $transaction: (pending: Promise<unknown>[] | ((client: unknown) => Promise<unknown>)) =>
+        typeof pending === 'function' ? pending({ outboxMessage: { updateMany } }) : Promise.all(pending) } as unknown as PrismaClient,
   };
   const relay = new OutboxRelay({
     services: [svc], producer: { send } as never,
@@ -261,4 +280,52 @@ it('does not immediately repoll a full batch held by a competing relay', async (
     expect(send).not.toHaveBeenCalled();
     expect(query).toHaveBeenCalledTimes(2);
   } finally { relay['running'] = false; }
+});
+
+function projectionBatch() {
+  const rows = ['task-a', 'task-b'].map((aggregateId, i) => {
+    const row = activityReminder();
+    return { ...row, dispatchProjection: true, aggregateId, id: 'evt' + i,
+      payload: { ...row.payload as object, sourceId: aggregateId } };
+  });
+  const fixture = setup(rows);
+  fixture.query.mockReset().mockResolvedValueOnce([{ ready: true, split: true }]).mockResolvedValue(rows);
+  fixture.updateMany.mockResolvedValue({ count: 2 });
+  return { ...fixture, rows };
+}
+
+it('claims an independent reminder page together and finalizes only its own leases', async () => {
+  const { poll, send, updateMany } = projectionBatch();
+  await poll();
+  expect(send).toHaveBeenCalledTimes(1);
+  const { messages } = send.mock.calls[0]![0];
+  expect(messages.map((m: {value:string}) => JSON.parse(m.value).eventId)).toEqual(['evt0','evt1']);
+  const claim = updateMany.mock.calls[0]![0];
+  expect(claim.where.OR).toHaveLength(2);
+  expect(updateMany.mock.calls[1]![0]).toMatchObject({
+    where: { id: { in: ['evt0','evt1'] }, status: 'PROCESSING', updatedAt: claim.data.updatedAt },
+    data: { status: 'SENT' },
+  });
+});
+
+it('aborts the whole page on contention before sending anything', async () => {
+  const { poll, send, updateMany } = projectionBatch();
+  updateMany.mockResolvedValueOnce({ count: 1 });
+  await poll();
+  expect(send).not.toHaveBeenCalled();
+  expect(updateMany).toHaveBeenCalledTimes(1);
+});
+
+it('retries uncertain pages individually with the original event IDs', async () => {
+  const { poll, send, updateMany, rows } = projectionBatch();
+  send.mockRejectedValueOnce(new Error('timeout'));
+  await poll();
+  const release = updateMany.mock.calls[1]![0].data;
+  expect(release.status).toBe('PENDING');
+  expect(release.error).toBeTruthy();
+  for (const row of rows) row.error = release.error;
+  updateMany.mockResolvedValue({ count: 1 });
+  await poll();
+  expect(send.mock.calls.slice(1).map(([op]) => JSON.parse(op.messages[0].value).eventId))
+    .toEqual(['evt0', 'evt1']);
 });

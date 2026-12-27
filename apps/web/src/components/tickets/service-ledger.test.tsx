@@ -1,0 +1,63 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ServiceLedger } from './service-ledger';
+
+const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), permissions: new Set<string>() }));
+vi.mock('@/lib/api-client', () => ({ apiClients: { tickets: fixture } }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (s: unknown) => unknown) => select({
+    tenantId: 'tenant', userId: 'reviewer', hasPermission: (s: string) => fixture.permissions.has(s),
+  }),
+}));
+const mount = () => render(<QueryClientProvider client={new QueryClient()}>
+  <ServiceLedger ticketId="ticket-a" userName={() => 'Alice'} />
+</QueryClientProvider>);
+const open = () => fireEvent.click(screen.getByRole('button', { name: /Show service costs/ }));
+beforeEach(() => {
+  vi.resetAllMocks();
+  fixture.permissions = new Set(['tickets:read', 'billing:read', 'tickets:update', 'billing:manage']);
+  fixture.get.mockResolvedValue({
+    entries: [{ id: 'original', category: 'PARTS', amount: '2.345', currency: 'KWD', sourceLine: 'GL-77/1',
+      actorId: 'author', createdAt: '2026-12-22T10:00:00Z' }],
+    totals: [{ currency: 'KWD', costs: '2.345', revenue: '0.000', contribution: null }], hasMore: false,
+  });
+});
+afterEach(cleanup);
+
+it('never fetches the ledger without both read grants', () => {
+  fixture.permissions.delete('billing:read');
+  mount();
+  expect(screen.queryByText(/Show service costs/)).toBeNull();
+  expect(fixture.get).not.toHaveBeenCalled();
+});
+
+it('keeps adjustments unavailable to read-only reviewers', async () => {
+  fixture.permissions.delete('billing:manage');
+  mount();
+  open();
+  await screen.findByText(/Needs both revenue and cost evidence/);
+  expect(screen.queryByText('Reverse GL-77/1')).toBeNull();
+  expect(screen.queryByText('Record entry')).toBeNull();
+});
+
+it('retries the same posting after a lost response and requires an explicit reversal reason', async () => {
+  fixture.post.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue({ id: 'receipt' });
+  mount();
+  open();
+  await screen.findByText(/Needs both/);
+  for (const [label, value] of [['Category', 'LABOR'], ['Currency', 'KWD'], ['Actual amount', '3.456'], ['Unique accounting line reference', 'GL-78/2']]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByText('Record entry'));
+  fireEvent.click(await screen.findByText('Retry same posting'));
+  await screen.findByText('Ledger entry confirmed.');
+  expect(fixture.post.mock.calls[0]).toEqual(fixture.post.mock.calls[1]);
+  expect(fixture.post.mock.calls[0][1]).toMatchObject({ requestId: expect.any(String), amount: '3.456', currency: 'KWD' });
+  fireEvent.click(await screen.findByText('Reverse GL-77/1'));
+  fireEvent.change(screen.getByLabelText('Reason for reversal'), { target: { value: 'Incorrect labor code' } });
+  fireEvent.click(screen.getByText('Confirm reversal'));
+  await waitFor(() => expect(fixture.post.mock.calls[2][1]).toEqual({
+    requestId: expect.any(String), reversalOfId: 'original', reason: 'Incorrect labor code',
+  }));
+});

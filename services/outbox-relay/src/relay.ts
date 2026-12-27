@@ -266,6 +266,20 @@ export class OutboxRelay {
       'Polled outbox messages'
     );
 
+    // Only group an entire verified projection-only page. Mixed pages go
+    // straight through normal dispatch so interactive records keep their turn.
+    if (svc.name === 'crm' && this.crmSplit && messages.length > 1 && messages.length <= 100 &&
+        messages.every(m => m.dispatchProjection === true && m.status === 'PENDING' && !m.error &&
+          m.topic === 'nexus.platform.notifications' && m.aggregateId) &&
+        new Set(messages.map(m => m.aggregateId)).size === messages.length) {
+      const records = messages.map(m => this.kafkaRecord(m));
+      if (Buffer.byteLength(JSON.stringify(records)) <= 256 * 1024) {
+        const sent = await this.sendProjections(svc, messages, records);
+        this.effectProbes?.recordInterval(svc.name, messages.length, sent ? messages.length : 0);
+        return sent && messages.length === this.batchSize;
+      }
+    }
+
     let delivered = 0;
     let completed = 0;
     const blocked = new Set<string>();
@@ -393,7 +407,48 @@ export class OutboxRelay {
     return delivered > 0 && delivered === this.batchSize;
   }
 
-  private async publishWithRetry(message: OutboxMessage): Promise<void> {
+  // A lease must cover every row before a grouped send. Never acknowledge
+  // a partial claim. PostgreSQL rolls the whole set back on contention.
+  private async sendProjections(
+    svc: ServiceConnection, rows: OutboxMessage[],
+    records: Array<{ key: string; value: string; headers: Record<string, string> }>,
+  ) {
+    const lease = new Date();
+    const contention = new Error('Lost projection claim');
+    try {
+      await svc.prisma.$transaction(async tx => {
+        const claim = await tx.outboxMessage.updateMany({
+          where: { status: 'PENDING', OR: rows.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+          data: { status: 'PROCESSING', updatedAt: lease },
+        });
+        if (claim.count !== rows.length) throw contention;
+      });
+    } catch (error) {
+      if (error === contention) return false;
+      throw error;
+    }
+    const owner = { status: 'PROCESSING', updatedAt: lease, id: { in: rows.map(m => m.id) } };
+    try {
+      await this.producer.send({ topic: 'nexus.platform.notifications', messages: records });
+    } catch (error) {
+      // An ambiguous send may have reached Kafka. Keep stable event IDs and
+      // force the ordinary per-row retry and failure policy on the next poll.
+      await svc.prisma.outboxMessage.updateMany({
+        where: owner, data: { status: 'PENDING', error: 'Unconfirmed reminder batch' },
+      });
+      this.log.warn({ error, count: rows.length }, 'Retrying reminder projections individually');
+      return false;
+    }
+    const finalized = await svc.prisma.outboxMessage.updateMany({
+      where: owner, data: { status: 'SENT', sentAt: new Date(), error: null },
+    });
+    if (finalized.count !== rows.length) {
+      throw new Error('Reminder batch lost a lease before finalization');
+    }
+    return true;
+  }
+
+  private kafkaRecord(message: OutboxMessage) {
     const headers = this.buildHeaders(message);
     // Consumers (NexusConsumer) parse the message VALUE and dispatch on
     // `event.type`, so publish the NexusKafkaEvent envelope — not the bare
@@ -417,20 +472,18 @@ export class OutboxRelay {
       version: 1,
       source: typeof h.source === 'string' ? h.source : 'outbox-relay',
     });
-    const key = tenantId || message.id;
+    return { key: tenantId || message.id, value, headers };
+  }
+
+  private async publishWithRetry(message: OutboxMessage): Promise<void> {
+    const record = this.kafkaRecord(message);
 
     let lastErr: Error | undefined;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
         await this.producer.send({
           topic: message.topic,
-          messages: [
-            {
-              key,
-              value,
-              headers,
-            },
-          ],
+          messages: [record],
         });
         return;
       } catch (err) {

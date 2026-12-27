@@ -1,4 +1,4 @@
-import { assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
+import { assertOptionChangeSafe, assertSchemaChangeSafe, changesFieldIdentity } from './schema-dependencies.js';
 import { usageGuard } from '@nexus/service-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/metadata-client/index.js';
@@ -208,6 +208,7 @@ export function createCustomModulesService(prisma: MetadataPrisma) {
         if (data.sortOrder !== undefined) update.sortOrder = data.sortOrder;
         try {
           if (changesFieldIdentity(existing, data)) await assertSchemaChangeSafe(tx, tenantId, moduleId, existing);
+          await assertOptionChangeSafe(tx, existing, data);
           return await tx.customModuleField.update({ where: { tenantId, moduleId, id }, data: update });
         } catch (err) {
           if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === P2002) {

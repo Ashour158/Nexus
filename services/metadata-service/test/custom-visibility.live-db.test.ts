@@ -58,6 +58,23 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     actor.tenantId = randomUUID();
     expect((await read()).statusCode).toBe(404);
     actor.tenantId = tenantId;
+    // One archived row protects both a scalar and a member of a JSON array.
+    for (const type of ['PICKLIST', 'MULTISELECT']) {
+      const choice = await schema.addField(tenantId, moduleId, {
+        apiName: type, label: type, type, options: ['Draft', 'Final', 'Unused'],
+      });
+      const raw = type === 'PICKLIST' ? 'Draft' : ['Draft', 'Final'];
+      const record = await prisma.customRecord.create({
+        data: { tenantId, moduleId, data: { [type]: raw }, archivedAt: new Date() },
+      });
+      await expect(schema.updateField(tenantId, moduleId, choice.id, { options: ['Final'] }))
+        .rejects.toThrow(/Migrate saved choices/);
+      const changed = await schema.updateField(tenantId, moduleId, choice.id, { options: ['Final', 'Draft'] });
+      expect(changed.options).toEqual(['Final', 'Draft']);
+      expect((await prisma.customRecord.findUniqueOrThrow({ where: { id: record.id } })).data).toEqual({ [type]: raw });
+      await prisma.customRecord.delete({ where: { id: record.id } });
+      await schema.removeField(tenantId, moduleId, choice.id);
+    }
     await prisma.customModuleField.delete({ where: { id: fieldIds[0]! } });
     const refreshed = (await read()).json().data.views;
     expect(refreshed[0].changed).toBe(true);
@@ -68,6 +85,7 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     expect(await prisma.customColumnView.count({ where: { tenantId } })).toBe(0);
   } finally {
     await app.close();
+    await prisma.customRecord.deleteMany({ where: { tenantId } });
     await prisma.customModuleField.deleteMany({ where: { tenantId } });
     await prisma.customModule.deleteMany({ where: { tenantId } });
     await prisma.$disconnect();

@@ -178,6 +178,23 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
       return reply.code(201).send({ success: true, data: { number: ticket.number } });
     });
 
+  const ledgerAccess = [requirePermission(R.READ), requirePermission(PERMISSIONS.BILLING.READ)];
+  app.get('/api/v1/tickets/:id/service-ledger', { preHandler: ledgerAccess }, async (request, reply) => {
+    const { tenantId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const { page } = z.object({ page: z.coerce.number().int().min(1).max(1_000_000).default(1) }).parse(request.query);
+    const data = await tickets.serviceLedger(tenantId, id, page);
+    return reply.header('Cache-Control', 'private, no-store').send({ success: true, data });
+  });
+  app.post('/api/v1/tickets/:id/service-ledger', {
+    preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
+  }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const receipt = await tickets.recordServiceEntry(tenantId, id, actorId, request.body);
+    return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
+  });
+
   // Contract readers can check for a support handoff without ticket browsing.
   // Re-authorize both records on every check, including their current link.
   app.get('/api/v1/tickets/renewal-risk', {

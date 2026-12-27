@@ -51,12 +51,13 @@ function useReviewQueue() {
   const { get } = useBff();
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1);
-  const generation = useRef(0);
+  const generation = useRef<symbol | null>(null);
   const [page, setPage] = useState<{
     state: ListState; rows: PendingChange[]; next?: string; error?: string; source?: typeof get;
   }>({ state: 'loading', rows: [] });
   const reload = useCallback(async () => {
-    const serial = ++generation.current;
+    const serial = Symbol();
+    generation.current = serial;
     setPage({ state: 'loading', rows: [], source: get });
     const result = await get<PendingChange[]>('/bff/crm/review/pending' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''));
     if (serial !== generation.current) return;
@@ -69,7 +70,7 @@ function useReviewQueue() {
   }, [get, cursor]);
   useEffect(() => {
     void reload();
-    return () => { generation.current++; };
+    return () => { generation.current = null; };
   }, [reload]);
   const current = page.source === get ? page : { state: 'loading' as const, rows: [], next: undefined, error: undefined };
   return { ...current, reload, history, setHistory };

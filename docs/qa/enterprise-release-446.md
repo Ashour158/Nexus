@@ -1,6 +1,6 @@
 # Enterprise release acceptance
 
-Baseline 06e68447. All six phases are open. A row describes a release condition, not a claim of delivery. The technical lead owns integration and acceptance and a reviewer independent of the implementer must reproduce the result.
+Baseline 06e68447. Six technical phases and the final release decision remain open. A row describes a release condition, not a claim of delivery. The technical lead owns integration and acceptance and a reviewer independent of the implementer must reproduce the result.
 
 ## Rules for every feature
 
@@ -50,3 +50,18 @@ The Chromium job runs `pnpm exec tsx scripts/qa/enterprise-roles.mjs` on the pro
 - On isolated infrastructure exercise 500 authenticated sessions, 100,000 accounts and one million activities. Record load mix, warmup and sustained duration. Require read p95 below 500 ms, write p95 below 1 second, common dashboards below 3 seconds, errors below 0.1%, zero lost writes and zero tenant leaks.
 - Restore independently encrypted backups with separate key recovery, verify all stores, jobs, event lag and application reads. Exercise failover and backlog recovery within agreed recovery targets.
 - Obtain accessibility, mobile, Arabic and English, independent security and customer approvals. Track disabled vendor integrations separately until sandbox certification is authorized. Require evidence before enabling each integration.
+
+
+## 7 — Release decision · CTO and receiving teams
+
+Use the first six sections as gates. Link each check to the candidate, environment, role, test artifact and independent reviewer. Record an unmet gate even when earlier releases passed it. Release only after all seven decision checks below are satisfied.
+
+- [ ] Match the exact release commit with the migrated databases, running images and deployment checkout. Rehearse rollback with a populated store. On upgrade, review the locks for both CRM dispatch indexes. Drain old publishers before switching to split dispatch. Pending edits without a base revision must be rejected and resubmitted.
+- [ ] Attach CI, tenant coverage including every root skip, service startup and the eight-role deployment rehearsal. Verify both English desktop and narrow Arabic interaction. Track independent accessibility review separately.
+- [ ] Reconcile a lost save response using the saved revision, manual review where needed and one durable effect. Require an independent check of stale decisions, field masking, cross-tenant isolation and competing edits.
+- [ ] Load the two-tenant test fixture with 500 signed-in sellers, 100,000 accounts, a million activities and 25,000 opportunities. Each seller owns 50 opportunities. Reconcile EGP 25,001 and KWD 864.375 on every snapshot. Run the existing latency and isolation gates while the backlog is pending. Reject a small pilot CPU profile as capacity evidence.
+- [ ] For each tenant record the first live account event while earlier reminders remain pending, maximum dispatch delay, terminal errors and consumer lag. Reconcile the ordered tuples of tenant, activity, assignee and revision with the receiving schedules. Require every delivery and zero unexplained duplicate effects.
+- [ ] Rehearse recovery of all four stores, application reads, jobs, separate key retrieval and failover on the candidate. The [CTO blueprint](../CTO_BLUEPRINT_EXECUTION_PLAN.md) sets a recovery point under one hour and service recovery under four hours. Record both intervals for the full exercise. A database-only stopwatch cannot establish service recovery.
+- [ ] Collect independent security, accessibility, customer and receiving-role decisions, plus comparable seller baseline and measured outcome samples. Record any deferred providers and keep them disabled. Attach the evidence to the release PR before approval. Recheck the deployed commit after the merge.
+
+The [disaster recovery runbook](../runbooks/DISASTER_RECOVERY.md) contains historical results. The [pilot acceptance guide](../runbooks/pilot-sales-acceptance.md) and [intelligence verification guide](sales-intelligence-449.md) define exercises. They do not give approval for a later release.

@@ -129,20 +129,30 @@ export const RLS_SETTINGS = {
 } as const;
 
 /** SQL that binds the transaction to a tenant. Values are escaped, not interpolated raw. */
-export function buildTenantSessionSql(ctx: TenantScope): string[] {
+function tenantSettings(ctx: TenantScope): string[] {
   const escape = (value: string, name: string): string => {
     if (/[\0\n\r;\\\x1a]/.test(value)) throw new Error(`Invalid characters in RLS setting ${name}`);
     return value.replace(/'/g, "''");
   };
   const statements = [
-    `SELECT set_config('${RLS_SETTINGS.tenant}', '${escape(ctx.tenantId, RLS_SETTINGS.tenant)}', true)`,
+    `set_config('${RLS_SETTINGS.tenant}', '${escape(ctx.tenantId, RLS_SETTINGS.tenant)}', true)`,
   ];
   if (ctx.userId) {
     statements.push(
-      `SELECT set_config('${RLS_SETTINGS.user}', '${escape(ctx.userId, RLS_SETTINGS.user)}', true)`
+      `set_config('${RLS_SETTINGS.user}', '${escape(ctx.userId, RLS_SETTINGS.user)}', true)`
     );
   }
   return statements;
+}
+
+// Preserve the public list and array-transaction result shape. Interactive
+// transactions bind both independent, transaction-local settings in one trip.
+export function buildTenantSessionSql(ctx: TenantScope): string[] {
+  return tenantSettings(ctx).map(setting => 'SELECT ' + setting);
+}
+
+function bindTenantSessionSql(ctx: TenantScope): string {
+  return 'SELECT ' + tenantSettings(ctx).join(', ');
 }
 
 const MODEL_OPERATIONS = new Set([
@@ -347,9 +357,7 @@ export function createTenantScopedClient<T extends object>(
       );
     }
     return raw.$transaction(async (tx: any) => {
-      for (const statement of buildTenantSessionSql(ctx)) {
-        await tx.$executeRawUnsafe(statement);
-      }
+      await tx.$executeRawUnsafe(bindTenantSessionSql(ctx));
       // Publish the transaction to the ambient store so a writer that runs
       // inside this operation - the outbox row a mutation announces - writes
       // on THIS connection and commits with THIS commit, instead of taking a
@@ -406,16 +414,16 @@ export function createTenantScopedClient<T extends object>(
           'SECURITY DEFINER function: there is no cross-tenant flag to set.'
       );
     }
-    const statements = buildTenantSessionSql(ctx);
+
     if (typeof arg === 'function') {
       const callerOptions = (rest[0] ?? {}) as Record<string, unknown>;
       return raw.$transaction(async (tx: any) => {
-        for (const statement of statements) await tx.$executeRawUnsafe(statement);
+        await tx.$executeRawUnsafe(bindTenantSessionSql(ctx));
         return runInAmbientTransaction(tx, () => (arg as (tx: any) => Promise<unknown>)(tx));
       }, { ...txOptions, ...callerOptions } as never);
     }
     if (Array.isArray(arg)) {
-      const sessionOps = statements.map((statement) => raw.$executeRawUnsafe(statement));
+      const sessionOps = buildTenantSessionSql(ctx).map((statement) => raw.$executeRawUnsafe(statement));
       return raw.$transaction([...sessionOps, ...arg] as never, ...(rest as never[]));
     }
     return raw.$transaction(arg as never, ...(rest as never[]));

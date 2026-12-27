@@ -175,9 +175,7 @@ jobs:
             fi
 
             echo "Starting services"
-            NEXUS_ENV_FILE=/etc/nexus/staging.env \
-              docker compose -f docker-compose.yml -f docker-compose.prod.yml \
-              --env-file /etc/nexus/staging.env --profile prod up -d --wait --remove-orphans
+            nexus_compose up -d --wait --remove-orphans
 
             docker image prune -f --filter "until=24h" || true
 
@@ -189,14 +187,10 @@ jobs:
             # positive branch would first run in production.
             echo "Reading the cross-tenant sweeps"
             sweeper_provider_flag() {
-              docker compose -f docker-compose.yml -f docker-compose.prod.yml \
-                --env-file /etc/nexus/staging.env --profile prod \
-                exec -T comm-service printenv NEXUS_EXTERNAL_PROVIDERS_ENABLED
+              nexus_compose exec -T comm-service printenv NEXUS_EXTERNAL_PROVIDERS_ENABLED
             }
             sweeper_logs() {
-              docker compose -f docker-compose.yml -f docker-compose.prod.yml \
-                --env-file /etc/nexus/staging.env --profile prod \
-                logs --no-color --tail=2000 "$1" 2>&1
+              nexus_compose logs --no-color --tail=2000 "$1" 2>&1
             }
             # shellcheck source=scripts/prod/sweeper-lines.sh
             . scripts/prod/sweeper-lines.sh

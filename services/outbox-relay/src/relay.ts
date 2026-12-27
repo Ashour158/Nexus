@@ -266,25 +266,52 @@ export class OutboxRelay {
       'Polled outbox messages'
     );
 
-    // Only group an entire verified projection-only page. Mixed pages go
-    // straight through normal dispatch so interactive records keep their turn.
-    if (svc.name === 'crm' && this.crmSplit && messages.length > 1 && messages.length <= 100 &&
-        messages.every(m => m.dispatchProjection === true && m.status === 'PENDING' && !m.error &&
-          m.topic === 'nexus.platform.notifications' && m.aggregateId) &&
-        new Set(messages.map(m => m.aggregateId)).size === messages.length) {
-      const records = messages.map(m => this.kafkaRecord(m));
-      if (Buffer.byteLength(JSON.stringify(records)) <= 256 * 1024) {
-        const sent = await this.sendProjections(svc, messages, records);
-        this.effectProbes?.recordInterval(svc.name, messages.length, sent ? messages.length : 0);
-        return sent && messages.length === this.batchSize;
+    // Batch only complete, independent projection lanes. Never pull a later
+    // projection ahead of an existing lease, retry, or same-aggregate edit.
+    // The SQL selection already fences predecessors outside this page.
+    const grouped = new Set<OutboxMessage>();
+    if (svc.name === 'crm' && this.crmSplit && messages.length > 1 && messages.length <= 100) {
+      const singleOnly = new Set<string>();
+      const seen = new Map<string, boolean>();
+      for (const row of messages) {
+        const tenant = row.dispatchTenant;
+        if (tenant === undefined) continue;
+        if (row.aggregateId) {
+          const key = JSON.stringify([tenant, row.aggregateId]);
+          if (seen.has(key) && (seen.get(key) || row.dispatchProjection)) singleOnly.add(tenant);
+          seen.set(key, !!row.dispatchProjection);
+        }
+        if (row.dispatchProjection && (row.status !== 'PENDING' || row.error ||
+            row.topic !== 'nexus.platform.notifications' || !row.aggregateId)) singleOnly.add(tenant);
+      }
+      for (const row of messages) {
+        if (row.dispatchProjection && row.dispatchTenant !== undefined && !singleOnly.has(row.dispatchTenant)) {
+          grouped.add(row);
+        }
       }
     }
+    const projections = [...grouped];
+    const records = projections.length > 1 ? projections.map(m => this.kafkaRecord(m)) : [];
+    if (records.length < 2 || Buffer.byteLength(JSON.stringify(records)) > 256 * 1024) grouped.clear();
 
     let delivered = 0;
     let completed = 0;
     const blocked = new Set<string>();
     const blockedProjections = new Set<string>();
     for (const message of messages) {
+      if (grouped.has(message)) {
+        // One send in the first projection slot. Ordinary records retain
+        // their order. On contention or uncertain ack, none of this group
+        // can be retried from the stale page, even after a successful release.
+        if (message !== projections[0]) continue;
+        if (await this.sendProjections(svc, projections, records)) {
+          delivered += projections.length;
+          completed += projections.length;
+        } else if (this.isBrokerReady && !this.isBrokerReady()) {
+          break;
+        }
+        continue;
+      }
       const tenant = message.dispatchTenant;
       const barriers = message.dispatchProjection ? blockedProjections : blocked;
       if (tenant !== undefined && barriers.has(tenant)) continue;

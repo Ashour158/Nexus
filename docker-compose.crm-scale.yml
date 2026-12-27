@@ -1,0 +1,109 @@
+# Optional VPS deployment. Set NEXUS_CRM_REPLICAS=3 in the runtime dotenv.
+# Keep the existing crm-service address and loopback port. Only the router listens
+# there. The original application remains the sole scheduler/consumer owner.
+x-crm-replica: &crm-replica
+  extends:
+    file: docker-compose.yml
+    service: crm-service
+  ports: !override []
+  # Old release images would start singleton jobs on every replica.
+  command: ["sh", "-ec", "grep -q CRM_HTTP_ONLY dist/server.js && exec node dist/index.js"]
+  image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-nexus-crm}/nexus-crm-service:${IMAGE_TAG:-release-tag-required}
+  environment:
+    CRM_HTTP_ONLY: "true"
+    PORT: "3001"
+    AUDIT_RECOVERY_KEY: ${AUDIT_RECOVERY_KEY:-}
+    AUDIT_SPOOL_DIR: /var/lib/nexus/audit-spool
+    NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
+    NEXUS_GOVERNANCE_FAIL_CLOSED: "true"
+    GIT_SHA: ${GIT_SHA:-release-sha-required}
+    BUILT_AT: ${BUILT_AT:-unknown}
+    TRUST_PROXY_HOSTS: crm-service
+    TRUST_PROXY_HOPS: "1"
+    TRUST_PROXY_CIDRS: ""
+  depends_on:
+    pgbouncer:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  restart: always
+  healthcheck:
+    test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/ready || exit 1']
+    interval: 10s
+    timeout: 5s
+    retries: 6
+    start_period: 40s
+  deploy:
+    resources:
+      limits: { cpus: '${NEXUS_CRM_CPUS:-4.0}', memory: 1G }
+
+services:
+  postgres:
+    deploy:
+      resources:
+        limits: { cpus: '4.0' }
+  web:
+    depends_on:
+      crm-router:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: '2.0' }
+  notification-service:
+    deploy:
+      resources:
+        limits: { cpus: '2.0', memory: 1G }
+
+  crm-service:
+    environment:
+      PORT: "3101"
+      CRM_HTTP_ONLY: "false"
+      TRUST_PROXY_HOSTS: ""
+      TRUST_PROXY_HOPS: "1"
+      TRUST_PROXY_CIDRS: "127.0.0.1/32"
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3101/ready || exit 1']
+
+  crm-http-2:
+    <<: *crm-replica
+    container_name: nexus-crm-http-2
+    volumes:
+      - audit_spool_crm_http_2:/var/lib/nexus/audit-spool
+
+  crm-http-3:
+    <<: *crm-replica
+    container_name: nexus-crm-http-3
+    volumes:
+      - audit_spool_crm_http_3:/var/lib/nexus/audit-spool
+
+  crm-router:
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    network_mode: service:crm-service
+    restart: always
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/data, /config]
+    volumes:
+      - ./scripts/prod/CrmRouter.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      crm-service:
+        condition: service_healthy
+        restart: true
+      crm-http-2:
+        condition: service_healthy
+      crm-http-3:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/ready || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 256M }
+volumes:
+  audit_spool_crm_http_2:
+  audit_spool_crm_http_3:

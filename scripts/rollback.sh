@@ -188,6 +188,22 @@ case "$GHCR_OWNER" in
     ;;
 esac
 
+# Never launch an older image without replica support or partially replace
+# the shared network namespace. A scale change requires a drained redeploy.
+if [[ -f "$ENV_FILE" ]] && grep -q '^NEXUS_CRM_REPLICAS=' "$ENV_FILE"; then
+  # shellcheck source=scripts/prod/lib.sh
+  . "$COMPOSE_DIR/scripts/prod/lib.sh"
+  replicas="$(NEXUS_ENV_FILE="$ENV_FILE" crm_replica_count)"
+  if [[ "$replicas" == 3 ]]; then
+    if [[ $# -gt 0 || -z "$IMAGE_TAG" || -z "$COMMIT" ]] ||
+       ! git cat-file -e "$COMMIT:docker-compose.crm-scale.yml" ||
+       ! git grep -q CRM_HTTP_ONLY "$COMMIT" -- services/crm-service/src/server.ts; then
+      die "Scaled rollback needs a complete compatible release. Drain and redeploy one instance per docs/runbooks/crm-scale.md."
+    fi
+    NEXUS_TARGET_COMPOSE_FILES+=(-f docker-compose.crm-scale.yml)
+  fi
+fi
+
 echo "=== Rolling back to last known-good ==="
 echo "  IMAGE_TAG=${IMAGE_TAG:-<none>}  COMMIT=${COMMIT:-<none>}  recorded=${RECORDED_AT:-?}"
 

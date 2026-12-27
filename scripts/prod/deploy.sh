@@ -106,7 +106,10 @@ assert_safe_tag "$TAG"
 # child reading a default (IMAGE_TAG was the first). Found by the deploy drill.
 export NEXUS_ENV_FILE
 export NEXUS_COMPOSE_PROFILE
-export NEXUS_TARGET_COMPOSE_FILES_STR="${NEXUS_TARGET_COMPOSE_FILES[*]:-}"
+NEXUS_TARGET_COMPOSE_FILES_STR="${NEXUS_TARGET_COMPOSE_FILES[*]:-}"
+replica_count="$(crm_replica_count)" || die "Invalid CRM replica configuration"
+if [[ "$replica_count" == 3 ]]; then NEXUS_TARGET_COMPOSE_FILES_STR+=" -f docker-compose.crm-scale.yml"; fi
+export NEXUS_TARGET_COMPOSE_FILES_STR
 # The tag has to be in the environment from here, not only before the images step.
 # Preflight resolves the image list from the rendered compose file, and with
 # IMAGE_TAG unset compose falls back to its own default literal
@@ -159,7 +162,7 @@ print_plan() {
   image tag      $TAG ($IMAGES)
   env file       $NEXUS_ENV_FILE
   target         $NEXUS_TARGET_KIND ($NEXUS_TARGET_DESCRIPTION)
-  compose        ${NEXUS_TARGET_COMPOSE_FILES[*]} (profile: $NEXUS_COMPOSE_PROFILE)
+  compose        $NEXUS_TARGET_COMPOSE_FILES_STR (profile: $NEXUS_COMPOSE_PROFILE)
   state file     $STATE_FILE
   evidence       $EVIDENCE_DIR/$DEPLOY_ID.json
   snapshot       $( [ "$SKIP_BACKUP" -eq 1 ] && echo 'SKIPPED (--skip-backup)' || echo "$SNAPSHOT_DIR/pg-pre-deploy-*" )
@@ -206,7 +209,7 @@ rollback_to_known_good() {
     fail "there is no known-good release recorded yet ($STATE_FILE), so there is nothing to roll back to."
     fail "This was the first deploy of this stack. Recovery options, in order:"
     fail "  1. fix the cause and re-run: scripts/prod/deploy.sh --tag $TAG"
-    fail "  2. stop the stack:    docker compose ${NEXUS_TARGET_COMPOSE_FILES[*]} --env-file $NEXUS_ENV_FILE down"
+    fail "  2. stop the stack:    docker compose $NEXUS_TARGET_COMPOSE_FILES_STR --env-file $NEXUS_ENV_FILE down"
     if [ "$SKIP_BACKUP" -eq 0 ]; then
       if [ -n "$LAST_SNAPSHOT" ]; then
         fail "  3. restore the database from the pre-deploy snapshot:"
@@ -434,7 +437,7 @@ else
       # The two environments that have to agree, printed before the call. deploy.sh
       # exports these before any child runs, so this line should read the same file it
       # was given; if it ever does not, the export above has been moved or dropped.
-      ok "probe: deploy.sh resolves NEXUS_ENV_FILE=${NEXUS_ENV_FILE:-<unset>}, NEXUS_COMPOSE_PROFILE=${NEXUS_COMPOSE_PROFILE:-<unset>}, compose files: ${NEXUS_TARGET_COMPOSE_FILES[*]:-<unset>}"
+      ok "probe: deploy.sh resolves NEXUS_ENV_FILE=${NEXUS_ENV_FILE:-<unset>}, NEXUS_COMPOSE_PROFILE=${NEXUS_COMPOSE_PROFILE:-<unset>}, compose files: $NEXUS_TARGET_COMPOSE_FILES_STR"
       # What the child actually inherits. It read "not exported" on 2026-12-14, and
       # pg-backup then composed against /etc/nexus/prod.env and could not connect while
       # this deploy's own probe could. If it ever reads that again, the export at the

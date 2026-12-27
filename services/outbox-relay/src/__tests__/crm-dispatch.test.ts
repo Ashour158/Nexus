@@ -329,3 +329,59 @@ it('retries uncertain pages individually with the original event IDs', async () 
   expect(send.mock.calls.slice(1).map(([op]) => JSON.parse(op.messages[0].value).eventId))
     .toEqual(['evt0', 'evt1']);
 });
+
+function mixedPage() {
+  const batch = projectionBatch();
+  const rows: CrmRow[] = [message('first', 'a'), batch.rows[0]!, message('second', 'a'), batch.rows[1]!];
+  rows[0]!.aggregateId = rows[2]!.aggregateId = 'same-account';
+  batch.query.mockReset().mockResolvedValueOnce([{ ready: true, split: true }]).mockResolvedValue(rows);
+  batch.updateMany.mockImplementation(async op => ({ count: op.where.OR?.[0]?.id || op.where.id?.in ? 2 : 1 }));
+  const ids = () => batch.send.mock.calls.map(([op]) =>
+    op.messages.map((m: {value:string}) => JSON.parse(m.value).eventId));
+  return { ...batch, rows, ids };
+}
+
+it('batches mixed projections at their first slot without grouping ordinary events', async () => {
+  const { poll, ids, updateMany } = mixedPage();
+  await poll();
+  expect(ids()).toEqual([['first'], ['evt0','evt1'], ['second']]);
+  expect(updateMany).toHaveBeenCalledTimes(4);
+  expect(updateMany.mock.calls[1]![0].where.OR.map((r: {id:string}) => r.id)).toEqual(['evt0','evt1']);
+  expect(updateMany.mock.calls[2]![0].where.id.in).toEqual(['evt0','evt1']);
+});
+
+it('continues the ordinary lane after contention without retrying a partial projection claim', async () => {
+  const { poll, ids, updateMany } = mixedPage();
+  updateMany.mockResolvedValue({ count: 1 });
+  await poll();
+  expect(ids()).toEqual([['first'], ['second']]);
+  expect(updateMany).toHaveBeenCalledTimes(3);
+});
+
+it('releases only mixed projection leases after an uncertain send and retries on a later poll', async () => {
+  const { poll, ids, updateMany, send, rows } = mixedPage();
+  send.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('timeout'));
+  await poll();
+  expect(ids()).toEqual([['first'], ['evt0','evt1'], ['second']]);
+  const release = updateMany.mock.calls[2]![0];
+  expect(release.where.id.in).toEqual(['evt0', 'evt1']);
+  expect(release.data).toMatchObject({ status: 'PENDING', error: 'Unconfirmed reminder batch' });
+  rows.splice(2,1);
+  rows.shift();
+  for (const row of rows) row.error = release.data.error;
+  await poll();
+  expect(ids().slice(3)).toEqual([['evt0'], ['evt1']]);
+});
+
+it.each(['leased', 'same aggregate', 'prior failure'])('sends mixed rows individually on %s', async condition => {
+  const { poll, ids, updateMany, rows } = mixedPage();
+  if (condition === 'leased') {
+    rows[1]!.status = 'PROCESSING';
+    updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+  }
+  if (condition === 'same aggregate') rows[2]!.aggregateId = rows[1]!.aggregateId;
+  if (condition === 'prior failure') rows[1]!.error = 'timeout';
+  await poll();
+  expect(ids()).toEqual(condition === 'leased'
+    ? [['first'], ['second']] : [['first'], ['evt0'], ['second'], ['evt1']]);
+});

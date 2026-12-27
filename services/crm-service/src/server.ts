@@ -58,102 +58,110 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
     app.log.warn({ err }, 'Kafka producer connect failed; continuing without event publishing');
   }
 
-  // Consumers get the scoped client, not the raw one. A Kafka handler has no
-  // request: NexusConsumer binds the tenant from the event envelope around each
-  // handler, and that binding only reaches Prisma through the scoped client. With
-  // the raw client here the consumer path was unisolated, which made this service's
-  // isolation claim true of its routes and false of its five consumers.
-  const consumerPrisma = scopedPrisma as unknown as Parameters<typeof startScoringConsumer>[0];
-  const scoringConsumer = await startScoringConsumer(consumerPrisma).catch((err) => {
-    app.log.warn({ err }, 'Scoring consumer failed to start; continuing without scoring stream');
-    return null;
-  });
-  const gdprConsumer = await startGdprConsumer(consumerPrisma).catch((err) => {
-    app.log.warn({ err }, 'GDPR consumer failed to start; continuing without GDPR stream');
-    return null;
-  });
-  const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma, producer).catch((err) => {
-    app.log.warn({ err }, 'Finance timeline consumer failed to start; continuing without finance timeline projection');
-    return null;
-  });
-  const engagementTimelineConsumer = await startEngagementTimelineConsumer(consumerPrisma).catch((err) => {
-    app.log.warn({ err }, 'Engagement timeline consumer failed to start; continuing without email/portal timeline projection');
-    return null;
-  });
-  const quoteProjectionConsumer = await startQuoteProjectionConsumer(consumerPrisma).catch((err) => {
-    app.log.warn({ err }, 'Quote projection consumer failed to start; continuing without quote read-model');
-    return null;
-  });
-
-  // Stage-gating rotten-deal detector. Guarded so a start failure can never
-  // break the service; the interval is unref'd inside the poller.
-  let rottenDealsPoller: ReturnType<typeof startRottenDealsPoller> | null = null;
-  try {
-    const intervalRaw = optionalEnv('ROTTEN_DEALS_INTERVAL_MS', '');
-    const intervalMs = intervalRaw ? Number(intervalRaw) : undefined;
-    rottenDealsPoller = startRottenDealsPoller(scopedPrisma, producer, {
-      pinClient: prisma,
-      intervalMs: intervalMs && Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : undefined,
-    });
-    app.log.info('Rotten-deals poller started');
-  } catch (err) {
-    app.log.warn({ err }, 'Rotten-deals poller failed to start; continuing without stage-gating');
-  }
-
-  // Explainable predictive AI (re)scoring poller. Guarded identically; disabled
-  // by setting AI_SCORING_INTERVAL_MS=0.
-  let aiScoringPoller: ReturnType<typeof startAiScoringPoller> | null = null;
-  try {
-    const aiIntervalRaw = optionalEnv('AI_SCORING_INTERVAL_MS', '');
-    const aiIntervalMs = aiIntervalRaw ? Number(aiIntervalRaw) : undefined;
-    if (aiIntervalMs !== 0) {
-      aiScoringPoller = startAiScoringPoller(scopedPrisma, producer, {
-        pinClient: prisma,
-        intervalMs:
-          aiIntervalMs && Number.isFinite(aiIntervalMs) && aiIntervalMs > 0 ? aiIntervalMs : undefined,
-      });
-      app.log.info('AI scoring poller started');
-    }
-  } catch (err) {
-    app.log.warn({ err }, 'AI scoring poller failed to start; continuing without AI (re)scoring');
-  }
-
-  // Scheduled re-enrichment of stale accounts/contacts. Guarded identically;
-  // disabled by setting STALE_ENRICHMENT_INTERVAL_MS=0. The poller itself
-  // no-ops when no enrichment provider key is configured.
-  let staleEnrichmentPoller: ReturnType<typeof startStaleEnrichmentPoller> | null = null;
-  try {
-    const seIntervalRaw = optionalEnv('STALE_ENRICHMENT_INTERVAL_MS', '');
-    const seIntervalMs = seIntervalRaw ? Number(seIntervalRaw) : undefined;
-    const seStaleRaw = optionalEnv('STALE_ENRICHMENT_DAYS', '');
-    const seStaleDays = seStaleRaw ? Number(seStaleRaw) : undefined;
-    if (seIntervalMs !== 0) {
-      staleEnrichmentPoller = startStaleEnrichmentPoller(scopedPrisma, producer, {
-        pinClient: prisma,
-        intervalMs:
-          seIntervalMs && Number.isFinite(seIntervalMs) && seIntervalMs > 0 ? seIntervalMs : undefined,
-        staleDays:
-          seStaleDays && Number.isFinite(seStaleDays) && seStaleDays > 0 ? seStaleDays : undefined,
-      });
-      app.log.info('Stale-enrichment poller started');
-    }
-  } catch (err) {
-    app.log.warn({ err }, 'Stale-enrichment poller failed to start; continuing without scheduled enrichment');
-  }
-
-  const stopWeeklySampler = weeklySampler(scopedPrisma, prisma);
+  // All HTTP replicas still produce events. Exactly one primary owns
+  // consumers, background timers and the weekly sampling schedule.
   app.addHook('onClose', async () => {
-    stopWeeklySampler();
     try { await producer.disconnect(); } catch { /* ignore */ }
-    try { await scoringConsumer?.disconnect(); } catch { /* ignore */ }
-    try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }
-    try { await financeTimelineConsumer?.disconnect(); } catch { /* ignore */ }
-    try { await engagementTimelineConsumer?.disconnect(); } catch { /* ignore */ }
-    try { await quoteProjectionConsumer?.disconnect(); } catch { /* ignore */ }
-    try { rottenDealsPoller?.stop(); } catch { /* ignore */ }
-    try { aiScoringPoller?.stop(); } catch { /* ignore */ }
-    try { staleEnrichmentPoller?.stop(); } catch { /* ignore */ }
   });
+  if (process.env.CRM_HTTP_ONLY === 'true') {
+    app.log.info('CRM HTTP replica started without consumers or scheduled jobs');
+  } else {
+    // Consumers get the scoped client, not the raw one. A Kafka handler has no
+    // request: NexusConsumer binds the tenant from the event envelope around each
+    // handler, and that binding only reaches Prisma through the scoped client. With
+    // the raw client here the consumer path was unisolated, which made this service's
+    // isolation claim true of its routes and false of its five consumers.
+    const consumerPrisma = scopedPrisma as unknown as Parameters<typeof startScoringConsumer>[0];
+    const scoringConsumer = await startScoringConsumer(consumerPrisma).catch((err) => {
+      app.log.warn({ err }, 'Scoring consumer failed to start; continuing without scoring stream');
+      return null;
+    });
+    const gdprConsumer = await startGdprConsumer(consumerPrisma).catch((err) => {
+      app.log.warn({ err }, 'GDPR consumer failed to start; continuing without GDPR stream');
+      return null;
+    });
+    const financeTimelineConsumer = await startFinanceTimelineConsumer(consumerPrisma, producer).catch((err) => {
+      app.log.warn({ err }, 'Finance timeline consumer failed to start; continuing without finance timeline projection');
+      return null;
+    });
+    const engagementTimelineConsumer = await startEngagementTimelineConsumer(consumerPrisma).catch((err) => {
+      app.log.warn({ err }, 'Engagement timeline consumer failed to start; continuing without email/portal timeline projection');
+      return null;
+    });
+    const quoteProjectionConsumer = await startQuoteProjectionConsumer(consumerPrisma).catch((err) => {
+      app.log.warn({ err }, 'Quote projection consumer failed to start; continuing without quote read-model');
+      return null;
+    });
+
+    // Stage-gating rotten-deal detector. Guarded so a start failure can never
+    // break the service; the interval is unref'd inside the poller.
+    let rottenDealsPoller: ReturnType<typeof startRottenDealsPoller> | null = null;
+    try {
+      const intervalRaw = optionalEnv('ROTTEN_DEALS_INTERVAL_MS', '');
+      const intervalMs = intervalRaw ? Number(intervalRaw) : undefined;
+      rottenDealsPoller = startRottenDealsPoller(scopedPrisma, producer, {
+        pinClient: prisma,
+        intervalMs: intervalMs && Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : undefined,
+      });
+      app.log.info('Rotten-deals poller started');
+    } catch (err) {
+      app.log.warn({ err }, 'Rotten-deals poller failed to start; continuing without stage-gating');
+    }
+
+    // Explainable predictive AI (re)scoring poller. Guarded identically; disabled
+    // by setting AI_SCORING_INTERVAL_MS=0.
+    let aiScoringPoller: ReturnType<typeof startAiScoringPoller> | null = null;
+    try {
+      const aiIntervalRaw = optionalEnv('AI_SCORING_INTERVAL_MS', '');
+      const aiIntervalMs = aiIntervalRaw ? Number(aiIntervalRaw) : undefined;
+      if (aiIntervalMs !== 0) {
+        aiScoringPoller = startAiScoringPoller(scopedPrisma, producer, {
+          pinClient: prisma,
+          intervalMs:
+            aiIntervalMs && Number.isFinite(aiIntervalMs) && aiIntervalMs > 0 ? aiIntervalMs : undefined,
+        });
+        app.log.info('AI scoring poller started');
+      }
+    } catch (err) {
+      app.log.warn({ err }, 'AI scoring poller failed to start; continuing without AI (re)scoring');
+    }
+
+    // Scheduled re-enrichment of stale accounts/contacts. Guarded identically;
+    // disabled by setting STALE_ENRICHMENT_INTERVAL_MS=0. The poller itself
+    // no-ops when no enrichment provider key is configured.
+    let staleEnrichmentPoller: ReturnType<typeof startStaleEnrichmentPoller> | null = null;
+    try {
+      const seIntervalRaw = optionalEnv('STALE_ENRICHMENT_INTERVAL_MS', '');
+      const seIntervalMs = seIntervalRaw ? Number(seIntervalRaw) : undefined;
+      const seStaleRaw = optionalEnv('STALE_ENRICHMENT_DAYS', '');
+      const seStaleDays = seStaleRaw ? Number(seStaleRaw) : undefined;
+      if (seIntervalMs !== 0) {
+        staleEnrichmentPoller = startStaleEnrichmentPoller(scopedPrisma, producer, {
+          pinClient: prisma,
+          intervalMs:
+            seIntervalMs && Number.isFinite(seIntervalMs) && seIntervalMs > 0 ? seIntervalMs : undefined,
+          staleDays:
+            seStaleDays && Number.isFinite(seStaleDays) && seStaleDays > 0 ? seStaleDays : undefined,
+        });
+        app.log.info('Stale-enrichment poller started');
+      }
+    } catch (err) {
+      app.log.warn({ err }, 'Stale-enrichment poller failed to start; continuing without scheduled enrichment');
+    }
+
+    const stopWeeklySampler = weeklySampler(scopedPrisma, prisma);
+    app.addHook('onClose', async () => {
+      stopWeeklySampler();
+      try { await scoringConsumer?.disconnect(); } catch { /* ignore */ }
+      try { await gdprConsumer?.disconnect(); } catch { /* ignore */ }
+      try { await financeTimelineConsumer?.disconnect(); } catch { /* ignore */ }
+      try { await engagementTimelineConsumer?.disconnect(); } catch { /* ignore */ }
+      try { await quoteProjectionConsumer?.disconnect(); } catch { /* ignore */ }
+      try { rottenDealsPoller?.stop(); } catch { /* ignore */ }
+      try { aiScoringPoller?.stop(); } catch { /* ignore */ }
+      try { staleEnrichmentPoller?.stop(); } catch { /* ignore */ }
+    });
+  }
 
   // Bind the request's tenant for the RLS session. Registered after createService,
   // so the JWT and request-context hooks have already run.

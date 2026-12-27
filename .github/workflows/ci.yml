@@ -362,6 +362,7 @@ jobs:
           NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
           docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
           bash scripts/prod/crm-capacity.test.sh
+          bash scripts/prod/crm-topology.test.sh
 
       - name: Render the cold-start gate configuration
         run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config

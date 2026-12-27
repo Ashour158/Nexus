@@ -22,7 +22,7 @@ nexus_compose() {
   if [[ $1 == config ]]; then
     printf '{"services":{"crm-service":{"deploy":{"resources":{"limits":{"cpus":"4.0"}}}}}}\n'
   else
-    printf 'first\nsecond\n'
+    printf 'second\n'
   fi
 }
 docker() {

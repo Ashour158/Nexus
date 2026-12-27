@@ -50,7 +50,7 @@ finish_container() {
   if [ "${KEEP_SCRATCH:-0}" = "1" ]; then
     docker stop "$name" >/dev/null
   else
-    docker rm -f "$name" >/dev/null
+    docker rm -fv "$name" >/dev/null
   fi
 }
 
@@ -98,7 +98,7 @@ select coalesce(jsonb_agg(jsonb_build_object('table', table_name, 'rows', rows) 
 
 verify_postgres() {
   pg_container="$RUN_ID-postgres"; guard_name "$pg_container"
-  start_container "$pg_container" -e POSTGRES_PASSWORD=drill -e POSTGRES_USER=drill postgres:16-alpine
+  start_container "$pg_container" --network none -e POSTGRES_PASSWORD=drill -e POSTGRES_USER=drill postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
   i=0; ok=0
   until [ "$ok" -ge 3 ]; do
     if docker exec "$pg_container" psql -U drill -d drill -Atc 'select 1' >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
@@ -168,7 +168,7 @@ ch_checksum_scratch() {
 
 verify_clickhouse() {
   ch_container="$RUN_ID-clickhouse"; guard_name "$ch_container"
-  start_container "$ch_container" clickhouse/clickhouse-server:24.3-alpine
+  start_container "$ch_container" --network none clickhouse/clickhouse-server@sha256:85b97f63dcfff47790d26bb5d5801637aaddb2b93e5e9aee27a686c2fb2b9916
   i=0; until docker exec "$ch_container" clickhouse-client --query "SELECT 1" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 90 ] || die "scratch ClickHouse did not become ready"; sleep 1; done
   expected="$SCRATCH/expected-clickhouse.json"
   actual="$SCRATCH/actual-clickhouse.json"
@@ -212,7 +212,7 @@ verify_meilisearch() {
   dump="$SCRATCH/meilisearch/meilisearch.dump"
   [ -s "$dump" ] || die "Meilisearch dump missing"
   [ "$(sha256sum "$dump" | awk '{print $1}')" = "$(jq -r '.meilisearch.sha256' "$MANIFEST")" ] || die "Meilisearch dump sha mismatch"
-  start_container "$meili_container" -v "$SCRATCH/meilisearch:/dumps:ro" getmeili/meilisearch:v1.8 \
+  start_container "$meili_container" --network none -v "$SCRATCH/meilisearch:/dumps:ro" getmeili/meilisearch@sha256:bbdb723dbf83ae431ad5c10bf4970a517ca1fce1dcda9bdb99691576e963a6e5 \
     meilisearch --master-key drill --import-dump /dumps/meilisearch.dump
   i=0
   until docker exec "$meili_container" /bin/sh -c 'wget -qO- --header="Authorization: Bearer drill" http://127.0.0.1:7700/health >/dev/null 2>&1'; do
@@ -231,7 +231,7 @@ verify_minio() {
   user=${RESTORE_DRILL_MINIO_USER:-drill}
   pass=${RESTORE_DRILL_MINIO_PASSWORD:-drill-password-change-me}
   port=${RESTORE_DRILL_MINIO_PORT:-19000}
-  start_container "$minio_container" -e "MINIO_ROOT_USER=$user" -e "MINIO_ROOT_PASSWORD=$pass" -p "127.0.0.1:$port:9000" minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+  start_container "$minio_container" -e "MINIO_ROOT_USER=$user" -e "MINIO_ROOT_PASSWORD=$pass" -p "127.0.0.1:$port:9000" pgsty/silo@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293 server /data
   alias_name=nexus_drill_minio
   export "MC_HOST_${alias_name}=http://$(urlencode "$user"):$(urlencode "$pass")@127.0.0.1:$port"
   i=0; until mc ls "$alias_name" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || die "scratch MinIO did not become ready"; sleep 1; done
@@ -296,7 +296,7 @@ cleanup() {
   if [ "${KEEP_SCRATCH:-0}" = "1" ]; then
     docker stop "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
   else
-    docker rm -f "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
+    docker rm -fv "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
     safe_rm_tree "$SCRATCH" "$SCRATCH_ROOT"
   fi
 }

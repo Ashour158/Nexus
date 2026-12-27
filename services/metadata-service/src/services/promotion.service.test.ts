@@ -219,6 +219,32 @@ suite('environment promotion', () => {
     expect(pending).toHaveLength(0);
   });
 
+  itTenant('captures the production inverse and refuses stale rollback and duplicate creation', async () => {
+    const key = 'pilotSupportTier';
+    const original = field({ apiKey: key });
+    const saved = await prisma.customFieldDefinition.create({ data: { ...original, tenantId } });
+    const stage = { tenantId, environment: 'sandbox', objectType: 'customField' };
+    await expect(recordChange(db, { ...stage, operation: 'create', after: original })).rejects.toThrow(/already exists/);
+    const draft = await recordChange(db, {
+      ...stage, operation: 'update', before: field({ name: 'Untrusted value', apiKey: 'loyaltyTier' }),
+      after: { ...original, name: 'Reviewed tier' },
+    });
+    expect(draft.before).toMatchObject({ name: original.name, apiKey: key });
+    const proposal = await requestPromotion(db, {
+      tenantId, source: 'sandbox', requestedBy: 'author', changeIds: [String(draft.id)],
+    });
+    const id = String(proposal.id);
+    await approvePromotion(db, tenantId, id, 'reviewer');
+    await applyPromotion(db, tenantId, id, 'reviewer');
+    const where = { tenantId, id: saved.id };
+    await prisma.customFieldDefinition.updateMany({ where, data: { name: 'Later revision' } });
+    await expect(revertPromotion(db, tenantId, id, 'reviewer')).rejects.toThrow(/Production changed/);
+    expect((await prisma.customFieldDefinition.findFirst({ where }))?.name).toBe('Later revision');
+    await prisma.customFieldDefinition.updateMany({ where, data: { name: 'Reviewed tier' } });
+    await revertPromotion(db, tenantId, id, 'reviewer');
+    expect((await prisma.customFieldDefinition.findFirst({ where }))?.name).toBe(original.name);
+  });
+
   itTenant('computes a diff without touching production', async () => {
     await recordChange(db, {
       tenantId,

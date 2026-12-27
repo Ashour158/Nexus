@@ -32,6 +32,18 @@ it('never fetches the ledger without both read grants', () => {
   expect(fixture.get).not.toHaveBeenCalled();
 });
 
+it('shows the ticket margin alongside net costs independently from the page of ledger entries', async () => {
+  fixture.get.mockResolvedValueOnce({
+    entries: [], hasMore: false,
+    totals: [{ currency: 'KWD', revenue: '16.000', costs: '12.345', contribution: '3.655' }],
+    breakdown: [{ currency: 'KWD', marginPercent: '22.84', costLines: [{ category: 'LABOR', amount: '12.345' }] }],
+  });
+  mount();
+  open();
+  await screen.findByText('KWD · Direct margin 22.84%');
+  expect(screen.getByText('Labor · KWD 12.345')).toBeTruthy();
+});
+
 it('keeps adjustments unavailable to read-only reviewers', async () => {
   fixture.permissions.delete('billing:manage');
   mount();

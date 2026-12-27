@@ -110,12 +110,12 @@ postgres_backup() {
   [ -n "$dbs" ] || die "no non-template Postgres databases found"
   printf '%s\n' "$dbs" > "$STAGE/postgres/databases.txt"
   log "starting resource-limited scratch Postgres to derive exact counts from each dump"
-  docker run -d --name "$PG_VERIFY_CONTAINER" \
+  docker run -d --network none --name "$PG_VERIFY_CONTAINER" \
     --cpus "${BACKUP_VERIFY_CPUS:-1.0}" \
     --memory "${BACKUP_VERIFY_MEMORY:-768m}" \
     -e POSTGRES_PASSWORD=drill \
     -e POSTGRES_USER=drill \
-    postgres:16-alpine >/dev/null
+    postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6 >/dev/null
   ready=0
   stable=0
   until [ "$stable" -ge 3 ]; do
@@ -156,7 +156,7 @@ SQL
       '{name:$name,dump_file:$file,sha256:$sha,table_rows:$rows}' >> "$STAGE/evidence/postgres.json"
   done
   printf ']' >> "$STAGE/evidence/postgres.json"
-  docker rm -f "$PG_VERIFY_CONTAINER" >/dev/null
+  docker rm -fv "$PG_VERIFY_CONTAINER" >/dev/null
 }
 
 clickhouse_checksum() {
@@ -323,7 +323,7 @@ SCRATCH="$SCRATCH_ROOT/$BACKUP_ID"
 STAGE="$SCRATCH/stage"
 MANIFEST="$STAGE/manifest.json"
 cleanup() {
-  docker rm -f "$PG_VERIFY_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -fv "$PG_VERIFY_CONTAINER" >/dev/null 2>&1 || true
   safe_rm_tree "$SCRATCH" "$SCRATCH_ROOT"
 }
 trap cleanup EXIT INT TERM

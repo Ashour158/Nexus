@@ -1,7 +1,7 @@
 # Disaster Recovery Runbook
 
 This is the stressed-operator path for total host loss. It is recovery from
-encrypted backups, not failover. No real drill has been run in this repo state.
+encrypted backups, not failover. The exercises below cover restore integrity. A host-loss exercise still needs to verify service recovery.
 
 ## Declare and Freeze
 
@@ -258,3 +258,19 @@ currently lands on the `nexusoffsite` rclone alias
 Store the drill JSON, restore terminal transcript, selected artifact checksum,
 Compose config output, health output, TLS output, DNS before/after, and incident
 commander approval in the incident record.
+
+
+## Isolated recovery check on 2026-12-27
+
+The backup and restore scripts used the same pinned database, search, analytics and S3-compatible images as Compose. The fixture had two PostgreSQL sales, two ClickHouse rows, two Meilisearch documents and one nonempty object. An operator transferred the age-encrypted archive and the temporary identity separately through the test client, stopped all four source containers and returned the archive and identity to the original host for a clean scratch restore. The rclone destination used a local test backend. This exercise did not use a production vault.
+
+| Observation | Result |
+|---|---|
+| Archive SHA-256 | `d43501951433ed7ec1e4dbaa7e27f7f98f0b1186f306bc060ac41798fa2ee61a` |
+| Capture | 16:38:27 UTC |
+| Restore | 16:39:01 to 16:39:15 UTC |
+| Age at restore | 34 seconds |
+| Decrypt and data verification | 14 seconds |
+| Integrity | PostgreSQL row counts, ClickHouse row counts and checksums, search document counts and object size and hash matched |
+
+Use the release rehearsal's restored seller read to check application access independently. Before signing off, recover the full dataset on another host with separately retrieved keys, fail over traffic, verify background processing and reconcile the last durable event. Measure service restoration through these checks. The small fixture timings cannot establish production RPO or RTO.

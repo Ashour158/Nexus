@@ -47,6 +47,31 @@ export function summarizeEntries(lines: Amount[]) {
   }));
 }
 
+// Net each cost category after reversals, over the full ticket. Keep margin
+// arithmetic in integer units through the final rounding to basis points.
+export function serviceBreakdown(lines: Amount[]) {
+  const categories = new Map<string, Map<string, bigint>>();
+  for (const row of lines) {
+    const bucket = categories.get(row.currency) ?? new Map<string, bigint>();
+    bucket.set(row.category, (bucket.get(row.category) ?? 0n) + units(row.amount) * BigInt(row.sign));
+    categories.set(row.currency, bucket);
+  }
+  return [...categories].sort(([a], [b]) => a.localeCompare(b)).map(([currency, bucket]) => {
+    const revenue = bucket.get('REVENUE') ?? 0n;
+    bucket.delete('REVENUE');
+    const costs = [...bucket.values()].reduce((a, b) => a + b, 0n);
+    let marginPercent: string | null = null;
+    if (revenue > 0n && costs > 0n) {
+      const delta = revenue - costs;
+      const bps = ((delta < 0n ? -delta : delta) * 10000n + revenue / 2n) / revenue;
+      marginPercent = (delta < 0n && bps ? '-' : '') + String(bps / 100n) + '.' + String(bps % 100n).padStart(2, '0');
+    }
+    const costLines = [...bucket].sort(([a], [b]) => a.localeCompare(b))
+      .map(([category, value]) => ({ category, amount: money(value, currency) }));
+    return { currency, marginPercent, costLines };
+  });
+}
+
 function conflict(): never {
   throw new NexusError('CONFLICT', 'Reference already posted, entry already reversed or request changed. Check the ledger.', 409);
 }
@@ -112,7 +137,7 @@ export function createServiceLedger(prisma: TicketPrisma) {
           select: { id: true, actorId: true, category: true, currency: true, amount: true, sourceLine: true,
             createdAt: true, reason: true, reversal: { select: { id: true } }, reversalOf: { select: { sourceLine: true } } },
         });
-        return { totals: summarizeEntries(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
+        return { totals: summarizeEntries(amounts), breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
           id: row.id, actorId: row.actorId, category: row.category, currency: row.currency, amount: row.amount.toFixed(digits(row.currency)),
           sourceLine: row.sourceLine ?? row.reversalOf?.sourceLine, reason: row.reason, reversed: !!row.reversal, createdAt: row.createdAt,
         })) };

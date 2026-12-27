@@ -5,7 +5,7 @@ import { PERMISSIONS } from '@nexus/service-utils';
 import { PrismaClient } from '../../../../../node_modules/.prisma/crm-client/index.js';
 import { registerScoringRoutes } from '../../routes/scoring.routes.js';
 import type { CrmPrisma } from '../../prisma.js';
-import { retrainModel } from './scoring.service.js';
+import { retrainModel, scoreLead } from './scoring.service.js';
 
 const url = process.env.NEXUS_TEST_CRM_DATABASE_URL ?? process.env.QA_CRM_DATABASE_URL;
 if (url) {
@@ -109,13 +109,26 @@ it.skipIf(!url)('trains, activates and restores only the caller tenant’s model
       expect((await db.aiModel.findFirst({ where: { tenantId, kind, isActive: true } }))?.id).toBe(activeId);
       expect((await call('seller', '/rollback', { activeId })).statusCode).toBe(403);
       expect((await call('other', '/rollback', { activeId })).statusCode).toBe(409);
-      expect((await call('admin', '/rollback', { activeId })).json().data).toEqual({ kind, restoredVersion: 2 });
+      const race = await Promise.all([call('admin', '/rollback', { activeId }), call('admin', '/rollback', { activeId })]);
+      expect(race.map(response => response.statusCode).sort()).toEqual([200, 409]);
+      expect(race.find(response => response.statusCode === 200)?.json().data).toEqual({ kind, restoredVersion: 2 });
       expect((await call('admin', '/rollback', { activeId })).statusCode).toBe(409);
       const versions = await db.aiModel.findMany({ where: { tenantId, kind }, orderBy: { version: 'asc' } });
       expect(versions.map(model => model.isActive)).toEqual([false, true, false, false]);
       expect(versions[1]?.id).toBe(activated[0]);
       expect(versions[2]?.metrics).toMatchObject({ rolledBackBy: ownerId });
     }
+    // A fresh projection uses the restored version and cannot displace its own
+    // evidence after a terminal transition or change the seller's edit token.
+    const lead = await db.lead.create({ data: { tenantId, ownerId, firstName: 'Synthetic', lastName: 'New' } });
+    const score = await scoreLead(client, tenantId, lead.id);
+    expect(score?.insights.modelVersion).toBe(2);
+    const predicted = await db.lead.findUniqueOrThrow({ where: { id: lead.id } });
+    expect(predicted.updatedAt).toEqual(lead.updatedAt);
+    expect(predicted.aiScoredAt).toBeInstanceOf(Date);
+    await db.lead.update({ where: { id: lead.id }, data: { status: 'CONVERTED', convertedAt: new Date() } });
+    expect(await scoreLead(client, tenantId, lead.id)).toBeNull();
+    expect((await db.lead.findUniqueOrThrow({ where: { id: lead.id } })).aiScoredAt).toEqual(predicted.aiScoredAt);
     const visible = await call('admin');
     expect(visible.json().data).toHaveLength(8);
     expect(visible.body).not.toContain('rolledBackBy');

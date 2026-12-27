@@ -63,7 +63,10 @@ it('reconciles the headline, rep, stage, what-if and separate unscheduled group 
     expect(reps).toMatchObject([{ pipelineTotal: 1000, weighted: 400, omitted: 5000, closed: 75 }]);
     const cutoff = '2027-01-12T15:40:12.000Z';
     const url = '/api/v1/forecast/rep-summary?periodKey=2027-01&wonSince=';
-    expect((await app.inject(url + cutoff)).json().wonSince).toBe(cutoff);
+    expect(reps[0]).not.toHaveProperty('wonByCurrency');
+    expect((await app.inject(url + cutoff)).json()).toMatchObject({
+      wonSince: cutoff, data: [{ wonByCurrency: { USD: 75 } }],
+    });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ status: 'WON', actualCloseDate: {
         gte: new Date(cutoff), lte: new Date('2027-01-31T23:59:59.999Z'),

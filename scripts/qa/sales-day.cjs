@@ -275,6 +275,72 @@ module.exports = async function salesDay(input) {
     return {completion,callbacks:follow.length, timelineCallbacks:callbacks.length,duplicateCallbacks:Math.max(0,follow.length-1)};
   });
 
+  await check('Tasks callback after a lost acknowledgement',async()=>{
+    stage='open seller task and cancel';
+    const source=await activity(seller,acc,'callback request');
+    const p=await go(seller,'/tasks');
+    const item=p.getByRole('row').filter({has:btn(p,source.subject)});
+    const dialog=p.getByRole('dialog',{name:'Complete task'});
+    const open=()=>act('open-completion',()=>btn(item,'Complete').click());
+    await open();
+    await act('cancel',()=>btn(dialog,'Cancel').click());
+    await dialog.waitFor({state:'hidden'});
+    assert.equal((await read(seller,source)).updatedAt,source.updatedAt);
+    await open();
+    stage='validate callback';
+    await act('select-callback',()=>dialog.getByLabel('Task outcome').selectOption('CALLBACK_REQUESTED'));
+    const title='Sales day requested callback '+id;
+    await act('set-title',()=>dialog.getByLabel('Follow-up task').fill(title));
+    const submit=()=>act('submit-callback',()=>btn(dialog,'Complete and schedule').click());
+    const suffix=taskPath(source)+'/complete';
+    const url=origin+suffix;
+    let posted, committed;
+    const intercept=async route=>{
+      if(route.request().method()!=='POST') return route.continue();
+      if(posted) return route.abort('failed');
+      posted=route.request().postDataJSON();
+      const response=await route.fetch({maxRedirects:0,maxRetries:0});
+      if(response.status()!==200)return route.fulfill({response});
+      committed=(await response.json()).data;
+      return route.abort('failed');
+    };
+    stage='drop successful completion response';
+    await p.route(url,intercept);
+    try {
+      await submit();
+      await dialog.getByText(/Could not confirm completion/).waitFor();
+      assert.equal(committed?.id,source.id);
+      assert.equal(committed.status,'COMPLETED');
+      assert.equal(posted.followUp.subject,title);
+      assert.ok(posted.followUp.requestId);
+    } finally { await p.unroute(url,intercept); }
+    stage='retry original request';
+    const {data,request}=await wire(seller,'POST',suffix,submit);
+    assert.deepEqual(request.postDataJSON(),posted);
+    assert.equal(data.completedAt,committed.completedAt);
+    await dialog.waitFor({state:'hidden'});
+    stage='refuse conflicting replay';
+    await direct(seller,'POST',suffix,{...posted,followUp:{...posted.followUp,subject:'Changed title'}},409);
+    stage='read back dated callback and timeline';
+    const saved=await read(seller,source);
+    assert.equal(saved.outcome,'CALLBACK_REQUESTED');
+    const rows=await req(seller,'crm/activities?accountId='+acc.id+'&limit=100');
+    assert.equal(rows.data.length,rows.total);
+    const matches=rows.data.filter(r=>r.customFields?.followUpOf===source.id);
+    assert.equal(matches.length,1);
+    const [next]=matches;
+    assert.equal(next.subject,title);
+    assert.equal(next.ownerId,uid(seller));
+    assert.equal(Date.parse(next.dueDate),Date.parse(posted.followUp.dueDate));
+    const events=await req(seller,'crm/accounts/'+acc.id+'/timeline');
+    assert.equal(events.data.filter(e=>e.id==='activity:'+source.id && e.metadata.status==='COMPLETED').length,1);
+    assert.equal(events.data.filter(e=>e.id==='activity:'+next.id && e.metadata.dueDate===next.dueDate).length,1);
+    await p.reload({waitUntil:'domcontentloaded'});
+    await btn(p,title).waitFor();
+    assert.equal(await btn(p,title).count(),1);
+    console.log('Verified Tasks cancellation, lost acknowledgement, retry, conflict and one dated callback on timeline');
+  });
+
   await check('Manager transfer and recipient My Day',async()=>{
     stage='manager fixtures';
     const company=await account(manager,'manager');

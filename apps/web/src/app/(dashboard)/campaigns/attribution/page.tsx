@@ -41,6 +41,7 @@ function AttributionPageContent() {
   const detail = useCampaignAttribution(selected, model);
   const rows = summary.error ? [] : summary.data?.rows ?? [];
   const totals = summary.error ? undefined : summary.data?.portfolio;
+  const bridge = summary.error ? undefined : summary.data?.reconciliation;
   const earning = rows.filter(row => row.deals > 0).length;
   const ar = locale === 'ar';
 
@@ -65,8 +66,19 @@ function AttributionPageContent() {
         </select>
       </label>
       {!!totals?.excluded && <p role="status" className="text-sm">
-        {ar ? 'صفقات مستبعدة لعدم توفر تسلسل النقرات أو دقة المبلغ المطلوبة' : 'Wins excluded due to missing click history or unsupported amount precision'} · {totals.excluded}
+        {ar ? 'صفقات مستبعدة لنقص بيانات الإسناد أو النقرات أو المبالغ' : 'Wins excluded due to missing credit evidence, click history or pricing'} · {totals.excluded}
       </p>}
+      {bridge && totals && <details className="text-sm">
+        <summary className="cursor-pointer font-medium">{ar ? 'مطابقة إيرادات الصفقات' : 'Reconcile won revenue'}</summary>
+        <dl className="my-3 grid gap-2 sm:grid-cols-2 tabular-nums">
+          <dt>{ar ? 'الصفقات المؤكدة' : 'Verified wins'}</dt><dd>{bridge.verifiedWins}</dd>
+          <dt>{ar ? 'بدون سعر موثوق' : 'Wins without verified pricing'}</dt><dd>{bridge.unpricedWins}</dd>
+          <dt>{ar ? 'إجمالي المبالغ الموثقة' : 'Total priced wins'}</dt><dd><bdi>{amounts(bridge.source)}</bdi></dd>
+          <dt>{ar ? 'منسوب للحملات الظاهرة' : 'Credited to listed campaigns'}</dt><dd><bdi>{amounts(totals.byCurrency)}</bdi></dd>
+          <dt>{ar ? 'خارج الحملات الظاهرة' : 'Credits outside this list'}</dt><dd><bdi>{amounts(bridge.outsidePortfolio)}</bdi></dd>
+          <dt>{ar ? 'مبالغ لم توزع' : 'Unallocated revenue'}</dt><dd><bdi>{amounts(bridge.unallocated)}</bdi></dd>
+        </dl>
+      </details>}
       {totals && <CRMMetricGrid>
         <CRMMetricCard icon={DollarSign} label={tr('Revenue credited')} value={amounts(totals.byCurrency)} />
         <CRMMetricCard icon={Target} label={tr('Deals credited')} value={totals.deals} />

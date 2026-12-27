@@ -354,8 +354,11 @@ async function assembleLeadFeatureInput(
   prisma: CrmPrisma,
   tenantId: string,
   leadId: string
-): Promise<LeadFeatureInput | null> {
-  const lead = await prisma.lead.findFirst({ where: { id: leadId, tenantId } });
+): Promise<(LeadFeatureInput & { updatedAt: Date }) | null> {
+  // Preserve the prediction that predates the outcome, including on late event replays.
+  const lead = await prisma.lead.findFirst({
+    where: { id: leadId, tenantId, deletedAt: null, convertedAt: null, status: { notIn: ['CONVERTED', 'UNQUALIFIED'] } },
+  });
   if (!lead) return null;
 
   const now = Date.now();
@@ -372,6 +375,7 @@ async function assembleLeadFeatureInput(
     : null;
 
   return {
+    updatedAt: lead.updatedAt,
     score: lead.score ?? null,
     dataQualityScore: lead.dataQualityScore ?? null,
     email: lead.email ?? null,
@@ -411,15 +415,18 @@ export async function scoreLead(
     );
     const aiScore = Math.round(prediction.probability * 100);
 
-    await prisma.lead.updateMany({
-      where: { id: leadId, tenantId },
+    const saved = await prisma.lead.updateMany({
+      where: { id: leadId, tenantId, updatedAt: input.updatedAt, deletedAt: null, convertedAt: null,
+        status: { notIn: ['CONVERTED', 'UNQUALIFIED'] } },
       data: {
+        updatedAt: input.updatedAt,
         aiConversionProbability: insights.probability,
         aiScore,
         aiInsights: insights as unknown as object,
         aiScoredAt: new Date(),
       },
     });
+    if (saved.count !== 1) return null;
     return { probability: insights.probability, aiScore, insights };
   } catch (err) {
     console.warn('[ai-scoring] scoreLead failed; skipping', { leadId, err });
@@ -796,5 +803,10 @@ export async function rollbackModel(prisma: CrmPrisma, tenantId: string, activeI
       if (restored.count !== 1) throw new Error('Previous model changed during rollback.');
     }
     return { kind: current.kind, restoredVersion: previous?.version ?? null };
-  }, { isolationLevel: 'Serializable' });
+  }, { isolationLevel: 'Serializable' }).catch((err: unknown) => {
+    // A concurrent rollback/activation invalidates the version the admin saw.
+    // Return MODEL_CHANGED rather than retrying against a different predecessor.
+    if ((err as { code?: string } | null)?.code === 'P2034') return null;
+    throw err;
+  });
 }

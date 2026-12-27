@@ -76,7 +76,7 @@ type TeamRepRow = {
 type TeamSummaryPayload = {
   accuracyUnavailable?: string | null;
   accuracy?: {
-    won: number; sellerAbsoluteError: number; managerAbsoluteError: number; excluded: number;
+    wonAtFrozenRates?: number | null; won: number; sellerAbsoluteError: number; managerAbsoluteError: number; excluded: number;
     sellerWape: number | null; managerWape: number | null;
     asOf: string; fxAsOf: string; wonSince: string;
     rows: { repId: string; won: number; sellerDelta: number; managerDelta: number }[];
@@ -493,6 +493,11 @@ function AuthorizedForecastPage() {
                 <summary className="cursor-pointer font-medium">Forecast error against booked wins since freeze</summary>
                 <p className="mt-2">Current deal ownership and rates as of {new Date(teamData.accuracy.fxAsOf).toLocaleString()}.
                   {' '}Compared {teamData.accuracy.rows.length} submissions. Excluded {teamData.accuracy.excluded} sellers.</p>
+                <p>{teamData.accuracy.wonAtFrozenRates == null
+                  ? 'Frozen-rate comparison unavailable. Original booking amounts or captured rates are missing.'
+                  : <>Won at frozen rates {fmt(teamData.accuracy.wonAtFrozenRates, teamData.baseCurrency)}
+                    {' '}· At current rates {fmt(teamData.accuracy.won, teamData.baseCurrency)}.
+                    {' '}Frozen rates apply to currency subtotals rounded per seller. Current rates apply per deal.</>}</p>
                 <p>Absolute error as a share of booked wins · Seller {teamData.accuracy.sellerWape == null ? '—' : teamData.accuracy.sellerWape + '%'}
                   {' '}· After overrides {teamData.accuracy.managerWape == null ? '—' : teamData.accuracy.managerWape + '%'}</p>
                 <p>Positive differences indicate an overestimate. Percentages require positive total bookings.</p>

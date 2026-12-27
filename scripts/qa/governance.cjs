@@ -7,11 +7,11 @@ const assert = require('node:assert/strict');
 module.exports = async function governance({ actors, base, req, uid, id, newAdminSession }) {
   assert.ok(base === 'https://pilot.test' || /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/.test(base), 'Expected disposable host');
   assert.match(String(id), /^\d+$/);
-  const { SUPER_ADMIN: admin, SALES_REP: rep, READ_ONLY: reader } = actors;
+  const { SUPER_ADMIN: admin, ADMIN: reviewer, SALES_REP: rep, READ_ONLY: reader } = actors;
   const claims = actor => JSON.parse(Buffer.from(actor.token.split('.')[1], 'base64url'));
   const tenant = claims(admin).tenantId;
   assert.ok(tenant);
-  for (const [actor, role, prefix] of [[admin,'SUPER_ADMIN','qa'], [rep,'SALES_REP','sales_rep'], [reader,'READ_ONLY','read_only']]) {
+  for (const [actor, role, prefix] of [[admin,'SUPER_ADMIN','qa'], [reviewer,'ADMIN','admin'], [rep,'SALES_REP','sales_rep'], [reader,'READ_ONLY','read_only']]) {
     const jwt = claims(actor);
     assert.ok(uid(actor) && jwt.tenantId === tenant && jwt.roles.includes(role) &&
       jwt.email === prefix + id + '@example.test', 'Expected a synthetic actor');
@@ -27,6 +27,52 @@ module.exports = async function governance({ actors, base, req, uid, id, newAdmi
     assert.equal(res.status(), expected, method + ' ' + path.split('/').slice(3,4).join('') +
       ' returned ' + res.status() + ', expected ' + expected);
     return res.json();
+  }
+  // Publish into only the fresh synthetic tenant. Verify the actual field
+  // registry after each step rather than accepting the promotion status alone.
+  if (process.env.NEXUS_DRILL_FIXTURES === '1') {
+    assert.notEqual(uid(admin),uid(reviewer));
+    const key='qaTier'+id;
+    const field={entityType:'contact',apiKey:key,name:'Pilot tier',fieldType:'text'};
+    const registry=async()=> (await req(reviewer,'metadata/custom-fields?entityType=contact')).filter(f=>f.apiKey===key);
+    const stage='metadata/environments/sandbox/changes';
+    const proposals='metadata/promotions';
+    const create={operation:'create',objectType:'customField',after:field};
+    assert.deepEqual(await registry(),[]);
+    await call(admin,'metadata/environments/production/changes','POST',409,create);
+    await call(reader,stage,'POST',403,create);
+    async function publish(change) {
+      const draft=await req(admin,stage,change);
+      const proposal=await req(admin,proposals,{source:'sandbox',changeIds:[draft.id]});
+      const path=proposals+'/'+proposal.id;
+      const diff=await req(reviewer,path+'/diff');
+      assert.equal(diff.current.length,1);
+      assert.equal(diff.current[0].objectKey,'contact.'+key);
+      assert.equal(diff.current[0].operation,change.operation);
+      await call(admin,path+'/approve','POST',409,{});
+      await call(reviewer,path+'/apply','POST',409,{});
+      await call(rep,path+'/approve','POST',403,{});
+      assert.equal((await req(reviewer,path+'/approve',{})).approvedBy,uid(reviewer));
+      assert.equal((await req(reviewer,path+'/apply',{})).status,'applied');
+      await call(reviewer,path+'/apply','POST',409,{});
+      return path;
+    }
+    const original=await publish(create);
+    const [first]=await registry();
+    assert.equal(first.name,'Pilot tier');
+    await call(admin,stage,'POST',409,create);
+    const renamed=await publish({...create,operation:'update',after:{...field,name:'Reviewed tier'}});
+    assert.equal((await registry())[0].name,'Reviewed tier');
+    await call(reviewer,original+'/revert','POST',409,{});
+    assert.equal((await registry())[0].name,'Reviewed tier');
+    assert.equal((await req(reviewer,renamed+'/revert',{})).status,'reverted');
+    const [restored]=await registry();
+    assert.equal(restored.id,first.id);
+    assert.equal(restored.name,first.name);
+    assert.equal((await req(reviewer,original+'/revert',{})).status,'reverted');
+    assert.deepEqual(await registry(),[]);
+    await call(reviewer,original+'/revert','POST',409,{});
+    console.log('Verified sandbox diff, second-admin review, publish, stale rollback refusal and inverse on the live field registry');
   }
   const root = 'metadata/custom-modules';
   const capacity = await req(admin, root + '/capacity');

@@ -143,6 +143,7 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
     expect((await post({ ...expense, category: 'REVENUE', amount: '16', sourceLine: 'GL-178/1', requestId: randomUUID() })).statusCode).toBe(201);
     const statement = (await read(reader)).json().data;
     expect(statement.totals).toEqual([{ currency: 'KWD', revenue: '16.000', costs: '12.345', contribution: '3.655' }]);
+    expect(statement.breakdown).toEqual([{ currency: 'KWD', marginPercent: '22.84', costLines: [{ category: 'LABOR', amount: '12.345' }] }]);
     expect(statement.entries).toHaveLength(2);
     expect(statement.entries[0].actorId).toBe('controller');
     expect(await appClient.ticketServiceEntry.count()).toBe(0);
@@ -153,6 +154,7 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
     expect((await post({ ...reverse, reversalOfId: reversal, requestId: randomUUID() })).statusCode).toBe(404);
     const final = (await read(reader)).json().data;
     expect(final.totals[0]).toEqual({ currency: 'KWD', costs: '0.000', revenue: '16.000', contribution: null });
+    expect(final.breakdown).toEqual([{ currency: 'KWD', marginPercent: null, costLines: [{ category: 'LABOR', amount: '0.000' }] }]);
     expect(final.entries).toHaveLength(3);
     expect(final.entries).toContainEqual(expect.objectContaining({ reason: reverse.reason, sourceLine: expense.sourceLine }));
     expect((await read(foreign)).statusCode).toBe(404);

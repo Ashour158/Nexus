@@ -99,6 +99,10 @@ export interface CampaignReturn {
   roiPercent:string | null;
 }
 export interface AttributionPortfolio {
+  reconciliation?: {
+    verifiedWins: number; unpricedWins: number; source: Record<string, string>;
+    unallocated: Record<string, string>; outsidePortfolio: Record<string, string>;
+  };
   rows: AttributionSummaryRow[];
   portfolio: { deals: number; excluded: number; byCurrency: Record<string, string> };
 }

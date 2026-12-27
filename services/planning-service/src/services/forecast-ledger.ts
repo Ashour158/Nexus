@@ -12,6 +12,7 @@ export class LedgerError extends Error {
 type CrmRow = {
   ownerId: string; ownerName: string; commitTotal: number; bestCaseTotal: number;
   pipelineTotal: number; weighted: number; aiWeighted: number; closed: number;
+  wonByCurrency?: Record<string, number>;
   excludedFx?: { open: number; won: number };
 };
 type CrmSummary = {
@@ -205,6 +206,26 @@ function isWorkspaceAdmin(jwt: JwtPayload) {
   return jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
 }
 
+// Price the same accessible wins at the captured rates, independent of spot
+// movements. The comparison uses native subtotals rounded once per seller,
+// while the live "closed" amount remains CRM's line-rounded figure.
+function frozenBookings(ledger: Ledger, row: CrmRow | undefined) {
+  if (!row) return new Decimal(0);
+  if (!row.wonByCurrency || !ledger.baseCurrency) return null;
+  let sum = new Decimal(0);
+  const entries = Object.entries(row.wonByCurrency);
+  if (!entries.length && row.closed !== 0) return null;
+  for (const [code, amount] of entries) {
+    if (!/^[A-Z]{3}$/.test(code) || !Number.isFinite(amount)) return null;
+    const rate = code === ledger.baseCurrency ? '1' : ledger.fxRates?.[code];
+    if (!rate || !Number.isFinite(Number(rate)) || Number(rate) <= 0) return null;
+    sum = sum.plus(new Decimal(amount).mul(rate));
+  }
+  const digits = ['KWD','BHD','OMR','JOD','TND'].includes(ledger.baseCurrency) ? 3 :
+    ['JPY','KRW'].includes(ledger.baseCurrency) ? 0 : 2;
+  return sum.toDecimalPlaces(digits, Decimal.ROUND_HALF_UP);
+}
+
 // Evaluate only submitted open commitments captured before the period ended.
 // Current CRM attribution is explicitly separate from the immutable frozen totals.
 export function evaluateCommitments(ledger: Ledger, frozenAt: Date, source: CrmSummary, now = new Date()) {
@@ -223,6 +244,7 @@ export function evaluateCommitments(ledger: Ledger, frozenAt: Date, source: CrmS
   let sellerError = new Decimal(0);
   let managerError = new Decimal(0);
   let actual = new Decimal(0);
+  let frozenTotal: Decimal | null = new Decimal(0);
   for (const rep of ledger.reps) {
     if (!rep.submitted || rep.repCommit == null || rep.finalForecast == null ||
         !Number.isFinite(rep.repCommit) || !Number.isFinite(rep.finalForecast) ||
@@ -230,16 +252,19 @@ export function evaluateCommitments(ledger: Ledger, frozenAt: Date, source: CrmS
     const result = byOwner.get(rep.repId);
     if (result && (result.excludedFx?.won !== 0 || !Number.isFinite(result.closed))) continue;
     const won = result?.closed ?? 0;
+    const atFreeze = frozenBookings(ledger, result);
+    frozenTotal = frozenTotal && atFreeze ? frozenTotal.plus(atFreeze) : null;
     const sellerDelta = new Decimal(rep.repCommit).minus(won);
     const managerDelta = new Decimal(rep.finalForecast).minus(won);
     actual = actual.plus(won);
     sellerError = sellerError.plus(sellerDelta.abs());
     managerError = managerError.plus(managerDelta.abs());
-    rows.push({ repId: rep.repId, won, sellerDelta: sellerDelta.toNumber(), managerDelta: managerDelta.toNumber() });
+    rows.push({ repId: rep.repId, won, wonAtFrozenRates: atFreeze?.toNumber() ?? null, sellerDelta: sellerDelta.toNumber(), managerDelta: managerDelta.toNumber() });
   }
   if (!rows.length) return null;
   const wape = (error: Decimal) => actual.gt(0) ? error.div(actual).mul(100).toDecimalPlaces(2).toNumber() : null;
   return { rows, excluded: ledger.reps.length - rows.length, won: actual.toNumber(),
+    wonAtFrozenRates: frozenTotal?.toNumber() ?? null,
     sellerAbsoluteError: sellerError.toNumber(), managerAbsoluteError: managerError.toNumber(),
     sellerWape: wape(sellerError), managerWape: wape(managerError),
     asOf: source.asOf, fxAsOf: source.fxAsOf, wonSince: cutoff };

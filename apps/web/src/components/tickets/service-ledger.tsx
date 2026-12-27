@@ -15,6 +15,7 @@ type Line = {
   actorId: string; createdAt: string; reversed: boolean; reason: string | null;
 };
 type Statement = {
+  breakdown?: Array<{ currency: string; marginPercent: string | null; costLines: { category: keyof typeof labels; amount: string }[] }>;
   totals: Array<{ currency: string; costs: string; revenue: string; contribution: string | null }>;
   entries: Line[]; hasMore: boolean;
 };
@@ -74,6 +75,10 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
           {ledger.data.totals.map(total => <p key={total.currency} className="my-2 font-semibold tabular-nums">
             {total.currency} · Revenue {total.revenue} · Costs {total.costs} · Contribution {total.contribution ?? 'Needs both revenue and cost evidence'}
           </p>)}
+          {ledger.data.breakdown?.map(row => <div key={row.currency} className="mb-2 tabular-nums">
+            {row.marginPercent !== null && <p>{row.currency} · Direct margin {row.marginPercent}%</p>}
+            <ul>{row.costLines.map(cost => <li key={cost.category}>{labels[cost.category]} · {row.currency} {cost.amount}</li>)}</ul>
+          </div>)}
           <ul className="divide-y">
             {ledger.data.entries.map(entry => <li className="space-y-1 break-words py-2" key={entry.id}>
               <strong>{entry.reason ? 'Reversal · ' : ''}{labels[entry.category]} · {entry.amount} {entry.currency}</strong>

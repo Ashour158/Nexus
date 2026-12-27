@@ -146,8 +146,17 @@ async function computeRepRows(
     })
   );
 
+  // Post-freeze evaluation needs the original booking currency. Do not return
+  // identities or amounts for individual deals to the planning service.
+  const wonNative = new Map<string, Map<string, number>>();
   const bucketsByOwner = new Map<string, ReturnType<typeof emptyBuckets>>();
   for (const deal of deals) {
+    if (wonSince && deal.status === 'WON') {
+      const native = wonNative.get(deal.ownerId) ?? new Map<string, number>();
+      const code = deal.currency.toUpperCase();
+      native.set(code, addAmounts(native.get(code) ?? 0, Number(deal.amount)));
+      wonNative.set(deal.ownerId, native);
+    }
     const b = bucketsByOwner.get(deal.ownerId) ?? emptyBuckets();
     foldDeal(b, deal, baseAmountByDeal.get(deal.id) ?? 0);
     bucketsByOwner.set(deal.ownerId, b);
@@ -169,6 +178,7 @@ async function computeRepRows(
         ? `${profile.firstName ?? ''} ${profile.lastName ?? ''}`.trim()
         : ownerId.slice(0, 8);
     return { ...finalizeRep(ownerId, ownerName, bucketsByOwner.get(ownerId)!, fx.info.baseCurrency),
+      ...(wonSince ? { wonByCurrency: Object.fromEntries(wonNative.get(ownerId) ?? []) } : {}),
       excludedFx: exclusions.get(ownerId) ?? { open: 0, won: 0 } };
   });
   rows.sort((a, b) => a.ownerName.localeCompare(b.ownerName));

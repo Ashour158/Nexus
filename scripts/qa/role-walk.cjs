@@ -196,6 +196,8 @@ const assert = require('node:assert/strict');
       step = 'Commercial handoff and reporting hierarchy';
       await require('./role-handoff.cjs')({ ...context, ids });
       if (process.env.NEXUS_DRILL_FIXTURES === '1') {
+        step = 'Restored seller read';
+        await require('./restore-sale.cjs')(context, ids['deals/[id]']);
         step = 'Dashboard export and access revocation';
         await require('./dashboard-handoff.cjs')(context);
       }
@@ -256,7 +258,7 @@ const assert = require('node:assert/strict');
     console.log('PASS');
   } catch (e) {
     // Raw Playwright errors can include a buyer's bearer link, PII or the entire DOM.
-    const source = e.stack?.match(/(role-walk|sales-day|role-handoff|dashboard-handoff|governance|first-sale|operations)\.cjs:\d+/)?.[0];
+    const source = e.stack?.match(/(role-walk|restore-sale|sales-day|role-handoff|dashboard-handoff|governance|first-sale|operations)\.cjs:\d+/)?.[0];
     console.log('failure', step, e.name, source ?? 'browser action');
     process.exitCode = 1;
   } finally {

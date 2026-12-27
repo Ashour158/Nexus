@@ -94,6 +94,32 @@ it.skipIf(!url)('queues one intent through a broker outage and credits only the 
     expect((await metrics.metrics(tenantId, first.id))?.attribution).toMatchObject({ sourced: 0, influenced: 1 });
     expect((await metrics.metrics(tenantId, second.id))?.attribution).toMatchObject({ sourced: 1, revenue: { EGP: '100.05' } });
     expect((await metrics.metrics(tenantId, first.id))?.rates.conversionRate).toBe(0);
+    // Immutable receipts reconcile the same source total in all views, even
+    // if the original credit was edited or an unpriced win has no allocation.
+    const won = (dealId: string, amountExact?: string) => engagement.handleDealEvent('deal.won', {
+      tenantId, payload: { dealId, primaryContactId: 'buyer', amountExact, currency: 'KWD' },
+    });
+    await won('kwd', '10.001');
+    await won('kwd', '10.001');
+    await won('unpriced');
+    const source = { EGP: '100.05', KWD: '10.001' };
+    for (const model of ['first', 'last', 'linear'] as const) {
+      const report = await attribution.summaryAll(tenantId, model);
+      expect(report.portfolio).toEqual({ deals: 2, byCurrency: source, excluded: 1 });
+      expect(report.reconciliation).toEqual({ verifiedWins: 3, unpricedWins: 1, source, unallocated: {}, outsidePortfolio: {} });
+    }
+    await attribution.postExpense(tenantId, first.id, 'marketing', { ...cost, reference: 'Cost 2' });
+    expect(await attribution.summary(tenantId, first.id, 'linear')).toMatchObject({
+      excluded: 1, returns: [{ cost: '40.00', roiPercent: null, net: null }],
+    });
+    await db.campaign.update({ where: { id: second.id }, data: { deletedAt: new Date() } });
+    expect(await attribution.summaryAll(tenantId, 'linear')).toMatchObject({
+      portfolio: { byCurrency: { EGP: '50.03', KWD: '5.001' } },
+      reconciliation: { source, outsidePortfolio: { EGP: '50.02', KWD: '5.000' } },
+    });
+    await db.campaignAttribution.deleteMany({ where: { tenantId, dealId: 'kwd' } });
+    expect((await attribution.summaryAll(tenantId, 'first')).reconciliation.unallocated).toEqual({ KWD: '10.001' });
+    expect((await attribution.summaryAll('other', 'first')).reconciliation.verifiedWins).toBe(0);
   } finally {
     await db.campaignAttribution.deleteMany({ where: { tenantId } });
     await db.outboxMessage.deleteMany({ where: { tenantId } });

@@ -325,6 +325,10 @@ describe('attribution: a campaign carries a revenue number', () => {
     expect(first.rows.find((r: { campaignId: string }) => r.campaignId === 'camp_1').revenue).toBe(10.001);
     const split = await get('attribution/summary?view=portfolio&model=linear');
     expect(split.portfolio).toEqual(first.portfolio);
+    expect(split.reconciliation).toEqual({
+      verifiedWins: 2, unpricedWins: 0, source: { KWD: '10.001', USD: '20' },
+      unallocated: { USD: '20' }, outsidePortfolio: {},
+    });
     expect(split.rows.map((r: { revenue: number }) => r.revenue)).toEqual([5.001, 5]);
     expect(await get('campaigns/camp_1/attribution/summary?model=linear')).toMatchObject({ deals: 1, revenue: 5.001 });
     expect(await get('campaigns/camp_2/attribution?model=linear')).toMatchObject([{ amount: '5.000', currency: 'KWD' }]);

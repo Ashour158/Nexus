@@ -336,7 +336,7 @@ module.exports = async function walk({ actors, b, base, id }) {
   await admin.p.getByText(/Matching quote policies/).waitFor();
   console.log('Verified setup policy preview');
   return {
-    'products/[id]': product.id, 'invoices/[id]': invoice.id, 'orders/[id]': order.id,
+    'deals/[id]': dealId, 'products/[id]': product.id, 'invoices/[id]': invoice.id, 'orders/[id]': order.id,
     'quotes/[id]': quote.id, 'rfqs/[id]': rfq.id,
   };
 };

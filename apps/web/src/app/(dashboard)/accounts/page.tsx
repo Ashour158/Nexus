@@ -1,5 +1,7 @@
 'use client';
 
+import { AccountSaveFeedback } from './account-save-feedback';
+
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import dynamic from 'next/dynamic';
@@ -177,6 +179,7 @@ export default function AccountsPage(): ReactElement {
 
   return (
     <CRMModuleShell>
+      <AccountSaveFeedback update={updateAccount} />
       <CRMPageHeader
         icon={Building2}
         title={uiLabel(pluralName)}
@@ -363,7 +366,7 @@ export default function AccountsPage(): ReactElement {
             <tbody className="divide-y divide-outline-variant">
               {accounts.map((a) => (
                 <tr
-                  key={a.id}
+                  key={a.id + a.updatedAt}
                   onClick={() => router.push(`/accounts/${a.id}`)}
                   className="cursor-pointer hover:bg-surface-container-low"
                 >
@@ -382,7 +385,7 @@ export default function AccountsPage(): ReactElement {
                   </td>
                   {accountCols.visibleKeys.includes('name') ? (
                     <td className="px-4 py-2 font-medium text-on-surface">
-                      <EditableCell value={a.name} onSave={(v) => updateAccount.mutate({ id: a.id, data: { name: v } })} disabled={!canUpdate}>
+                      <EditableCell value={a.name} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { name: v } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
                         <Link
                           href={`/accounts/${a.id}`}
                           className="inline-flex items-center gap-2.5 font-semibold text-on-surface hover:underline"
@@ -395,7 +398,7 @@ export default function AccountsPage(): ReactElement {
                   ) : null}
                   {accountCols.visibleKeys.includes('industry') ? (
                     <td className="px-4 py-2 text-on-surface-variant">
-                      <EditableCell value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, data: { industry: v || undefined } })} disabled={!canUpdate}>
+                      <EditableCell value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { industry: v || null } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
                         {a.industry ?? '—'}
                       </EditableCell>
                     </td>
@@ -406,9 +409,9 @@ export default function AccountsPage(): ReactElement {
                         value={a.annualRevenue ? String(a.annualRevenue) : ''}
                         onSave={(v) => {
                           const num = Number(v);
-                          if (!Number.isNaN(num)) updateAccount.mutate({ id: a.id, data: { annualRevenue: num } });
+                          if (!Number.isNaN(num)) updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { annualRevenue: v.trim() ? num : null } });
                         }}
-                        disabled={!canUpdate}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         {a.annualRevenue ? formatCurrency(a.annualRevenue, 'USD') : '—'}
                       </EditableCell>
@@ -424,8 +427,8 @@ export default function AccountsPage(): ReactElement {
                           { label: 'Enterprise', value: 'ENTERPRISE' },
                           { label: 'Strategic', value: 'STRATEGIC' },
                         ]}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { tier: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { tier: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         <CRMStatusBadge tone={tierTone(a.tier)}>{a.tier || '—'}</CRMStatusBadge>
                       </EditableSelectCell>}
@@ -436,8 +439,8 @@ export default function AccountsPage(): ReactElement {
                       <EditableSelectCell
                         value={a.ownerId}
                         options={(users.data?.data ?? []).map((u) => ({ label: `${u.firstName} ${u.lastName}`, value: u.id }))}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { ownerId: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { ownerId: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         {ownerMap.get(a.ownerId) ?? a.ownerId.slice(0, 6)}
                       </EditableSelectCell>
@@ -453,8 +456,8 @@ export default function AccountsPage(): ReactElement {
                           { label: 'At Risk', value: 'AT_RISK' },
                           { label: 'Churned', value: 'CHURNED' },
                         ]}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { status: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { status: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         <CRMStatusBadge tone={statusTone(a.status)}>{a.status || '—'}</CRMStatusBadge>
                       </EditableSelectCell>

@@ -210,6 +210,22 @@ describe('accounts service hardening', () => {
     );
   });
 
+  it('scores a revision-bound edit in the same write without issuing another account event', async () => {
+    const existing = makeAccount();
+    ctx.prisma.account.findFirst.mockResolvedValue(existing);
+    ctx.prisma.account.update.mockResolvedValue(makeAccount({ description: 'Qualified', dataQualityScore: 85 }));
+    await ctx.service.updateAccount(TENANT, existing.id, { description: 'Qualified' },
+      undefined, undefined, undefined, '"' + existing.updatedAt.toISOString() + '"');
+    expect(ctx.prisma.account.update).toHaveBeenCalledTimes(1);
+    expect(ctx.prisma.account.update).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: existing.id, updatedAt: existing.updatedAt },
+      data: { description: 'Qualified', dataQualityScore: 85 },
+    });
+    expect(ctx.prisma.account.findUnique).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).toHaveBeenCalledTimes(1);
+    expect(ctx.producer.publish.mock.calls[0][1].payload.changedFields).toEqual(['description']);
+  });
+
   it('tracks governed changes and publishes account.updated', async () => {
     const existing = makeAccount({ riskLevel: 'LOW', billingCity: 'Cairo' });
     const updated = makeAccount({ riskLevel: 'HIGH', billingCity: 'Giza' });
@@ -225,6 +241,7 @@ describe('accounts service hardening', () => {
       'Sara Manager'
     );
 
+    expect(ctx.prisma.account.findUnique).toHaveBeenCalledWith({ where: { id: existing.id } });
     expect(ctx.prisma.fieldChangeLog.createMany).toHaveBeenCalled();
     expect(ctx.producer.publish).toHaveBeenCalledWith(
       expect.stringContaining('accounts'),

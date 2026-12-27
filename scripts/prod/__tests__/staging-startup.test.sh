@@ -13,8 +13,13 @@ simulate() {
       psql() { return 1; }
       docker() {
         [[ "$NEXUS_EXTERNAL_PROVIDERS_ENABLED" == false ]] || exit 10
+        if [[ "$1" == info ]]; then printf "16\n"; return 0; fi
         [[ "$*" == "compose -f docker-compose.yml -f docker-compose.prod.yml --env-file /etc/nexus/staging.env --profile prod "* ]] || exit 11
         shift 9
+        if [[ "$1" == config ]]; then
+          printf "%s\n" "{\"services\":{\"crm-service\":{\"deploy\":{\"resources\":{\"limits\":{\"cpus\":4}}}}}}"
+          return 0
+        fi
         printf "%s\n" "$*"
         [[ "$1" != up || "$FAIL_START" == no ]]
       }

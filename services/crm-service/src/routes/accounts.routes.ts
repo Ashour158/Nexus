@@ -467,6 +467,7 @@ export async function registerAccountsRoutes(
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.
           const review = await interceptForReview(prisma, {
+            ifMatch: request.headers['if-match'],
             tenantId: jwt.tenantId,
             module: 'account',
             recordId: id,

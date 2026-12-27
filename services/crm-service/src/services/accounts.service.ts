@@ -22,7 +22,7 @@ import type {
 import type { CrmPrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 import { cachedListRead } from '../lib/read-cache.js';
-import { updateAccountDataQuality } from '../lib/data-quality.js';
+import { accountQualityScore, updateAccountDataQuality } from '../lib/data-quality.js';
 import { enrichAccount } from '../lib/enrichment.engine.js';
 import {
   recordFieldChanges,
@@ -528,6 +528,12 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
           String(permResult.update.lifecycleStage).trim().toUpperCase() !== 'ACTIVE') {
         throw new BusinessRuleError('To reactivate, set both status and lifecycle to Active together.');
       }
+      // If-Match binds this merged record to the exact row revision. Save its
+      // score atomically instead of rereading the account and writing a second
+      // update/outbox event. Without a revision, another edit can race our read.
+      if (ifMatch !== undefined) {
+        safeUpdate.dataQualityScore = accountQualityScore(candidate as Record<string, unknown>);
+      }
       const ownerChanged = candidate.ownerId !== existing.ownerId;
       const where = { id, tenantId, ...revision,
         ...(ownerChanged ? { ownerId: existing.ownerId } : {}),
@@ -572,7 +578,7 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
           },
         })
         .catch(() => undefined);
-      updateAccountDataQuality(prisma, id).catch(() => undefined);
+      if (ifMatch === undefined) updateAccountDataQuality(prisma, id).catch(() => undefined);
       return updated;
     },
 

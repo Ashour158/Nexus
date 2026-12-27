@@ -36,6 +36,30 @@ function syntheticContext({ actors, base, id }) {
   return { actors, base, id, req, uid: actor => claims(actor).sub };
 }
 
+// Let the first PATCH reach the real service, then drop only the browser's
+// acknowledgement. An accidental retry must fail the drill without a second write.
+function loseAccountReceipt(url) {
+  const proof = { attempts: 0, reads: 0 };
+  const intercept = async route => {
+    const request = route.request();
+    if (request.url() !== url) return route.continue();
+    if (request.method() !== 'PATCH') {
+      if (proof.committed && request.method() === 'GET') proof.reads++;
+      return route.continue();
+    }
+    proof.attempts++;
+    if (proof.attempts !== 1) return route.abort('failed');
+    proof.revision = request.headers()['if-match'];
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+    proof.status = response.status();
+    if (proof.status !== 200) return route.fulfill({ response });
+    const body = await response.json();
+    if (body.success) proof.committed = body.data;
+    return route.abort('failed');
+  };
+  return { proof, intercept };
+}
+
 module.exports = async function salesDay(input) {
   const { actors, base, req, uid, id } = syntheticContext(input);
   const { SALES_MANAGER: manager, SALES_REP: seller, READ_ONLY: reader, SUPER_ADMIN: admin } = actors;
@@ -295,6 +319,42 @@ module.exports = async function salesDay(input) {
     }
   });
 
+  await check('Account save after lost acknowledgement', async () => {
+    stage = 'open current seller account';
+    assert(acc);
+    const url = origin + '/bff/crm/accounts/' + acc.id;
+    const path = '/accounts/' + acc.id;
+    const { data: before } = await wire(seller, 'GET', path, () => go(seller, path));
+    assert.equal(before.id, acc.id);
+    const p = seller.p;
+    const { proof, intercept } = loseAccountReceipt(url);
+    const nextName = 'Reconciled seller ' + id;
+    await p.route(url, intercept);
+    try {
+      stage = 'drop receipt after real account edit';
+      await act('edit-account', () => btn(p, 'Edit Account').click());
+      const form = p.locator('form').filter({ has: btn(p, 'Save Changes') });
+      await act('change-name', () => form.locator('input[name="name"]').fill(nextName));
+      await act('save-account', () => btn(form, 'Save Changes').click());
+      await p.getByText('Checked the account. Your changes are present.', { exact: true }).waitFor({ timeout: 45000 });
+      assert.equal(proof.status, 200);
+      assert.equal(proof.revision, JSON.stringify(before.updatedAt));
+      assert.equal(proof.committed?.id, acc.id);
+      assert.equal(proof.committed.name, nextName);
+      assert(proof.reads > 0);
+      assert.equal(await btn(p, 'Save Changes').count(), 0);
+      stage = 'reload after lost receipt';
+      const { data: after } = await wire(seller, 'GET', path, () => p.reload({waitUntil:'domcontentloaded'}));
+      assert.equal(after.name, nextName);
+      assert.equal(after.tenantId, before.tenantId);
+      assert(Date.parse(after.updatedAt) > Date.parse(before.updatedAt));
+      await p.locator('main h1').filter({hasText:nextName}).first().waitFor();
+      assert.equal(proof.attempts, 1, 'Unexpected PATCH replay');
+      return { writes: proof.attempts, verified: true };
+    } finally {
+      await p.unroute(url, intercept);
+    }
+  });
   const models='/api/ai/models';
   const list=()=>direct(admin,'GET',models,undefined,200);
   const identity=rows=>rows.map(m=>[m.id,m.isActive,m.version]);
@@ -354,3 +414,4 @@ module.exports = async function salesDay(input) {
 };
 
 module.exports.syntheticContext = syntheticContext;
+module.exports.loseAccountReceipt = loseAccountReceipt;

@@ -5,7 +5,7 @@ import {
 } from '../../../node_modules/.prisma/outbox-relay-client/index.js';
 import type { Producer } from 'kafkajs';
 import type { EffectProbeRegistry } from '@nexus/service-utils';
-import { crmBatch, crmIndexReady } from './crm-dispatch.js';
+import { crmBatch, crmDispatchIndexes } from './crm-dispatch.js';
 
 export interface OutboxMessage {
   id: string;
@@ -98,6 +98,8 @@ export class OutboxRelay {
   private inFlight = new Map<string, Promise<void>>();
   private crmCursor = '';
   private crmFair = false;
+  private crmSplit = false;
+  private crmPreferProjection = false;
   private crmNextCheck = 0;
   /**
    * Services whose outbox table does not exist. Postgres says so with 42P01
@@ -166,12 +168,23 @@ export class OutboxRelay {
   private pollService(svc: ServiceConnection): Promise<void> {
     const active = this.inFlight.get(svc.name);
     if (active) return active;
-    const task = this.drain(svc).finally(() => this.inFlight.delete(svc.name));
+    const task = this.runPoll(svc).finally(() => this.inFlight.delete(svc.name));
     this.inFlight.set(svc.name, task);
     return task;
   }
 
-  private async drain(svc: ServiceConnection): Promise<void> {
+  private async runPoll(svc: ServiceConnection): Promise<void> {
+    // Keep the ordinary idle interval on all stores. With a full, successfully
+    // committed CRM batch, check for newly arrived work before sleeping again.
+    // Reuse the same in-flight guard and yield between batches for shutdown.
+    do {
+      const full = await this.drain(svc);
+      if (!full || !this.running || svc.name !== 'crm' || !this.crmSplit) return;
+      await new Promise<void>(resolve => setTimeout(resolve, 25));
+    } while (this.running);
+  }
+
+  private async drain(svc: ServiceConnection): Promise<boolean | undefined> {
     if (this.disabled.has(svc.name)) return;
     const batchStart = Date.now();
     // Only one sender can change a row from its observed version. A crashed
@@ -181,21 +194,28 @@ export class OutboxRelay {
       { status: 'PENDING' },
       { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 300_000) } },
     ] };
-    let messages: (OutboxMessage & { dispatchTenant?: string })[] = [];
+    let messages: (OutboxMessage & { dispatchTenant?: string; dispatchProjection?: boolean })[] = [];
     let lastErr: unknown;
 
     // Retry DB fetch with exponential backoff
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         if (svc.name === 'crm' && Date.now() >= this.crmNextCheck) {
-          this.crmFair = await crmIndexReady(svc.prisma);
+          const indexes = await crmDispatchIndexes(svc.prisma);
+          this.crmFair = indexes.ready;
+          this.crmSplit = indexes.split;
+          if (this.crmFair && !this.crmSplit) {
+            this.log.warn({ service: svc.name }, 'CRM reminder dispatch indexes unavailable, retaining tenant FIFO');
+          }
           this.crmNextCheck = Date.now() + 60_000;
           if (!this.crmFair) {
             this.log.warn({ service: svc.name }, 'CRM tenant dispatch index unavailable, retaining FIFO');
           }
         }
         if (svc.name === 'crm' && this.crmFair) {
-          const batch = await crmBatch(svc.prisma, this.crmCursor, this.batchSize);
+          const batch = await crmBatch(svc.prisma, this.crmCursor, this.batchSize,
+            this.crmSplit, this.crmPreferProjection);
+          this.crmPreferProjection = batch.preferProjection;
           this.crmCursor = batch.cursor;
           messages = batch.rows;
         } else {
@@ -246,11 +266,14 @@ export class OutboxRelay {
       'Polled outbox messages'
     );
 
+    let delivered = 0;
     let completed = 0;
     const blocked = new Set<string>();
+    const blockedProjections = new Set<string>();
     for (const message of messages) {
       const tenant = message.dispatchTenant;
-      if (tenant !== undefined && blocked.has(tenant)) continue;
+      const barriers = message.dispatchProjection ? blockedProjections : blocked;
+      if (tenant !== undefined && barriers.has(tenant)) continue;
       const claimedAt = new Date();
       const claimed = await svc.prisma.outboxMessage.updateMany({
         where: { id: message.id, updatedAt: message.updatedAt, ...eligible },
@@ -258,8 +281,8 @@ export class OutboxRelay {
       });
       if (claimed.count !== 1) {
         // Live leases and lost compare-and-set races both mean another
-        // sender may still be working on this tenant's earlier message.
-        if (tenant !== undefined) blocked.add(tenant);
+        // sender may still be working on this tenant lane's earlier message.
+        if (tenant !== undefined) barriers.add(tenant);
         continue;
       }
       const owner = { id: message.id, status: 'PROCESSING', updatedAt: claimedAt };
@@ -316,7 +339,7 @@ export class OutboxRelay {
         this.log.warn({ service: svc.name, messageId: message.id },
           'Activity reminder acknowledgement uncertain; retrying on the next poll');
         if (tenant === undefined) break;
-        blocked.add(tenant);
+        barriers.add(tenant);
         continue;
       } else {
         // publishWithRetry already retried the Kafka send this.maxRetries times.
@@ -352,6 +375,7 @@ export class OutboxRelay {
       try {
         await svc.prisma.$transaction(updates);
         completed++;
+        if (published) delivered++;
       } catch (err) {
         this.effectProbes?.recordIntervalFailure(svc.name, err);
         this.log.error({ err, service: svc.name }, 'Failed to finalize outbox claim');
@@ -366,6 +390,7 @@ export class OutboxRelay {
       { service: svc.name, count: messages.length, durationMs: duration },
       'Batch processed'
     );
+    return delivered > 0 && delivered === this.batchSize;
   }
 
   private async publishWithRetry(message: OutboxMessage): Promise<void> {

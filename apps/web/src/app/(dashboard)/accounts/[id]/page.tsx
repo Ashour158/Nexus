@@ -1,5 +1,8 @@
 'use client';
 
+import type { AccountChange } from '@/hooks/account-save';
+import { AccountSaveFeedback } from '../account-save-feedback';
+
 import { countries, industries, currencies, withSaved } from '@/lib/profile-options';
 
 
@@ -97,6 +100,9 @@ interface HierarchyResponse extends HierarchyNode {
 }
 
 export default function AccountDetailPage() {
+  const params = useParams();
+  const user = useAuthStore(s => s.userId);
+  const tenant = useAuthStore(s => s.tenantId);
   const canRead = useAuthStore((s) => s.hasPermission('accounts:read'));
   if (!canRead) {
     return (
@@ -108,7 +114,7 @@ export default function AccountDetailPage() {
     );
   }
 
-  return <AccountDetailPageContent />;
+  return <AccountDetailPageContent key={[user, tenant, params.id].join("/")} />;
 }
 
 function AccountDetailPageContent() {
@@ -133,6 +139,7 @@ function AccountDetailPageContent() {
   const handoff = actions.data?.data.find(task => task.customFields?.handoff && task.ownerId === accountQuery.data?.ownerId);
   const previous = usersQuery.data?.data.find(u => u.id === handoff?.customFields.previousOwnerId);
   const updateAccount = useUpdateAccount();
+  const saving = updateAccount.isPending || updateAccount.uncertain;
   useRealtimeAccount(accountId);
 
   const timelineQuery = useQuery<PaginatedResult<TimelineEvent>>({
@@ -249,7 +256,7 @@ function AccountDetailPageContent() {
               <FollowButton entityType="account" entityId={account.id} />
               {canUpdate ? (
                 <>
-                <Button variant="secondary" onClick={() => setEditOpen((open) => !open)}>
+                <Button disabled={saving} variant="secondary" onClick={() => setEditOpen((open) => !open)}>
                   <Edit3 className="h-4 w-4" />
                   Edit Account
                 </Button>
@@ -263,9 +270,10 @@ function AccountDetailPageContent() {
                   to={(account as { email?: string }).email}
                 />
                 <Button
+                  disabled={saving || editOpen}
                   onClick={() =>
                     updateAccount.mutate({
-                      id: account.id,
+                      id: account.id, tenantId: account.tenantId, ifMatch: account.updatedAt,
                       data: { customFields: { ...(account.customFields ?? {}), reviewedAt: new Date().toISOString() } },
                     })
                   }
@@ -318,15 +326,15 @@ function AccountDetailPageContent() {
             {/* Deployed page-layout (progressive enhancement): renders only when
                 a layout is assigned for `account`; otherwise nothing extra. */}
             <DynamicRecordLayout module="account" record={account as unknown as Record<string, unknown>} />
-            {updateAccount.isError && <p role="alert" className="text-error">{updateAccount.error.message}</p>}
+            <AccountSaveFeedback update={updateAccount} onConfirmed={() => setEditOpen(false)} />
             {canUpdate && editOpen && (
               <AccountEditPanel
                 account={account}
-                isSaving={updateAccount.isPending}
+                isSaving={saving}
                 onCancel={() => setEditOpen(false)}
                 onSave={(data, ifMatch) =>
                   updateAccount.mutate(
-                    { id: account.id, data, ifMatch },
+                    { id: account.id, tenantId: account.tenantId, data, ifMatch },
                     { onSuccess: () => setEditOpen(false) }
                   )
                 }
@@ -421,8 +429,8 @@ function AccountDetailPageContent() {
               entityType="account"
               customFields={account.customFields}
               canUpdate={canUpdate}
-              isSaving={updateAccount.isPending}
-              onSave={(customFields) => updateAccount.mutate({ id: account.id, data: { customFields } })}
+              isSaving={saving}
+              onSave={(customFields) => updateAccount.mutate({ id: account.id, tenantId: account.tenantId, ifMatch: account.updatedAt, data: { customFields } })}
             />
           )}
           {tab === 'history' && (
@@ -847,18 +855,29 @@ function AccountEditPanel({
   account: Account;
   isSaving: boolean;
   onCancel: () => void;
-  onSave: (data: UpdateAccountInput, ifMatch: string) => void;
+  onSave: (data: AccountChange, ifMatch: string) => void;
 }) {
   const owners = useUsers({limit:100});
   const parents = useAccounts({limit:100});
   const [revision] = useState(() => String(account.updatedAt));
+  const stale = revision !== account.updatedAt;
+  const touched = useRef(new Set<string>());
+  const [warning, setWarning] = useState('');
   const creditManager = useAuthStore(s => s.hasPermission('invoices:update') && s.hasPermission('billing:credit'));
   const canSetCurrency = creditManager || account.creditLimit == null;
   return (
     <form
       className="rounded-xl border border-primary/30 bg-primary-container/40 p-5"
+      onChange={event => {
+        const field = event.target;
+        if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) {
+          touched.current.add(field.name);
+          setWarning('');
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
+        if (isSaving || stale) return;
         const form = new FormData(event.currentTarget);
         const data: UpdateAccountInput = {
           name: text(form, 'name'),
@@ -906,20 +925,43 @@ function AccountEditPanel({
           shippingInstructions: text(form, 'shippingInstructions'),
           tags: text(form, 'tags')?.split(',').map((tag) => tag.trim()).filter(Boolean),
         };
-        onSave(data, revision);
+        // Do not post defaults, masked values or unrelated commercial terms
+        // when only one field was edited. Confirm exactly this patch on retry.
+        const changes: Record<string, unknown> = {};
+        for (const key of touched.current) {
+          const value = data[key as keyof UpdateAccountInput];
+          if ((value === undefined || value === '') && ['email', 'phone', 'legalName', 'tradeName',
+              'subIndustry', 'industry', 'website', 'annualRevenue', 'employeeCount'].includes(key)) {
+            changes[key] = null;
+          } else if (key === 'tags' && value === undefined) {
+            changes[key] = [];
+          } else if (value !== undefined) {
+            changes[key] = value;
+          } else if (form.get(key) !== '' || !['ownerId', 'parentAccountId'].includes(key)) {
+            setWarning('A field cannot be cleared or has an invalid value. Review the edited fields.');
+            return;
+          }
+        }
+        if (!Object.keys(changes).length) {
+          setWarning('Make a change before saving.');
+          return;
+        }
+        onSave(changes, revision);
       }}
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-on-surface">Edit account master data</h2>
+          {warning && <p role="alert">{warning}</p>}
+          {stale && <p role="alert">A newer version is available. Copy any unsaved edits, cancel, then reopen the account editor.</p>}
           <p className="mt-1 text-xs text-on-surface-variant">Role-controlled changes are audited and feed duplicate checks, account health, quotes, and orders.</p>
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
-          <Button type="submit" disabled={isSaving}>{isSaving ? 'Saving' : 'Save Changes'}</Button>
+          <Button type="button" variant="secondary" disabled={isSaving} onClick={onCancel}>Cancel</Button>
+          <Button type="submit" disabled={isSaving || stale}>Save Changes</Button>
         </div>
       </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <fieldset disabled={isSaving} className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <EditField label="Account name" name="name" value={account.name} required />
         <label className="text-sm font-medium">Customer kind
           <select className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface p-2" name="accountKind" defaultValue={account.accountKind ?? 'ORGANIZATION'}>
@@ -947,6 +989,8 @@ function AccountEditPanel({
           <p className="mt-1 text-xs">Set both status and lifecycle to Churned when a customer leaves.</p>
           {account.status === 'CHURNED' && <button className="text-primary underline" type="button"
             onClick={e => {
+              touched.current.add('status');
+              touched.current.add('lifecycleStage');
               const form=e.currentTarget.form!;
               (form.elements.namedItem('status') as HTMLSelectElement).value='ACTIVE';
               (form.elements.namedItem('lifecycleStage') as HTMLInputElement).value='Active';
@@ -983,7 +1027,7 @@ function AccountEditPanel({
         <EditField label="Shipping country" name="shippingCountry" value={account.shippingCountry} />
         <EditField label="Shipping instructions" name="shippingInstructions" value={account.shippingInstructions} />
         <EditField label="Tags" name="tags" value={account.tags.join(', ')} />
-      </div>
+      </fieldset>
     </form>
   );
 }

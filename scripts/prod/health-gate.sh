@@ -90,6 +90,11 @@ while :; do
   done
 
   if [ -z "$NOT_READY" ]; then
+    if expected_services | grep -x 'crm-service' >/dev/null; then
+      # shellcheck source=scripts/prod/crm-capacity.sh
+      . "$HERE/crm-capacity.sh"
+      crm_capacity running || die "CRM CPU checks failed after startup"
+    fi
     ok "all $(expected_services | grep -c .) services are running and healthy (${ATTEMPT} poll(s), $(( $(date +%s) - START ))s)"
     break
   fi

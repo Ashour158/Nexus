@@ -101,6 +101,8 @@ jobs:
           bash scripts/prod/secrets-init.sh \
             --domain bootcheck.nexus.internal \
             --target "$RUNNER_TEMP/runtime.env" --force
+          runner_cpus="$(docker info --format '{{.NCPU}}')"
+          if (( runner_cpus < 4 )); then echo "NEXUS_CRM_CPUS=$runner_cpus" >> "$RUNNER_TEMP/runtime.env"; fi
           echo "NEXUS_RUNTIME_ENV=$RUNNER_TEMP/runtime.env" >> "$GITHUB_ENV"
       - name: Build the one image
         # The same context and file ci.yml's image matrix uses, so this builds what the

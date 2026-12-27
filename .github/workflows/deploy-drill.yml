@@ -92,6 +92,11 @@ jobs:
           mkdir -p "$DRILL_DIR" /tmp/drill
           export NEXUS_ENV_FILE="$DRILL_ENV"
           bash scripts/prod/secrets-init.sh --domain drill.invalid
+          # Small hosted runners only rehearse functionality.
+          runner_cpus="$(docker info --format '{{.NCPU}}')"
+          if (( runner_cpus < 4 )); then
+            printf 'NEXUS_CRM_CAPACITY=pilot\nNEXUS_CRM_CPUS=%s\n' "$runner_cpus" >> "$NEXUS_ENV_FILE"
+          fi
           # Loopback fixtures use the pilot registration path. Do not claim
           # published legal documents for an unreachable disposable domain.
           sed -i '/^NEXUS_REGISTRATION_MODE=/d' "$NEXUS_ENV_FILE"

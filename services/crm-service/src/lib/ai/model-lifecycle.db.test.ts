@@ -139,6 +139,9 @@ it.skipIf(!url)('trains, activates and restores only the caller tenant’s model
     expect(measured.statusCode).toBe(200);
     expect(measured.json().data).toMatchObject({ reviewed: 3, excluded: { timing: 1, evidence: 1 },
       cohorts: [{ modelVersion: 2, sample: 1, wins: 1, predicted: 0.75, observed: 1, brier: 0.0625 }] });
+    expect(measured.json().data.cohorts[0].drift).toEqual({
+      status: 'insufficient', previousSample: 0, recentSample: 1,
+    });
     expect(measured.body).not.toContain('Private outcome');
     expect(measured.body).not.toContain(ownerId);
     await db.fieldPermission.create({ data: {

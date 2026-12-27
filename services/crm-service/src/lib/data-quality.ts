@@ -76,10 +76,15 @@ export async function updateContactDataQuality(prisma: CrmPrisma, contactId: str
   return score;
 }
 
+export function accountQualityScore(record: Record<string, unknown>): number {
+  return scoreRecord(record, ACCOUNT_FIELDS);
+}
+
 export async function updateAccountDataQuality(prisma: CrmPrisma, accountId: string): Promise<number> {
   const account = await prisma.account.findUnique({ where: { id: accountId } });
   if (!account) return 0;
-  const score = scoreRecord(account as Record<string, unknown>, ACCOUNT_FIELDS);
+  const score = accountQualityScore(account as Record<string, unknown>);
+  if (score === account.dataQualityScore) return score;
   // Derived scores must not invalidate an import receipt or edit token.
   await prisma.account.update({
     where: { id: accountId, updatedAt:account.updatedAt },

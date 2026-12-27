@@ -1,0 +1,89 @@
+import Fastify from 'fastify';
+import { randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import { PrismaClient } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { registerAccountsRoutes } from './accounts.routes.js';
+import * as team from '../lib/team-resolver.js';
+import { registerReviewRoutes } from './review.routes.js';
+
+const url = process.env.NEXUS_TEST_CRM_DATABASE_URL ?? process.env.QA_CRM_DATABASE_URL;
+
+it.skipIf(!url)('binds both account review entry points to a revision and serializes opposite decisions', async () => {
+  const target = new URL(url!);
+  if (!['127.0.0.1','localhost','[::1]'].includes(target.hostname) ||
+      !/^\/(qa_[a-z0-9_]+|nexus_suite_crm_service|nexus_crm|nexus_verify_crm)$/.test(target.pathname)) {
+    throw Error('Expected isolated local CRM database');
+  }
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const tenantId = randomUUID(), ownerId = randomUUID(), reviewer = randomUUID();
+  const app = Fastify();
+  const publish = vi.fn().mockResolvedValue(null);
+  const directory = vi.spyOn(team, 'resolveTeamMemberIds').mockImplementation(async id => [id]);
+  try {
+    app.addHook('onRequest', async request => {
+      Object.assign(request, { user: {
+        tenantId, sub: request.headers.actor ?? ownerId, email: 'test@example.invalid',
+        roles: ['ADMIN'], permissions: request.headers.restricted ? ['settings:update'] : ['*'],
+      } });
+    });
+    await registerAccountsRoutes(app, db as never, { publish } as never);
+    await registerReviewRoutes(app, db as never, { publish } as never);
+    const account = await db.account.create({ data: { tenantId, ownerId, name: 'Before' } });
+    const recordId = account.id;
+    await db.reviewProcessConfig.create({ data: { tenantId, module: 'account', fields: ['name'] } });
+    const submit = (direct: boolean, revision: Date) => app.inject({
+      method: direct ? 'POST' : 'PATCH',
+      url: direct ? '/api/v1/review/submit' : '/api/v1/accounts/' + recordId,
+      headers: { 'if-match': '"' + revision.toISOString() + '"' },
+      payload: direct ? { module: 'account', recordId, changes: { name: 'After' } } : { name: 'After' },
+    });
+    const decide = (id: string, decision: string, actor: string, restricted = false) => app.inject({
+      method: 'POST', url: '/api/v1/review/' + id + '/' + decision,
+      headers: { actor, ...(restricted && { restricted: 'yes' }) }, payload: {},
+    });
+    for (const direct of [false,true]) expect((await submit(direct, new Date(0))).statusCode).toBe(412);
+    expect(await db.pendingChange.count({ where: { tenantId } })).toBe(0);
+    const held = await submit(false, account.updatedAt);
+    expect(held.statusCode).toBe(202);
+    const id = held.json().pendingChangeId;
+    expect((await decide(id, 'approve', ownerId)).statusCode).toBe(403);
+    expect((await decide(id, 'approve', reviewer, true)).statusCode).toBe(403);
+    const changed = await db.account.update({ where: { id: recordId }, data: { name: 'Concurrent edit' } });
+    expect((await decide(id, 'approve', reviewer)).statusCode).toBe(412);
+    expect(await db.pendingChange.findUnique({ where: { id } })).toMatchObject({ status: 'PENDING' });
+    expect(publish).not.toHaveBeenCalled();
+    expect((await decide(id, 'reject', reviewer)).statusCode).toBe(200);
+    expect((await decide(id, 'approve', reviewer)).statusCode).toBe(409);
+    const direct = await submit(true, changed.updatedAt);
+    expect(direct.statusCode).toBe(201);
+    const fresh = direct.json().data.id;
+    const results = await Promise.all([decide(fresh, 'approve', reviewer), decide(fresh, 'reject', reviewer)]);
+    expect(results.map(r => r.statusCode).sort()).toEqual([200,409]);
+    const won = results[0]!.statusCode === 200;
+    expect(await db.pendingChange.findUnique({ where: { id: fresh } })).toMatchObject({
+      status: won ? 'APPROVED' : 'REJECTED',
+    });
+    expect(await db.account.findUnique({ where: { id: recordId } })).toMatchObject({
+      name: won ? 'After' : 'Concurrent edit',
+    });
+    if (!won) {
+      const retry = await submit(false, changed.updatedAt);
+      expect((await decide(retry.json().pendingChangeId, 'approve', reviewer)).statusCode).toBe(200);
+    }
+    expect(publish).toHaveBeenCalledTimes(1);
+    const legacy = await db.pendingChange.create({ data: {
+      tenantId, module: 'account', recordId, submittedById: ownerId, changes: { name: 'Old draft' },
+    } });
+    expect((await decide(legacy.id, 'approve', reviewer)).statusCode).toBe(412);
+    expect((await decide(legacy.id, 'reject', reviewer)).statusCode).toBe(200);
+    expect(await db.account.findUnique({ where: { id: recordId } })).toMatchObject({ name: 'After' });
+  } finally {
+    directory.mockRestore();
+    await app.close();
+    await db.pendingChange.deleteMany({ where: { tenantId } });
+    await db.reviewProcessConfig.deleteMany({ where: { tenantId } });
+    await db.fieldChangeLog.deleteMany({ where: { tenantId } });
+    await db.account.deleteMany({ where: { tenantId } });
+    await db.$disconnect();
+  }
+}, 20000);

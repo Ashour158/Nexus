@@ -43,3 +43,39 @@ test('restricts calls to the BFF on the same origin with redirects disabled', as
   assert.deepEqual(await context.req(admin, 'crm/accounts', { name: 'Synthetic' }), { id: 'test' });
   assert.equal(calls, 1);
 });
+
+test('loses only the first committed receipt and blocks duplicate writes', async () => {
+  const url = base + '/bff/crm/accounts/test';
+  const { intercept, proof } = require('./sales-day.cjs').loseAccountReceipt(url);
+  let writes = 0;
+  const route = {
+    request: () => ({ url: () => url, method: () => 'PATCH', headers: () => ({ 'if-match': '"revision"' }) }),
+    fetch: async options => {
+      assert.deepEqual(options, { maxRedirects: 0, maxRetries: 0 });
+      writes++;
+      return { status: () => 200, json: async () => ({ success: true, data: { id: 'test' } }) };
+    },
+    abort: reason => reason,
+    continue: () => 'read',
+  };
+  assert.equal(await intercept(route), 'failed');
+  assert.equal(await intercept(route), 'failed');
+  assert.equal(writes, 1);
+  assert.equal(proof.attempts, 2);
+  assert.equal(proof.revision, '"revision"');
+  assert.equal(proof.committed.id, 'test');
+  assert.equal(await intercept({ ...route, request: () => ({ url: () => url, method: () => 'GET' }) }), 'read');
+  assert.equal(proof.reads, 1);
+});
+
+test('never substitutes success for a rejected account change', async () => {
+  const url = base + '/bff/crm/accounts/test';
+  const { intercept, proof } = require('./sales-day.cjs').loseAccountReceipt(url);
+  const status = await intercept({
+    request: () => ({ url: () => url, method: () => 'PATCH', headers: () => ({}) }),
+    fetch: async () => ({ status: () => 412 }),
+    fulfill: ({ response }) => response.status(),
+  });
+  assert.equal(status, 412);
+  assert.equal(proof.committed, undefined);
+});

@@ -65,10 +65,37 @@ function Metrics({ values }: { values?: AiModel['metrics'] }) {
   </>;
 }
 
+type WindowMetrics = { predicted: number; observed: number; brier: number };
+type Drift = { previousSample: number; recentSample: number } & (
+  | { status: 'insufficient' | 'limited' }
+  | { status: 'measured'; previous: WindowMetrics; recent: WindowMetrics;
+      brierChange: number; winRateChange: number; predictionChange: number }
+);
+
+function DriftReview({ drift }: { drift: Drift }) {
+  if (drift.status === 'limited') return <p>Comparison withheld because the review reached its record limit.</p>;
+  if (drift.status !== 'measured') return (
+    <p>More outcomes needed. Earlier period {drift.previousSample} · Recent period {drift.recentSample}.</p>
+  );
+  const signed = (value: number, digits: number) => {
+    const rounded = Number(value.toFixed(digits));
+    return (rounded > 0 ? '+' : '') + rounded.toFixed(digits);
+  };
+  return <div className="mt-1 space-y-1 border-l-2 border-outline-variant pl-3">
+    <p>Earlier {drift.previousSample} deals · Brier {drift.previous.brier.toFixed(3)}.
+      {' '}Recent {drift.recentSample} deals · Brier {drift.recent.brier.toFixed(3)}.</p>
+    <p>Change in Brier {signed(drift.brierChange, 3)} · Predicted wins {signed(drift.predictionChange * 100, 1)} pp
+      {' '}· Actual wins {signed(drift.winRateChange * 100, 1)} pp</p>
+    {Number(drift.brierChange.toFixed(3)) > 0 &&
+      <p className="text-warning">Prediction error rose. Review the deal mix and scoring inputs before retraining.</p>}
+  </div>;
+}
+
 type OutcomeSummary = {
+  comparison?: { split: string; days: number; minimumSample: number };
   asOf: string; since: string; reviewed: number;
   excluded: { timing: number; evidence: number };
-  cohorts: { modelVersion: number | null; sample: number; wins: number; predicted: number; observed: number; brier: number }[];
+  cohorts: { modelVersion: number | null; sample: number; wins: number; predicted: number; observed: number; brier: number; drift?: Drift | null }[];
 };
 
 function OutcomeReview({ token }: { token: string | null | undefined }) {
@@ -100,10 +127,17 @@ function OutcomeReview({ token }: { token: string | null | undefined }) {
     {!summary ? <p role="status">{message}</p> : <>
       <p>Reviewed {summary.reviewed} accessible deals from {summary.since.slice(0, 10)} to {summary.asOf.slice(0, 10)}.
         {' '}The review checks up to 1,000 recent dated closures and uses the last saved score before close.</p>
+      {summary.comparison && summary.cohorts.some(row => row.drift) && (
+        <p>Comparing two {summary.comparison.days}-day periods by close time. The recent period starts
+          {' '}{summary.comparison.split.slice(0, 16).replace('T', ' ')} UTC.
+          {' '}Each period needs at least {summary.comparison.minimumSample} deals with wins and losses for the same model version.
+          {' '}Changes in rates use percentage points (pp). These comparisons are descriptive.</p>
+      )}
       {summary.cohorts.map(row => <div key={row.modelVersion ?? 'default'}>
         <strong>{row.modelVersion == null ? 'Default estimates' : 'Deal model v' + row.modelVersion}</strong>
         {' '}/ {row.wins} wins in {row.sample} / Predicted {percent(row.predicted)} / Actual {percent(row.observed)}
         {' '}/ Brier {row.brier.toFixed(3)}
+        {row.drift && <DriftReview drift={row.drift} />}
       </div>)}
       {!summary.cohorts.length && <p>No verified scores before close yet.</p>}
       <p>Excluded {summary.excluded.timing} without a valid pre-close time and {summary.excluded.evidence} without matching score evidence.

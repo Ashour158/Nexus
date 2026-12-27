@@ -15,8 +15,8 @@ import type {
 } from '@nexus/shared-types';
 import type {
   CreateAccountInput,
-  UpdateAccountInput,
 } from '@nexus/validation';
+import { AccountWriteIssue, saveAccount, type AccountEdit, type AccountSaveResult } from './account-save';
 import { api, apiClients } from '@/lib/api-client';
 import { collectPages } from '@/lib/collect-pages';
 
@@ -27,8 +27,7 @@ import { collectPages } from '@/lib/collect-pages';
  *   - A typed `accountKeys` factory drives every cache entry.
  *   - List queries return `PaginatedResult<Account>`; the timeline uses
  *     `useInfiniteQuery` for cursor-style infinite scroll.
- *   - `useUpdateAccount` performs an optimistic detail-cache patch and rolls
- *     back on failure; `useDeleteAccount` removes the entry from the cache
+ *   - `useUpdateAccount` checks ambiguous writes against the saved revision; `useDeleteAccount` removes the entry from the cache
  *     entirely.
  */
 
@@ -269,22 +268,25 @@ export function useCreateAccount() {
   });
 }
 
-interface UpdateAccountVars {
-  id: string;
-  data: UpdateAccountInput;
-  ifMatch?: string;
-}
-
 export function useUpdateAccount() {
   const qc = useQueryClient();
-  return useMutation<Account, Error, UpdateAccountVars>({
-    mutationFn: ({ id, data, ifMatch }) => apiClients.accounts.patch<Account>(`/accounts/${id}`, data,
-      ifMatch ? { headers: { 'If-Match': JSON.stringify(ifMatch) } } : undefined),
-    onSettled: (_d, _e, { id }) => {
-      qc.invalidateQueries({ queryKey: accountKeys.detail(id) });
-      qc.invalidateQueries({ queryKey: accountKeys.lists() });
+  const mutation = useMutation<AccountSaveResult, Error, AccountEdit>({
+    mutationFn: saveAccount,
+    networkMode: 'always',
+    retry: false,
+    onSettled: async (result, error, { id }) => {
+      // Keep the user's draft visible during a network outage.
+      if (error instanceof AccountWriteIssue && error.reason === 'unknown') return;
+      if (result === 'review') return;
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: accountKeys.detail(id) }),
+        qc.invalidateQueries({ queryKey: ['accounts', id] }),
+        qc.invalidateQueries({ queryKey: accountKeys.lists() }),
+      ]);
     },
   });
+  const uncertain = mutation.error instanceof AccountWriteIssue && mutation.error.reason === 'unknown';
+  return { ...mutation, uncertain };
 }
 
 /**

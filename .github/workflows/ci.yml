@@ -361,6 +361,7 @@ jobs:
           . scripts/prod/target.sh
           NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
           docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
+          bash scripts/prod/crm-capacity.test.sh
 
       - name: Render the cold-start gate configuration
         run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config
@@ -716,7 +717,9 @@ jobs:
       # role. This asserts both deploy paths keep that order, and proves the
       # mechanism on a database nobody has deployed to.
       - name: Prod script tests (staging infrastructure before migrations)
-        run: bash scripts/prod/__tests__/staging-startup.test.sh
+        run: |
+          bash scripts/prod/__tests__/staging-checkout.test.sh
+          bash scripts/prod/__tests__/staging-startup.test.sh
       - name: Prod script tests (application role before migrations)
         run: bash scripts/prod/__tests__/app-role-before-migrations.test.sh
       # The sweeper's identity is proved by logging in as it, and that login was

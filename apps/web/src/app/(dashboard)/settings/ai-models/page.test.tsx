@@ -83,3 +83,33 @@ it('distinguishes a completed fit from an activated model', async () => {
   expect(screen.getByText(reason)).toBeInTheDocument();
   expect(screen.queryByText('Retrained the deal_win model.')).toBeNull();
 });
+
+it('shows worsening probability error and withholds comparisons on incomplete windows', async () => {
+  const baseline = observed.cohorts[0]!;
+  const data = {
+    ...observed, comparison: { days: 45, minimumSample: 20, split: '2026-10-16T13:20:00.000Z' },
+    cohorts: [
+      { ...baseline, drift: { status: 'measured', previousSample: 20, recentSample: 21,
+        previous: { brier: 0.1 }, recent: { brier: 0.25 }, brierChange: 0.15, predictionChange: 0, winRateChange: -0.2 } },
+      { ...baseline, modelVersion: 2, drift: { status: 'insufficient', previousSample: 5, recentSample: 1 } },
+      { ...baseline, modelVersion: 3, drift: { status: 'limited', previousSample: 22, recentSample: 23 } },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ data: url === outcomes ? data : [] })));
+  render(<AiModelsPage />);
+  expect(await screen.findByText(/Prediction error rose/)).toBeInTheDocument();
+  expect(screen.getByText(/at least 20 deals/)).toHaveTextContent('2026-10-16 13:20 UTC');
+  expect(screen.getByText(/Change in Brier/)).toHaveTextContent('Actual wins -20.0 pp');
+  expect(screen.getByText(/More outcomes needed/)).toHaveTextContent('Earlier period 5');
+  expect(screen.getByText(/Comparison withheld/)).toBeInTheDocument();
+});
+
+it('hides outcome results when deal permission is revoked', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({ data: url === outcomes ? observed : [] })));
+  const view = render(<AiModelsPage />);
+  await screen.findByText('Deal model v1');
+  access.hasPermission.mockImplementation(key => key === 'settings:read');
+  view.rerender(<AiModelsPage />);
+  expect(screen.queryByText('Deal model v1')).toBeNull();
+  expect(screen.queryByLabelText('Deal prediction results')).toBeNull();
+});

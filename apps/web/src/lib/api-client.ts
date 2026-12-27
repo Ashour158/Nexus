@@ -131,10 +131,19 @@ function isApiError(body: unknown): body is ApiErrorEnvelope {
  */
 let refreshPromise: Promise<boolean> | null = null;
 
+class AccountSessionChanged extends Error {}
+
 function createApiClient(baseURL: string, customModules = false): AxiosInstance {
   const client = axios.create({ baseURL, timeout: 30_000 });
 
   client.interceptors.request.use((config) => {
+    const bound = (config as RequestOptions).accountWriter;
+    if (bound) {
+      const session = useAuthStore.getState();
+      if (session.userId !== bound.userId || session.tenantId !== bound.tenantId) {
+        throw new AccountSessionChanged('Session changed before the account update.');
+      }
+    }
     const token = useAuthStore.getState().accessToken;
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
@@ -154,11 +163,13 @@ function createApiClient(baseURL: string, customModules = false): AxiosInstance 
   client.interceptors.response.use(
     (response) => response,
     async (error: AxiosError<ApiErrorEnvelope>) => {
+      if (error instanceof AccountSessionChanged) return Promise.reject(error);
       const status = error.response?.status;
       const body = error.response?.data;
       const originalRequest = error.config;
 
-      if (status === 401 && originalRequest && !(originalRequest as { _retried?: boolean })._retried) {
+      const canReplay = !(originalRequest as RequestOptions | undefined)?.accountWriter;
+      if (canReplay && status === 401 && originalRequest && !(originalRequest as { _retried?: boolean })._retried) {
         // Refresh through the SERVER-SIDE cookie endpoint, not the in-memory
         // refresh token: after a reload the store is empty by design, so the
         // old in-memory path could never recover and the ~15m access token
@@ -199,7 +210,7 @@ function createApiClient(baseURL: string, customModules = false): AxiosInstance 
       // Throttled: back off once and retry rather than surfacing a generic
       // failure toast. Bounded to a single retry (via the same `_retried` flag)
       // so a sustained throttle still reports honestly instead of hammering.
-      if (status === 429 && originalRequest && !(originalRequest as { _retried?: boolean })._retried) {
+      if (canReplay && status === 429 && originalRequest && !(originalRequest as { _retried?: boolean })._retried) {
         const header = Number(error.response?.headers?.['retry-after']);
         // `Retry-After` is in SECONDS. Clamp: a missing/absurd value must not
         // hang the request for minutes behind an un-cancellable timer.
@@ -229,7 +240,11 @@ function createApiClient(baseURL: string, customModules = false): AxiosInstance 
         status === 422 ? 'Check the required fields and try again.' : 'The request could not be completed.';
       error.message = message + (typeof ref === 'string' && /^[a-zA-Z0-9._-]{1,96}$/.test(ref) ? ' Reference ' + ref : '');
       const optionalAccount = (originalRequest as RequestOptions | undefined)?.quietAccessDenied;
-      if (!optionalAccount || (status !== 403 && status !== 404)) notify.error('Request failed', error.message);
+      // Account edits render a verified outcome inline. A network failure may
+      // still resolve to a confirmed edit after a fresh read.
+      if (canReplay && (!optionalAccount || (status !== 403 && status !== 404))) {
+        notify.error('Request failed', error.message);
+      }
 
       return Promise.reject(error);
     }
@@ -239,6 +254,7 @@ function createApiClient(baseURL: string, customModules = false): AxiosInstance 
 }
 
 interface RequestOptions extends AxiosRequestConfig {
+  accountWriter?: { userId: string; tenantId: string };
   quietAccessDenied?: boolean;
   params?: Record<string, unknown>;
 }
@@ -289,6 +305,9 @@ function makeTypedClient(instance: AxiosInstance) {
   };
 }
 
+// Account edits may be routed for review. Preserve the 202 receipt, which
+// has no data property, instead of unwrapping it as an empty saved account.
+const accountClient = createApiClient(BASE_URLS.accounts);
 export const apiClients = {
   crm: makeTypedClient(createApiClient(BASE_URLS.crm)),
   finance: makeTypedClient(createApiClient(BASE_URLS.finance)),
@@ -303,7 +322,23 @@ export const apiClients = {
   campaigns: makeTypedClient(createApiClient(BASE_URLS.campaigns)),
   tickets: makeTypedClient(createApiClient(BASE_URLS.tickets)),
   leads: makeTypedClient(createApiClient(BASE_URLS.leads)),
-  accounts: makeTypedClient(createApiClient(BASE_URLS.accounts)),
+  accounts: {
+    ...makeTypedClient(accountClient),
+    async update(id: string, data: unknown, revision: string, writer: { userId: string; tenantId: string }) {
+      const options: RequestOptions = {
+        accountWriter: writer, headers: { 'If-Match': JSON.stringify(revision) },
+      };
+      const response = await accountClient.patch<{
+        success: boolean; data?: import('@nexus/shared-types').Account;
+        requiresReview?: boolean; pendingChangeId?: string;
+      }>(`/accounts/${encodeURIComponent(id)}`, data, options);
+      const body = response.data;
+      if (response.status === 202) {
+        return body?.success && body.requiresReview && body.pendingChangeId ? 'review' as const : undefined;
+      }
+      return body?.success ? body.data : undefined;
+    },
+  },
   notes: makeTypedClient(createApiClient(BASE_URLS.notes)),
   quotes: makeTypedClient(createApiClient(BASE_URLS.quotes)),
   contacts: makeTypedClient(createApiClient(BASE_URLS.contacts)),

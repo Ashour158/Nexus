@@ -1,79 +1,65 @@
 import type { CrmPrisma } from '../prisma.js';
+import { NexusError, NotFoundError } from '@nexus/service-utils';
 import { governanceFailClosed, GovernanceUnavailableError } from './governance-mode.js';
-import type { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { recordRevision } from './record-revision.js';
+
+type Submission = {
+  tenantId: string;
+  module: string;
+  recordId: string;
+  changes: Record<string, unknown>;
+  submittedById: string;
+  ifMatch?: string;
+};
+
+// Lock the exact tenant row through insertion. Even clients without If-Match
+// get a server-observed revision so the reviewer cannot overwrite later edits.
+export function submitForReview(prisma: CrmPrisma, input: Submission) {
+  const { tenantId, module, recordId, changes, submittedById, ifMatch } = input;
+  const table = module === 'account' ? Prisma.sql`"Account"`
+    : module === 'contact' ? Prisma.sql`"Contact"`
+    : module === 'deal' ? Prisma.sql`"Deal"` : null;
+  if (!table) throw new NexusError('VALIDATION_ERROR', 'Unsupported review module.', 400);
+  return prisma.$transaction(async tx => {
+    const [record] = await tx.$queryRaw<{ updatedAt: Date }[]>`
+      SELECT "updatedAt" FROM ${table}
+      WHERE id = ${recordId} AND "tenantId" = ${tenantId} AND "deletedAt" IS NULL FOR SHARE
+    `;
+    if (!record) throw new NotFoundError(module, recordId);
+    recordRevision(record.updatedAt, ifMatch);
+    return tx.pendingChange.create({
+      data: {
+        tenantId, module, recordId, submittedById, baseRevision: record.updatedAt,
+        changes: changes as Prisma.InputJsonValue, status: 'PENDING',
+      },
+    });
+  });
+}
 
 /**
- * Maker-checker interception for incoming edits.
- *
- * When a {@link ReviewProcessConfig} is ACTIVE for a module and the incoming
- * update touches at least one review-gated field, the ENTIRE change is diverted
- * into a PENDING {@link PendingChange} instead of being written to the real
- * record. The caller (an update route) should then respond 202 with the returned
- * `pendingChangeId` rather than performing the write.
- *
- * FAIL-OPEN / SAFE contract — a review misconfiguration or evaluation error must
- * never block a save, and tenants that have not configured a review process see
- * no behavior change:
- *  - No active config for the module          → returns null (write proceeds normally).
- *  - Config active but no gated field touched  → returns null (write proceeds).
- *  - Any error during lookup/creation          → returns null (write proceeds),
- *    unless NEXUS_GOVERNANCE_FAIL_CLOSED is set, in which case it throws
- *    {@link GovernanceUnavailableError} like every other governance guard. A
- *    review step that silently does not happen is a control the customer
- *    believes exists and does not.
- *
- * @param prisma  tenant-scoped CRM prisma client (auto-injects tenantId)
- * @param input   module + record + full change payload + submitter
- * @returns `{ pendingChangeId }` when the edit was diverted, else `null`.
+ * Respect the configured governance posture only while discovering whether
+ * review is required. Once the policy matches, a failed submission (including
+ * stale revisions and storage errors) must never fall through to a real edit.
  */
 export async function interceptForReview(
-  prisma: CrmPrisma,
-  input: {
-    tenantId: string;
-    module: string;
-    recordId: string;
-    changes: Record<string, unknown>;
-    submittedById: string;
-  }
+  prisma: CrmPrisma, input: Submission
 ): Promise<{ pendingChangeId: string } | null> {
-  const { tenantId, module, recordId, changes, submittedById } = input;
+  const { tenantId, module, recordId, changes } = input;
+  const keys = Object.keys(changes).filter(k => changes[k] !== undefined);
+  if (!keys.length) return null;
   try {
-    // Nothing to review on an empty patch.
-    const changeKeys = Object.keys(changes ?? {}).filter((k) => changes[k] !== undefined);
-    if (changeKeys.length === 0) return null;
-
     const config = await prisma.reviewProcessConfig.findFirst({
       where: { tenantId, module, isActive: true },
       select: { fields: true },
     });
-    if (!config) return null;
-
-    const gated = new Set(config.fields ?? []);
-    if (gated.size === 0) return null;
-
-    const touchesGated = changeKeys.some((k) => gated.has(k));
-    if (!touchesGated) return null;
-
-    const pending = await prisma.pendingChange.create({
-      data: {
-        tenantId,
-        module,
-        recordId,
-        submittedById,
-        changes: changes as Prisma.InputJsonValue,
-        status: 'PENDING',
-      },
-      select: { id: true },
-    });
-    return { pendingChangeId: pending.id };
+    if (!config || !keys.some(k => config.fields.includes(k))) return null;
   } catch (err) {
     if (governanceFailClosed()) throw new GovernanceUnavailableError('review-process');
-    // Review evaluation must NEVER block a save in the default posture. Fail-open + log.
     // eslint-disable-next-line no-console
-    console.warn(
-      `[review-process] interception failed for ${module}/${recordId}; allowing write (fail-open)`,
-      err
-    );
+    console.warn(`[review-process] lookup failed for ${module}/${recordId}; allowing write (fail-open)`, err);
     return null;
   }
+  const pending = await submitForReview(prisma, input);
+  return { pendingChangeId: pending.id };
 }

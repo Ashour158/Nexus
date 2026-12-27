@@ -1,9 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, checkPermission, ValidationError } from '@nexus/service-utils';
+import { NexusError, PERMISSIONS, requirePermission, checkPermission, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import { z } from 'zod';
-import type { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
+import { UpdateDealSchema } from '@nexus/validation';
+import { RecordAccountPatch, RecordContactPatch } from '../lib/record-patch.js';
+import { submitForReview } from '../lib/review-process.js';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
+import { requireEditableInput } from '../lib/write-guards.js';
+import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import type { CrmPrisma } from '../prisma.js';
 import { createAccountsService } from '../services/accounts.service.js';
 import { createContactsService } from '../services/contacts.service.js';
@@ -60,32 +65,49 @@ export async function registerReviewRoutes(
   prisma: CrmPrisma,
   producer: NexusProducer
 ): Promise<void> {
-  const accounts = createAccountsService(prisma, producer);
-  const contacts = createContactsService(prisma, producer);
-  const deals = createDealsService(prisma, producer);
-
-  /**
-   * Apply an approved change to the real record via the owning entity service.
-   * Roles are passed as `undefined` so the approved payload is never re-stripped
-   * by field-level security — the review approval is itself the authorization.
-   */
   async function applyApprovedChange(
-    tenantId: string,
-    module: string,
-    recordId: string,
-    changes: Record<string, unknown>,
-    reviewer: JwtPayload
-  ): Promise<unknown> {
+    db: CrmPrisma, module: ReviewModule, recordId: string, changes: Record<string, unknown>,
+    reviewer: JwtPayload, revision: Date,
+  ) {
+    const ifMatch = '"' + revision.toISOString() + '"';
+    const actor = [reviewer.sub, reviewer.email, reviewer.roles, ifMatch] as const;
     switch (module) {
       case 'account':
-        return accounts.updateAccount(tenantId, recordId, changes as never, reviewer.sub, reviewer.email, undefined);
+        return createAccountsService(db, producer).updateAccount(
+          reviewer.tenantId, recordId, changes as never, ...actor);
       case 'contact':
-        return contacts.updateContact(tenantId, recordId, changes as never, reviewer.sub, reviewer.email, undefined);
+        return createContactsService(db, producer).updateContact(
+          reviewer.tenantId, recordId, changes as never, ...actor);
       case 'deal':
-        return deals.updateDeal(tenantId, recordId, changes as never, { userId: reviewer.sub, userEmail: reviewer.email }, undefined);
-      default:
-        throw new ValidationError(`Unsupported review module: ${module}`, { module });
+        return createDealsService(db, producer).updateDeal(reviewer.tenantId, recordId, changes as never,
+          { userId: reviewer.sub, userEmail: reviewer.email }, reviewer.roles, ifMatch);
     }
+  }
+
+  async function authorizeEdit(jwt: JwtPayload, module: ReviewModule, recordId: string,
+    input: Record<string, unknown>, bearer?: string) {
+    if (!checkPermission(jwt.permissions ?? [], MODULE_UPDATE_PERMISSION[module])) {
+      throw new NexusError('FORBIDDEN', 'You do not have permission to edit this module.', 403);
+    }
+    const schema = module === 'account' ? RecordAccountPatch
+      : module === 'contact' ? RecordContactPatch : UpdateDealSchema;
+    const parsed = schema.strict().safeParse(input);
+    if (!parsed.success || !Object.keys(parsed.data).length) {
+      throw new ValidationError('Invalid review changes', parsed.success ? {} : parsed.error.flatten());
+    }
+    await requireEditableInput(prisma, jwt.tenantId, module, jwt.roles ?? [], input);
+    const guard = await guardRecordWrite(prisma, jwt, module, recordId, bearer);
+    if (!guard.ok) throw new NexusError(guard.code, guard.message, guard.status);
+    if (module === 'deal' && parsed.data.ownerId) {
+      const current = await prisma.deal.findFirst({
+        where: { tenantId: jwt.tenantId, id: recordId, deletedAt: null }, select: { ownerId: true },
+      });
+      if (current?.ownerId !== parsed.data.ownerId &&
+          !await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, bearer, 'forDeal')) {
+        throw new ValidationError('Choose an eligible deal owner.', {});
+      }
+    }
+    return parsed.data as Record<string, unknown>;
   }
 
   await app.register(
@@ -161,19 +183,10 @@ export async function registerReviewRoutes(
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
         const jwt = request.user as JwtPayload;
         const body = parsed.data;
-        const perm = MODULE_UPDATE_PERMISSION[body.module];
-        if (!checkPermission(jwt.permissions ?? [], perm)) {
-          return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: `Permission required: ${perm}`, requestId: request.id } });
-        }
-        const pending = await prisma.pendingChange.create({
-          data: {
-            tenantId: jwt.tenantId,
-            module: body.module,
-            recordId: body.recordId,
-            submittedById: jwt.sub,
-            changes: body.changes as Prisma.InputJsonValue,
-            status: 'PENDING',
-          },
+        const changes = await authorizeEdit(jwt, body.module, body.recordId, body.changes, request.headers.authorization);
+        const pending = await submitForReview(prisma, {
+          tenantId: jwt.tenantId, module: body.module, recordId: body.recordId, submittedById: jwt.sub,
+          changes, ifMatch: request.headers['if-match'],
         });
         return reply.code(201).send({ success: true, data: pending });
       });
@@ -213,24 +226,38 @@ export async function registerReviewRoutes(
             return reply.code(409).send({ success: false, error: { code: 'CONFLICT', message: `Already ${pending.status}`, requestId: request.id } });
           }
 
-          // Apply the held change to the real record, then mark APPROVED.
-          const applied = await applyApprovedChange(
-            jwt.tenantId,
-            pending.module,
-            pending.recordId,
-            (pending.changes ?? {}) as Record<string, unknown>,
-            jwt
-          );
-          const updated = await prisma.pendingChange.update({
-            where: { id },
-            data: {
-              status: 'APPROVED',
-              reviewedById: jwt.sub,
-              reviewedAt: new Date(),
-              reviewerComment: parsed.data.comment ?? null,
-            },
+          if (pending.submittedById === jwt.sub) {
+            throw new NexusError('FORBIDDEN', 'Another reviewer must approve this change.', 403);
+          }
+          const revision = pending.baseRevision;
+          if (!revision) {
+            throw new NexusError('STALE_RECORD', 'This older review has no saved revision. Reject and resubmit it.', 412);
+          }
+          const module = ReviewModuleEnum.parse(pending.module);
+          const changes = await authorizeEdit(jwt, module, pending.recordId,
+            pending.changes as Record<string, unknown>, request.headers.authorization);
+          const result = await prisma.$transaction(async tx => {
+            // Claim the pending row first. Reject and concurrent approval use
+            // the same predicate. Any failed business write rolls back the claim.
+            const claim = await tx.pendingChange.updateMany({
+              where: { id, tenantId: jwt.tenantId, status: 'PENDING' },
+              data: { status: 'APPROVED', reviewedById: jwt.sub, reviewedAt: new Date(),
+                reviewerComment: parsed.data.comment ?? null },
+            });
+            if (claim.count !== 1) throw new NexusError('CONFLICT', 'Already reviewed.', 409);
+            // Owner handoff opens a callback transaction. Join the existing
+            // tenant-bound transaction rather than committing independently.
+            const db = new Proxy(tx, {
+              get(target, key) {
+                if (key === '$transaction') return (run: (client: typeof tx) => unknown) => run(tx);
+                return Reflect.get(target, key);
+              },
+            }) as unknown as CrmPrisma;
+            const record = await applyApprovedChange(db, module, pending.recordId, changes, jwt, revision);
+            const pendingChange = await tx.pendingChange.findFirstOrThrow({ where: { id, tenantId: jwt.tenantId } });
+            return { pendingChange, record };
           });
-          return reply.send({ success: true, data: { pendingChange: updated, record: applied } });
+          return reply.send({ success: true, data: result });
         }
       );
 
@@ -248,8 +275,8 @@ export async function registerReviewRoutes(
           if (pending.status !== 'PENDING') {
             return reply.code(409).send({ success: false, error: { code: 'CONFLICT', message: `Already ${pending.status}`, requestId: request.id } });
           }
-          const updated = await prisma.pendingChange.update({
-            where: { id },
+          const decision = await prisma.pendingChange.updateMany({
+            where: { id, tenantId: jwt.tenantId, status: 'PENDING' },
             data: {
               status: 'REJECTED',
               reviewedById: jwt.sub,
@@ -257,6 +284,8 @@ export async function registerReviewRoutes(
               reviewerComment: parsed.data.comment ?? null,
             },
           });
+          if (decision.count !== 1) throw new NexusError('CONFLICT', 'Already reviewed.', 409);
+          const updated = await prisma.pendingChange.findFirstOrThrow({ where: { id, tenantId: jwt.tenantId } });
           return reply.send({ success: true, data: updated });
         }
       );

@@ -794,6 +794,7 @@ model PendingChange {
   module          String
   recordId        String
   submittedById   String
+  baseRevision    DateTime?
   changes         Json
   status          ReviewStatus @default(PENDING)
   reviewerComment String?

@@ -294,7 +294,9 @@ services:
       start_period: 40s
     deploy:
       resources:
-        limits: { cpus: '1.0', memory: 1G }
+        # Tested burst limit for 500 active sessions. Smaller pilots explicitly
+        # set NEXUS_CRM_CAPACITY=pilot and a host-compatible NEXUS_CRM_CPUS.
+        limits: { cpus: '${NEXUS_CRM_CPUS:-4.0}', memory: 1G }
         reservations: { cpus: '0.5', memory: 512M }
 
   finance-service:

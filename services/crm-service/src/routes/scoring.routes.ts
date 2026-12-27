@@ -1,4 +1,4 @@
-import { observedDealOutcomes } from '../lib/ai/observed-outcomes.js';
+import { observedDealOutcomes, outcomeWindowDays } from '../lib/ai/observed-outcomes.js';
 import { ratesService } from '../lib/currency.js';
 import { getReadBlockedFields } from '../lib/write-guards.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
@@ -576,7 +576,7 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
           if (['ownerId', 'status', 'createdAt', 'actualCloseDate', 'aiWinProbability', 'aiInsights', 'aiScoredAt', 'aiScore']
             .some(field => blocked.has(field))) return denied();
           const asOf = new Date();
-          const since = new Date(asOf.getTime() - 90 * 86_400_000);
+          const since = new Date(asOf.getTime() - 2 * outcomeWindowDays * 86_400_000);
           const selected = await prisma.deal.findMany({
             where: { tenantId, deletedAt: null, isWorkspaceSample: false, AND: [access.ownershipWhere],
               status: { in: ['WON', 'LOST'] }, actualCloseDate: { gte: since, lte: asOf } },
@@ -588,7 +588,9 @@ export async function registerScoringRoutes(app: FastifyInstance, prisma: CrmPri
             ? new Set([jwt.sub]) : await resolveSubordinateIds(jwt, auth));
           const visible = await filterReadableRecords(prisma, tenantId, jwt, 'deal', selected, team);
           return reply.header('Cache-Control', 'private, no-store').send({
-            success: true, data: { since: since.toISOString(), ...observedDealOutcomes(visible, asOf) },
+            // A capped result may omit earlier closures. Never present it
+            // as a complete pair of time windows.
+            success: true, data: observedDealOutcomes(visible, asOf, selected.length >= 1000),
           });
         }
         const models = await prisma.aiModel.findMany({

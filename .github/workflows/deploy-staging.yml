@@ -55,17 +55,38 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           IMAGE_TAG_VALUE: ${{ github.event.workflow_run.head_sha }}
+          NEXUS_DEPLOY_DIR: ${{ secrets.DEPLOY_PATH || '/srv/nexus' }}
         with:
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_USER }}
           key: ${{ secrets.STAGING_SSH_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT || 22 }}
-          envs: IMAGE_TAG_VALUE
+          envs: IMAGE_TAG_VALUE,NEXUS_DEPLOY_DIR
           command_timeout: 25m
           script: |
             set -euo pipefail
-            cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
+            cd -- "$NEXUS_DEPLOY_DIR"
             export IMAGE_TAG="$IMAGE_TAG_VALUE" GIT_SHA="$IMAGE_TAG_VALUE"
+            # BEGIN pinned staging checkout
+            [[ "$IMAGE_TAG_VALUE" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid staging commit" >&2; exit 1; }
+            [[ "$(git branch --show-current)" == main ]] || { echo "Staging must be on main" >&2; exit 1; }
+            checkout_state="$(git status --porcelain --untracked-files=normal)"
+            [[ -z "$checkout_state" ]] || { echo "Staging checkout has local changes. Refusing to overwrite them." >&2; exit 1; }
+            if [[ "$(git rev-parse HEAD)" != "$IMAGE_TAG_VALUE" ]]; then
+              # Use the host's read-only remote credentials. Keep remote URLs out of job logs.
+              GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin refs/heads/main 2>/dev/null || {
+                echo "Cannot fetch staging main. Check the host's origin and read access." >&2; exit 1;
+              }
+              [[ "$(git rev-parse FETCH_HEAD)" == "$IMAGE_TAG_VALUE" ]] || {
+                echo "Staging candidate no longer matches the remote main tip. Wait for current CI." >&2; exit 1;
+              }
+              git merge-base --is-ancestor HEAD "$IMAGE_TAG_VALUE" || {
+                echo "Staging checkout diverged from the candidate. Only a fast-forward is allowed." >&2; exit 1;
+              }
+              git merge --ff-only --no-overwrite-ignore --quiet "$IMAGE_TAG_VALUE"
+            fi
+            [[ "$(git rev-parse HEAD)" == "$IMAGE_TAG_VALUE" ]] || exit 1
+            # END pinned staging checkout
 
             # Prepare the synthetic pilot before changing any application service.
             export NEXUS_EXTERNAL_PROVIDERS_ENABLED=false
@@ -73,6 +94,8 @@ jobs:
             # shellcheck source=scripts/prod/lib.sh
             . scripts/prod/lib.sh
             require_cmd psql "the posture step needs psql on the host"
+            . scripts/prod/crm-capacity.sh
+            crm_capacity || die "CRM CPU budget is insufficient or unavailable"
             # migrate.sh requires a local postgres container. Never pass an
             # empty list to compose up, which would start every application.
             [ "$NEXUS_TARGET_KIND" = vps ] || die "Staging needs the VPS compose target"
@@ -185,20 +208,22 @@ jobs:
         id: verify
         env:
           IMAGE_TAG_VALUE: ${{ github.event.workflow_run.head_sha }}
+          NEXUS_DEPLOY_DIR: ${{ secrets.DEPLOY_PATH || '/srv/nexus' }}
         if: steps.ssh_deploy.outcome == 'success'
         uses: appleboy/ssh-action@v1
         with:
-          envs: IMAGE_TAG_VALUE
+          envs: IMAGE_TAG_VALUE,NEXUS_DEPLOY_DIR
           host: ${{ secrets.STAGING_HOST }}
           username: ${{ secrets.STAGING_USER }}
           key: ${{ secrets.STAGING_SSH_KEY }}
           port: ${{ secrets.STAGING_SSH_PORT || 22 }}
           script: |
             set -euo pipefail
-            cd "${{ secrets.DEPLOY_PATH || '/srv/nexus' }}"
+            cd -- "$NEXUS_DEPLOY_DIR"
             export IMAGE_TAG="$IMAGE_TAG_VALUE" GIT_SHA="$IMAGE_TAG_VALUE"
             export NEXUS_ENV_FILE=/etc/nexus/staging.env
             export NEXUS_EXTERNAL_PROVIDERS_ENABLED=false
+            [[ "$(git rev-parse HEAD)" == "$IMAGE_TAG_VALUE" ]] || { echo "Staging checkout changed during deployment" >&2; exit 1; }
             bash scripts/prod/health-gate.sh --timeout 600 --env-file /etc/nexus/staging.env
             bash scripts/prod/verify-release-images.sh "$IMAGE_TAG_VALUE"
 

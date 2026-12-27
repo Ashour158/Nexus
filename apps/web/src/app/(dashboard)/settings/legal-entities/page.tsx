@@ -45,6 +45,8 @@ const DRIVER_LABELS: Record<ComplianceDriver, string> = {
 
 export default function LegalEntitiesSettingsPage() {
   const token = useAuthStore((s) => s.accessToken);
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
   const qc = useQueryClient();
 
   const [form, setForm] = useState({
@@ -63,11 +65,11 @@ export default function LegalEntitiesSettingsPage() {
   const [preflight, setPreflight] = useState<Record<string, ComplianceValidationResult>>({});
 
   const entitiesQuery = useQuery({
-    queryKey: ['finance-legal-entities'],
-    enabled: Boolean(token),
+    queryKey: ['finance-legal-entities', tenantId, userId],
+    enabled: Boolean(tenantId && userId),
     queryFn: async () => {
       const res = await fetch('/api/finance/legal-entities', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}) },
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {
@@ -81,7 +83,7 @@ export default function LegalEntitiesSettingsPage() {
     mutationFn: async () => {
       const res = await fetch('/api/finance/legal-entities', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}), 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...form,
           commercialRegNo: form.commercialRegNo.trim() || null,
@@ -118,7 +120,7 @@ export default function LegalEntitiesSettingsPage() {
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/finance/legal-entities/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}) },
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {
@@ -136,7 +138,7 @@ export default function LegalEntitiesSettingsPage() {
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/finance/legal-entities/${encodeURIComponent(id)}/validate`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}) },
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {

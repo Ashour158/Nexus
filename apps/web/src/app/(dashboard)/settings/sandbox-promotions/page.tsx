@@ -81,19 +81,19 @@ export default function SandboxPromotionsPage() {
 
   const envsQuery = useQuery({
     queryKey: ['metadata-environments', tenant, user],
-    enabled: Boolean(token),
+    enabled: Boolean(tenant && user),
     queryFn: () => metadataFetch<EnvironmentRow[]>('/environments', token),
   });
 
   const promotionsQuery = useQuery({
     queryKey: ['metadata-promotions', tenant, user],
-    enabled: Boolean(token),
+    enabled: Boolean(tenant && user),
     queryFn: () => metadataFetch<PromotionRow[]>('/promotions', token),
   });
 
   const path = '/environments/' + encodeURIComponent(sourceEnv) + '/changes';
   const staged = useQuery({
-    queryKey: ['metadata-staged', tenant, user, sourceEnv], enabled: Boolean(token),
+    queryKey: ['metadata-staged', tenant, user, sourceEnv], enabled: Boolean(tenant && user),
     queryFn: () => metadataFetch<Array<{id:string; objectKey:string; operation:string; objectType:string; promotionId?:string|null; after?:{name?:string}}>>(path+'?status=pending&available=true',token),
   });
   const available = (staged.data ?? []).filter(row => !row.promotionId);

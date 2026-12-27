@@ -88,7 +88,7 @@ export default function SovereignAiAgentsPage() {
 
   const catalogQuery = useQuery({
     queryKey: ['ai-agents-catalog', tenantId, userId],
-    enabled: Boolean(token),
+    enabled: Boolean(tenantId && userId),
     queryFn: () =>
       agentsFetch<{
         taskPriorityEnabled: boolean;
@@ -100,13 +100,13 @@ export default function SovereignAiAgentsPage() {
 
   const policiesQuery = useQuery({
     queryKey: ['ai-agents-policies', tenantId, userId],
-    enabled: Boolean(token),
+    enabled: Boolean(tenantId && userId),
     queryFn: () => agentsFetch<AutonomyPolicy[]>('/policies', token),
   });
 
   const actionsQuery = useQuery({
     queryKey: ['ai-agents-actions', tenantId, userId],
-    enabled: Boolean(token),
+    enabled: Boolean(tenantId && userId),
     queryFn: () => agentsFetch<AgentAction[]>('/actions', token),
   });
 

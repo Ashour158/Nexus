@@ -15,7 +15,6 @@ packages/service-utils/src/entitlement.ts | reads the variable directly
 packages/service-utils/src/internal-client.ts | reads the variable directly
 services/analytics-service/src/routes/admin.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/approval-service/src/services/approver-resolver.ts | sends the header to another service
-services/auth-service/src/routes/auth.ts | route gate; converts to verifyInternalServiceToken()
 services/auth-service/src/routes/internal.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/blueprint-service/src/services/stage-actions.service.ts | sends the header to another service
 services/blueprint-service/src/services/transition-actions.service.ts | sends the header to another service

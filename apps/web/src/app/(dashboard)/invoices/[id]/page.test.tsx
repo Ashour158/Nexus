@@ -34,8 +34,18 @@ function renderPage() {
 }
 
 afterEach(() => {
-  cleanup(); state.delivery=""; state.post.mockClear(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
+  cleanup(); state.retry.mockClear(); state.delivery=""; state.post.mockClear(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
   Object.assign(state, { writable: true, error: false, status: 'PARTIAL', paidAmount: 400 });
+});
+
+it.each([true, false])('reloads receipts after issue even when acknowledgement is lost (acknowledged %s)', async acknowledged => {
+  state.status = 'DRAFT';
+  state.paidAmount = 0;
+  if (!acknowledged) state.post.mockRejectedValueOnce(new Error('lost response'));
+  renderPage();
+  fireEvent.click(screen.getByText('Issue invoice'));
+  await waitFor(() => expect(state.retry).toHaveBeenCalledTimes(1));
+  expect(state.post).toHaveBeenCalledWith('/invoices/invoice1/send', expect.anything());
 });
 
 it('caps amounts to the remaining balance and shows both units of CPQ discount', () => {

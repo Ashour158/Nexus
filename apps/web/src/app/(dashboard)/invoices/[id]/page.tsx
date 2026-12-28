@@ -224,10 +224,12 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
               setSending(true);
               try {
                 await apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-                await invoiceQuery.refetch();
+                // Issue can settle the invoice by applying verified deposits.
+                await Promise.all([invoiceQuery.refetch(), paymentsQuery.refetch()]);
                 notify.success('Invoice issued. Customer delivery is unconfirmed.');
               } catch {
                 void invoiceQuery.refetch();
+                void paymentsQuery.refetch();
                 notify.error('Issue result unconfirmed', 'Check the invoice status before trying again.');
               } finally { setSending(false); }
             }}>{sending ? 'Issuing…' : 'Issue invoice'}</Button>

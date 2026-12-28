@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
-import { BusinessRuleError, NotFoundError, NexusError } from '@nexus/service-utils';
+import { BusinessRuleError, currentInternalServiceToken, NotFoundError, NexusError } from '@nexus/service-utils';
 import { check, checkOrderAmounts, Money, precision } from '../lib/settlement-engine.js';
 import { creditLines } from './invoice-credits.js';
 import type { Prisma, SalesOrder, ServiceEstimate } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -41,8 +41,10 @@ export async function verifyDeskCase(accountId: string, ref: z.infer<typeof desk
   if (billing) {
     const { tenantId,requestedById } = billing;
     const secret = process.env.DESK_BILLING_SECRET;
-    const service = process.env.INTERNAL_SERVICE_TOKEN;
-    if (!secret || !service || !requestedById) throw new BusinessRuleError('Configure Desk billing verification before issuing.');
+    let service: string;
+    try { service = currentInternalServiceToken(); }
+    catch { throw new BusinessRuleError('Configure Desk billing verification before issuing.'); }
+    if (!secret || !requestedById) throw new BusinessRuleError('Configure Desk billing verification before issuing.');
     const timestamp = String(Date.now());
     query.set('requesterId',requestedById);
     url = origin + '/internal/accounts/' + encodeURIComponent(accountId) + '/desk/billing-check?' + query;

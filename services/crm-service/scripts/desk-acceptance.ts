@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { registerDeskBridge } from '../src/routes/desk-bridge.routes.js';
 import { createCrmPrisma } from '../src/prisma.js';
-import { createService, globalErrorHandler, ROLE_PERMISSIONS, enterTenantScope } from '@nexus/service-utils';
+import { createService, currentInternalServiceToken, globalErrorHandler, ROLE_PERMISSIONS, enterTenantScope } from '@nexus/service-utils';
 
 async function exercise() {
   const url = new URL(process.env.CRM_DATABASE_URL!);
@@ -191,7 +191,7 @@ async function exercise() {
     assert.equal(verified.json().data.privateNote, undefined);
     assert.equal((await verify('wrong')).statusCode, 503);
     process.env.DESK_BILLING_SECRET = randomUUID();
-    process.env.INTERNAL_SERVICE_TOKEN = randomUUID();
+    Object.assign(process.env, { INTERNAL_SERVICE_TOKEN: randomUUID() });
     const bill = (caseId = 'case1', timestamp = String(Date.now()), requestedBy = actorId) => {
       const signature = createHmac('sha256', process.env.DESK_BILLING_SECRET!)
         .update(JSON.stringify([timestamp, tenantId, accountId, 'case1', '', actorId])).digest('hex');
@@ -199,7 +199,7 @@ async function exercise() {
         method: 'GET',
         url: '/internal/accounts/' + accountId + '/desk/billing-check?caseId=' + caseId + '&requesterId=' + requestedBy,
         headers: {
-          'x-tenant-id': tenantId, 'x-service-token': process.env.INTERNAL_SERVICE_TOKEN!,
+          'x-tenant-id': tenantId, 'x-service-token': currentInternalServiceToken(),
           'x-desk-timestamp': timestamp, 'x-desk-signature': signature,
         },
       });

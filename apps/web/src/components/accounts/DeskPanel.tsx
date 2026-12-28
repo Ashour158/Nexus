@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useDeskLabels } from './desk-labels';
 import { api } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 
@@ -23,17 +24,17 @@ type Referral = { id: string; reason: string };
 const field = 'rounded-md border border-outline-variant bg-surface p-2';
 const action = 'rounded-md bg-primary px-3 py-2 text-on-primary disabled:opacity-50';
 
-function deskFailure(error: unknown, fallback: string) {
+function deskFailure(t: ReturnType<typeof useDeskLabels>['t'], error: unknown, fallback: string) {
   const status = (error as { response?: { status?: number } } | null)?.response?.status;
   switch (status) {
-    case 401: return 'Sign in again to check Desk access.';
-    case 403: return 'Your access to Desk history is restricted.';
-    case 404: return 'Desk could not find this record.';
-    case 409: return 'This action conflicts with an earlier request. Refresh and check the existing record before retrying.';
-    case 422: return 'Desk could not accept these details. Check the request before retrying.';
+    case 401: return t('Sign in again to check Desk access.');
+    case 403: return t('Your access to Desk history is restricted.');
+    case 404: return t('Desk could not find this record.');
+    case 409: return t('This action conflicts with an earlier request. Refresh and check the existing record before retrying.');
+    case 422: return t('Desk could not accept these details. Check the request before retrying.');
     case 502:
     case 503:
-    case 504: return 'Desk is temporarily unavailable.';
+    case 504: return t('Desk is temporarily unavailable.');
     default: return fallback;
   }
 }
@@ -55,6 +56,7 @@ function ScopedDeskPanel({
 }) {
   const actor = useAuthStore((s) => s.userId);
   const tenant = useAuthStore((s) => s.tenantId);
+  const { t, ar, locale, code } = useDeskLabels();
   const quotes = useAuthStore((s) => s.hasPermission('quotes:read'));
   const create = useAuthStore((s) => s.hasPermission('tickets:create')) || intakeOnly;
   const canReply = useAuthStore((s) => s.hasPermission('tickets:update'));
@@ -107,7 +109,7 @@ function ScopedDeskPanel({
       await api.post(url + '/disconnect', { confirmAccountId: accountId });
       setDisconnected(true);
     } catch {
-      setNotice('Disconnect not confirmed. Refresh before retrying.');
+      setNotice(t('Disconnect not confirmed. Refresh before retrying.'));
     } finally {
       setBusy(false);
     }
@@ -124,10 +126,10 @@ function ScopedDeskPanel({
         sessionStorage.removeItem(storageKey);
         draft.current?.reset();
       }
-      setNotice('Desk case ' + result.case.number + ' confirmed.');
+      setNotice(ar ? 'تم تأكيد التذكرة ' + result.case.number + '.' : 'Desk case ' + result.case.number + ' confirmed.');
       await summary.refetch();
     } catch {
-      setNotice('No confirmation available. Ask support to reconcile before filing again.');
+      setNotice(t('No confirmation available. Ask support to reconcile before filing again.'));
     } finally {
       setBusy(false);
     }
@@ -145,12 +147,12 @@ function ScopedDeskPanel({
       });
       sessionStorage.removeItem(storageKey);
       form.reset();
-      setNotice('Desk case ' + result.case.number + ' confirmed.');
+      setNotice(ar ? 'تم تأكيد التذكرة ' + result.case.number + '.' : 'Desk case ' + result.case.number + ' confirmed.');
       setPage(1);
       await summary.refetch();
     } catch (error) {
-      setNotice(deskFailure(error,
-        'Case not confirmed. Retry the same details in this tab. Check with support before submitting another case.',
+      setNotice(deskFailure(t, error,
+        t('Case not confirmed. Retry the same details in this tab. Check with support before submitting another case.'),
       ));
       await summary.refetch();
     } finally {
@@ -164,10 +166,10 @@ function ScopedDeskPanel({
         url + '/referrals/' + encodeURIComponent(id) + (suffix ? '?' + suffix : ''),
         dealId ? { status: 'ACCEPTED', dealId } : { status: 'DECLINED' },
       );
-      setNotice(dealId ? 'Referral linked to your deal.' : 'Referral declined.');
+      setNotice(dealId ? t('Referral linked to your deal.') : t('Referral declined.'));
       await Promise.all([queue.refetch(), summary.refetch()]);
     } catch (error) {
-      setNotice(deskFailure(error, 'Decision not confirmed. Refresh and check ownership before retrying.'));
+      setNotice(deskFailure(t, error, t('Decision not confirmed. Refresh and check ownership before retrying.')));
       await Promise.all([queue.refetch(), summary.refetch()]);
     } finally {
       setBusy(false);
@@ -175,7 +177,7 @@ function ScopedDeskPanel({
   }
   if (blocked) return (
     <p role="alert">
-      Your access to Desk history is restricted.{' '}
+      {t('Your access to Desk history is restricted.')}{' '}
       <button disabled={busy} onClick={async () => {
         setBusy(true);
         setNotice('');
@@ -183,32 +185,30 @@ function ScopedDeskPanel({
           const result = await summary.refetch();
           if (result.isSuccess) setBlocked(false);
         } finally { setBusy(false); }
-      }}>Check access</button>{' '}
+      }}>{t('Check access')}</button>{' '}
       {contactId && <button disabled={busy} onClick={() => {
         selectContact('');
         setPage(1);
         setNotice('');
         setBlocked(false);
-      }}>Change contact</button>}
+      }}>{t('Change contact')}</button>}
     </p>
   );
-  if (expired) return <p role="status">Desk access has expired. Refresh after renewal.</p>;
+  if (expired) return <p role="status">{t('Desk access has expired. Refresh after renewal.')}</p>;
   if (disconnected)
-    return <p role="status">Desk disconnected for this account. Existing cases remain in Desk.</p>;
+    return <p role="status">{t('Desk disconnected for this account. Existing cases remain in Desk.')}</p>;
   const settings = canDisconnect && (
     <details>
-      <summary>Connection settings</summary>
-      {data?.expiresAt && <p>Access expires {new Date(data.expiresAt).toLocaleString()}.</p>}
+      <summary>{t('Connection settings')}</summary>
+      {data?.expiresAt && <p>{ar ? 'تنتهي صلاحية الوصول في' : 'Access expires'} {new Date(data.expiresAt).toLocaleString(locale)}.</p>}
       <p>
-        Disconnecting blocks CRM case and referral access for this account until a new grant is issued.
-        Equipment sync has a separate grant. Existing cases stay in Desk. In-flight requests may finish.
+        {t('Disconnecting blocks CRM case and referral access for this account until a new grant is issued. Equipment sync has a separate grant. Existing cases stay in Desk. In-flight requests may finish.')}
       </p>
       <label>
-        <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> I
-        understand this affects everyone on this account.
+        <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> {t('I understand this affects everyone on this account.')}
       </label>
       <button disabled={!confirm || busy} className={action} onClick={() => void disconnect()}>
-        Disconnect account
+        {t('Disconnect account')}
       </button>
     </details>
   );
@@ -225,11 +225,11 @@ function ScopedDeskPanel({
                 setNotice('');
               }}
             >
-              Change contact
+              {t('Change contact')}
             </button>
           )}
-          {deskFailure(summary.error, 'Desk access is unavailable or restricted.')}{' '}
-          <button onClick={() => void summary.refetch()}>Retry</button>
+          {deskFailure(t, summary.error, t('Desk access is unavailable or restricted.'))}{' '}
+          <button onClick={() => void summary.refetch()}>{t('Retry')}</button>
         </p>
         {!intakeOnly && settings}
       </>
@@ -239,7 +239,7 @@ function ScopedDeskPanel({
     <section aria-label="Nexus Desk" className="mb-6 space-y-3 border-b border-outline-variant pb-5 text-sm">
       {!!data.contacts?.length && (
         <label className="flex items-center gap-3">
-          Desk contact
+          {t('Desk contact')}
           <select
             className={field}
             disabled={busy}
@@ -251,7 +251,7 @@ function ScopedDeskPanel({
               setPage(1);
             }}
           >
-            <option value="">Choose a contact</option>
+            <option value="">{t('Choose a contact')}</option>
             {data.contacts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -262,43 +262,44 @@ function ScopedDeskPanel({
       )}
       {(!data.contacts?.length || contactId) && (
         <div key={contactId} className="space-y-3">
-          {intakeOnly ? <p>You can submit a request for this contact. Support history stays private.</p> : <>
+          {intakeOnly ? <p>{t('You can submit a request for this contact. Support history stays private.')}</p> : <>
           <h2 className="font-bold">
-            Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}
+            Nexus Desk · {ar ? 'عدد التذاكر: ' + data.total : data.total + (data.total === 1 ? ' case' : ' cases')}
           </h2>
           <p>
-            Checked {new Date(data.asOf).toLocaleTimeString()} ·{' '}
+            {ar ? 'آخر تحقق' : 'Checked'} {new Date(data.asOf).toLocaleTimeString(locale)} ·{' '}
             <button className="underline" onClick={() => void summary.refetch()}>
-              Refresh
+              {t('Refresh')}
             </button>
           </p>
           {review && data.review && (
             <p>
-              Sales referrals · {data.review.pending} awaiting review · {data.review.accepted} linked to deals
-              · {data.review.declined} declined
+               {ar ? 'إحالات المبيعات' : 'Sales referrals'} · {data.review.pending} {ar ? 'بانتظار المراجعة' : 'awaiting review'}
+              {' · '}{data.review.accepted} {ar ? 'مرتبطة بصفقات' : 'linked to deals'}
+              {' · '}{data.review.declined} {ar ? 'مرفوضة' : 'declined'}
               {data.review.oldest && (
-                <> · Waiting since {new Date(data.review.oldest).toLocaleDateString()}</>
+                <> · {ar ? 'قيد الانتظار منذ' : 'Waiting since'} {new Date(data.review.oldest).toLocaleDateString(locale)}</>
               )}
             </p>
           )}
           {data.cases.map((c) => (
             <div key={c.id}>
               <div className="flex flex-wrap justify-between gap-3 border-b border-outline-variant py-2">
-                <strong>#{c.number}</strong>
-                <span>{c.status}</span>
-                <span>{c.priority}</span>
-                <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
+                <strong dir="ltr">#{c.number}</strong>
+                <span>{code(c.status)}</span>
+                <span>{code(c.priority)}</span>
+                <span>{new Date(c.updatedAt).toLocaleDateString(locale)}</span>
               </div>
               {quotes && data.serviceCase && (
                 <a
                   className="me-4 underline"
-                  aria-label={'Service estimate for case ' + c.number}
+                  aria-label={(ar ? 'تقدير تكلفة الخدمة للتذكرة ' : 'Service estimate for case ') + c.number}
                   href={
                     '/quotes/new?' +
                     new URLSearchParams({ deskCaseId: c.id, accountId, ...(contactId ? { contactId } : {}) })
                   }
                 >
-                  Service estimate
+                  {t('Service estimate')}
                 </a>
               )}
               {data.conversation && (
@@ -314,25 +315,25 @@ function ScopedDeskPanel({
               )}
             </div>
           ))}
-          {data.total === 0 && <p>No Desk cases for this linked requester.</p>}
+          {data.total === 0 && <p>{t('No Desk cases for this linked requester.')}</p>}
           <div className="flex gap-4">
-            {page > 1 && <button onClick={() => setPage(page - 1)}>Previous</button>}
-            {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>Next</button>}
+            {page > 1 && <button onClick={() => setPage(page - 1)}>{t('Previous')}</button>}
+            {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>{t('Next')}</button>}
           </div>
           </>}
           {create &&
             data.create &&
             data.pending?.map((p) => (
               <p key={p.intentId}>
-                Unconfirmed request from {new Date(p.createdAt).toLocaleString()} ·{' '}
+                {ar ? 'طلب غير مؤكد بتاريخ' : 'Unconfirmed request from'} {new Date(p.createdAt).toLocaleString(locale)} ·{' '}
                 <button disabled={busy} className="underline" onClick={() => void recover(p.intentId)}>
-                  Check existing case
+                  {t('Check existing case')}
                 </button>
               </p>
             ))}
           {create && data.create && (
             <details>
-              <summary className="cursor-pointer font-semibold">Open a case in Desk</summary>
+              <summary className="cursor-pointer font-semibold">{t('Open a case in Desk')}</summary>
               <form
                 ref={draft}
                 className="mt-3 grid max-w-xl gap-2"
@@ -342,23 +343,23 @@ function ScopedDeskPanel({
                 }}
               >
                 <label className="grid">
-                  Subject
+                  {t('Subject')}
                   <input className={field} name="subject" minLength={3} maxLength={150} required />
                 </label>
                 <label className="grid">
-                  Details shared with Desk
+                  {t('Details shared with Desk')}
                   <textarea className={field} name="description" maxLength={3000} required />
                 </label>
                 <label className="grid">
-                  Priority
+                  {t('Priority')}
                   <select className={field} name="priority" defaultValue="MEDIUM">
-                    <option value="LOW">Low</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="HIGH">High</option>
+                    <option value="LOW">{t('Low')}</option>
+                    <option value="MEDIUM">{t('Medium')}</option>
+                    <option value="HIGH">{t('High')}</option>
                   </select>
                 </label>
                 <button className={action} disabled={busy}>
-                  Submit to Desk
+                  {t('Submit to Desk')}
                 </button>
               </form>
             </details>
@@ -366,7 +367,7 @@ function ScopedDeskPanel({
           {review &&
             data.referrals &&
             (queue.isError ? (
-              <p>{deskFailure(queue.error, 'Referrals unavailable.')} <button onClick={() => void queue.refetch()}>Retry</button></p>
+              <p>{deskFailure(t, queue.error, t('Referrals unavailable.'))} <button onClick={() => void queue.refetch()}>{t('Retry')}</button></p>
             ) : (
               queue.data?.map((r) => (
                 <form
@@ -377,10 +378,10 @@ function ScopedDeskPanel({
                     void decide(r.id, String(new FormData(e.currentTarget).get('dealId')));
                   }}
                 >
-                  <p className="w-full">Desk referral · {r.reason}</p>
-                  <select className={field} aria-label="Your deal" name="dealId" required defaultValue="">
+                  <p className="w-full">{t('Desk referral')} · {r.reason}</p>
+                  <select className={field} aria-label={t('Your deal')} name="dealId" required defaultValue="">
                     <option disabled value="">
-                      Select your deal
+                      {t('Select your deal')}
                     </option>
                     {deals
                       .filter((d) => d.ownerId === actor)
@@ -391,10 +392,10 @@ function ScopedDeskPanel({
                       ))}
                   </select>
                   <button className={action} disabled={busy}>
-                    Accept and link
+                    {t('Accept and link')}
                   </button>
                   <button type="button" disabled={busy} onClick={() => void decide(r.id, '')}>
-                    Decline
+                    {t('Decline')}
                   </button>
                 </form>
               ))
@@ -403,7 +404,7 @@ function ScopedDeskPanel({
         </div>
       )}
       {settings}
-      <h2 className="font-bold">CRM tickets</h2>
+      <h2 className="font-bold">{t('CRM tickets')}</h2>
     </section>
   );
 }
@@ -432,6 +433,7 @@ function Conversation({
   canReply: boolean;
   identity: string;
 }) {
+  const { t, ar, locale } = useDeskLabels();
   const [open, setOpen] = useState(false);
   // Closing a conversation must retire its cached disclosure, even during a pending request.
   const [view, setView] = useState(0);
@@ -481,7 +483,7 @@ function Conversation({
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     } catch (error) {
       if ((error as { response?: { status?: number } })?.response?.status === 403) onDenied(true);
-      setStatus(deskFailure(error, 'Attachment unavailable or restricted.'));
+      setStatus(deskFailure(t, error, t('Attachment unavailable or restricted.')));
     } finally {
       setBusy(false);
     }
@@ -499,11 +501,11 @@ function Conversation({
       });
       sessionStorage.removeItem(key);
       form.reset();
-      setStatus('Public reply confirmed.');
+      setStatus(t('Public reply confirmed.'));
       setPage(1);
       await thread.refetch();
     } catch (error) {
-      setStatus(deskFailure(error, 'Reply not confirmed. Retry with the same text in this tab.'));
+      setStatus(deskFailure(t, error, t('Reply not confirmed. Retry with the same text in this tab.')));
       if ((error as { response?: { status?: number } })?.response?.status === 403) onDenied(true);
     } finally {
       setBusy(false);
@@ -519,23 +521,23 @@ function Conversation({
         }
         setOpen(!open);
       }}>
-        Public conversation · #{number}
+        {t('Public conversation')} · #{number}
       </button>
       {open &&
         (thread.isError ? (
           <p role="alert">
-            {deskFailure(thread.error, 'Conversation unavailable.')} <button onClick={() => void thread.refetch()}>Retry</button>
+            {deskFailure(t, thread.error, t('Conversation unavailable.'))} <button onClick={() => void thread.refetch()}>{t('Retry')}</button>
           </p>
         ) : !thread.data ? (
-          <p>Loading messages…</p>
+          <p>{t('Loading messages…')}</p>
         ) : (
           <div className="space-y-3 p-3">
-            <p>{thread.data.total} public messages · Newest first</p>
+            <p>{ar ? 'عدد الرسائل العامة: ' + thread.data.total + ' · الأحدث أولًا' : thread.data.total + ' public messages · Newest first'}</p>
             {thread.data.messages.map((m) => (
-              <article key={m.id} className="border-l-2 border-outline-variant pl-3">
-                <strong>{m.author === 'CUSTOMER' ? 'Customer' : 'Support'}</strong> ·{' '}
-                {new Date(m.createdAt).toLocaleString()}
-                <p className="whitespace-pre-wrap break-words">{m.body}</p>
+              <article key={m.id} className="border-s-2 border-outline-variant ps-3">
+                <strong>{m.author === 'CUSTOMER' ? t('Customer') : t('Support')}</strong> ·{' '}
+                {new Date(m.createdAt).toLocaleString(locale)}
+                <p dir="auto" className="whitespace-pre-wrap break-words">{m.body}</p>
                 {m.attachments?.map((file) => (
                   <button
                     className="underline"
@@ -543,14 +545,14 @@ function Conversation({
                     disabled={busy}
                     onClick={() => void download(m.id, file.id)}
                   >
-                    Download {file.filename}
+                    {t('Download')} {file.filename}
                   </button>
                 ))}
               </article>
             ))}
-            {page > 1 && <button onClick={() => setPage(page - 1)}>Newer messages</button>}
+            {page > 1 && <button onClick={() => setPage(page - 1)}>{t('Newer messages')}</button>}
             {page * 10 < thread.data.total && (
-              <button onClick={() => setPage(page + 1)}>Older messages</button>
+              <button onClick={() => setPage(page + 1)}>{t('Older messages')}</button>
             )}
             {canReply && (
               <form
@@ -561,11 +563,11 @@ function Conversation({
                 }}
               >
                 <label className="grid">
-                  Public reply visible to the customer
+                  {t('Public reply visible to the customer')}
                   <textarea name="body" maxLength={3000} className={field} disabled={busy} required />
                 </label>
                 <button disabled={busy} className={action}>
-                  Send public reply
+                  {t('Send public reply')}
                 </button>
               </form>
             )}

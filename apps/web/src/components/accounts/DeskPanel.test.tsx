@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { DeskPanel } from './DeskPanel';
 
 const mock = vi.hoisted(() => ({
@@ -28,10 +29,11 @@ const summary = {
   total: 0,
   cases: [],
 };
-function mount(intakeOnly = false) {
+function mount(intakeOnly = false, locale = 'en') {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
+      <NavigationLocale.Provider value={locale}>
       <DeskPanel
         intakeOnly={intakeOnly}
         accountId="account/one"
@@ -40,6 +42,7 @@ function mount(intakeOnly = false) {
           { id: 'other', name: 'Restricted', ownerId: 'manager' },
         ]}
       />
+      </NavigationLocale.Provider>
     </QueryClientProvider>,
   );
   return client;
@@ -312,3 +315,47 @@ it.each([[401, /Sign in again/], [409, /conflicts with/], [422, /could not accep
     expect(screen.queryByText(/No Desk cases/)).toBeNull();
   },
 );
+
+
+it('localizes seller intake without translating request values or revealing history', async () => {
+  mock.grants.clear();
+  mock.get.mockResolvedValue({ connected: true, create: true, contacts: [{ id: 'buyer', name: 'Buyer' }] });
+  mock.post.mockResolvedValue({ case: { number: 'S42' } });
+  mount(true, 'ar');
+  fireEvent.change(await screen.findByRole('combobox', { name: 'جهة الاتصال في Desk' }), { target: { value: 'buyer' } });
+  fireEvent.click(await screen.findByText('فتح تذكرة في Desk'));
+  fireEvent.change(screen.getByLabelText('الموضوع'), { target: { value: 'تأخر التوصيل' } });
+  fireEvent.change(screen.getByLabelText('التفاصيل التي ستُرسل إلى Desk'), { target: { value: 'Order A' } });
+  fireEvent.change(screen.getByLabelText('الأولوية'), { target: { value: 'HIGH' } });
+  fireEvent.click(screen.getByRole('button', { name: 'إرسال إلى Desk' }));
+  await screen.findByText('تم تأكيد التذكرة S42.');
+  expect(mock.post).toHaveBeenCalledWith(url + '/intake', expect.objectContaining({
+    priority: 'HIGH', subject: 'تأخر التوصيل', description: 'Order A', contactId: 'buyer',
+  }));
+  expect(mock.get.mock.calls.every(([path]) => path.startsWith(url + '/intake?'))).toBe(true);
+});
+
+it('renders Arabic statuses and accessible labels while preserving public message text', async () => {
+  mock.grants.add('tickets:update');
+  mock.grants.add('quotes:read');
+  mock.get.mockImplementation(async (path: string) => path.includes('/conversation?')
+    ? { total: 1, messages: [{ id: 'm', author: 'CUSTOMER', body: 'Original note', createdAt: summary.asOf }] }
+    : { ...summary, total: 1, serviceCase: true, conversation: true, reply: true,
+      cases: [{ id: 'c', number: 'D-7', priority: 'HIGH', status: 'REOPENED', updatedAt: summary.asOf }] });
+  mount(false, 'ar');
+  await screen.findByText('أُعيد فتحها');
+  expect(screen.getByText('مرتفعة', { selector: 'span' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'تقدير تكلفة الخدمة للتذكرة D-7' })).toBeTruthy();
+  fireEvent.click(screen.getByText(/المحادثة العامة/));
+  await screen.findByText('Original note');
+  expect(screen.getByLabelText('رد علني يظهر للعميل')).toBeTruthy();
+});
+
+it('distinguishes unavailable service from a confirmed empty Arabic history', async () => {
+  mock.get.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue(summary);
+  mount(false, 'ar');
+  await screen.findByText(/خدمة Desk غير متاحة مؤقتًا/);
+  expect(screen.queryByText(/لا توجد تذاكر/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'إعادة المحاولة' }));
+  await screen.findByText(/لا توجد تذاكر/);
+});

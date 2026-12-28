@@ -11,6 +11,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLinkedFiles } from '@/hooks/use-documents';
+import { useDeskLabels } from '@/components/accounts/desk-labels';
 import { DeskPanel } from '@/components/accounts/DeskPanel';
 import { useQuery } from '@tanstack/react-query';
 import type { Account, AccountHealthInsight, Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
@@ -119,6 +120,7 @@ export default function AccountDetailPage() {
 }
 
 function AccountDetailPageContent() {
+  const { t: deskLabel } = useDeskLabels();
   const params = useParams();
   const router = useRouter();
   const accountId = params.id as string;
@@ -227,7 +229,7 @@ function AccountDetailPageContent() {
     { id: 'quotes', label: 'Quotes' },
     { id: 'orders', label: 'Orders' },
     { id: 'contracts', label: 'Contracts' },
-    { id: 'tickets', label: 'Support Tickets' },
+    { id: 'tickets', label: deskLabel('Support Tickets') },
     { id: 'documents', label: 'Documents' },
     { id: 'contacts', label: 'Contacts' },
     { id: 'committee', label: 'Buying Committee' },
@@ -452,7 +454,7 @@ function AccountDetailPageContent() {
           {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'tickets' && !canReadTickets && seller && <DeskPanel intakeOnly accountId={accountId} deals={[]} />}
-          {tab === 'tickets' && !canReadTickets && !seller && <p>Ask your administrator for ticket access to view support history.</p>}
+          {tab === 'tickets' && !canReadTickets && !seller && <p>{deskLabel('Ask your administrator for ticket access to view support history.')}</p>}
           {tab === 'tickets' && canReadTickets && <DeskPanel accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (

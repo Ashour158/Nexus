@@ -84,3 +84,24 @@ pnpm exec tsx services/comm-service/scripts/consent-acceptance.ts
 ```
 
 The rehearsal queues three synthetic contacts through the real campaign service, then withdraws CRM consent for one and handles an unsubscribe for another. The delivery worker uses actual loopback CRM and campaign HTTP routes. Only the allowed recipient should reach the in-memory delivery sink. Replaying the intents and receipts must leave one sent event, two suppressed events and exactly three contacts and three memberships. The script invokes the production consumer handlers with stored outbox messages and cleans up its tenant. It does not connect to Kafka or an email provider. Run the simultaneous ticket event and service notification scenario separately.
+
+## Rehearse a replacement organization with an estimate in progress
+
+In the isolated pilot only, place the same revision of desk-operations.py,
+desk-recovery.py, desk-repair.py, desk-repair-probe.mjs, desk-test-authority.mjs,
+desk-pair.mjs and desk-approve.mjs together in a private scratch directory.
+Run from the pilot root with `NEXUS_ACCEPTANCE=pilot26 python3 app/pair31/desk-repair.py`
+when that directory is app/pair31. The drill needs the seeded desk26 estimate
+at epoch one and the qaqueue26 ticket cohort. Pause competing fixture changes
+while taking each source fingerprint. The script reads the synthetic seed
+databases and uses the test login. All changes occur inside an offline restore.
+
+A replacement organization gets a fresh pair ID and separate approvals.
+The drill starts two ticket instances and checks actual HTTPS summaries.
+It exercises withdrawal of terms, seats and entitlement, a rejected unpaired
+counterparty, missing subscription, activation in the restored billing store,
+revocation of the original pair and denial after a configuration rollback.
+It compares pending estimates and local tickets before and after re-pairing.
+The generated keys are temporary fixtures. Operators must separately verify
+real administrator identity, contract authority and propagation of the
+revocation to every replica before onboarding customers.

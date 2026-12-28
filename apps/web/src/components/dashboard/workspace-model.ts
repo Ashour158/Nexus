@@ -1,7 +1,7 @@
 import { Decimal } from 'decimal.js';
 import type { Invoice } from '@/hooks/use-invoices';
 import type { Campaign } from '@/hooks/use-campaigns';
-import type { Ticket } from '@/hooks/use-tickets';
+import type { DeadlineTicket } from '@/hooks/use-tickets';
 import type { SalesDeal } from './sales-model';
 
 type Link = [label: string, path: string, permission: string];
@@ -77,7 +77,7 @@ export function order(a: Priority, b: Priority) {
   return b.rank - a.rank || (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.title.localeCompare(b.title);
 }
 
-export function support(rows: Ticket[], now: number): Priority[] {
+export function support(rows: DeadlineTicket[], now: number): Priority[] {
   return rows.filter(t => !['CLOSED','RESOLVED'].includes(t.status)).map(t => {
     if (t.slaPausedAt) return { title: t.subject, href: '/tickets/' + t.id, rank: 1,
       reason: 'SLA paused', action: t.status === 'PENDING' ? 'Waiting for the customer' : 'Review hold' };
@@ -88,7 +88,7 @@ export function support(rows: Ticket[], now: number): Priority[] {
     const rank = deadline !== undefined && deadline < now ? 4 :
       !t.assigneeId || t.priority === 'URGENT' || (deadline !== undefined && deadline <= now + 3600000) ? 3 :
       t.priority === 'HIGH' ? 2 : 1;
-    return { title: t.subject, href: '/tickets/' + t.id, deadline, rank,
+    return { title: t.subject, href: '/tickets/' + t.id, deadline, rank: t.urgency ?? rank,
       reason: due(t.priority + (first ? ' · First response' : resolve ? ' · Resolution' : ''), deadline, now),
       action: !t.assigneeId ? 'Assign an owner' : first ? 'Send a first response' : 'Review the resolution plan' };
   });

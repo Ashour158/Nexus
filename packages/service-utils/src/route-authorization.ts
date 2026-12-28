@@ -244,6 +244,12 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   if (kind === 'read' && calendarPath === '/tickets/renewal-risk') {
     return { enforced: true, kind, resources: ['contracts'], read: [PERMISSIONS.CONTRACTS.READ], write: [] };
   }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.CREATE] };
+  }
+  if (method.toUpperCase() === 'PATCH' && /^\/accounts\/[^/]+\/desk\/referrals\/[^/]+$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['deals'], read: [], write: [PERMISSIONS.DEALS.UPDATE] };
+  }
   // This create-only action accepts a verified campaign member, never a
   // general ticket payload. The ticket service verifies visibility and tenant.
   if (method.toUpperCase() === 'POST' && calendarPath === '/tickets/campaign-handoff') {

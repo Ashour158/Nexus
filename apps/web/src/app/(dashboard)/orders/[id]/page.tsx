@@ -59,6 +59,8 @@ function OrderActions({ order }: { order: SalesOrder }) {
   const canApprove = useAuthStore(s => s.hasPermission('quotes:approve'));
   const { progress, command } = useOrderLifecycle(order.id);
   const [mode, setMode] = useState<'deliver' | 'cancel' | null>(null);
+  const [manifestError, setManifestError] = useState('');
+  const acceptedUnits = progress.data?.fulfillments.flatMap(row => row.units ?? []) ?? [];
   const disabled = command.isPending;
   const canDeliver = ['CONFIRMED', 'FULFILLING'].includes(order.status);
   const canConfirm = ['DRAFT', 'PENDING_APPROVAL'].includes(order.status);
@@ -86,6 +88,12 @@ function OrderActions({ order }: { order: SalesOrder }) {
           {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>{remainderOnly ? 'Cancel remaining quantities' : 'Cancel order'}</Button>}
         </div>}
       </div>
+      {acceptedUnits.length > 0 && <details>
+        <summary className="cursor-pointer font-medium">Accepted equipment ({acceptedUnits.length})</summary>
+        <ul>{acceptedUnits.map(unit => <li key={unit.id} className="border-t border-outline-variant py-2">
+          {unit.manufacturer} · {unit.serialNumber} · {unit.site} · {new Date(unit.acceptedAt).toLocaleDateString()}
+        </li>)}</ul>
+      </details>}
       {canChange && mode && (mode !== 'cancel' || canCancel) && <form className="space-y-3" onSubmit={event => {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
@@ -95,7 +103,20 @@ function OrderActions({ order }: { order: SalesOrder }) {
         } else {
           const deliveredQtyByLine = Object.fromEntries(lines.map(({ key }, i) => [key, Number(values.get('qty' + i))] as const)
             .filter(([, value]) => value > 0));
-          command.mutate({ action: 'deliver', deliveredQtyByLine }, { onSuccess: reset });
+          setManifestError('');
+          const units = [];
+          for (const [i, line] of lines.entries()) {
+            const manufacturer = String(values.get('maker' + i) ?? '').trim();
+            const site = String(values.get('site' + i) ?? '').trim();
+            const serials = String(values.get('serials' + i) ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+            if (!serials.length && !manufacturer && !site) continue;
+            if (!manufacturer || !site || serials.length !== deliveredQtyByLine[line.key]) {
+              setManifestError(line.name + ': Enter a manufacturer, site and one serial per delivered unit.');
+              return;
+            }
+            units.push(...serials.map(serialNumber => ({ lineId: line.key, manufacturer, site, serialNumber })));
+          }
+          command.mutate({ action: 'deliver', deliveredQtyByLine, units: units.length ? units : undefined }, { onSuccess: reset });
         }
       }}>
         {mode === 'cancel' && remainderOnly && <div>
@@ -104,13 +125,24 @@ function OrderActions({ order }: { order: SalesOrder }) {
         </div>}
         {mode === 'cancel' ? <label className="block">Reason for cancellation
           <input required name="reason" pattern=".*\S.*" className="mt-1 block w-full rounded border border-outline-variant bg-surface p-2" />
-        </label> : lines.map((line, i) => <label key={line.key} className="flex max-w-xl items-center justify-between gap-3">
+        </label> : lines.map((line, i) => <fieldset key={line.key}><label className="flex max-w-xl items-center justify-between gap-3">
           <span>{line.name} · {line.left} remaining</span>
           <input type="number" min="0" max={line.left} step="any" name={'qty' + i} placeholder="0"
             className="w-28 rounded border border-outline-variant bg-surface p-2" />
-        </label>)}
+        </label>
+          <details className="my-2 max-w-xl">
+            <summary className="cursor-pointer text-primary">Record serials for {line.name} (optional)</summary>
+            <p className="my-2">Only record accepted units. This does not grant warranty coverage.</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label>Manufacturer<input name={'maker' + i} maxLength={120} className="block w-full rounded border bg-surface p-2" /></label>
+              <label>Delivery site<input name={'site' + i} maxLength={240} className="block w-full rounded border bg-surface p-2" /></label>
+              <label className="sm:col-span-2">Serial numbers, one per line<textarea name={'serials' + i} rows={3} className="block w-full rounded border bg-surface p-2" /></label>
+            </div>
+          </details>
+        </fieldset>)}
+        {manifestError && <p role="alert" className="text-error">{manifestError}</p>}
         <div className="flex gap-2"><Button type="submit" disabled={disabled}>{mode === 'cancel' ? 'Confirm cancellation' : 'Save delivery'}</Button>
-          <Button type="button" variant="secondary" disabled={disabled} onClick={() => { command.reset(); setMode(null); }}>Back</Button>
+          <Button type="button" variant="secondary" disabled={disabled} onClick={() => { command.reset(); setManifestError(''); setMode(null); }}>Back</Button>
         </div>
       </form>}
       {command.error && <p role="alert" className="text-error">{command.error.message}</p>}

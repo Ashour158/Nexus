@@ -8,15 +8,24 @@ const digits = (currency: string) => new Intl.NumberFormat('en', {
   style: 'currency', currency,
 }).resolvedOptions().maximumFractionDigits ?? 2;
 
+const posted = {
+  category: z.enum(['LABOR', 'PARTS', 'TRAVEL', 'VENDOR', 'OTHER', 'REVENUE']),
+  sourceLine: z.string().trim().toUpperCase().min(3).max(120).regex(/^[A-Z0-9][A-Z0-9_.:/#-]*$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  amount: z.string().regex(/^(?:0|[1-9]\d{0,15})(?:\.\d{1,3})?$/),
+};
+const validMoney = (row: { amount: string; currency: string }) => currencies.has(row.currency) && /[1-9]/.test(row.amount)
+  && (row.amount.split('.')[1]?.length ?? 0) <= digits(row.currency);
+const authorizationSchema = z.object({
+  ...posted,
+  serviceCaseRef: z.string().trim().min(3).max(120).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/#-]*$/),
+  verified: z.literal(true),
+}).strict().refine(row => validMoney(row) && /^DESK:.{3,}$/.test(row.sourceLine));
+
 export const entrySchema = z.union([
   z.object({
-    requestId: z.string().uuid(),
-    category: z.enum(['LABOR', 'PARTS', 'TRAVEL', 'VENDOR', 'OTHER', 'REVENUE']),
-    sourceLine: z.string().trim().toUpperCase().min(3).max(120).regex(/^[A-Z0-9][A-Z0-9_.:/#-]*$/),
-    currency: z.string().regex(/^[A-Z]{3}$/),
-    amount: z.string().regex(/^(?:0|[1-9]\d{0,15})(?:\.\d{1,3})?$/),
-  }).strict().refine(row => currencies.has(row.currency) && /[1-9]/.test(row.amount)
-    && (row.amount.split('.')[1]?.length ?? 0) <= digits(row.currency)),
+    ...posted, requestId: z.string().uuid(), workAuthorizationId: z.string().cuid().optional(),
+  }).strict().refine(row => validMoney(row) && row.sourceLine.startsWith('DESK:') === Boolean(row.workAuthorizationId)),
   z.object({
     requestId: z.string().uuid(), reversalOfId: z.string().cuid(), reason: z.string().trim().min(3).max(250),
   }).strict(),
@@ -81,6 +90,32 @@ function unavailable(): never {
 
 export function createServiceLedger(prisma: TicketPrisma) {
   return {
+    async authorizeServiceWork(tenantId: string, ticketId: string, actorId: string, body: unknown) {
+      const input = authorizationSchema.safeParse(body);
+      if (!input.success) throw new ValidationError('Verify the Desk case, source line and posted amount.', input.error.flatten());
+      const { verified: _verified, ...line } = input.data;
+      return prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Ticket"
+          WHERE "tenantId" = ${tenantId} AND id = ${ticketId} AND "deletedAt" IS NULL FOR UPDATE`;
+        if (!rows.length) return unavailable();
+        const where = { tenantId, sourceLine: line.sourceLine };
+        const prior = await tx.serviceWorkAuthorization.findFirst({ where });
+        if (prior) {
+          if (prior.ticketId !== ticketId || prior.serviceCaseRef !== line.serviceCaseRef || prior.verifiedById !== actorId
+            || prior.currency !== line.currency || !prior.amount.eq(line.amount) || prior.category !== line.category) return conflict();
+          return { id: prior.id, replay: true };
+        }
+        if (await tx.ticketServiceEntry.findFirst({ where })) return conflict();
+        const grant = await tx.serviceWorkAuthorization.create({
+          data: { ...line, tenantId, ticketId, verifiedById: actorId },
+        });
+        return { id: grant.id, replay: false };
+      }).catch((err: unknown) => {
+        if ((err as { code?: string }).code === 'P2002') return conflict();
+        throw err;
+      });
+    },
+
     async recordServiceEntry(tenantId: string, ticketId: string, actorId: string, body: unknown) {
       const input = entrySchema.safeParse(body);
       if (!input.success) throw new ValidationError('Check the source line, currency, positive amount and decimal places.', input.error.flatten());
@@ -95,6 +130,7 @@ export function createServiceLedger(prisma: TicketPrisma) {
           const same = 'reversalOfId' in action
             ? prior.reversalOfId === action.reversalOfId && prior.reason === action.reason
             : prior.sourceLine === action.sourceLine && prior.amount.eq(action.amount)
+              && prior.workAuthorizationId === (action.workAuthorizationId ?? null)
               && prior.category === action.category && prior.currency === action.currency;
           if (!same || prior.actorId !== actorId || prior.ticketId !== ticketId) return conflict();
           return { id: prior.id, replay: true };
@@ -107,6 +143,15 @@ export function createServiceLedger(prisma: TicketPrisma) {
           if (!original) return unavailable();
           data = { ...action, amount: original.amount, currency: original.currency, category: original.category };
         } else {
+          if (action.workAuthorizationId) {
+            const grant = await tx.serviceWorkAuthorization.findFirst({
+              where: { tenantId, ticketId, id: action.workAuthorizationId, sourceLine: action.sourceLine },
+            });
+            if (!grant) return unavailable();
+            if (grant.category !== action.category || grant.currency !== action.currency || !grant.amount.eq(action.amount)) {
+              return conflict();
+            }
+          }
           data = action;
         }
         const entry = await tx.ticketServiceEntry.create({ data: { ...data, tenantId, ticketId, actorId } });
@@ -135,10 +180,12 @@ export function createServiceLedger(prisma: TicketPrisma) {
         const entries = await tx.ticketServiceEntry.findMany({
           where, skip: (page - 1) * 25, take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, actorId: true, category: true, currency: true, amount: true, sourceLine: true,
+            workAuthorization: { select: { serviceCaseRef: true, verifiedById: true, verifiedAt: true } },
             createdAt: true, reason: true, reversal: { select: { id: true } }, reversalOf: { select: { sourceLine: true } } },
         });
         return { totals: summarizeEntries(amounts), breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
           id: row.id, actorId: row.actorId, category: row.category, currency: row.currency, amount: row.amount.toFixed(digits(row.currency)),
+          workAuthorization: row.workAuthorization,
           sourceLine: row.sourceLine ?? row.reversalOf?.sourceLine, reason: row.reason, reversed: !!row.reversal, createdAt: row.createdAt,
         })) };
       }, { isolationLevel: 'RepeatableRead' });

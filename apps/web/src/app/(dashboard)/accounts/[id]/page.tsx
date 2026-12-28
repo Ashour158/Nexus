@@ -11,6 +11,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLinkedFiles } from '@/hooks/use-documents';
+import { DeskPanel } from '@/components/accounts/DeskPanel';
 import { useQuery } from '@tanstack/react-query';
 import type { Account, AccountHealthInsight, Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import type { UpdateAccountInput } from '@nexus/validation';
@@ -450,6 +451,7 @@ function AccountDetailPageContent() {
           {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'tickets' && !canReadTickets && <p>Ask your administrator for ticket access to view support history.</p>}
+          {tab === 'tickets' && canReadTickets && <DeskPanel accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab

@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/stores/auth.store';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 
@@ -191,6 +192,35 @@ export const ticketKeys = {
  * from the envelope is not preserved, so callers page with the returned length
  * (a full page ⇒ there may be more).
  */
+export type DeadlineTicket = Pick<Ticket, 'id' | 'subject' | 'status' | 'priority' | 'assigneeId' |
+  'slaPausedAt' | 'firstRespondedAt' | 'firstResponseDueAt' | 'resolutionDueAt'> & { urgency?: number };
+
+type DeadlinePage = { scope: 'tenant'; total: number; attention: number; page: number; nextPage: number | null; items: DeadlineTicket[] };
+
+export function useDeadlineQueue() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
+  return useInfiniteQuery({
+    queryKey: ticketKeys.list({ deadlineQueue: true, tenant, viewer }),
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }) => {
+      const data = await apiClients.tickets.get<DeadlinePage>('/tickets/deadline-queue', {
+        params: { page: pageParam, limit: 50 }, signal,
+      });
+      if (data.scope !== 'tenant' || data.page !== pageParam || !Array.isArray(data.items)
+        || !Number.isInteger(data.total) || !Number.isInteger(data.attention)
+        || data.items.length !== Math.min(50, data.total - (pageParam - 1) * 50)) {
+        throw new Error('Ticket queue changed. Refresh the list.');
+      }
+      return data;
+    },
+    getNextPageParam: last => last.nextPage ?? undefined,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
+
 export function useTickets(filters: TicketFilters = {}) {
   const normalized: Record<string, unknown> = {
     status: filters.status || undefined,

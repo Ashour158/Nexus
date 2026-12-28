@@ -1649,3 +1649,25 @@ model DealWeeklySnapshot {
   @@id([tenantId, dealId, weekStart])
   @@index([tenantId, weekStart])
 }
+
+model DeskReceipt {
+  id        String @id @default(cuid())
+  tenantId  String
+  pairId    String
+  epoch     Int
+  kind      String
+  intentId  String
+  actorId   String
+  accountId String
+  digest    String
+  status    String
+  remoteId  String?
+  reason    String?
+  dealId    String?
+  reviewer  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, pairId, epoch, kind, intentId])
+  @@index([tenantId, accountId, kind, status])
+}

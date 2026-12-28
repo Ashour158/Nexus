@@ -153,6 +153,7 @@
   {"type":"order.fulfillment.created","context":"revenue","topics":["nexus.finance.quotes"],"version":1,"payload":"envelope"},
   {"type":"order.fulfillment.progressed","context":"revenue","topics":["nexus.finance.quotes"],"version":1,"payload":"envelope"},
   {"type":"order.fulfillment.updated","context":"revenue","topics":["nexus.finance.quotes"],"version":1,"payload":"envelope"},
+  {"type":"order.units.accepted","context":"revenue","topics":["nexus.finance.quotes"],"version":1,"payload":"envelope"},
   {"type":"order.updated","context":"revenue","topics":["nexus.finance.quotes"],"version":1,"payload":"envelope"},
   {"type":"payment.received","context":"revenue","topics":["nexus.finance.payments"],"version":1,"payload":"envelope"},
   {"type":"pdc.bounced","context":"revenue","topics":["nexus.finance.payments"],"version":1,"payload":"envelope","webhook":true},

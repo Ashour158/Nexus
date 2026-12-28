@@ -1,0 +1,100 @@
+// Offline pairing. Input is a private operator inventory. Never emit a secret to the console.
+import { randomBytes } from 'node:crypto';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+function requireValid(condition) {
+  if (!condition) throw new Error('Invalid connection inventory');
+}
+const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+function origin(value) {
+  const u = new URL(value);
+  requireValid(u.protocol === 'https:' && u.origin === value);
+  return value;
+}
+function actors(values) {
+  requireValid(Array.isArray(values) && values.every(identifier) && new Set(values).size === values.length);
+  return values;
+}
+export function prepare(inventory, now = Date.now()) {
+  requireValid(Array.isArray(inventory) && inventory.length > 0);
+  const seen = new Set(),
+    crm = [],
+    desk = [];
+  function unique(...key) {
+    const k = JSON.stringify(key);
+    requireValid(!seen.has(k));
+    seen.add(k);
+  }
+  for (const entry of inventory) {
+    const { pairId, crmTenantId, deskTenantId, epoch, expiresAt, links, crmApproval, deskApproval } = entry;
+    requireValid([pairId, crmTenantId, deskTenantId, crmApproval, deskApproval].every(identifier));
+    requireValid(crmApproval !== deskApproval && entry.crmEntitled === true && entry.deskEntitled === true);
+    requireValid(Number.isSafeInteger(epoch) && epoch >= 1 && epoch <= 2147483647);
+    requireValid(
+      Date.parse(expiresAt) > now &&
+        Date.parse(expiresAt) <= now + 30 * 86400000 &&
+        new Date(expiresAt).toISOString() === expiresAt,
+    );
+    requireValid(Array.isArray(links) && links.length > 0);
+    unique('pair', pairId);
+    const common = {
+      pairId,
+      crmTenantId,
+      deskTenantId,
+      epoch,
+      expiresAt,
+      secret: randomBytes(32).toString('hex'),
+    };
+    const crmLinks = [],
+      deskLinks = [];
+    for (const link of links) {
+      const { confirmed, accountId, requesterId, requesterEmail, scopes, crmActors, deskActors } = link;
+      requireValid(confirmed === true && identifier(accountId) && identifier(requesterId));
+      requireValid(typeof requesterEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requesterEmail));
+      unique('account', crmTenantId, accountId);
+      unique('requester', deskTenantId, requesterId);
+      requireValid(
+        actors(scopes).length &&
+          scopes.every((x) => ['account', 'summary', 'create', 'referral'].includes(x)),
+      );
+      requireValid(!scopes.includes('create') || scopes.includes('summary'));
+      requireValid(
+        !scopes.includes('referral') || (scopes.includes('account') && scopes.includes('summary')),
+      );
+      requireValid(actors(crmActors).length || !scopes.includes('summary'));
+      requireValid(actors(deskActors).length || !scopes.includes('account'));
+      const shared = { confirmed, accountId, scopes, crmActors, deskActors };
+      crmLinks.push(shared);
+      deskLinks.push({ ...shared, requesterId, requesterEmail });
+    }
+    crm.push({ ...common, deskOrigin: origin(entry.deskOrigin), links: crmLinks });
+    desk.push({ ...common, crmOrigin: origin(entry.crmOrigin), links: deskLinks });
+  }
+  return { crm, desk };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const grants = prepare(JSON.parse(readFileSync(process.argv[2], 'utf8')));
+    const dir = process.argv[3];
+    if (dir) {
+      mkdirSync(dir, { mode: 0o700 });
+      for (const [key, value] of Object.entries(grants)) {
+        writeFileSync(join(dir, key + '.json'), JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+      }
+    }
+    console.log(
+      JSON.stringify({
+        pairs: grants.crm.length,
+        links: grants.crm.reduce((n, p) => n + p.links.length, 0),
+        written: !!dir,
+      }),
+    );
+  } catch {
+    console.error(
+      'Pairing refused. Verify grants, distinct approvals, unique links, limits and fresh output directory.',
+    );
+    process.exitCode = 1;
+  }
+}

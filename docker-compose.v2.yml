@@ -194,6 +194,7 @@ services:
     container_name: nexus-v2-crm
     restart: always
     environment:
+      NEXUS_DESK_BRIDGE: ${NEXUS_DESK_BRIDGE:-}
       <<: *common-env
       PORT: '3001'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_crm

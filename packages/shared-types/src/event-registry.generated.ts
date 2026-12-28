@@ -156,6 +156,7 @@ export const EVENT_CONTRACTS = {
   'order.fulfillment.created': { type: 'order.fulfillment.created', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.fulfillment.created.v1' },
   'order.fulfillment.progressed': { type: 'order.fulfillment.progressed', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.fulfillment.progressed.v1' },
   'order.fulfillment.updated': { type: 'order.fulfillment.updated', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.fulfillment.updated.v1' },
+  'order.units.accepted': { type: 'order.units.accepted', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.units.accepted.v1' },
   'order.updated': { type: 'order.updated', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.order.updated.v1' },
   'payment.received': { type: 'payment.received', topics: ["nexus.finance.payments"], version: 1, payload: 'envelope', canonical: 'revenue.payment.received.v1' },
   'pdc.bounced': { type: 'pdc.bounced', topics: ["nexus.finance.payments"], version: 1, payload: 'envelope', canonical: 'revenue.pdc.bounced.v1' },

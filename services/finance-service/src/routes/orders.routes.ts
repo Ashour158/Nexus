@@ -11,7 +11,7 @@ import { createDiscountRequestsService } from '../services/discount-requests.ser
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { createFulfillmentService } from '../services/fulfillment.service.js';
+import { createFulfillmentService, deliveryUnits } from '../services/fulfillment.service.js';
 
 const OrderListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -28,6 +28,7 @@ const OrderListQuerySchema = z.object({
 const DeliveredQtySchema = z.record(z.string(), z.coerce.number().positive());
 
 const CreateFulfillmentSchema = z.object({
+  units: deliveryUnits.optional(),
   deliveredQtyByLine: DeliveredQtySchema.default({}),
   status: z.enum(['PENDING', 'PARTIAL', 'FULFILLED', 'CANCELLED']).optional(),
   deliveredAt: z.string().datetime().optional(),
@@ -39,6 +40,7 @@ const CreateFulfillmentSchema = z.object({
 
 const UpdateFulfillmentSchema = z
   .object({
+    units: z.never().optional(),
     deliveredQtyByLine: DeliveredQtySchema.optional(),
     status: z.enum(['PENDING', 'PARTIAL', 'FULFILLED', 'CANCELLED']).optional(),
     deliveredAt: z.string().datetime().nullable().optional(),

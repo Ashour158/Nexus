@@ -1,0 +1,109 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DeskPanel } from './DeskPanel';
+
+const mock = vi.hoisted(() => ({
+  get: vi.fn(), post: vi.fn(), patch: vi.fn(), grants: new Set<string>(),
+}));
+vi.mock('@/lib/api-client', () => ({ api: mock }));
+vi.mock('@/stores/auth.store', () => ({
+  useAuthStore: (select: (s: unknown) => unknown) => select({
+    userId: 'seller', tenantId: 'tenant', hasPermission: (p: string) => mock.grants.has(p),
+  }),
+}));
+
+const url = '/accounts/account%2Fone/desk';
+const summary = { connected: true, create: true, referrals: false, asOf: '2027-01-01T10:00:00Z', total: 0, cases: [] };
+function mount() {
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}>
+    <DeskPanel accountId="account/one" deals={[
+      { id: 'mine', name: 'Renewal', ownerId: 'seller' },
+      { id: 'other', name: 'Restricted', ownerId: 'manager' },
+    ]} />
+  </QueryClientProvider>);
+  return client;
+}
+beforeEach(() => {
+  vi.resetAllMocks();
+  mock.grants = new Set(['tickets:create', 'deals:update']);
+  mock.get.mockResolvedValue(summary);
+});
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
+
+it('keeps a standalone workspace free of Desk actions and referral calls', async () => {
+  mock.get.mockResolvedValue({ connected: false });
+  const client = mount();
+  await waitFor(() => expect(client.getQueryData(['desk', 'tenant', 'seller', 'account/one', 1])).toEqual({ connected: false }));
+  expect(screen.queryByRole('region', { name: 'Nexus Desk' })).toBeNull();
+  expect(mock.get).toHaveBeenCalledTimes(1);
+  expect(mock.get).toHaveBeenCalledWith(url + '?page=1', expect.anything());
+});
+
+it('distinguishes denied history from zero cases and rechecks viewer grants on retry', async () => {
+  mock.get.mockRejectedValueOnce({ response: { status: 403 } }).mockResolvedValue({ ...summary, referrals: true });
+  mock.grants.clear();
+  mount();
+  await screen.findByText(/Desk history unavailable or restricted/);
+  expect(screen.queryByText(/No Desk cases/)).toBeNull();
+  fireEvent.click(screen.getByText('Retry'));
+  await screen.findByText(/No Desk cases/);
+  expect(screen.queryByText('Open a case in Desk')).toBeNull();
+  expect(mock.get).toHaveBeenCalledTimes(2);
+});
+
+it('keeps actions hidden when the connection does not grant them, even if CRM grants them', async () => {
+  mock.get.mockResolvedValue({ ...summary, create: false });
+  mount();
+  await screen.findByText(/No Desk cases/);
+  expect(screen.queryByText('Open a case in Desk')).toBeNull();
+  expect(mock.get).toHaveBeenCalledTimes(1);
+});
+
+it('reuses a lost submission intent and creates a new one only after confirmation', async () => {
+  mock.post.mockRejectedValueOnce(new Error('response lost'))
+    .mockResolvedValueOnce({ case: { number: 'D-41' } }).mockResolvedValueOnce({ case: { number: 'D-42' } });
+  mount();
+  fireEvent.click(await screen.findByText('Open a case in Desk'));
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit to Desk' }));
+  const fill = () => {
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Printer offline' } });
+    fireEvent.change(screen.getByLabelText('Details shared with Desk'), { target: { value: 'Paper jam' } });
+  };
+  fill();
+  submit();
+  await screen.findByText(/Case not confirmed/);
+  submit();
+  await screen.findByText('Desk case D-41 confirmed.');
+  expect(mock.post.mock.calls[0]).toEqual([url, {
+    subject: 'Printer offline', description: 'Paper jam', priority: 'MEDIUM', intentId: expect.any(String),
+  }]);
+  expect(mock.post.mock.calls[1]).toEqual(mock.post.mock.calls[0]);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Submit to Desk' }).hasAttribute('disabled')).toBe(false));
+  expect((screen.getByLabelText('Subject') as HTMLInputElement).value).toBe('');
+  fill();
+  submit();
+  await screen.findByText('Desk case D-42 confirmed.');
+  expect(mock.post.mock.calls[2][1].intentId).not.toBe(mock.post.mock.calls[0][1].intentId);
+});
+
+it.each(['accept', 'decline'])('allows only owned deals and refreshes after referral %s', async decision => {
+  mock.get.mockResolvedValueOnce({ ...summary, referrals: true })
+    .mockResolvedValueOnce([{ id: 'ref/42', reason: 'Upgrade' }]).mockResolvedValue([]);
+  mock.patch.mockResolvedValue({});
+  mount();
+  await screen.findByText(/Desk referral/);
+  expect(screen.queryByRole('option', { name: 'Restricted' })).toBeNull();
+  if (decision === 'accept') {
+    fireEvent.change(screen.getByLabelText('Your deal'), { target: { value: 'mine' } });
+    fireEvent.click(screen.getByText('Accept and link'));
+  } else fireEvent.click(screen.getByText('Decline'));
+  await screen.findByText(decision === 'accept' ? 'Referral linked to your deal.' : 'Referral declined.');
+  expect(mock.patch).toHaveBeenCalledWith(url + '/referrals/ref%2F42',
+    decision === 'accept' ? { status: 'ACCEPTED', dealId: 'mine' } : { status: 'DECLINED' });
+  await waitFor(() => expect(screen.queryByText(/Desk referral/)).toBeNull());
+});

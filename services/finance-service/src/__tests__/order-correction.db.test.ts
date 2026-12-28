@@ -58,7 +58,26 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         expect((await convert()).id).toBe(order.id);
         expect(await db.salesOrder.count({ where })).toBe(1);
         const deliveredQtyByLine = { 'order-line-0': 1, 'order-line-1': 2 };
-        await delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine });
+        if (currency === 'KWD') {
+          const unit = { lineId: 'order-line-0', manufacturer: 'Example', site: 'Site A', serialNumber: 'x01' };
+          const accept = () => delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine, units: [unit] });
+          await expect(delivery.createFulfillment(ctx, order.id, {
+            deliveredQtyByLine, units: [{ ...unit, lineId: 'order-line-1' }],
+          })).rejects.toThrow(/one serial/);
+          await expect(delivery.createFulfillment(ctx, order.id, {
+            deliveredQtyByLine, units: [{ ...unit, lineId: 'missing' }],
+          })).rejects.toThrow(/unambiguous/);
+          const [a, b] = await Promise.all([accept(), accept()]);
+          expect(b.fulfillment.id).toBe(a.fulfillment.id);
+          expect(await db.deliveredUnit.count({ where })).toBe(1);
+          expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'order.units.accepted' } })).toBe(1);
+          expect((await delivery.listFulfillments(ctx, order.id)).fulfillments[0].units[0])
+            .toMatchObject({ serialNumber: 'X01', site: 'Site A', acceptedById: actor.userId });
+          await expect(delivery.updateFulfillment(ctx, a.fulfillment.id, { status: 'CANCELLED' })).rejects.toThrow(/rewritten/);
+          await expect(delivery.createFulfillment(ctx, order.id, {
+            deliveredQtyByLine, units: [{ ...unit, serialNumber: 'X01', site: 'Site B' }],
+          })).rejects.toThrow(/already registered/);
+        } else await delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine });
         await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine: { 'order-line-0': 2 } })).rejects.toThrow(/exceeds/);
         await expect(commercial.cancelOrder(ctx, order.id, 'Whole order')).rejects.toThrow(/deliveries/);
         const close = () => commercial.cancelOrder(ctx, order.id, 'Buyer reduced quantities', true);
@@ -99,6 +118,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
       await raw.invoiceCredit.deleteMany({ where });
       await raw.payment.deleteMany({ where });
       await raw.invoice.deleteMany({ where });
+      await raw.deliveredUnit.deleteMany({ where });
       await raw.salesOrder.deleteMany({ where });
       await raw.quote.deleteMany({ where });
       await raw.cpqTransitionLedger.deleteMany({ where });

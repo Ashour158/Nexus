@@ -12,6 +12,7 @@ const labels = {
 };
 type Line = {
   id: string; sourceLine: string; amount: string; currency: string; category: keyof typeof labels;
+  workAuthorization?: { serviceCaseRef: string; verifiedById: string; verifiedAt: string } | null;
   actorId: string; createdAt: string; reversed: boolean; reason: string | null;
 };
 type Statement = {
@@ -37,6 +38,7 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState(false);
   const [reverse, setReverse] = useState<Line | null>(null);
+  const [desk, setDesk] = useState(false);
   const [revision, setRevision] = useState(0);
   const key = ['ticket-finance', tenantId, userId, ticketId];
   const url = '/tickets/' + encodeURIComponent(ticketId) + '/service-ledger';
@@ -49,13 +51,24 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
   const post = useMutation({
     retry: false,
     mutationFn: async (body: Record<string, string>) => {
-      const receipt = await apiClients.tickets.post<{ id: string }>(url, body, { accountWriter: { tenantId, userId } });
+      const { serviceCaseRef, ...entry } = body;
+      if (serviceCaseRef) {
+        entry.sourceLine = 'DESK:' + entry.sourceLine.replace(/^desk:/i, '');
+        const grant = await apiClients.tickets.post<{ id: string }>(url + '/authorizations', {
+          serviceCaseRef, verified: true, category: entry.category, sourceLine: entry.sourceLine,
+          amount: entry.amount, currency: entry.currency,
+        }, { accountWriter: { tenantId, userId } });
+        if (!grant?.id) throw new Error('No work authorization receipt returned.');
+        entry.workAuthorizationId = grant.id;
+      }
+      const receipt = await apiClients.tickets.post<{ id: string }>(url, entry, { accountWriter: { tenantId, userId } });
       if (!receipt?.id) throw new Error('No posting receipt returned.');
       return receipt;
     },
     onSuccess: async () => {
       setPage(1);
       setReverse(null);
+      setDesk(false);
       setRevision(x => x + 1);
       await qc.invalidateQueries({ queryKey: key });
     },
@@ -83,6 +96,7 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
             {ledger.data.entries.map(entry => <li className="space-y-1 break-words py-2" key={entry.id}>
               <strong>{entry.reason ? 'Reversal · ' : ''}{labels[entry.category]} · {entry.amount} {entry.currency}</strong>
               <p>{entry.sourceLine} · {userName(entry.actorId)} · {formatDateTime(entry.createdAt)}</p>
+              {entry.workAuthorization && <p>Desk case {entry.workAuthorization.serviceCaseRef} · Verified by {userName(entry.workAuthorization.verifiedById)} · {formatDateTime(entry.workAuthorization.verifiedAt)}</p>}
               {entry.reason && <p>{entry.reason}</p>}
               {entry.reversed ? 'Reversed' : write && !entry.reason &&
                 <button type="button" disabled={blocked} className="underline" onClick={() => { post.reset(); setReverse(entry); }}>
@@ -122,7 +136,12 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
               </select></label>
               <label>Actual amount<input name="amount" required inputMode="decimal" maxLength={20} /></label>
             </div>
-            <label>Unique accounting line reference<input name="sourceLine" required minLength={3} maxLength={120} placeholder="GL-2026-418/2" /></label>
+            <label>Unique accounting line reference<input name="sourceLine" required minLength={3} maxLength={desk ? 115 : 120} placeholder="GL-2026-418/2" /></label>
+            <label><input type="checkbox" checked={desk} onChange={event => setDesk(event.target.checked)} />Linked to a Desk case</label>
+            {desk && <>
+              <label>Desk organization and case reference<input required name="serviceCaseRef" minLength={3} maxLength={120} placeholder="ORG1/CASE-02" /></label>
+              <label><input type="checkbox" required />I verified the case, source line and exact amount. Authorize this entry once.</label>
+            </>}
             <p>Use a distinct source line for each entry. Never enter an estimate or use the full invoice amount as recognized revenue.</p>
           </>}
           <button className="justify-self-start rounded-md bg-primary px-3 py-2 text-on-primary" type="submit">

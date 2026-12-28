@@ -146,12 +146,15 @@ export function useCreateInvoiceFromOrder() {
 }
 
 type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string; remainderOnly?: boolean } |
-  { action: 'deliver'; deliveredQtyByLine: Record<string, number> };
+  { action: 'deliver'; deliveredQtyByLine: Record<string, number>; units?: DeliveryUnit[] };
+
+type DeliveryUnit = { lineId: string; serialNumber: string; manufacturer: string; site: string };
 
 interface DeliveryProgress {
   percentDelivered: number;
   percentBilled: number;
-  fulfillments: { status: string; deliveredQtyByLine: Record<string, number> }[];
+  fulfillments: { status: string; deliveredQtyByLine: Record<string, number>;
+    units?: (DeliveryUnit & { id: string; acceptedAt: string })[] }[];
 }
 
 export function useOrderLifecycle(id: string) {
@@ -166,7 +169,7 @@ export function useOrderLifecycle(id: string) {
     mutationFn: input => {
       if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason, remainderOnly: input.remainderOnly });
       if (input.action === 'deliver') return apiClients.finance.post(path + '/fulfillments', {
-        deliveredQtyByLine: input.deliveredQtyByLine,
+        deliveredQtyByLine: input.deliveredQtyByLine, units: input.units,
       });
       return apiClients.finance.patch(path, { status: input.action === 'confirm' ? 'CONFIRMED' : 'CLOSED' });
     },

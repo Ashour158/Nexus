@@ -1,0 +1,217 @@
+// Isolated PostgreSQL and the native route handlers. No production credentials.
+import { recordSharingGuard } from '../src/lib/record-sharing-guard.js';
+import { randomUUID, createHmac } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
+import { registerDeskBridge } from '../src/routes/desk-bridge.routes.js';
+import { createCrmPrisma } from '../src/prisma.js';
+import { createService, globalErrorHandler, ROLE_PERMISSIONS, enterTenantScope } from '@nexus/service-utils';
+
+async function exercise() {
+  const url = new URL(process.env.CRM_DATABASE_URL!);
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/desk_test');
+  const seed = new PrismaClient();
+  const db = createCrmPrisma();
+  process.env.AUDIT_TRAIL = 'off';
+  const app = await createService({
+    name: 'crm-service',
+    port: 3001,
+    corsOrigins: [],
+    jwtSecret: randomUUID(),
+    publicPrefixes: ['/api/v1/desk-bridge/command'],
+  });
+  app.setErrorHandler(globalErrorHandler);
+  const tenantId = randomUUID(),
+    accountId = randomUUID(),
+    actorId = 'operator';
+  const pair = {
+    crmTenantId: tenantId,
+    deskTenantId: 'desk',
+    pairId: 'pair',
+    epoch: 1,
+    secret: randomUUID(),
+    deskOrigin: 'https://desk.example.test',
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    links: [
+      {
+        confirmed: true,
+        accountId,
+        crmActors: [actorId],
+        deskActors: ['agent'],
+        scopes: ['summary', 'create', 'referral', 'account'],
+      },
+    ],
+  };
+  const path = '/api/v1/accounts/' + accountId + '/desk';
+  const full = ['accounts:read', 'tickets:read', 'tickets:create', 'deals:update'];
+  let role = 'SALES_REP',
+    permissions = full,
+    actor = actorId;
+  const saved = globalThis.fetch;
+  try {
+    await seed.account.create({ data: { tenantId, id: accountId, name: 'Fixture', ownerId: actorId } });
+    app.addHook('preHandler', async (req) => {
+      if (req.user) enterTenantScope({ tenantId: req.user.tenantId, userId: req.user.sub });
+    });
+    app.addHook('preHandler', recordSharingGuard(db));
+    const auth = () => ({
+      authorization:
+        'Bearer ' +
+        app.jwt.sign({ sub: actor, tenantId, email: 'fixture@example.test', roles: [role], permissions }),
+    });
+    await registerDeskBridge(app, db);
+    delete process.env.NEXUS_DESK_BRIDGE;
+    await app.ready();
+    assert.equal((await app.inject({ method: 'GET', url: path })).statusCode, 401);
+    const read = () => app.inject({ method: 'GET', headers: auth(), url: path });
+    assert.equal((await read()).json().data.connected, false);
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
+    const effects = new Set<string>();
+    let lost = false;
+    globalThis.fetch = async (target, init) => {
+      assert.equal(target, pair.deskOrigin + '/api/v1/crm-bridge/command');
+      const call = JSON.parse(String(init?.body));
+      assert.equal(
+        new Headers(init?.headers).get('x-nexus-signature'),
+        createHmac('sha256', pair.secret).update(String(init?.body)).digest('hex'),
+      );
+      const item = {
+        id: 'case1',
+        number: 'D-42',
+        status: 'OPEN',
+        priority: 'HIGH',
+        createdAt: call.issuedAt,
+        updatedAt: call.issuedAt,
+        privateNote: 'never project',
+      };
+      if (call.operation === 'summary') return Response.json({ accountId, cases: [item], total: 1 });
+      effects.add(call.payload.intentId);
+      if (lost) {
+        lost = false;
+        throw new Error('lost reply');
+      }
+      return Response.json({ accountId, case: item });
+    };
+    const payload = { intentId: randomUUID(), subject: 'Fault', description: 'Screen', priority: 'HIGH' };
+    const post = () => app.inject({ method: 'POST', headers: auth(), url: path, payload });
+    for (const [profile, rights] of Object.entries(ROLE_PERMISSIONS)) {
+      role = profile;
+      permissions = [...rights];
+      const canView = ['SUPER_ADMIN', 'ADMIN', 'SALES_MANAGER', 'CUSTOMER_SUCCESS'].includes(role);
+      const canCreate = ['SUPER_ADMIN', 'ADMIN', 'CUSTOMER_SUCCESS'].includes(role);
+      const canReview = ['SUPER_ADMIN', 'ADMIN', 'SALES_MANAGER'].includes(role);
+      const response = await read();
+      assert.equal(response.statusCode, canView ? 200 : 403, profile + response.body);
+      const referrals = await app.inject({ method: 'GET', headers: auth(), url: path + '/referrals' });
+      assert.equal(referrals.statusCode, canReview ? 200 : 403, profile + referrals.body);
+      const probe = await app.inject({
+        method: 'POST',
+        headers: auth(),
+        url: path,
+        payload: { ...payload, intentId: randomUUID() },
+      });
+      assert.equal(probe.statusCode, canCreate ? 200 : 403, profile + probe.body);
+      console.log(profile, response.statusCode, referrals.statusCode, probe.statusCode);
+    }
+    effects.clear();
+    lost = true;
+    permissions = ['accounts:read'];
+    assert.equal((await read()).statusCode, 403);
+    permissions = ['accounts:read', 'tickets:read'];
+    assert.equal((await post()).statusCode, 403);
+    const list = await read();
+    assert.equal(list.statusCode, 200, list.body);
+    assert.equal(list.json().data.cases[0].privateNote, undefined);
+    permissions = full;
+    const lostResponse = await post();
+    assert.equal(lostResponse.statusCode, 503, lostResponse.body);
+    assert.equal((await post()).statusCode, 200);
+    payload.subject = 'Different';
+    assert.equal((await post()).statusCode, 409);
+    assert.equal(effects.size, 1);
+    const body = {
+      accountId,
+      actorId: 'agent',
+      pairId: 'pair',
+      epoch: 1,
+      operation: 'referral',
+      issuedAt: new Date().toISOString(),
+      requestId: randomUUID(),
+      payload: { intentId: randomUUID(), caseId: 'case1', reason: 'Review request' },
+    };
+    const send = (destination = tenantId, secret = pair.secret) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/desk-bridge/command',
+        headers: {
+          'x-tenant-id': destination,
+          'x-nexus-signature': createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex'),
+        },
+        payload: body,
+      });
+    assert.equal((await send('other')).statusCode, 403);
+    assert.equal((await send(tenantId, 'wrong')).statusCode, 403);
+    const timestamp = body.issuedAt;
+    body.issuedAt = new Date(0).toISOString();
+    assert.equal((await send()).statusCode, 403);
+    body.issuedAt = timestamp;
+    body.actorId = 'unmapped';
+    assert.equal((await send()).statusCode, 403);
+    body.actorId = 'agent';
+    body.epoch++;
+    assert.equal((await send()).statusCode, 403);
+    body.epoch--;
+    const first = await send();
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal((await send()).statusCode, 409);
+    body.requestId = randomUUID();
+    assert.equal((await send()).json().referralId, first.json().referralId);
+    body.payload.reason = 'Another reason';
+    body.requestId = randomUUID();
+    assert.equal((await send()).statusCode, 409);
+    const queue = path + '/referrals';
+    assert.equal((await app.inject({ method: 'GET', headers: auth(), url: queue })).json().data.length, 1);
+    const decide = () =>
+      app.inject({
+        method: 'PATCH',
+        headers: auth(),
+        url: queue + '/' + first.json().referralId,
+        payload: { status: 'DECLINED' },
+      });
+    assert.equal(
+      (
+        await app.inject({
+          method: 'PATCH',
+          headers: auth(),
+          url: queue + '/' + first.json().referralId,
+          payload: { status: 'ACCEPTED', dealId: 'wrong-deal' },
+        })
+      ).statusCode,
+      403,
+    );
+    assert.equal((await decide()).statusCode, 200);
+    assert.equal((await decide()).statusCode, 409);
+    pair.links[0].crmActors = [];
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
+    assert.equal((await read()).statusCode, 403);
+    pair.links[0].crmActors = [actorId];
+    pair.expiresAt = new Date(0).toISOString();
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
+    assert.equal((await read()).statusCode, 403);
+    console.log(
+      'PASS isolated CRM HTTP, scoped PostgreSQL, signed requests, lost reply, referral review, expiry',
+    );
+  } finally {
+    globalThis.fetch = saved;
+    await app.close();
+    await seed.deskReceipt.deleteMany({ where: { tenantId } });
+    await seed.account.deleteMany({ where: { tenantId } });
+    await seed.$disconnect();
+    await db.$disconnect();
+  }
+}
+exercise().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

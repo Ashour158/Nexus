@@ -186,6 +186,15 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const data = await tickets.serviceLedger(tenantId, id, page);
     return reply.header('Cache-Control', 'private, no-store').send({ success: true, data });
   });
+  app.post('/api/v1/tickets/:id/service-ledger/authorizations', {
+    preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
+  }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const receipt = await tickets.authorizeServiceWork(tenantId, id, actorId, request.body);
+    return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
+  });
+
   app.post('/api/v1/tickets/:id/service-ledger', {
     preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
   }, async (request, reply) => {
@@ -225,6 +234,15 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     }
     const risk = await tickets.renewalRisk(tenantId, accountId);
     return reply.send({ success: true, data: { risk } });
+  });
+
+  app.get('/api/v1/tickets/deadline-queue', { preHandler: requirePermission(R.READ) }, async (request, reply) => {
+    const { tenantId } = ctx(request);
+    const { page, limit } = z.object({
+      page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }).parse(request.query);
+    return reply.send({ success: true, data: await tickets.deadlineQueue(tenantId, page, limit) });
   });
 
   // SLA queue view. Registered before `/:id` so `sla-status` is not captured as

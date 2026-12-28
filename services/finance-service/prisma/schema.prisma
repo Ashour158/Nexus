@@ -483,9 +483,31 @@ model OrderFulfillment {
   createdAt          DateTime               @default(now())
   updatedAt          DateTime               @updatedAt
 
+  units              DeliveredUnit[]
+  acceptanceKey      String?
+  @@unique([tenantId, orderId, acceptanceKey])
   @@index([tenantId, orderId])
   @@index([tenantId, status])
   @@unique([id, tenantId])
+}
+
+/// Custody evidence for serialized goods. Delivery alone never grants coverage.
+model DeliveredUnit {
+  id             String           @id @default(cuid())
+  tenantId       String
+  fulfillmentId  String
+  fulfillment    OrderFulfillment @relation(fields: [fulfillmentId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  lineId         String
+  productId      String?
+  manufacturer   String
+  serialNumber   String
+  site           String
+  acceptedAt     DateTime
+  acceptedById   String
+  createdAt      DateTime         @default(now())
+
+  @@unique([tenantId, manufacturer, serialNumber])
+  @@index([tenantId, fulfillmentId])
 }
 
 enum OrderFulfillmentStatus {

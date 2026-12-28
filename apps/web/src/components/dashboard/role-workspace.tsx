@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useCampaigns } from '@/hooks/use-campaigns';
 import { useDeals, useDealScoringInsights } from '@/hooks/use-deals';
 import { useCollections } from '@/hooks/use-invoices';
-import { useTickets } from '@/hooks/use-tickets';
+import { useDeadlineQueue } from '@/hooks/use-tickets';
 import { DealFollowUp } from './deal-follow-up';
 import { useUsers } from '@/hooks/use-users';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
@@ -24,8 +24,8 @@ interface Result {
   refetch: () => Promise<unknown>;
 }
 
-function Queue({ title, query, items, scope, explain }: {
-  title: string; query: Result; items: Priority[]; scope: string; explain?: boolean;
+function Queue({ title, query, items, scope, explain, attention, loadMore }: {
+  title: string; query: Result; items: Priority[]; scope: string; explain?: boolean; attention?: number; loadMore?: () => void;
 }) {
   const uiLabel = useWorkspaceLabel();
   const [filter, setFilter] = useState(0);
@@ -47,7 +47,7 @@ function Queue({ title, query, items, scope, explain }: {
     {query.isLoading ? <Skeleton className="mb-4 h-36" /> : query.isError ?
       <p role="alert" className="pb-4">{uiLabel("Unable to load this list.")} <button className="underline" onClick={() => void query.refetch()}>{uiLabel("Retry")}</button></p> :
       <>
-        <p className="pb-3 text-sm text-on-surface-variant">{uiLabel(scope)} · {items.filter(r => r.rank >= 3).length} {uiLabel("need attention")}</p>
+        <p className="pb-3 text-sm text-on-surface-variant">{uiLabel(scope)} · {attention ?? items.filter(r => r.rank >= 3).length} {uiLabel("need attention")}</p>
         {!rows.length && <p className="py-6">{uiLabel("No matching items in this view.")}</p>}
         {rows.map(row => <div key={row.href} className="flex items-center gap-3 border-t border-outline-variant py-3 text-sm">
           <Link href={row.href} className="grid min-w-0 flex-1 items-center gap-1 hover:underline md:grid-cols-[1fr_1.4fr_1fr] md:gap-4">
@@ -61,6 +61,8 @@ function Queue({ title, query, items, scope, explain }: {
         </div>)}
         {sorted.length > 8 && <button className="py-3 text-sm text-primary" onClick={() => setExpanded(v => !v)}>
           {expanded ? 'Show fewer' : 'Show all ' + sorted.length}</button>}
+        {loadMore && (expanded || sorted.length <= 8) && <button className="ms-4 py-3 text-sm text-primary"
+          disabled={query.isFetching} onClick={loadMore}>{uiLabel("Load more")}</button>}
         {explain && focus && <Prediction key={focus.href} deal={focus} />}
       </>}
   </section>;
@@ -87,8 +89,15 @@ function Prediction({ deal }: { deal: Priority }) {
 const limit = 100;
 function Customers({ now }: { now: Date }) {
   const uiLabel = useWorkspaceLabel();
-  const q = useTickets({ limit });
-  return <Queue title={uiLabel("Response and resolution deadlines")} query={q} scope={uiLabel("First 100 tickets")} items={support(q.data ?? [], now.getTime())} />;
+  const q = useDeadlineQueue();
+  const pages = q.data?.pages ?? [];
+  const rows = pages.flatMap(p => p.items);
+  const stale = pages.some(p => p.total !== pages[0].total || p.attention !== pages[0].attention)
+    || new Set(rows.map(r => r.id)).size !== rows.length;
+  return <Queue title={uiLabel("Response and resolution deadlines")} query={{ ...q, isError: q.isError || stale }}
+    scope={rows.length + ' / ' + (pages[0]?.total ?? 0) + ' ' + uiLabel("Open tickets in this workspace")}
+    attention={pages[0]?.attention} items={support(rows, now.getTime())}
+    loadMore={q.hasNextPage ? () => void q.fetchNextPage() : undefined} />;
 }
 function Finance({ now }: { now: Date }) {
   const uiLabel = useWorkspaceLabel();
@@ -113,7 +122,7 @@ function Administration() {
     action: !u.roles?.length ? 'Check access' : !u.lastLoginAt ? 'Check onboarding' : 'Review permissions',
     rank: !u.roles?.length ? 4 : !u.lastLoginAt ? 3 : 1,
   }));
-  return <Queue title={uiLabel("User access")} query={q} scope={uiLabel("First 100 users")} items={items} />;
+  return <Queue title={uiLabel("User access")} query={q} scope={items.length + ' ' + uiLabel("Active users")} items={items} />;
 }
 function Sales({ now, role, user }: { now: Date; role: WorkspaceKey; user: string }) {
   const uiLabel = useWorkspaceLabel();

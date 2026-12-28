@@ -81,6 +81,8 @@ model Ticket {
   csatSurveys CsatSurvey[]
   articles    TicketArticle[]
 
+  workAuthorizations ServiceWorkAuthorization[]
+
   @@unique([tenantId, number])
   @@unique([id, tenantId])
   @@index([tenantId, status])
@@ -91,6 +93,26 @@ model Ticket {
   // Cross-tenant SLA breach sweep: unbreached, still-open tickets past a due date.
   @@index([slaBreached, firstResponseDueAt])
   @@index([slaBreached, resolutionDueAt])
+}
+
+/// Finance manually attests a single service line. No implicit Desk authority or charge.
+model ServiceWorkAuthorization {
+  id              String       @id @default(cuid())
+  tenantId        String
+  ticketId        String
+  ticket          Ticket       @relation(fields: [ticketId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  serviceCaseRef  String
+  sourceLine      String
+  category        String
+  currency        String
+  amount          Decimal      @db.Decimal(19, 3)
+  verifiedById    String
+  verifiedAt      DateTime     @default(now())
+  entry           TicketServiceEntry?
+
+  @@unique([tenantId, sourceLine])
+  @@unique([id, ticketId, tenantId])
+  @@index([tenantId, ticketId, serviceCaseRef])
 }
 
 /// Posted ticket-level financial evidence. Corrections append an equal reversal.
@@ -105,6 +127,8 @@ model TicketServiceEntry {
   amount        Decimal  @db.Decimal(19, 3)
   currency      String
   sourceLine    String?
+  workAuthorizationId String?
+  workAuthorization ServiceWorkAuthorization? @relation(fields: [workAuthorizationId, ticketId, tenantId], references: [id, ticketId, tenantId], onDelete: Restrict, onUpdate: Restrict)
   reason        String?
   reversalOfId  String?
   reversalOf    TicketServiceEntry? @relation("Reversal", fields: [reversalOfId, ticketId, tenantId], references: [id, ticketId, tenantId], onDelete: Restrict, onUpdate: Restrict)
@@ -115,6 +139,7 @@ model TicketServiceEntry {
   @@unique([reversalOfId, ticketId, tenantId])
   @@unique([tenantId, requestId])
   @@unique([tenantId, sourceLine])
+  @@unique([workAuthorizationId, ticketId, tenantId])
   @@index([tenantId, ticketId, createdAt, id])
 }
 

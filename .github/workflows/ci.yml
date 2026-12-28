@@ -408,6 +408,12 @@ jobs:
           # found" and the step fails before a single table is created.
           CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
             pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          createdb desk_test
+          export CRM_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/desk_test
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          pnpm exec tsx services/crm-service/scripts/desk-acceptance.ts
+          node --test scripts/qa/desk-pair.test.mjs scripts/qa/desk-reconcile.test.mjs
+          unset CRM_DATABASE_URL
           KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
           TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \

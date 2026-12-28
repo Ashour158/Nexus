@@ -36,6 +36,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   const jwtSecret = env.JWT_SECRET;
 
   const app = await createService({
+    publicPrefixes: ['/api/v1/desk-bridge/command'],
     name: 'crm-service',
     port: Number(optionalEnv('PORT', '3001')),
     jwtSecret,

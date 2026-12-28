@@ -73,3 +73,23 @@ it('retries the same posting after a lost response and requires an explicit reve
     requestId: expect.any(String), reversalOfId: 'original', reason: 'Incorrect labor code',
   }));
 });
+
+it('requires a verified Desk reference before recording service evidence', async () => {
+  fixture.post.mockResolvedValueOnce({ id: 'authorization' }).mockResolvedValueOnce({ id: 'receipt' });
+  mount();
+  open();
+  await screen.findByText(/Needs both/);
+  fireEvent.click(screen.getByLabelText('Linked to a Desk case'));
+  for (const [label, value] of [['Category', 'LABOR'], ['Currency', 'KWD'], ['Actual amount', '3.456'],
+    ['Unique accounting line reference', 'GL-78/2'], ['Desk organization and case reference', 'ORG/C-42']]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByText('Record entry'));
+  expect(fixture.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText(/I verified the case/));
+  fireEvent.click(screen.getByText('Record entry'));
+  await screen.findByText('Ledger entry confirmed.');
+  expect(fixture.post.mock.calls[0][0]).toBe('/tickets/ticket-a/service-ledger/authorizations');
+  expect(fixture.post.mock.calls[0][1]).toMatchObject({ verified: true, serviceCaseRef: 'ORG/C-42', sourceLine: 'DESK:GL-78/2' });
+  expect(fixture.post.mock.calls[1][1]).toMatchObject({ workAuthorizationId: 'authorization', amount: '3.456' });
+});

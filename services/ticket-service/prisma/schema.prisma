@@ -127,6 +127,7 @@ model TicketServiceEntry {
   amount        Decimal  @db.Decimal(19, 3)
   currency      String
   sourceLine    String?
+  laborReview ServiceLaborReview?
   workAuthorizationId String?
   workAuthorization ServiceWorkAuthorization? @relation(fields: [workAuthorizationId, ticketId, tenantId], references: [id, ticketId, tenantId], onDelete: Restrict, onUpdate: Restrict)
   reason        String?
@@ -141,6 +142,31 @@ model TicketServiceEntry {
   @@unique([tenantId, sourceLine])
   @@unique([workAuthorizationId, ticketId, tenantId])
   @@index([tenantId, ticketId, createdAt, id])
+}
+
+/// Independent finance review of an existing posted labor line. No second expense.
+model ServiceLaborReview {
+  id              String @id @default(cuid())
+  tenantId        String
+  ticketId        String
+  entryId         String
+  entry           TicketServiceEntry @relation(fields: [entryId, ticketId, tenantId], references: [id, ticketId, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  shiftLine       String
+  rateReference   String
+  overheadPolicy  String
+  workDate        String
+  minutes         Int
+  hourlyRate      Decimal @db.Decimal(19, 3)
+  overheadBps     Int
+  overheadAmount  Decimal @db.Decimal(21, 3)
+  currency        String
+  minorDigits     Int
+  reviewerId      String
+  reviewedAt      DateTime @default(now())
+
+  @@unique([entryId, ticketId, tenantId])
+  @@unique([tenantId, shiftLine])
+  @@index([tenantId, ticketId, currency])
 }
 
 model TicketComment {

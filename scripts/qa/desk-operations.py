@@ -173,7 +173,8 @@ def load(ramp=False):
 
 
 TABLES = {
-    "ticket_service": ['"Ticket"', '"TicketComment"', '"TicketServiceEntry"', '"CsatSurvey"', '"OutboxMessage"'],
+    "ticket_service": ['"Ticket"', '"TicketComment"', '"TicketServiceEntry"', '"ServiceWorkAuthorization"',
+                       '"ServiceLaborReview"', '"CsatSurvey"', '"OutboxMessage"'],
     "ticket_engine": ["ticket.tickets", "ticket.ticket_threads", "ticket.ticket_attachments",
                       "ticket.crm_case_receipts", "ticket.outbox_events"],
     "crm_service": ['"DeskReceipt"', '"Deal"', '"OutboxMessage"'],
@@ -405,6 +406,20 @@ def reconcile(pg):
     """)
     require(bad.splitlines() == ["0", "0", "0", "0"], "invoice, applied deposit or unique receipt mismatch")
     print("PASS per-invoice and advance controls, charge, payment, credit", totals)
+    bad = sql(pg, "ticket_service", """
+        SELECT count(*) FROM "ServiceLaborReview" r
+          LEFT JOIN "TicketServiceEntry" e ON e.id=r."entryId" AND e."tenantId"=r."tenantId" AND e."ticketId"=r."ticketId"
+          LEFT JOIN "ServiceWorkAuthorization" a ON e."workAuthorizationId"=a.id AND e."tenantId"=a."tenantId"
+            AND e."ticketId"=a."ticketId"
+          WHERE e.id IS NULL OR e.category<>'LABOR' OR e."reversalOfId" IS NOT NULL
+            OR e."actorId"=r."reviewerId" OR a."verifiedById"=r."reviewerId" OR e.currency<>r.currency
+            OR (e."workAuthorizationId" IS NOT NULL AND (a.id IS NULL OR a.amount<>e.amount
+                OR a.currency<>e.currency OR a.category<>e.category OR a."sourceLine"<>e."sourceLine"))
+            OR e.amount<>round(r."hourlyRate"*r.minutes/60,r."minorDigits")
+            OR r."overheadAmount"<>round(e.amount*r."overheadBps"/10000,r."minorDigits");
+    """)
+    require(bad == "0", "invalid labor reconciliation")
+    print("PASS labor source, review and overhead reconciliation")
 
 
 def replay_gap(pg):
@@ -510,7 +525,8 @@ def migration(pg, store):
     fence(crm, True)
     writer(crm, True)
     fence(desk, True)
-    ledger = fingerprint(pg, crm, ['"TicketServiceEntry"', '"CsatSurvey"', '"Ticket"'])
+    service_tables = ['"TicketServiceEntry"', '"ServiceWorkAuthorization"', '"ServiceLaborReview"', '"CsatSurvey"', '"Ticket"']
+    ledger = fingerprint(pg, crm, service_tables)
     ticket = sql(pg, crm, """
         SELECT json_build_object('subject',t.subject,'body',t.description,'due',t."resolutionDueAt",
           'paused',t."slaPausedAt",'score',s.score,'comment',s.comment)
@@ -601,7 +617,7 @@ def migration(pg, store):
             (r->>'stamp')::timestamp FROM jsonb_array_elements({delta}) r ON CONFLICT (id) DO NOTHING;"""
     sql(pg, crm, "BEGIN;" + apply + apply + "COMMIT;")
     require(comments(crm) == comments(desk) and len(json.loads(comments(crm))) == 3, "rollback lost reply")
-    require(ledger == fingerprint(pg, crm, ['"TicketServiceEntry"', '"CsatSurvey"', '"Ticket"']),
+    require(ledger == fingerprint(pg, crm, service_tables),
             "CRM financial or support records changed")
     sidecar = sql(pg, desk, """
         SELECT t.id,a.s3_bucket,a.s3_key,a.size_bytes FROM ticket.ticket_attachments a

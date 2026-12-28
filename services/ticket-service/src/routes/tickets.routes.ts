@@ -200,6 +200,15 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
   });
 
+  app.post('/api/v1/tickets/:id/service-ledger/labor-reviews', {
+    preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
+  }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const receipt = await tickets.reviewServiceLabor(tenantId, id, actorId, request.body);
+    return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
+  });
+
   app.post('/api/v1/tickets/:id/service-ledger', {
     preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
   }, async (request, reply) => {

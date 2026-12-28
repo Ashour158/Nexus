@@ -1,3 +1,4 @@
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -77,6 +78,51 @@ it('retries the same posting after a lost response and requires an explicit reve
   await waitFor(() => expect(fixture.post.mock.calls[2][1]).toEqual({
     requestId: expect.any(String), reversalOfId: 'original', reason: 'Incorrect labor code',
   }));
+});
+
+it('ties a labor review to the posted amount and withholds self approval', async () => {
+  const line = { id: 'posted', category: 'LABOR', sourceLine: 'GL-1', currency: 'KWD',
+    amount: '12.345', actorId: 'author', createdAt: '2025-03-01T10:00:00.000Z' };
+  fixture.get.mockResolvedValue({
+    entries: [line, { ...line, id: 'own', sourceLine: 'GL-2', actorId: 'reviewer' }],
+    totals: [], hasMore: false,
+    allocations: [{ currency: 'KWD', reviewed: 0, lines: 2, overhead: null, afterOverhead: null }],
+  });
+  fixture.post.mockResolvedValue({ id: 'review-1' });
+  mount();
+  open();
+  await screen.findByText(/Overhead unavailable/);
+  expect(screen.queryByText('Review labor GL-2')).toBeNull();
+  fireEvent.click(screen.getByText('Review labor GL-1'));
+  for (const [label, value] of [['Unique timesheet line', 'TS-33'], ['Work date', '2025-03-01'],
+    ['Worked minutes', '90'], ['Approved rate reference', 'PAY-1'], ['Hourly cost in KWD', '8.230'],
+    ['Overhead policy reference', 'OH-3'], ['Overhead in basis points (1500 = 15%)', '1500']]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByText('Confirm labor review'));
+  expect(fixture.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText(/I checked the approved shift/));
+  fireEvent.click(screen.getByText('Confirm labor review'));
+  await screen.findByText('Ledger entry confirmed.');
+  expect(fixture.post.mock.calls[0][0]).toBe('/tickets/ticket-a/service-ledger/labor-reviews');
+  expect(fixture.post.mock.calls[0][1]).toEqual({ entryId: 'posted', currency: 'KWD',
+    shiftLine: 'TS-33', workDate: '2025-03-01', minutes: 90, rateReference: 'PAY-1', hourlyRate: '8.230',
+    overheadPolicy: 'OH-3', overheadBps: 1500, verified: true });
+});
+
+it('renders the Arabic labor review while preserving currency codes and source references', async () => {
+  fixture.get.mockResolvedValueOnce({
+    entries: [{ id: 'posted', category: 'LABOR', sourceLine: 'GL-1', currency: 'KWD', amount: '12.345',
+      actorId: 'author', createdAt: '2025-03-01T10:00:00.000Z' }],
+    totals: [], hasMore: false,
+  });
+  render(<NavigationLocale.Provider value="ar"><QueryClientProvider client={new QueryClient()}>
+    <ServiceLedger ticketId="ticket-a" userName={() => 'Alice'} />
+  </QueryClientProvider></NavigationLocale.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: /عرض تكاليف الخدمة/ }));
+  fireEvent.click(await screen.findByText('مراجعة العمالة GL-1'));
+  expect(screen.getByText(/KWD 12.345/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'تأكيد مراجعة العمالة' })).toBeTruthy();
 });
 
 it('requires a verified Desk reference before recording service evidence', async () => {

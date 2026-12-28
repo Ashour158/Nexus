@@ -221,7 +221,7 @@ def restore():
                     "object mismatch",
                 )
             print(
-                "PASS alternate machine 21 tables and two scanned files, seconds",
+                f"PASS alternate machine {sum(map(len, ops.TABLES.values()))} tables and two scanned files, seconds",
                 round(time.monotonic() - started, 2),
             )
         finally:

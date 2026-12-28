@@ -31,6 +31,19 @@ export const entrySchema = z.union([
   }).strict(),
 ]);
 
+export const reviewSchema = z.object({
+  entryId: z.string().cuid(),
+  shiftLine: posted.sourceLine,
+  rateReference: posted.sourceLine,
+  overheadPolicy: posted.sourceLine,
+  workDate: z.string().date().refine(value => value <= new Date().toISOString().slice(0, 10)),
+  minutes: z.number().int().min(1).max(1440),
+  hourlyRate: posted.amount.refine(value => /[1-9]/.test(value)),
+  currency: posted.currency,
+  overheadBps: z.number().int().min(0).max(1_000_000),
+  verified: z.literal(true),
+}).strict();
+
 type Entry = z.infer<typeof entrySchema>;
 type Amount = Pick<TicketServiceEntry, 'currency' | 'category'> & { amount: string; sign: 1 | -1 };
 const units = (amount: string) => {
@@ -41,6 +54,17 @@ function money(value: bigint, currency: string) {
   const abs = value < 0n ? -value : value;
   const decimal = (abs % 1000n).toString().padStart(3, '0').slice(0, digits(currency));
   return (value < 0n ? '-' : '') + String(abs / 1000n) + (decimal ? '.' + decimal : '');
+}
+
+// Round once at the currency boundary for labor, then allocate overhead
+// against that posted cost. The calculated amounts never generate an invoice.
+export function laborAllocation(row: Pick<z.infer<typeof reviewSchema>, 'currency' | 'minutes' | 'hourlyRate' | 'overheadBps'>) {
+  const minorDigits = digits(row.currency);
+  const scale = 10n ** BigInt(3 - minorDigits);
+  const round = (n: bigint, divisor: bigint) => (n + divisor * scale / 2n) / (divisor * scale) * scale;
+  const labor = round(units(row.hourlyRate) * BigInt(row.minutes), 60n);
+  const overhead = round(labor * BigInt(row.overheadBps), 10000n);
+  return { labor: money(labor, row.currency), overheadAmount: money(overhead, row.currency), minorDigits };
 }
 
 export function summarizeEntries(lines: Amount[]) {
@@ -162,6 +186,45 @@ export function createServiceLedger(prisma: TicketPrisma) {
       });
     },
 
+    async reviewServiceLabor(tenantId: string, ticketId: string, reviewerId: string, body: unknown) {
+      const parsed = reviewSchema.safeParse(body);
+      if (!parsed.success) throw new ValidationError('Check work date, source references, minutes, rate and overhead.', parsed.error.flatten());
+      const { verified: _verified, ...input } = parsed.data;
+      return prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Ticket"
+          WHERE "tenantId" = ${tenantId} AND id = ${ticketId} AND "deletedAt" IS NULL FOR UPDATE`;
+        if (!rows.length) return unavailable();
+        const entry = await tx.ticketServiceEntry.findFirst({
+          where: { tenantId, ticketId, id: input.entryId, category: 'LABOR', reversalOfId: null, reversal: null },
+          include: { workAuthorization: true, laborReview: true },
+        });
+        if (!entry) return unavailable();
+        if (entry.actorId === reviewerId || entry.workAuthorization?.verifiedById === reviewerId) {
+          throw new NexusError('FORBIDDEN', 'A different finance reviewer must verify labor and overhead.', 403);
+        }
+        if (input.currency !== entry.currency) return conflict();
+        const { labor, overheadAmount, minorDigits } = laborAllocation(input);
+        if (!entry.amount.eq(labor)) {
+          throw new ValidationError('The shift minutes and hourly rate do not reconcile to the posted labor amount.');
+        }
+        const prior = entry.laborReview;
+        if (prior) {
+          if (prior.reviewerId !== reviewerId || prior.shiftLine !== input.shiftLine
+            || prior.rateReference !== input.rateReference || prior.overheadPolicy !== input.overheadPolicy
+            || prior.workDate !== input.workDate || prior.minutes !== input.minutes
+            || !prior.hourlyRate.eq(input.hourlyRate) || prior.overheadBps !== input.overheadBps) return conflict();
+          return { id: prior.id, replay: true };
+        }
+        const review = await tx.serviceLaborReview.create({
+          data: { ...input, tenantId, ticketId, reviewerId, overheadAmount, minorDigits },
+        });
+        return { id: review.id, replay: false };
+      }).catch((err: unknown) => {
+        if ((err as { code?: string }).code === 'P2002') return conflict();
+        throw err;
+      });
+    },
+
     async serviceLedger(tenantId: string, ticketId: string, page: number) {
       return prisma.$transaction(async tx => {
         const ticket = await tx.ticket.findFirst({ where: { tenantId, id: ticketId, deletedAt: null }, select: { id: true } });
@@ -195,14 +258,37 @@ export function createServiceLedger(prisma: TicketPrisma) {
             bySource.push({ source, ...row, labor, marginPercent: costs.marginPercent });
           }
         }
+        const activeLabor = await tx.ticketServiceEntry.groupBy({
+          by: ['currency'], where: { ...where, category: 'LABOR', reversal: null, reversalOfId: null }, _count: true,
+        });
+        const approved = await tx.serviceLaborReview.groupBy({
+          by: ['currency'], where: { ...where, entry: { ...where, reversal: null } },
+          _count: true, _sum: { overheadAmount: true },
+        });
+        const totals = summarizeEntries(amounts);
+        const allocations = totals.map(row => {
+          const currency = row.currency;
+          const lines = activeLabor.find(c => c.currency === currency)?._count ?? 0;
+          const approval = approved.find(c => c.currency === currency);
+          const reviewed = approval?._count ?? 0;
+          const overhead = lines > 0 && lines === reviewed && approval?._sum.overheadAmount
+            ? units(approval._sum.overheadAmount.toFixed(3)) : null;
+          return { currency, reviewed, lines, overhead: overhead === null ? null : money(overhead, currency),
+            afterOverhead: row.contribution !== null && overhead !== null
+              ? money(units(row.contribution) - overhead, currency) : null };
+        });
         const entries = await tx.ticketServiceEntry.findMany({
           where, skip: (page - 1) * 25, take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, actorId: true, category: true, currency: true, amount: true, sourceLine: true,
+            laborReview: { select: { shiftLine: true, rateReference: true, workDate: true, minutes: true,
+              overheadPolicy: true, overheadBps: true, overheadAmount: true, reviewerId: true, reviewedAt: true } },
             workAuthorization: { select: { serviceCaseRef: true, verifiedById: true, verifiedAt: true } },
             createdAt: true, reason: true, reversal: { select: { id: true } }, reversalOf: { select: { sourceLine: true } } },
         });
-        return { bySource, totals: summarizeEntries(amounts), breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
+        return { bySource, allocations, totals, breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
           id: row.id, actorId: row.actorId, category: row.category, currency: row.currency, amount: row.amount.toFixed(digits(row.currency)),
+          laborReview: row.laborReview && { ...row.laborReview,
+            overheadAmount: row.laborReview.overheadAmount.toFixed(digits(row.currency)) },
           workAuthorization: row.workAuthorization,
           sourceLine: row.sourceLine ?? row.reversalOf?.sourceLine, reason: row.reason, reversed: !!row.reversal, createdAt: row.createdAt,
         })) };

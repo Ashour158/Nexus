@@ -72,11 +72,47 @@ describeWithDb('Ticket deadline queue and transactional dispatch', TICKET_DB_URL
     expect((await statement()).bySource).toEqual([{ source: 'DESK', currency: 'KWD', labor: '12.345',
       revenue: '0.000', costs: '12.345', contribution: null, marginPercent: null }]);
     const reversal = { reversalOfId: result.find(r => r.statusCode === 201)!.json().data.id, reason: 'Correct labor', requestId: randomUUID() };
+    const reviewer = authHeader(ctx.app, { sub: 'reviewer', roles: ['FINANCE'],
+      permissions: ['tickets:read', 'tickets:update', 'billing:read', 'billing:manage'] });
+    const evidence = { entryId: reversal.reversalOfId, shiftLine: 'TS-99/5', rateReference: 'RATES-6',
+      overheadPolicy: 'OH-7', workDate: '2025-01-01', minutes: 90, hourlyRate: '8.230', currency: 'KWD',
+      overheadBps: 1500, verified: true };
+    const review = (payload: object, as = reviewer) => ctx.app.inject({
+      method: 'POST', url: url + '/labor-reviews', headers: as, payload,
+    });
+    expect((await statement()).allocations).toEqual([
+      { currency: 'KWD', reviewed: 0, lines: 1, overhead: null, afterOverhead: null },
+    ]);
+    expect((await review(evidence, headers)).statusCode).toBe(403);
+    expect((await review(evidence, authHeader(ctx.app, { sub: 'reader', roles: ['FINANCE'],
+      permissions: ['tickets:read', 'billing:read'] }))).statusCode).toBe(403);
+    expect((await review(evidence, authHeader(ctx.app, { sub: 'other', tenantId: TENANT_B, roles: ['FINANCE'],
+      permissions: ['tickets:read', 'tickets:update', 'billing:read', 'billing:manage'] }))).statusCode).toBe(404);
+    expect((await review({ ...evidence, minutes: 95 })).statusCode).toBe(422);
+    expect((await review({ ...evidence, currency: 'USD' })).statusCode).toBe(409);
+    expect((await review({ ...evidence, verified: false })).statusCode).toBe(422);
+    const reviews = await Promise.all([review(evidence), review(evidence)]);
+    expect(reviews.map(r => r.statusCode).sort()).toEqual([200, 201]);
+    expect((await review({ ...evidence, overheadBps: 1501 })).statusCode).toBe(409);
+    expect((await statement()).allocations).toEqual([
+      { currency: 'KWD', reviewed: 1, lines: 1, overhead: '1.852', afterOverhead: null },
+    ]);
+    expect((await statement()).entries[0].laborReview).toMatchObject({ shiftLine: 'TS-99/5', reviewerId: 'reviewer' });
     expect((await post(reversal)).statusCode).toBe(201);
+    expect((await review(evidence)).statusCode).toBe(404);
+    expect((await statement()).allocations[0]).toMatchObject({ reviewed: 0, lines: 0, overhead: null });
     expect((await post(reversal)).statusCode).toBe(200);
     expect((await post({ ...reversal, requestId: randomUUID() })).statusCode).toBe(409);
     expect((await post({ ...body, requestId: randomUUID() })).statusCode).toBe(409);
     expect(await ctx.prisma.ticketServiceEntry.count()).toBe(2);
     expect((await statement()).bySource).toEqual([]);
+    const labor = await post({ ...line, sourceLine: 'GL-2', requestId: randomUUID() });
+    const revised = { ...evidence, entryId: labor.json().data.id };
+    expect((await review(revised)).statusCode).toBe(409);
+    expect((await review({ ...revised, shiftLine: 'TS-99/6' })).statusCode).toBe(201);
+    expect((await post({ ...line, sourceLine: 'GL-3', category: 'REVENUE', amount: '20', requestId: randomUUID() })).statusCode).toBe(201);
+    expect((await statement()).allocations[0]).toMatchObject({ reviewed: 1, lines: 1, overhead: '1.852', afterOverhead: '5.803' });
+    await post({ ...line, sourceLine: 'GL-4', requestId: randomUUID() });
+    expect((await statement()).allocations[0]).toMatchObject({ reviewed: 1, lines: 2, overhead: null, afterOverhead: null });
   });
 });

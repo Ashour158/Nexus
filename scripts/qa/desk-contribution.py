@@ -83,14 +83,14 @@ def exercise():
         return result["id"]
 
     # Completed shifts at internal cost. The vendor line is deliberately reversed.
-    entry("LABOR", "KWD", Decimal("8.230") * 90 / 60, "SHIFT-1")
+    kwd = entry("LABOR", "KWD", Decimal("8.230") * 90 / 60, "SHIFT-1")
     entry("PARTS", "KWD", "4.321", "STOCK-1")
     entry("REVENUE", "KWD", "25.000", "RECOGNITION-1")
     wrong = entry("VENDOR", "KWD", "9.500", "REVERSED")
     post(dict(requestId=str(uuid.uuid4()), reversalOfId=wrong, reason="Void duplicate vendor cost"))
-    entry("LABOR", "USD", Decimal("24.00") * 45 / 60, "SHIFT-2", False)
+    usd = entry("LABOR", "USD", Decimal("24.00") * 45 / 60, "SHIFT-2", False)
     entry("REVENUE", "USD", "30.00", "RECOGNITION-2", False)
-    entry("LABOR", "USD", "2.00", "SHIFT-3")
+    usd_desk = entry("LABOR", "USD", "2.00", "SHIFT-3")
     status, result = ops.request(57329, path, admin)
     require(status == 200, "statement")
     ledger = result["data"]
@@ -108,6 +108,36 @@ def exercise():
     require([(r["currency"], r["costs"], r["contribution"]) for r in ledger["totals"]] ==
             [("KWD", "16.666", "8.334"), ("USD", "20.00", "10.00")], "ledger mismatch")
     print("Verified direct contribution", by_source)
+    reviewer = ops.auth(57300, "super_admin")
+    endpoint = path + "/labor-reviews"
+    for entry_id, currency, minutes, rate, code in [
+        (kwd, "KWD", 90, "8.230", "01"),
+        (usd, "USD", 45, "24.00", "02"),
+        (usd_desk, "USD", 15, "8.00", "03"),
+    ]:
+        proof = dict(entryId=entry_id, currency=currency, minutes=minutes, hourlyRate=rate,
+                     shiftLine=seed + "/TIMESHEET/" + code, workDate="2026-01-01", verified=True,
+                     rateReference="PILOT-RATES/" + code, overheadPolicy="PILOT-OH/V1", overheadBps=1500)
+        require(ops.request(57329, endpoint, admin, proof)[0] == 403, "self review")
+        require(ops.request(57329, endpoint, viewer, proof)[0] == 403, "unauthorized review")
+        require(ops.request(57329, endpoint, reviewer, dict(proof, minutes=minutes + 1))[0] == 422,
+                "unreconciled shift")
+        status, approved = ops.request(57329, endpoint, reviewer, proof)
+        require(status == 201, f"labor review {status}")
+        status, duplicate = ops.request(57329, endpoint, reviewer, proof)
+        require(status == 200 and duplicate["data"]["id"] == approved["data"]["id"], "duplicate review")
+        require(ops.request(57329, endpoint, reviewer, dict(proof, overheadBps=0))[0] == 409, "policy mutation")
+        if entry_id == usd:
+            partial = ops.request(57329, path, reviewer)[1]["data"]["allocations"][1]
+            require(partial["overhead"] is None and partial["afterOverhead"] is None, "premature allocation")
+    status, reviewed = ops.request(57329, path, reviewer)
+    require(status == 200 and reviewed["data"]["totals"] == ledger["totals"], "direct totals changed")
+    require(reviewed["data"]["allocations"] == [
+        dict(currency="KWD", lines=1, reviewed=1, overhead="1.852", afterOverhead="6.482"),
+        dict(currency="USD", lines=2, reviewed=2, overhead="3.00", afterOverhead="7.00"),
+    ], "reviewed allocation")
+    print("PASS independent shift review, duplicate and changed requests, denied self-review, overhead",
+          reviewed["data"]["allocations"])
 
 
 if __name__ == "__main__":

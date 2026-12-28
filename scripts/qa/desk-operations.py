@@ -411,6 +411,11 @@ def replay_gap(pg):
     """Withhold one received intent in the restore only, then replay its exact receipt twice."""
     require(run("docker", "inspect", pg, "--format", "{{.HostConfig.NetworkMode}}") == "none",
             "reconciliation rehearsal requires an offline clone")
+    withheld_receipt(pg, sql)
+
+
+def withheld_receipt(pg, sql):
+    """Withhold only through the disposable target's SQL adapter."""
     table = "ticket.crm_case_receipts"
     before = fingerprint(pg, "ticket_engine", [table])
     sql(pg, "ticket_engine", """

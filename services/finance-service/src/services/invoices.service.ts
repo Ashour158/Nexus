@@ -430,7 +430,7 @@ export function createInvoicesService(
             if (deposits.some(d=>d.status !== 'VERIFIED' || d.currency !== invoice.currency) ||
                 deposits.reduce((sum,d)=>sum.plus(d.amount.toString()),new Decimal(0)).gt(balances(invoice).outstandingAmount))
               throw new BusinessRuleError('Resolve outstanding service deposits before invoicing.');
-            await tx.serviceAdvance.updateMany({where,data:{invoiceId:invoice.id}});
+            await tx.serviceAdvance.updateMany({where:{tenantId,orderId,invoiceId:null,status:'VERIFIED'},data:{invoiceId:invoice.id}});
           }
           inserted = true;
           return createdEvent(tx, invoice);

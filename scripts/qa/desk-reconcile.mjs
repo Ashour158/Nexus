@@ -20,18 +20,48 @@ export function reconcile(snapshot, now = Date.now()) {
   if (!Number.isFinite(age) || age < 0 || age > 900000) fail('stale_export');
   if (!links.length) fail('missing_links');
   const accounts = new Map(),
+    contacts = new Set(),
     requesters = new Set();
   for (const link of links) {
+    const multi = link.requesters !== undefined;
     if (
       !valid(link.accountId) ||
-      !valid(link.requesterId) ||
       link.confirmed !== true ||
       accounts.has(link.accountId) ||
-      requesters.has(link.requesterId)
-    )
+      (multi &&
+        (!Array.isArray(link.requesters) ||
+          !link.requesters.length ||
+          link.requesters.length > 100 ||
+          link.requesterId !== undefined))
+    ) {
       fail('ambiguous_identity');
-    accounts.set(link.accountId, link.requesterId);
-    requesters.add(link.requesterId);
+      continue;
+    }
+    const people = new Map();
+    for (const person of multi ? link.requesters : [link]) {
+      if (
+        !valid(person.requesterId) ||
+        requesters.has(person.requesterId) ||
+        person.confirmed !== true ||
+        (multi ? !valid(person.contactId) || contacts.has(person.contactId) : person.contactId != null)
+      ) {
+        fail('ambiguous_identity');
+        continue;
+      }
+      people.set(person.contactId ?? null, person.requesterId);
+      requesters.add(person.requesterId);
+      if (multi) contacts.add(person.contactId);
+    }
+    accounts.set(link.accountId, people);
+  }
+  function matches(row, peer) {
+    const requester = accounts.get(row.accountId)?.get(row.contactId ?? null);
+    return (
+      !!requester &&
+      peer.accountId === row.accountId &&
+      requester === peer.requesterId &&
+      (row.contactId ?? null) === (peer.contactId ?? null)
+    );
   }
   function index(rows, tenant, key) {
     const map = new Map();
@@ -52,12 +82,7 @@ export function reconcile(snapshot, now = Date.now()) {
       fail('missing_receipt');
       continue;
     }
-    if (
-      !accounts.has(row.accountId) ||
-      peer.accountId !== row.accountId ||
-      accounts.get(row.accountId) !== peer.requesterId
-    )
-      fail('requester_mismatch');
+    if (!matches(row, peer)) fail('requester_mismatch');
     if (!valid(peer.ticketId) || peer.ticketId !== row.remoteId || tickets.has(peer.ticketId))
       fail('case_conflict');
     tickets.add(peer.ticketId);
@@ -72,12 +97,7 @@ export function reconcile(snapshot, now = Date.now()) {
       fail('missing_history');
       continue;
     }
-    if (
-      !accounts.has(row.accountId) ||
-      accounts.get(row.accountId) !== copy.requesterId ||
-      copy.accountId !== row.accountId
-    )
-      fail('history_identity');
+    if (!matches(row, copy)) fail('history_identity');
     if (copy.writer !== 'CRM' || copy.effects !== 0) fail('active_shadow');
     if (
       !/^\d{4}-\d{2}$/.test(row.period) ||

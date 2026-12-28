@@ -61,6 +61,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         expect((await convert()).id).toBe(order.id);
         expect(await db.salesOrder.count({ where })).toBe(1);
         const deliveredQtyByLine = { 'order-line-0': 1, 'order-line-1': 2 };
+        let returnEquipment: (() => Promise<void>) | undefined;
         if (currency === 'KWD') {
           const pair = { pairId: 'confirmed', epoch: 1, crmTenantId: tenantId, deskTenantId: 'desk',
             deskOrigin: 'https://assets.example.test', secret: randomUUID(), expiresAt: new Date(Date.now() + 600000).toISOString(),
@@ -118,10 +119,12 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(delivery.retireUnit(ctx, order.id, first.id, { reason: 'Conflict' })).rejects.toThrow(/already been/);
           expect(await dispatchAssets(db, tenantId, send)).toBe(0);
           expect(received[2].payload).toMatchObject({ action: 'SWAPPED', replacesUnitId: first.id, serialNumber: 'X02', maintenanceIntervalDays: 90 });
-          await delivery.retireUnit(ctx, order.id, swapped.replacementId!, { reason: 'Returned to depot' });
-          expect(await dispatchAssets(db, tenantId, send)).toBe(0);
-          expect(received[3].payload).toMatchObject({ action: 'RETURNED', unitId: swapped.replacementId });
-          expect(await db.deskUnitDispatch.count({ where: { tenantId, status: 'SENT' } })).toBe(3);
+          returnEquipment = async () => {
+            await delivery.retireUnit(ctx, order.id, swapped.replacementId!, { reason: 'Returned to depot' });
+            expect(await dispatchAssets(db, tenantId, send)).toBe(0);
+            expect(received[3].payload).toMatchObject({ action: 'RETURNED', unitId: swapped.replacementId });
+            expect(await db.deskUnitDispatch.count({ where: { tenantId, status: 'SENT' } })).toBe(3);
+          };
         } else await delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine });
         await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine: { 'order-line-0': 2 } })).rejects.toThrow(/exceeds/);
         await expect(commercial.cancelOrder(ctx, order.id, 'Whole order')).rejects.toThrow(/deliveries/);
@@ -150,6 +153,10 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(review()).rejects.toThrow(/same customer/);
           ticket.accountId = accountId;
           await expect(review(actor.userId)).rejects.toThrow(/different approver/);
+          const evidence = await db.orderFulfillment.findFirstOrThrow({ where });
+          await db.orderFulfillment.update({ where: { tenantId, id: evidence.id }, data: { deliveredQtyByLine: { 'order-line-0': 1 } } });
+          await expect(review()).rejects.toThrow(/confirmed delivery/);
+          await db.orderFulfillment.update({ where: { tenantId, id: evidence.id }, data: { deliveredQtyByLine } });
           const approvals = await Promise.all([review(), review()]);
           expect(approvals.map(row => row.replay).sort()).toEqual([false, true]);
           expect(await db.invoice.count({ where })).toBe(0);
@@ -159,6 +166,12 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         expect((await invoices.createInvoiceFromOrder(tenantId, order.id)).id).toBe(invoice.id);
         expect(invoice.total.toFixed(digits)).toBe(exact(38264));
         expect(invoice.taxAmount.toFixed(digits)).toBe(exact(1234));
+        if (currency === 'KWD') {
+          const active = await db.deliveredUnit.findFirstOrThrow({ where: { tenantId, retiredAt: null } });
+          await db.deliveredUnit.update({ where: { tenantId, id: active.id }, data: { retiredAt: ctx.now } });
+          await expect(invoices.sendInvoice(tenantId, invoice.id)).rejects.toThrow(/returned units/);
+          await db.deliveredUnit.update({ where: { tenantId, id: active.id }, data: { retiredAt: null } });
+        }
         await invoices.sendInvoice(tenantId, invoice.id);
         const receipt = { reference: 'cash', currency, method: 'BANK_TRANSFER' as const, amount: value(12345) };
         await expect(invoices.recordPayment(tenantId, invoice.id, { ...receipt, amount: value(12345.1) })).rejects.toThrow();
@@ -172,6 +185,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           expect(result.balances).toEqual([{ currency, outstanding: exact(outstanding), collected: exact(12345) }]);
         };
         await reconcile(25919);
+        await returnEquipment?.();
         const credit = await invoices.postCredit(tenantId, invoice.id, actor.userId, { reference: 'CR', lineIndex: 0, reason: 'Returned' });
         expect(credit.entry.taxAmount.toFixed(digits)).toBe(exact(1234));
         await reconcile(12345);

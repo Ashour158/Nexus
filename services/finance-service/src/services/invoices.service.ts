@@ -1,4 +1,4 @@
-import { assertServiceBilling } from './service-estimates.js';
+import { assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
@@ -376,6 +376,7 @@ export function createInvoicesService(
             throw new BusinessRuleError('The order changed. Refresh it before invoicing.');
           }
           assertServiceBilling(current, source?.serviceEstimate);
+          if (source?.serviceEstimate) await reconcileServiceDelivery(tx, current);
           if (await tx.paymentSchedule.findFirst({
             where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
           })) throw new BusinessRuleError('Use the payment schedule to invoice this order.');
@@ -514,6 +515,19 @@ export function createInvoicesService(
         if (existing.status !== 'DRAFT' || balances(existing).netPayableAmount !== amount ||
             existing.total.toString() !== snapshot.total.toString() || existing.orderId !== snapshot.orderId) {
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
+        }
+        if (existing.orderId && existing.quoteId) {
+          const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });
+          if (release) {
+            await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${existing.orderId} FOR UPDATE`;
+            const order = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id: existing.orderId } });
+            assertServiceBilling(order, release);
+            await reconcileServiceDelivery(tx, order);
+            check(order.accountId === existing.accountId && order.currency === existing.currency &&
+              order.total.eq(existing.total) && order.taxAmount.eq(existing.taxAmount) &&
+              order.subtotal.eq(existing.subtotal) && order.discountAmount.eq(existing.discountAmount),
+              'Service invoice differs from the approved order.');
+          }
         }
         assertTransition('invoice', existing.status, 'SENT');
         if (existing.submissionState && existing.submissionState !== 'CLEARED') {

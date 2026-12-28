@@ -146,11 +146,11 @@ Rollback — Halt expansion on any tenant mix-up, missing case, lost note, dupli
 
 For multiple requesters replace the link's requesterId and requesterEmail with a requesters array. Each entry requires confirmed=true, contactId, requesterId and requesterEmail. Use a fresh grant epoch after changing a mapping. Never transfer an old epoch to a replacement contact. Deploy the CRM DeskReceipt contact migration first. The CLI rejects repeated people and shared inboxes within a tenant. CRM receives only confirmed local IDs. A CRM operator also needs permission to read the contact. When a contact moves or is removed, leave their old cases in Desk and review the grant before reconnecting. CRM discards the free text when a referral is decided.
 
-Service estimates apply to native CRM tickets. Select a deal for the same account, obtain customer acceptance, fulfill the order and resolve the ticket. A separate approver with ticket access must release billing against those terms. Verify the invoice, payment and any credits on the same order. Do not convert a remote case to a second native ticket to trigger billing.
+Service estimates can start from a native ticket or a linked Desk case. To enable a linked estimate, grant both summary and service-case. Use an account and contact with valid CRM identifiers and a visible open deal. The sales manager opens Support Tickets, selects the confirmed buyer and follows Service estimate. Finance verifies the requester, account, case, grant epoch and agent access on the server. A duplicate estimate must return the existing quote or a conflict. A new epoch needs explicit reconciliation before releasing historical work. Select a deal for the same account, obtain customer acceptance, fulfill the order and resolve the ticket. A separate approver with ticket access must release billing against those terms. Verify the invoice, payment and any credits on the same order. Do not convert a remote case to a second native ticket to trigger billing.
 
 ## Findings register
 
-These are local observations. Keep each release gate open until its deployed acceptance scenario has evidence.
+These observations include a synthetic private deployment. Keep each release gate open until its deployed acceptance scenario has evidence.
 
 | # | Finding | Current evidence and remaining work |
 |---|---|---|
@@ -159,10 +159,10 @@ These are local observations. Keep each release gate open until its deployed acc
 | 3 | Two case writers | CRM native tickets and Desk cases retain separate authorities. No tested migration cutover. |
 | 4 | Event durability | Lost create recovery and replay tested locally. Unattended reconciliation across interrupted deployments remains open. |
 | 5 | Response clocks and surveys | Desk owns service clocks. CRM escalation and survey outcomes remain open. |
-| 6 | Commercial posting | Native estimates, independent billing approval and payment corrections tested. Remote Desk estimates, deposit offsets and cancelled estimate replacement remain open. |
-| 7 | Desk deployment evidence | Signed peer overrides render. Production topology still needs portal and Customer360 plus an integrated rollout. |
-| 8 | Privacy and plan boundaries | Contact, account, actor and tenant checks plus decided referral text removal. Cross-system privacy jobs and continuous seat checks remain open. |
-| 9 | Contract completeness | Paired handler smoke covers both directions. Verify real transport, signed peers and upgrade compatibility. |
+| 6 | Commercial posting | Native and linked estimates, independent release, paid invoice and credit replay exercised. Deposit offsets and cancelled estimate replacement remain open. |
+| 7 | Desk deployment evidence | Isolated portal, staff and CRM services exercised. Production topology still needs explicit portal and Customer360 deployment. |
+| 8 | Privacy and plan boundaries | Desk subscription suspension denies both directions. Confirm individual seat changes and cross-product privacy jobs separately. |
+| 9 | Contract completeness | Signed private HTTPS peers exercised. Verify rolling upgrades and previous clients. |
 | 10 | Equipment provenance | Signed intake and commissioning with duplicate protection. Confirm the warranty start policy in the pilot. |
 | 11 | Maintenance completion | Maintenance evidence UI wired. Verify completed work through billing and coverage. |
 | 12 | Portfolio visibility | Customer view distinguishes partial availability. Cross-account portfolio reporting remains open. |
@@ -172,3 +172,9 @@ These are local observations. Keep each release gate open until its deployed acc
 | 16 | Capacity and combined recovery | No independent combined capacity or off-host restore result. |
 | 17 | Navigation and vocabulary | Named contact selection and field navigation tested in isolation. Bilingual, keyboard and offline device acceptance remain open. |
 | 18 | Desk ticket reporting integrity | Local replay coverage exists. Production source parity and delayed event reconciliation remain open. |
+
+## Deployed regression check
+
+Run `NEXUS_ACCEPTANCE=pilot26 python3 scripts/qa/desk-deployed.py` only from the private acceptance working directory on the disposable test host. This probe creates real synthetic cases and public replies. The auth and CRM APIs must be on loopback ports 57300 and 57301. Use isolated crm26 and desk26 tenants, the confirmed acme26 fixture and the pilot role addresses at example.test. Store the generated password outside Git at keys/test-password with owner-only permissions. Customer Success needs explicit shares for the test account and contacts. The probe signs in with the standard role manifest and checks both positive and negative cases.
+
+The pilot used two different managers for quoting and release. One paid USD order was verified with a synthetic bank transfer, credit, reversal and retries. This does not prove buyer e-signature, real money movement or prepaid coverage. Keep the broader checklist above open for independent business acceptance.

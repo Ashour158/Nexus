@@ -60,7 +60,7 @@ export interface SalesOrder {
   quoteId?: string | null;
   ownerId: string;
   orderNumber: string;
-  serviceEstimate?: { approvedAt: string | null; ticketId?: string; canRelease: boolean } | null;
+  serviceEstimate?: { approvedAt: string | null; ticketId?: string; deskCase?: { number:string|number; status:string } | null; canRelease: boolean } | null;
   invoice?: { id: string; invoiceNumber: string } | null;
   name: string;
   status: SalesOrderStatus;

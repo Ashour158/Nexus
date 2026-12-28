@@ -1,4 +1,4 @@
-import { serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
+import { deskKey, deskSource, verifyDeskQuote, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, orderOwners, guardOrderRecord } from '../lib/order-access.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
@@ -249,12 +249,21 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
-          const { serviceTicketId } = z.object({ serviceTicketId: serviceTicket.optional() }).parse(request.body);
+          const { serviceTicketId, deskSource: source } = z.object({
+            serviceTicketId: serviceTicket.optional(), deskSource: deskSource.optional(),
+          }).parse(request.body);
+          if (source) {
+            if (serviceTicketId || (source.contactId && source.contactId !== parsed.data.contactId)) {
+              throw new ValidationError('Use a single service source and the confirmed Desk contact.');
+            }
+            await verifyDeskQuote(source, parsed.data, request.headers.authorization);
+          }
           if (serviceTicketId) {
             await verifyServiceTicket(jwt.tenantId, serviceTicketId, parsed.data.accountId, request.headers.authorization);
           }
           const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt),
-            { ...parsed.data, ...(serviceTicketId && { serviceTicketId }) });
+            { ...parsed.data, ...(serviceTicketId && { serviceTicketId }),
+              ...(source && { deskSource: source, serviceTicketId: deskKey(source) }) });
           return reply.code(201).send({
             success: true,
             data: visibleQuoteData(jwt, data),

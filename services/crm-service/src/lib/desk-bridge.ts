@@ -40,6 +40,7 @@ const grants = z.array(
           z.enum([
             'account',
             'referral',
+            'service-case',
             'summary',
             'create',
             'conversation',
@@ -169,6 +170,7 @@ const message = z.object({
 });
 const requests = {
   create: createCase,
+  'service-case': z.object({ ...identity, caseId: id }).strict(),
   summary: pageQuery,
   receipt: z.object({ ...identity, intentId: uuid }).strict(),
   conversation: pageQuery.extend({ caseId: id }),
@@ -375,7 +377,7 @@ export async function dispatch(
         'x-nexus-signature': sign(secret, body),
       },
     });
-    check(response.ok, [403, 409, 422].includes(response.status) ? response.status : 503);
+    check(response.ok, [403, 404, 409, 422].includes(response.status) ? response.status : 503);
     // Bound untrusted peer responses even if content-length is absent or compressed.
     const reader = response.body?.getReader();
     check(reader, 503);
@@ -406,11 +408,24 @@ export async function dispatch(
     check(z.object(identity).parse(result).contactId === data.contactId, 503);
     if ('caseId' in data) {
       const bound = z.object({ accountId: z.literal(accountId), caseId: z.literal(data.caseId) });
-      if ('attachmentId' in data) {
+      if (operation === 'service-case') {
+        const source = bound
+          .extend({
+            ...identity,
+            number: z.union([z.number().int(), z.string().min(1).max(80)]),
+            status: id,
+            updatedAt: z.string().datetime(),
+            resolvedAt: z.string().datetime().nullable(),
+          })
+          .parse(result);
+        return { ...source, deskTenantId, pairId, epoch };
+      }
+      if (operation === 'attachment') {
+        const fileParams = requests.attachment.parse(data);
         const download = bound
           .extend({
-            messageId: z.literal(data.messageId),
-            attachmentId: z.literal(data.attachmentId),
+            messageId: z.literal(fileParams.messageId),
+            attachmentId: z.literal(fileParams.attachmentId),
             filename,
             mimeType: fileType,
             contentBase64: z.string().min(4).max(2796204),

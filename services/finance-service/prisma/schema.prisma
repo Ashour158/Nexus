@@ -220,6 +220,7 @@ model Quote {
 
 /// A service charge originates in CPQ and needs an independent release after completion.
 model ServiceEstimate {
+  deskSource Json?
   id String @id @default(cuid())
   tenantId String
   ticketId String

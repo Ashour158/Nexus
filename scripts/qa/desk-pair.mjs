@@ -82,6 +82,7 @@ export function prepare(inventory, now = Date.now()) {
           scopes.every((x) =>
             [
               'account',
+              'service-case',
               'summary',
               'create',
               'referral',
@@ -93,7 +94,9 @@ export function prepare(inventory, now = Date.now()) {
             ].includes(x),
           ),
       );
-      requireValid(!scopes.includes('create') || scopes.includes('summary'));
+      requireValid(
+        !(scopes.includes('create') || scopes.includes('service-case')) || scopes.includes('summary'),
+      );
       requireValid(
         !scopes.includes('referral') || (scopes.includes('account') && scopes.includes('summary')),
       );

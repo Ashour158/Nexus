@@ -3,12 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import NewQuotePage from './page';
 
+const nav = vi.hoisted(() => ({ query: '', replace: vi.fn(), lookup: vi.fn() }));
 const permissions = vi.hoisted(() => ({ create: true }));
 vi.mock('@/stores/auth.store', () => ({
   useAuthStore: (select: (state: { hasPermission: (permission: string) => boolean }) => boolean) =>
-    select({ hasPermission: permission => permission === 'quotes:create' && permissions.create }),
+    select({ hasPermission: permission => permission === 'quotes:read' || (permission === 'quotes:create' && permissions.create) }),
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: nav.replace }), useSearchParams: () => new URLSearchParams(nav.query) }));
 const catalog = vi.hoisted(() => vi.fn().mockReturnValue({ isSuccess: true, data: { data: [] } }));
 const save = vi.hoisted(() => vi.fn().mockResolvedValue({ id: 'quote' }));
 const price = vi.hoisted(() => vi.fn().mockResolvedValue({}));
@@ -21,8 +22,9 @@ vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({
   data: { policy: { policyVersion: 1 }, totals: { subtotal: 10 }, total: 10 },
 }), useCreateQuote: () => ({ mutateAsync: save }) }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
-  finance: { get: async () => [{ id: 'template', name: 'Annual terms', variables: [{ key: 'terms', value: 'Annual renewal' }, { key: 'paymentTerms', value: 'NET_60' }] }] },
+  finance: { get: async (url: string, opts: unknown) => url.startsWith('/service-estimates/') ? nav.lookup(url, opts) : [{ id: 'template', name: 'Annual terms', variables: [{ key: 'terms', value: 'Annual renewal' }, { key: 'paymentTerms', value: 'NET_60' }] }] },
   crm: { get: async (path: string, { params }: { params: { search?: string; accountId?: string } }) => {
+    if (path === '/contacts/buyer') return { id: 'buyer', firstName: 'Mona', accountId: 'account' };
     if (path === '/deals') return { data: [{ id: 'deal', name: 'Renewal', currency: 'USD', accountId: 'account' }] };
     return { data: params.accountId === 'account' && params.search === 'Mona' ? [{ id: 'buyer', firstName: 'Mona' }] : [] };
   } },
@@ -90,4 +92,31 @@ it('does not mount the catalog or form for users without quote creation access',
     expect(catalog).not.toHaveBeenCalled();
     expect(screen.queryByLabelText('Select deal')).toBeNull();
   } finally { permissions.create = true; }
+});
+
+it('opens the existing Desk estimate without requiring create permission or loading a draft', async () => {
+  nav.query = 'deskCaseId=example&accountId=account&contactId=buyer';
+  nav.lookup.mockResolvedValue({ linked: true, quoteId: 'current' });
+  permissions.create = false;
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/quotes/current'));
+    expect(nav.lookup).toHaveBeenCalledWith('/service-estimates/by-desk/example',
+      expect.objectContaining({ params: { accountId: 'account', contactId: 'buyer' } }));
+    expect(screen.queryByLabelText('Select deal')).toBeNull();
+  } finally { nav.query = ''; permissions.create = true; }
+});
+
+it('binds the verified Desk buyer even beyond the first page of contacts', async () => {
+  nav.query = 'deskCaseId=example&accountId=account&contactId=buyer';
+  nav.lookup.mockResolvedValue({ linked: false, number: 'D-3', source: { contactId: 'buyer' } });
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+    await screen.findByText('Renewal');
+    fireEvent.change(screen.getByLabelText('Select deal'), { target: { value: 'deal' } });
+    await screen.findByText('Mona');
+    expect(screen.getByLabelText(/Buyer receiving/)).toHaveValue('buyer');
+    expect(screen.getByLabelText(/Buyer receiving/)).toBeDisabled();
+    expect(screen.queryByLabelText('Search account contacts')).toBeNull();
+  } finally { nav.query = ''; }
 });

@@ -51,6 +51,7 @@ function makePrisma() {
       ),
       updateMany: vi.fn(async () => ({ count: 2 })),
     },
+    serviceEstimate: { findFirst: vi.fn(async () => null) },
     paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: { findMany: vi.fn(async () => []) },
     approvalMatrixRule: { findMany: vi.fn(async () => []) },
@@ -184,6 +185,13 @@ describe('acceptQuote', () => {
 });
 
 describe('duplicateQuote', () => {
+  it('prevents copying service estimates and changing the approved buyer', async () => {
+    const db = { ...makePrisma(), serviceEstimate: { findFirst: vi.fn(async () => ({ id: 'source' })) } };
+    const svc = createQuotesService(db as never, makeProducer() as never);
+    await expect(svc.duplicateQuote(TENANT, 'q1')).rejects.toThrow(/cannot be copied/);
+    await expect(svc.updateQuote(TENANT, 'q1', { contactId: 'new-contact' })).rejects.toThrow(/verified buyer/);
+    expect(db.quote.create).not.toHaveBeenCalled();
+  });
   it('creates new DRAFT with status=DRAFT, version=1', async () => {
     const svc = createQuotesService(makePrisma() as never, makeProducer() as never);
     const res = await svc.duplicateQuote(TENANT, 'q1');

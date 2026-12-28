@@ -19,7 +19,7 @@ import { currencyDigits } from '@/lib/currency';
 import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
 import { useProducts } from '@/hooks/use-products';
-import { useCpqPrice, useCreateQuote } from '@/hooks/use-quotes';
+import { useCpqPrice, useCreateQuote, type DeskEstimateSource } from '@/hooks/use-quotes';
 import { cn } from '@/lib/cn';
 import { notify } from '@/lib/toast';
 import type { CreateQuoteInput } from '@nexus/validation';
@@ -47,11 +47,41 @@ const STEPS = [
   { id: 3, title: 'Review', subtitle: 'Name the quote, set validity, and create.' },
 ] as const;
 
+type DeskLookup = { source: DeskEstimateSource; number: string | number; linked: boolean; quoteId?: string };
+function DeskEntry({ caseId, accountId, contactId }: { caseId: string; accountId: string; contactId?: string }) {
+  const router = useRouter();
+  const lookup = useQuery({
+    queryKey: ['desk-estimate', accountId, caseId, contactId],
+    queryFn: ({ signal }) => apiClients.finance.get<DeskLookup>(
+      '/service-estimates/by-desk/' + encodeURIComponent(caseId),
+      { params: { accountId, contactId }, signal }),
+    retry: false, gcTime: 0,
+  });
+  const quoteId = lookup.data?.quoteId;
+  useEffect(() => {
+    if (lookup.isSuccess && quoteId) router.replace('/quotes/' + encodeURIComponent(quoteId));
+  }, [router, lookup.isSuccess, quoteId]);
+  if (lookup.isError) return <p role="alert">Could not verify this Desk case. Check your access or <button className="underline" onClick={() => void lookup.refetch()}>try again</button>.</p>;
+  if (!lookup.data || lookup.data.linked) return <p role="status">Checking the Desk estimate…</p>;
+  return <FinanceAccess permission="quotes:create" action="create a service estimate">
+    <AuthorizedNewQuotePage desk={{ ...lookup.data, accountId }} />
+  </FinanceAccess>;
+}
+
 export default function NewQuotePage(): JSX.Element {
+  const query = useSearchParams();
+  if (query.has('deskCaseId')) {
+    const caseId = query.get('deskCaseId');
+    const accountId = query.get('accountId');
+    if (!caseId || !accountId || query.has('serviceTicketId')) return <p role="alert">Open this case from the customer account.</p>;
+    return <FinanceAccess permission="quotes:read" action="view service estimates">
+      <DeskEntry key={query.toString()} caseId={caseId} accountId={accountId} contactId={query.get('contactId') ?? undefined} />
+    </FinanceAccess>;
+  }
   return <FinanceAccess permission="quotes:create" action="create quotes"><AuthorizedNewQuotePage /></FinanceAccess>;
 }
 
-function AuthorizedNewQuotePage(): JSX.Element {
+function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: string } }): JSX.Element {
   const router = useRouter();
   const searchParams = useSearchParams();
   const serviceTicketId = searchParams.get('serviceTicketId');
@@ -88,10 +118,10 @@ function AuthorizedNewQuotePage(): JSX.Element {
   }, []);
 
   const dealsQuery = useQuery<DealListResponse>({
-    queryKey: ['quote-builder-deals', dealSearch],
+    queryKey: ['quote-builder-deals', dealSearch, desk?.accountId],
     queryFn: () =>
       apiClients.crm.get<DealListResponse>('/deals', {
-        params: { search: dealSearch || undefined, limit: 25, status: 'OPEN' },
+        params: { search: dealSearch || undefined, limit: 25, status: 'OPEN', ...(desk && { accountId: desk.accountId }) },
       }),
     staleTime: 30_000,
   });
@@ -157,12 +187,13 @@ function AuthorizedNewQuotePage(): JSX.Element {
           : undefined,
         items: pricedItems,
       };
+      if (desk) return createQuote.mutateAsync({ ...payload, deskSource: desk.source });
       return createQuote.mutateAsync(serviceTicketId ? { ...payload, serviceTicketId } : payload);
     },
     onSuccess: (created) => router.push('/quotes/' + created.id),
   });
 
-  const results = dealsQuery.data?.data ?? [];
+  const results = (dealsQuery.data?.data ?? []).filter(d => !desk || d.accountId === desk.accountId);
   const listed = results.find(d => d.id === selectedDealId);
   const linked = useQuery({
     queryKey: ['quote-builder-deal', selectedDealId],
@@ -170,7 +201,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
     enabled: Boolean(selectedDealId && !listed),
     staleTime: 30_000,
   });
-  const selectedDeal = listed ?? linked.data;
+  const selectedDeal = listed ?? (desk && linked.data?.accountId !== desk.accountId ? undefined : linked.data);
   const options = !listed && selectedDeal ? [selectedDeal, ...results] : results;
   const seed = useRef<string | null>(null);
   const [omissionReview, setOmissionReview] = useState('');
@@ -197,21 +228,28 @@ function AuthorizedNewQuotePage(): JSX.Element {
   const omissionsPending = stale.length > 0 || (exceptions.length > 0 && omissionReview !== omissionKey);
 
   const [buyerSearch, setBuyerSearch] = useState('');
-  const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
-    queryKey: ['quote-builder-contacts', selectedDeal?.accountId, buyerSearch],
-    queryFn: () =>
-      apiClients.crm.get('/contacts', { params: { accountId: selectedDeal?.accountId, search: buyerSearch.trim() || undefined, limit: 50 } }),
+  type Buyer = { id: string; accountId?: string; firstName?: string; lastName?: string; email?: string };
+  const contactsForAccountQuery = useQuery<{ data: Buyer[] }>({
+    queryKey: ['quote-builder-contacts', selectedDeal?.accountId, buyerSearch, desk?.source.contactId],
+    queryFn: async ({ signal }) => {
+      if (desk?.source.contactId) {
+        const buyer = await apiClients.crm.get<Buyer>('/contacts/' + encodeURIComponent(desk.source.contactId), { signal });
+        if (buyer?.accountId !== desk.accountId || buyer.id !== desk.source.contactId) throw new Error('Buyer no longer linked.');
+        return { data: [buyer] };
+      }
+      return apiClients.crm.get<{ data: Buyer[] }>('/contacts', { params: { accountId: selectedDeal?.accountId, search: buyerSearch.trim() || undefined, limit: 50 }, signal });
+    },
     enabled: Boolean(selectedDeal?.accountId),
     staleTime: 30_000,
   });
 
   useEffect(() => {
-    setSelectedContactId('');
+    setSelectedContactId(desk?.source.contactId ?? '');
     setBuyerSearch('');
     if (selectedDeal?.currency) {
       setSelectedCurrency(selectedDeal.currency);
     }
-  }, [selectedDeal?.currency, selectedDeal?.id]);
+  }, [selectedDeal?.currency, selectedDeal?.id, desk?.source.contactId]);
 
   const pricingScope = {
     priceBookId: selectedDeal?.priceBookId || selectedDeal?.customFields?.priceBookId || undefined,
@@ -277,7 +315,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean(selectedDeal && supported && products.isSuccess &&
+  const canNextFrom0 = Boolean((!desk?.source.contactId || desk.source.contactId === selectedContactId) && selectedDeal && supported && products.isSuccess &&
     contactsForAccountQuery.data?.data.some(contact => contact.id === selectedContactId));
   const canNextFrom1 = lineItems.length > 0;
 
@@ -298,7 +336,8 @@ function AuthorizedNewQuotePage(): JSX.Element {
   return (
     <div className="space-y-3">
       <header className="crm-header">
-        <h1 className="text-2xl font-semibold text-on-surface">{serviceTicketId ? 'New service estimate' : 'New quote'}</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">{serviceTicketId || desk ? 'New service estimate' : 'New quote'}</h1>
+        {desk && <p>Desk case #{desk.number}. Select an open deal for this account. Billing requires independent approval after resolution and delivery.</p>}
         {serviceTicketId && <p>Choose a deal for the ticket customer. After acceptance, an independent approver must release billing for the completed work.</p>}
         <p className="text-sm text-on-surface-variant">
           Four-step builder: customer, products, CPQ pricing, then review and create.
@@ -394,12 +433,12 @@ function AuthorizedNewQuotePage(): JSX.Element {
           )}
           {selectedDeal?.accountId && (
             <div className="mt-3 text-sm">
-              <FormField label="Search account contacts">
+              {!desk?.source.contactId && <FormField label="Search account contacts">
                 {({ id }) => <Input id={id} value={buyerSearch} onChange={e => {
                   setSelectedContactId('');
                   setBuyerSearch(e.target.value);
                 }} />}
-              </FormField>
+              </FormField>}
               {contactsForAccountQuery.isLoading && <p role="status">Loading buyers…</p>}
               {contactsForAccountQuery.isError && <p role="alert">Could not load buyers. <button type="button" className="underline" onClick={() => void contactsForAccountQuery.refetch()}>Retry</button></p>}
               {contactsForAccountQuery.isSuccess && !contactsForAccountQuery.data.data.length && (
@@ -417,11 +456,12 @@ function AuthorizedNewQuotePage(): JSX.Element {
                   <select
                     id={id}
                     value={selectedContactId}
+                    disabled={Boolean(desk?.source.contactId)}
                     onChange={(e) => setSelectedContactId(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
                     <option value="">Choose the buyer</option>
-                    {(contactsForAccountQuery.data?.data ?? []).map((c) => (
+                    {(contactsForAccountQuery.data?.data ?? []).filter(c => !desk?.source.contactId || c.id === desk.source.contactId).map((c) => (
                       <option key={c.id} value={c.id}>
                         {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || c.id.slice(0, 8)}
                       </option>

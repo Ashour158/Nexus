@@ -9,6 +9,7 @@ type Summary = {
   review?: { accepted: number; declined: number; pending: number; oldest?: string };
   connected: boolean;
   pending?: { intentId: string; createdAt: string }[];
+  serviceCase?: boolean;
   conversation?: boolean;
   reply?: boolean;
   expiresAt?: string;
@@ -31,6 +32,7 @@ export function DeskPanel({
 }) {
   const actor = useAuthStore((s) => s.userId);
   const tenant = useAuthStore((s) => s.tenantId);
+  const quotes = useAuthStore((s) => s.hasPermission('quotes:read'));
   const create = useAuthStore((s) => s.hasPermission('tickets:create'));
   const canReply = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canDisconnect = useAuthStore((s) => s.hasPermission('integrations:manage'));
@@ -179,7 +181,14 @@ export function DeskPanel({
               Change contact
             </button>
           )}
-          Desk history unavailable or restricted.{' '}
+          {(
+            {
+              403: 'Your access to Desk history is restricted.',
+              404: 'Desk could not find this record.',
+              503: 'Desk is temporarily unavailable.',
+            } as Record<number, string>
+          )[(summary.error as { response?: { status?: number } }).response?.status ?? 0] ??
+            'Desk history unavailable or restricted.'}{' '}
           <button onClick={() => void summary.refetch()}>Retry</button>
         </p>
         {settings}
@@ -240,6 +249,18 @@ export function DeskPanel({
                 <span>{c.priority}</span>
                 <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
               </div>
+              {quotes && data.serviceCase && (
+                <a
+                  className="me-4 underline"
+                  aria-label={'Service estimate for case ' + c.number}
+                  href={
+                    '/quotes/new?' +
+                    new URLSearchParams({ deskCaseId: c.id, accountId, ...(contactId ? { contactId } : {}) })
+                  }
+                >
+                  Service estimate
+                </a>
+              )}
               {data.conversation && (
                 <Conversation
                   base={url}

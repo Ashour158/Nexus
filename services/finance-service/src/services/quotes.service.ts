@@ -39,6 +39,7 @@ type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   priceBookId?: string | null;
   requestedById?: string;
   serviceTicketId?: string;
+  deskSource?: import('./service-estimates.js').DeskSource;
 };
 
 interface ListPagination {
@@ -510,6 +511,7 @@ export function createQuotesService(
           data: {
               tenantId,
               ...(data.serviceTicketId && { serviceEstimate: { create: {
+                ...(data.deskSource && { deskSource: data.deskSource }),
                 ticketId: data.serviceTicketId, accountId: data.accountId, requestedById: data.requestedById ?? data.ownerId,
               } } }),
               dealId: data.dealId,
@@ -627,6 +629,9 @@ export function createQuotesService(
           rejectedAt: null, approvalStatus: null, sentAt: null, viewedAt: null });
       }
       if (data.contactId && data.contactId !== existing.contactId) {
+        if (await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: id }, select: { id: true } })) {
+          throw new BusinessRuleError('Service estimates keep their verified buyer.');
+        }
         const { data: contact } = await callInternalService<{ data?: { id: string; accountId: string } }>({
           service: 'crm-service', tenantId, baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
           path: '/api/v1/internal/contacts/' + encodeURIComponent(data.contactId), timeoutMs: 2500,
@@ -788,6 +793,9 @@ export function createQuotesService(
     async duplicateQuote(tenantId: string, id: string): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       checkDocumentCurrency(existing.currency);
+      if (await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: id }, select: { id: true } })) {
+        throw new BusinessRuleError('A linked service estimate cannot be copied into an unverified quote.');
+      }
       const newNumber = await generateQuoteNumber(prisma, tenantId);
       const duplicated = await prisma.quote.create({
         data: {

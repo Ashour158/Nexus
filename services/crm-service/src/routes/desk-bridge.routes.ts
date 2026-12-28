@@ -1,6 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS as P, checkPermission, requirePermission } from '@nexus/service-utils';
+import {
+  PERMISSIONS as P,
+  resolveRecordScope,
+  checkPermission,
+  requirePermission,
+} from '@nexus/service-utils';
 import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 import { maskFieldPermissions } from '../lib/write-guards.js';
@@ -18,16 +23,13 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       where: { id, tenantId: jwt.tenantId, deletedAt: null },
       select: { id: true, ownerId: true },
     });
-    if (
-      !account ||
-      !(await canReadAccountDetail(
-        db,
-        jwt,
-        account,
-        account.ownerId === jwt.sub ? undefined : await resolveSubordinateIds(jwt, req.headers.authorization),
-      ))
-    )
-      throw new BridgeError(403);
+    const reports =
+      account &&
+      account.ownerId !== jwt.sub &&
+      resolveRecordScope(jwt.permissions ?? [], P.ACCOUNTS.READ) === 'team'
+        ? await resolveSubordinateIds(jwt, req.headers.authorization)
+        : undefined;
+    if (!account || !(await canReadAccountDetail(db, jwt, account, reports))) throw new BridgeError(403);
     const grant = connection(jwt.tenantId, id);
     if (grant && !grant.link.crmActors.includes(jwt.sub)) throw new BridgeError(403);
     if (grant) await ensureLinked(db, grant);
@@ -47,7 +49,17 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         select: { id: true, ownerId: true, firstName: true, lastName: true },
         orderBy: [{ lastName: 'asc' }, { id: 'asc' }],
       });
-      const readable = await filterReadableRecords(db, jwt.tenantId, jwt, 'contact', rows);
+      const readable = await filterReadableRecords(
+        db,
+        jwt.tenantId,
+        jwt,
+        'contact',
+        rows,
+        resolveRecordScope(jwt.permissions ?? [], P.CONTACTS.READ) === 'team' &&
+          rows.some((row) => row.ownerId !== jwt.sub)
+          ? (reports ?? (await resolveSubordinateIds(jwt, req.headers.authorization)))
+          : undefined,
+      );
       const masked = await maskFieldPermissions(db, jwt.tenantId, 'contact', readable, jwt.roles);
       if (Array.isArray(masked))
         for (const c of masked) {
@@ -123,6 +135,9 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         connected: true,
         contacts,
         pending,
+        serviceCase:
+          grant.link.scopes.includes('service-case') &&
+          checkPermission((req.user as JwtPayload).permissions ?? [], P.QUOTES.READ),
         conversation: grant.link.scopes.includes('conversation'),
         reply: grant.link.scopes.includes('reply'),
         expiresAt: grant.pair.expiresAt,
@@ -146,6 +161,15 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     async (req) => {
       const { tenantId, actor, id } = await scope(req);
       return { success: true, data: await dispatch(db, tenantId, actor, id, 'receipt', req.body) };
+    },
+  );
+  app.get(
+    '/api/v1/accounts/:id/desk/service-case',
+    { preHandler: [...read, requirePermission(P.QUOTES.READ)] },
+    async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { tenantId, actor, id } = await scope(req);
+      return { success: true, data: await dispatch(db, tenantId, actor, id, 'service-case', req.query) };
     },
   );
   app.get('/api/v1/accounts/:id/desk/conversation', { preHandler: read }, async (req, reply) => {

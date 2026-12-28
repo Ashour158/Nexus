@@ -1,4 +1,4 @@
-import { approveServiceBilling, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
+import { deskCase, deskKey, deskSource, verifyDeskCase, approveServiceBilling, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -139,6 +139,28 @@ export async function registerOrdersRoutes(
         }
       );
 
+      r.get('/service-estimates/by-desk/:caseId', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.READ), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        const { caseId } = deskCase.pick({ caseId: true }).parse(request.params);
+        const { accountId, contactId } = z.object({
+          accountId: z.string().min(1).max(128), contactId: deskCase.shape.contactId,
+        }).strict().parse(request.query);
+        const jwt = request.user as JwtPayload;
+        const current = await verifyDeskCase(accountId, { caseId, contactId }, request.headers.authorization);
+        const estimate = await prisma.serviceEstimate.findFirst({
+          where: { tenantId: jwt.tenantId, ticketId: deskKey(current.source) },
+        });
+        if (!estimate) return { success: true, data: { ...current, linked: false } };
+        const saved = deskSource.parse(estimate.deskSource);
+        if (estimate.accountId !== accountId || saved.contactId !== contactId || saved.caseId !== caseId ||
+            saved.deskTenantId !== current.source.deskTenantId || saved.pairId !== current.source.pairId ||
+            saved.epoch !== current.source.epoch) throw new ForbiddenError();
+        await guardOrderRecord(prisma, jwt, estimate.quoteId, PERMISSIONS.QUOTES.READ, 'quote');
+        return { success: true, data: { ...current, linked: true, quoteId: estimate.quoteId } };
+      });
+
       r.get('/service-estimates/by-ticket/:ticketId', {
         preHandler: [requirePermission(PERMISSIONS.QUOTES.READ), requirePermission(PERMISSIONS.TICKETS.READ)],
       }, async (request, reply) => {
@@ -184,9 +206,17 @@ export async function registerOrdersRoutes(
           const estimate = order.quoteId && await prisma.serviceEstimate.findFirst({
             where: { tenantId: jwt.tenantId, quoteId: order.quoteId },
           });
+          const maySeeTicket = checkPermission(jwt.permissions ?? [], PERMISSIONS.TICKETS.READ);
+          const source = estimate && estimate.deskSource && maySeeTicket ? deskSource.parse(estimate.deskSource) : null;
+          // A disconnected Desk must never prevent finance from reading its own order.
+          const caseView = source && estimate ? await verifyDeskCase(estimate.accountId, source, request.headers.authorization, source)
+            .catch(() => null) : null;
           const serviceEstimate = estimate ? { approvedAt: estimate.approvedAt,
-            canRelease: estimate.requestedById !== jwt.sub && order.ownerId !== jwt.sub,
-            ...(checkPermission(jwt.permissions ?? [], PERMISSIONS.TICKETS.READ) && { ticketId: estimate.ticketId }) } : null;
+            canRelease: estimate.requestedById !== jwt.sub && order.ownerId !== jwt.sub &&
+              (!estimate.deskSource || Boolean(caseView?.resolvedAt && ['RESOLVED', 'CLOSED'].includes(caseView.status))),
+            ...(maySeeTicket && (estimate.deskSource
+              ? { deskCase: caseView ? { number: caseView.number, status: caseView.status } : null }
+              : { ticketId: estimate.ticketId })) } : null;
           if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)) {
             return reply.send({success:true,data:{...order,serviceEstimate}});
           }

@@ -90,10 +90,12 @@ function OrderActions({ order }: { order: SalesOrder }) {
       </div>
       {order.serviceEstimate && <section className="rounded border p-3">
         <h3 className="font-medium">Service billing</h3>
+        {order.serviceEstimate.deskCase && <p>Desk case #{order.serviceEstimate.deskCase.number} · {order.serviceEstimate.deskCase.status}</p>}
+        {order.serviceEstimate.deskCase === null && <p role="status">Desk case unavailable or restricted. Refresh to verify it before approval.</p>}
         {order.serviceEstimate.ticketId && <Link className="underline" href={'/tickets/' + order.serviceEstimate.ticketId}>Review ticket</Link>}
         {order.serviceEstimate.approvedAt ? <p>Released on {formatDate(order.serviceEstimate.approvedAt)}</p> : <>
           <p>Resolve the ticket and finish delivery. A separate approver must review the final charges.</p>
-          {canApprove && order.serviceEstimate.ticketId && order.serviceEstimate.canRelease && ['FULFILLED', 'CLOSED'].includes(order.status) &&
+          {canApprove && (order.serviceEstimate.ticketId || order.serviceEstimate.deskCase) && order.serviceEstimate.canRelease && ['FULFILLED', 'CLOSED'].includes(order.status) &&
             <Button disabled={disabled} onClick={() => command.mutate({ action: 'release', updatedAt: order.updatedAt })}>
               Approve billing · {formatCurrency(order.total, order.currency)}
             </Button>}

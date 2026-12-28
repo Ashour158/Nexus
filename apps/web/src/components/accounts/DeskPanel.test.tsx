@@ -70,7 +70,7 @@ it('distinguishes denied history from zero cases and rechecks viewer grants on r
     .mockResolvedValue({ ...summary, referrals: true });
   mock.grants.clear();
   mount();
-  await screen.findByText(/Desk history unavailable or restricted/);
+  await screen.findByText(/access to Desk history is restricted/);
   expect(screen.queryByText(/No Desk cases/)).toBeNull();
   fireEvent.click(screen.getByText('Retry'));
   await screen.findByText(/No Desk cases/);
@@ -216,12 +216,10 @@ it('waits for a confirmed contact choice and clears the previous case list on sw
 });
 
 it('clears the current draft when a lost response is reconciled', async () => {
-  mock.get
-    .mockResolvedValueOnce(summary)
-    .mockImplementation(async () => ({
-      ...summary,
-      pending: [{ intentId: mock.post.mock.calls[0]![1].intentId, createdAt: new Date().toISOString() }],
-    }));
+  mock.get.mockResolvedValueOnce(summary).mockImplementation(async () => ({
+    ...summary,
+    pending: [{ intentId: mock.post.mock.calls[0]![1].intentId, createdAt: new Date().toISOString() }],
+  }));
   mock.post.mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce({ case: { number: 'D-54' } });
   mount();
   fireEvent.click(await screen.findByText('Open a case in Desk'));
@@ -232,4 +230,26 @@ it('clears the current draft when a lost response is reconciled', async () => {
   await screen.findByText('Desk case D-54 confirmed.');
   expect((screen.getByLabelText('Subject') as HTMLInputElement).value).toBe('');
   expect(mock.post.mock.calls[1]![1].intentId).toEqual(mock.post.mock.calls[0]![1].intentId);
+});
+
+it.each([404, 503])('distinguishes a missing record from a Desk outage (%s)', async (status) => {
+  mock.get.mockRejectedValueOnce({ response: { status } });
+  mount();
+  await screen.findByText(status === 404 ? /could not find/ : /temporarily unavailable/);
+  expect(screen.queryByText(/No Desk cases/)).toBeNull();
+});
+it('launches estimates only under the peer and CRM quote grants', async () => {
+  mock.grants.add('quotes:read');
+  mock.get.mockResolvedValue({
+    ...summary,
+    serviceCase: true,
+    cases: [
+      { id: 'case1', number: 'D-7', status: 'OPEN', priority: 'LOW', updatedAt: new Date().toISOString() },
+    ],
+    total: 1,
+  });
+  mount();
+  expect(
+    (await screen.findByRole('link', { name: 'Service estimate for case D-7' })).getAttribute('href'),
+  ).toBe('/quotes/new?deskCaseId=case1&accountId=account%2Fone');
 });

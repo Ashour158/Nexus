@@ -46,7 +46,9 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           discountAmount: value(5), taxPercent: 10, taxAmount: value(2468), total: value(24680) },
           { ...base, quantity: 4, unitPrice: value(12345), discountPercent: 0, discountAmount: 0,
             taxPercent: 0, taxAmount: 0, total: value(49380) }];
+        const deskSource = { caseId: 'case-one', pairId: 'verified', epoch: 3, deskTenantId: 'desk-unit', contactId: 'staff' };
         const quote = await quotes.createQuote(tenantId, {
+          ...(currency === 'OMR' && { deskSource, serviceTicketId: 'desk:desk-unit:case-one', contactId: 'staff' }),
           ...(currency === 'KWD' && { serviceTicketId: 'cticket123456789012345678' }),
           name: 'Order test', items, currency, dealId: 'deal', accountId, ownerId: actor.userId, customFields: {},
         } as never, { items, approvalRequired: false, approvalReasons: [] } as never);
@@ -160,6 +162,29 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           const approvals = await Promise.all([review(), review()]);
           expect(approvals.map(row => row.replay).sort()).toEqual([false, true]);
           expect(await db.invoice.count({ where })).toBe(0);
+          vi.unstubAllGlobals();
+        }
+        if (currency === 'OMR') {
+          const reviewer = randomUUID();
+          const review = (id = reviewer) => approveServiceBilling(db, tenantId, order.id, id, 'Bearer user', posted.updatedAt.toISOString());
+          const current = { ...deskSource, number: 'D-10', accountId, status: 'OPEN', resolvedAt: null as string | null, updatedAt: new Date().toISOString() };
+          vi.stubGlobal('fetch', vi.fn(async (url: string, opts: RequestInit) => {
+            expect(new Headers(opts.headers).get('authorization')).toBe('Bearer user');
+            expect(url).toContain('/api/v1/accounts/' + accountId + '/desk/service-case?caseId=case-one&contactId=staff');
+            return Response.json({ success: true, data: current });
+          }));
+          await expect(invoices.createInvoiceFromOrder(tenantId, order.id)).rejects.toThrow(/independent approver/);
+          await expect(review()).rejects.toThrow(/Resolve the Desk case/);
+          Object.assign(current, { status: 'RESOLVED', resolvedAt: new Date().toISOString() });
+          for (const key of ['epoch', 'deskTenantId', 'contactId', 'caseId', 'pairId', 'accountId'] as const) {
+            const previous = current[key];
+            Object.assign(current, { [key]: key === 'epoch' ? 4 : 'wrong' });
+            await expect(review()).rejects.toThrow(/Desk connection changed/);
+            Object.assign(current, { [key]: previous });
+          }
+          await expect(review(actor.userId)).rejects.toThrow(/different approver/);
+          const results = await Promise.all([review(), review()]);
+          expect(results.filter(x => x.replay)).toHaveLength(1);
           vi.unstubAllGlobals();
         }
         const invoice = await invoices.createInvoiceFromOrder(tenantId, order.id);

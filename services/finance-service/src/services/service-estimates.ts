@@ -6,6 +6,81 @@ import { creditLines } from './invoice-credits.js';
 import type { Prisma, SalesOrder, ServiceEstimate } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
 
+const sourceId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+export const deskCase = z.object({
+  caseId: sourceId, contactId: sourceId.optional(),
+});
+export const deskSource = deskCase.extend({
+  deskTenantId: sourceId, pairId: sourceId, epoch: z.number().int().positive(),
+}).strict();
+
+export type DeskSource = z.infer<typeof deskSource>;
+const verifiedCase = deskSource.extend({
+  accountId: sourceId, status: sourceId, number: z.union([z.string().min(1).max(80), z.number().int()]),
+  resolvedAt: z.string().datetime().nullish(), updatedAt: z.string().datetime(),
+}).strip();
+
+export function deskKey(source: DeskSource): string {
+  // Keep the original unique constraint. Neither a grant rotation nor a
+  // customer reassignment can be used to bill the same Desk case twice.
+  return 'desk:' + source.deskTenantId + ':' + source.caseId;
+}
+
+export async function verifyDeskCase(accountId: string, ref: z.infer<typeof deskCase>,
+  authorization?: string, bound?: DeskSource, completed = false) {
+  if (!authorization || !sourceId.safeParse(accountId).success) throw new NotFoundError('Desk case', ref.caseId);
+  const origin = (process.env.CRM_SERVICE_URL || 'http://crm-service:3001').replace(/\/$/, '');
+  const query = new URLSearchParams({ caseId: ref.caseId });
+  if (ref.contactId) query.set('contactId', ref.contactId);
+  const url = origin + '/api/v1/accounts/' + encodeURIComponent(accountId) + '/desk/service-case?' + query;
+  const unavailable = () => new NexusError('DESK_UNAVAILABLE', 'Cannot verify Desk service history. Retry shortly.', 503);
+  const response = await fetch(url, {
+    headers: { authorization }, redirect: 'error', signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  if (!response || response.status >= 500 || response.status === 429) throw unavailable();
+  if (!response.ok) throw new NotFoundError('Desk case', ref.caseId);
+  const envelope = z.object({ success: z.literal(true), data: verifiedCase }).safeParse(await response.json().catch(() => null));
+  if (!envelope.success) throw unavailable();
+  const current = envelope.data.data;
+  if (current.accountId !== accountId || current.contactId !== ref.contactId || current.caseId !== ref.caseId ||
+      (bound && (current.pairId !== bound.pairId || current.epoch !== bound.epoch ||
+        current.deskTenantId !== bound.deskTenantId || current.caseId !== bound.caseId || current.contactId !== bound.contactId))) {
+    throw new BusinessRuleError('The Desk connection changed. Review the case and customer before continuing.');
+  }
+  if (completed && (!current.resolvedAt || Date.parse(current.resolvedAt) > Date.now() ||
+      !['RESOLVED', 'CLOSED'].includes(current.status))) {
+    throw new BusinessRuleError('Resolve the Desk case before authorizing billing.');
+  }
+  const { caseId, contactId, pairId, epoch, deskTenantId } = current;
+  return { source: { caseId, ...(contactId && { contactId }), pairId, epoch, deskTenantId },
+    number: current.number, status: current.status, resolvedAt: current.resolvedAt };
+}
+
+// A correctly scoped Desk case cannot be used to quote into a different deal.
+// Keep the caller identity so CRM record sharing also applies to both lookups.
+export async function verifyDeskQuote(source: DeskSource,
+  quote: { accountId: string; dealId: string; contactId?: string }, authorization?: string) {
+  if (!quote.contactId || (source.contactId && source.contactId !== quote.contactId)) {
+    throw new BusinessRuleError('Choose the confirmed buyer for this Desk case.');
+  }
+  await verifyDeskCase(quote.accountId, source, authorization, source);
+  if (!authorization) throw new NotFoundError('Desk case', source.caseId);
+  const origin = (process.env.CRM_SERVICE_URL || 'http://crm-service:3001').replace(/\/$/, '');
+  const unavailable = () => new NexusError('CRM_UNAVAILABLE', 'Cannot verify the deal and buyer. Retry shortly.', 503);
+  await Promise.all([['deals', quote.dealId], ['contacts', quote.contactId]].map(async ([kind, id]) => {
+    const response = await fetch(origin + '/api/v1/' + kind + '/' + encodeURIComponent(id!), {
+      headers: { authorization }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    }).catch(() => null);
+    if (!response || response.status >= 500 || response.status === 429) throw unavailable();
+    if (!response.ok) throw new NotFoundError('CRM record', id!);
+    const linked = z.object({ success: z.literal(true), data: z.object({
+      id: z.literal(id!), accountId: z.literal(quote.accountId),
+      ...(kind === 'deals' && { status: z.literal('OPEN') }),
+    }) }).safeParse(await response.json().catch(() => null));
+    if (!linked.success) throw new BusinessRuleError('Choose an open deal and active buyer for the same Desk account.');
+  }));
+}
+
 const caseRecord = z.object({ id: z.string(), accountId: z.string(), tenantId: z.string(), status: z.string(),
   resolvedAt: z.string().datetime().nullable(), updatedAt: z.string().datetime() });
 export const serviceTicket = z.string().cuid();
@@ -83,7 +158,11 @@ export async function approveServiceBilling(db: FinancePrisma, tenantId: string,
   if (!snapshot?.quoteId) throw new NotFoundError('Service order', orderId);
   const estimate = await db.serviceEstimate.findFirst({ where: { tenantId, quoteId: snapshot.quoteId, accountId: snapshot.accountId } });
   if (!estimate) throw new NotFoundError('Service estimate', orderId);
-  const ticket = await verifyServiceTicket(tenantId, estimate.ticketId, snapshot.accountId, authorization, true);
+  const remote = estimate.deskSource == null ? null : deskSource.parse(estimate.deskSource);
+  if (remote && deskKey(remote) !== estimate.ticketId) throw new BusinessRuleError('Review the service estimate source.');
+  const ticket = remote
+    ? await verifyDeskCase(snapshot.accountId, remote, authorization, remote, true)
+    : await verifyServiceTicket(tenantId, estimate.ticketId, snapshot.accountId, authorization, true);
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${orderId} FOR UPDATE`;
     const order = await tx.salesOrder.findFirst({ where: { tenantId, id: orderId, quoteId: estimate.quoteId, accountId: estimate.accountId } });

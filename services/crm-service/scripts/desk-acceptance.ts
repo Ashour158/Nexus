@@ -40,6 +40,7 @@ async function exercise() {
         crmActors: [actorId],
         deskActors: ['agent'],
         scopes: [
+          'service-case',
           'summary',
           'create',
           'referral',
@@ -94,6 +95,17 @@ async function exercise() {
         updatedAt: call.issuedAt,
         privateNote: 'never project',
       };
+      if (call.operation === 'service-case')
+        return Response.json({
+          accountId,
+          caseId: 'case1',
+          status: 'RESOLVED',
+          resolvedAt: call.issuedAt,
+          updatedAt: call.issuedAt,
+          number: 'D-42',
+          privateNote: 'never',
+          deskTenantId: 'untrusted',
+        });
       if (call.operation === 'summary')
         return Response.json({ contactId: call.payload.contactId, accountId, cases: [item], total: 1 });
       const message = {
@@ -168,6 +180,16 @@ async function exercise() {
     const list = await read();
     assert.equal(list.statusCode, 200, list.body);
     assert.equal(list.json().data.cases[0].privateNote, undefined);
+    const verify = (caseId: string) =>
+      app.inject({ method: 'GET', headers: auth(), url: path + '/service-case?caseId=' + caseId });
+    assert.equal((await verify('case1')).statusCode, 403);
+    permissions = [...full, 'quotes:read'];
+    const verified = await verify('case1');
+    assert.equal(verified.statusCode, 200, verified.body);
+    assert.equal(verified.json().data.deskTenantId, 'desk');
+    assert.equal(verified.json().data.epoch, 1);
+    assert.equal(verified.json().data.privateNote, undefined);
+    assert.equal((await verify('wrong')).statusCode, 503);
     permissions = full;
     const lostResponse = await post();
     assert.equal(lostResponse.statusCode, 503, lostResponse.body);

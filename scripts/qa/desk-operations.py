@@ -1,9 +1,24 @@
 """Private pilot checks. Run from the disposable pilot directory, never against production.
 
 NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py load
+NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py ramp
+NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py broker
 NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py restore
 
 Read-only on source data except ordinary authentication events. Never print tokens or rows.
+
+The ramp represents 500 two-read visits sharing eight independently signed-in personas.
+It never proves 500 simultaneous sessions. For that gate use a dedicated production-sized
+stack with isolated Kafka and synthetic accounts in multiple tenants. Pace logins within
+unchanged throttles, rotate expiring access normally and verify 500 distinct live sessions
+before measuring. Pre-agree latency, tenant lag, RPO/RTO and abort limits. Run mixed writes
+and reads during worker and broker interruptions, then verify consumer effects per tenant.
+
+Here only a disposable broker is interrupted. A synthetic sink validates envelopes and
+quarantine. The offline restore exercises the reconciliation gate on the same host.
+Private evidence remains a sidecar bound to the restored comment, not a CRM file import.
+Off-host restore, independent keys, pilot user sign-in after failover and resuming writers
+remain separate acceptance gates. Keep the source quiet while capturing the snapshots.
 """
 import concurrent.futures as futures
 import hashlib
@@ -82,8 +97,9 @@ def resources(names):
     return dict(zip(names, values.splitlines()))
 
 
-def load():
-    # Eight independent sign-ins, at most eight outstanding calls and 24 reads/s.
+def load(ramp=False):
+    # Logical visitors share eight authorized personas. No burst of password attempts.
+    # Two requests per visitor. At most eight outstanding reads at 16/s during the ramp.
     paths = [
         (57301, "customer_success", "/api/v1/accounts/acme26/desk?contactId=salma26", 200),
         (57301, "sales_manager", "/api/v1/accounts/acme26/desk?contactId=rana26", 200),
@@ -119,23 +135,35 @@ def load():
         return role, status, valid, elapsed
 
     start = time.monotonic()
-    with futures.ThreadPoolExecutor(max_workers=9) as pool:
-        metrics = pool.submit(resources, ["crm-service", "ticket-engine", "pg", "kafka"])
-        for _ in range(30):
-            capacity()
-            before = time.monotonic()
-            for role, status, valid, elapsed in pool.map(sample, paths):
-                measurements[role].append(elapsed)
-                if not valid:
-                    failures.append((role, status))
-            if failures:
-                break
-            time.sleep(max(0, 1/3 - (time.monotonic() - before)))
-        print("during load", metrics.result())
+    stages = [(2, 20), (4, 80), (8, 400)] if ramp else [(8, 240)]
+    cursor = 0
+    for width, visitors in stages:
+        capacity()
+        samples = []
+        with futures.ThreadPoolExecutor(max_workers=width + 1) as pool:
+            metrics = pool.submit(resources, ["crm-service", "ticket-engine", "pg", "kafka"])
+            for _ in range(visitors // width):
+                cohort = [paths[(cursor + i) % len(paths)] for i in range(width)]
+                cursor += width
+                for _read in range(2 if ramp else 1):
+                    capacity()
+                    before = time.monotonic()
+                    for role, status, valid, elapsed in pool.map(sample, cohort):
+                        measurements[role].append(elapsed)
+                        samples.append(elapsed)
+                        if not valid:
+                            failures.append((role, status))
+                    require(not failures, f"unexpected status or content {failures}")
+                    require(max(samples[-width:]) < 4000, "latency ceiling exceeded")
+                    time.sleep(max(0, (.5 if ramp else 1/3) - (time.monotonic() - before)))
+            print("during load", metrics.result())
+        print("workers", width, "visitors", visitors, "checks", len(samples),
+              "p95 p99 ms", *(sorted(samples)[math.ceil(len(samples)*p)-1] for p in (.95, .99)))
     print("elapsed seconds", round(time.monotonic() - start, 1), "unexpected", failures)
     for role, values in measurements.items():
         print(role, len(values), "p50 p95 p99 ms",
               *(sorted(values)[math.ceil(len(values)*p)-1] for p in (.5, .95, .99)))
+    require(cursor == (500 if ramp else 240), "incomplete workload")
     require(not failures, "unexpected result")
 
 
@@ -144,7 +172,7 @@ TABLES = {
     "ticket_engine": ["ticket.tickets", "ticket.ticket_threads", "ticket.ticket_attachments",
                       "ticket.crm_case_receipts", "ticket.outbox_events"],
     "crm_service": ['"DeskReceipt"', '"Deal"', '"OutboxMessage"'],
-    "finance_service": ['"Invoice"', '"Payment"', '"InvoiceCredit"', '"OutboxMessage"'],
+    "finance_service": ['"Invoice"', '"Payment"', '"InvoiceCredit"', '"ServiceAdvance"', '"OutboxMessage"'],
     "sla_engine": ["sla.sla_instances", "sla.outbox_events"],
 }
 
@@ -182,6 +210,90 @@ def wait_ready(container, *cmd):
             return
         time.sleep(1)
     raise RuntimeError("isolated clone did not start")
+
+
+def broker():
+    """Replay identifiers only. This synthetic sink checks delivery, not a production subscriber."""
+    source = service("pg")
+    lines = sql(source, "ticket_engine", """
+        SELECT json_build_array(tenant_id,id,aggregate_id,event_type)
+          FROM ticket.outbox_events
+         WHERE status='PUBLISHED' AND tenant_id IN ('desk26','qaqueue26')
+         ORDER BY created_at,id;
+    """).splitlines()
+    require(0 < len(lines) <= 2000, "unexpected source cohort")
+    expected = {(row[0], row[1]): row for row in map(json.loads, lines)}
+    tenants = {"desk26", "qaqueue26"}
+    require(len(expected) == len(lines) and {t for t, _ in expected} == tenants,
+            "source needs two tenants and distinct event ids")
+    # The offline broker runs on tmpfs. Terminate only the child this shell started.
+    init = """
+        set -eu
+        cp /etc/kafka/kraft/server.properties /tmp/qa.properties
+        kafka-storage format -t "$(kafka-storage random-uuid)" -c /tmp/qa.properties
+        kafka-server-start /tmp/qa.properties &
+        child=$!
+        while ! test -e /tmp/interrupt; do sleep 1; done
+        kill -KILL "$child"
+        wait "$child" || true
+        touch /tmp/down
+        while ! test -e /tmp/restart; do sleep 1; done
+        exec kafka-server-start /tmp/qa.properties
+    """
+    lab = spawn("kafka", ["--tmpfs", "/tmp:rw,size=144m,mode=1777"],
+                {"KAFKA_HEAP_OPTS": "-Xms128m -Xmx192m"}, ["sh", "-ec", init])
+    cli = ["docker", "exec", "-i", "-e", "KAFKA_HEAP_OPTS=-Xms48m -Xmx96m", lab]
+    target = ["--bootstrap-server", "localhost:9092", "--topic", "qa28"]
+    ready = ["sh", "-ec", "test -f /tmp/kraft-combined-logs/meta.properties && "
+             "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9092'"]
+
+    def publish(batch):
+        capacity()
+        run(*cli, "kafka-console-producer", *target, "--producer-property", "acks=all",
+            "--producer-property", "delivery.timeout.ms=12000", "--producer-property", "request.timeout.ms=5000",
+            data=("\n".join(batch) + "\n").encode())
+
+    def drain(batch):
+        capacity()
+        # New replay reader from offset zero. Stop at the fixed watermark, never change live offsets.
+        records = run(*cli, "kafka-console-consumer", *target, "--partition", "0", "--offset", "earliest",
+                      "--max-messages", str(len(batch)), "--timeout-ms", "12000").splitlines()
+        require(records == batch, "log order, count or contents mismatch")
+        return records
+
+    try:
+        require(run("docker", "inspect", lab, "--format", "{{.HostConfig.NetworkMode}}") == "none",
+                "broker must be offline")
+        wait_ready(lab, *ready)
+        run(*cli, "kafka-topics", "--create", *target, "--partitions", "1", "--replication-factor", "1")
+        publish(lines)
+        run(*cli, "touch", "/tmp/interrupt")
+        wait_ready(lab, "test", "-e", "/tmp/down")
+        require(sp.run(["docker", "exec", lab, *ready], timeout=5, stderr=sp.DEVNULL).returncode != 0,
+                "broker outage not confirmed")
+        start = time.monotonic()
+        run(*cli, "touch", "/tmp/restart")
+        wait_ready(lab, *ready)
+        drain(lines)
+        print("PASS acknowledged messages after abrupt broker restart", len(lines),
+              "recovered and read in seconds", round(time.monotonic()-start, 1))
+        retry = list(reversed(lines)) + ['{"unsupported":true}'] + lines[:1]
+        publish(retry)
+        ledger = {}
+        quarantine = []
+        for event in drain(lines + retry):
+            row = json.loads(event)
+            if not isinstance(row, list) or len(row) != 4:
+                quarantine.append(event)
+                continue
+            key = (row[0], row[1])
+            require(ledger.setdefault(key, row) == row, "conflicting duplicate")
+        require(ledger == expected and quarantine == ['{"unsupported":true}'], "replay did not converge")
+        print("PASS synthetic sink", len(lines + retry), "deliveries, 1 quarantined, unique by tenant",
+              {t: sum(1 for tenant, _ in ledger if tenant == t) for t in sorted(tenants)})
+    finally:
+        sp.run(["docker", "stop", "-t", "3", lab], check=True, timeout=15, stdout=sp.DEVNULL)
+
 
 
 def attachment_restore(pg, target):
@@ -258,10 +370,54 @@ def reconcile(pg):
           FROM ledger GROUP BY currency ORDER BY currency;
     """).splitlines()
     require(len(totals) == 2 and all(t.endswith("|t") for t in totals), "financial imbalance")
-    print("PASS charge, payment, credit", totals)
+    bad = sql(pg, "finance_service", """
+        SELECT count(*) FROM "Invoice" i WHERE i."tenantId"='crm26' AND i.status='PAID'
+          AND i.total <> COALESCE((SELECT sum(amount) FROM "Payment" p
+              WHERE p."tenantId"=i."tenantId" AND p."invoiceId"=i.id AND p.currency=i.currency
+                AND p.status='COMPLETED'),0)
+            + COALESCE((SELECT sum(amount) FROM "InvoiceCredit" c
+              WHERE c."tenantId"=i."tenantId" AND c."invoiceId"=i.id AND c.currency=i.currency),0);
+        SELECT count(*) FROM "ServiceAdvance" a LEFT JOIN "Payment" p
+          ON a."tenantId"=p."tenantId" AND a."invoiceId"=p."invoiceId" AND a."paymentId"=p.id
+          WHERE a."tenantId"='crm26' AND (
+            (a.status='APPLIED' AND (p.id IS NULL OR p.currency<>a.currency OR p.amount<>a.amount
+              OR p.status<>'COMPLETED' OR a."verifiedBy"=a."recordedBy"))
+            OR (a.status<>'APPLIED' AND a."paymentId" IS NOT NULL));
+        SELECT count(*) - count(distinct "paymentId") FROM "ServiceAdvance"
+          WHERE "tenantId"='crm26' AND status='APPLIED';
+    """)
+    require(bad.splitlines() == ["0", "0", "0"], "invoice, applied deposit or unique receipt mismatch")
+    print("PASS per-invoice and advance controls, charge, payment, credit", totals)
 
 
-def migration(pg):
+def replay_gap(pg):
+    """Withhold one received intent in the restore only, then replay its exact receipt twice."""
+    require(run("docker", "inspect", pg, "--format", "{{.HostConfig.NetworkMode}}") == "none",
+            "reconciliation rehearsal requires an offline clone")
+    table = "ticket.crm_case_receipts"
+    before = fingerprint(pg, "ticket_engine", [table])
+    sql(pg, "ticket_engine", """
+        BEGIN;
+        CREATE TABLE qa_receipt_backup AS
+          SELECT * FROM ticket.crm_case_receipts WHERE tenant_id='desk26'
+            AND intent_id LIKE 'reply:%' ORDER BY intent_id LIMIT 1;
+        DELETE FROM ticket.crm_case_receipts r USING qa_receipt_backup b
+          WHERE r.tenant_id=b.tenant_id AND r.intent_id=b.intent_id;
+        COMMIT;
+    """)
+    try:
+        reconcile(pg)
+    except RuntimeError as error:
+        require(str(error) == "restore mismatch for confirmed receipt", "unexpected rejection")
+    else:
+        raise RuntimeError("readiness gate accepted an incomplete restore")
+    replay = "INSERT INTO ticket.crm_case_receipts SELECT * FROM qa_receipt_backup ON CONFLICT DO NOTHING;"
+    sql(pg, "ticket_engine", "BEGIN;" + replay * 2 + "DROP TABLE qa_receipt_backup; COMMIT;")
+    require(fingerprint(pg, "ticket_engine", [table]) == before, "duplicate repair changed receipt history")
+    print("PASS withheld receipt blocked readiness, duplicate replay restored exact history")
+
+
+def migration(pg, store):
     """Rehearse a frozen handoff on the unnetworked copy only. Never enable dual writes."""
     require(run("docker", "inspect", pg, "--format", "{{.HostConfig.NetworkMode}}") == "none",
             "migration fixture requires offline clone")
@@ -343,6 +499,23 @@ def migration(pg):
     sql(pg, desk, """INSERT INTO ticket.ticket_threads
         (id,tenant_id,ticket_id,author_id,author_type,body,is_internal,channel) VALUES
         ('after27','desk26','warm27','buyer1','CUSTOMER','New answer',false,'web');""")
+    # The CRM ticket store has no attachment column. Preserve private evidence in
+    # a separate offline archive. It must never bind to the public buyer response.
+    require(run("docker", "inspect", store, "--format", "{{.HostConfig.NetworkMode}}") == "none",
+            "archive rehearsal requires offline storage")
+    alias = 'export MC_HOST_lab="http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@127.0.0.1:9000"; '
+    key = "lab/nexusdesk-attachments/tenants/desk26/attachments/warm27/private27/evidence.txt"
+    evidence = b"Private pilot attachment"
+    sp.run(["docker", "exec", "-i", store, "sh", "-ec", alias + 'mc pipe "$1"', "sh", key],
+           input=evidence, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=10)
+    sql(pg, desk, f"""
+        INSERT INTO ticket.ticket_attachments
+          (id,tenant_id,ticket_id,thread_id,filename,mime_type,size_bytes,s3_bucket,s3_key)
+          SELECT 'evidence27',tenant_id,ticket_id,id,'evidence.txt','text/plain',{len(evidence)},
+            'nexusdesk-attachments','tenants/desk26/attachments/warm27/private27/evidence.txt'
+          FROM ticket.ticket_threads WHERE id='private27' AND is_internal AND tenant_id='desk26'
+            AND ticket_id='warm27';
+    """)
     # Freeze the received cohort. Replay twice into CRM without re-posting the commercial ledger.
     delta = record(comments(desk))
     apply = f"""INSERT INTO "TicketComment" (id,"tenantId","ticketId","authorId",body,"isInternal","createdAt")
@@ -352,6 +525,21 @@ def migration(pg):
     require(comments(crm) == comments(desk) and len(json.loads(comments(crm))) == 3, "rollback lost reply")
     require(ledger == fingerprint(pg, crm, ['"TicketServiceEntry"', '"CsatSurvey"', '"Ticket"']),
             "CRM financial or support records changed")
+    sidecar = sql(pg, desk, """
+        SELECT t.id,a.s3_bucket,a.s3_key,a.size_bytes FROM ticket.ticket_attachments a
+          JOIN ticket.ticket_threads t ON a.thread_id=t.id AND a.tenant_id=t.tenant_id AND a.ticket_id=t.ticket_id
+        WHERE t.tenant_id='desk26' AND t.ticket_id='warm27' AND t.is_internal AND a.id='evidence27';
+    """)
+    require(sidecar == "private27|" + key[4:].replace("/", "|", 1) + "|" + str(len(evidence)),
+            "private attachment lost its source thread")
+    archived = sp.check_output(["docker", "exec", store, "sh", "-ec", alias + 'mc cat "$1"', "sh", key],
+                               stderr=sp.DEVNULL, timeout=10)
+    require(hashlib.sha256(archived).digest() == hashlib.sha256(evidence).digest(),
+            "private file contents changed during rollback")
+    require(sql(pg, crm, """SELECT count(*) FROM "TicketComment" WHERE id='private27'
+            AND "tenantId"='crm26' AND "ticketId"='cold27' AND "isInternal";""") == "1",
+            "archive cannot be safely linked to the restored private thread")
+    print("PASS private evidence retained in offline archive and bound to restored internal comment")
     for db, tables in effects.items():
         require(before[db] == fingerprint(pg, db, tables), "unexpected effects on " + db)
     print("PASS clone-only CRM to Desk to CRM, paused clock, CSAT, private note, reply replay, financial anchors")
@@ -378,6 +566,7 @@ def restore():
                 "-d", db, data=archive)
             require(fingerprint(pg, db, tables) == original, "table fingerprint mismatch " + db)
             print("PASS", db, len(tables), "table fingerprints")
+        replay_gap(pg)
         reconcile(pg)
         store = spawn("minio", ["--tmpfs", "/data:rw,size=96m,mode=1777"],
                       {"MINIO_ROOT_USER": secrets.token_hex(8), "MINIO_ROOT_PASSWORD": secrets.token_hex(24)},
@@ -385,7 +574,7 @@ def restore():
         targets.append(store)
         attachment_restore(pg, store)
         print("isolated restore verification seconds", round(time.monotonic()-started, 1))
-        migration(pg)
+        migration(pg, store)
     finally:
         for container in reversed(targets):
             sp.run(["docker", "stop", "-t", "3", container], check=True, timeout=15, stdout=sp.DEVNULL)
@@ -400,7 +589,11 @@ if __name__ == "__main__":
         service(name)
     if sys.argv[1:] == ["load"]:
         load()
+    elif sys.argv[1:] == ["ramp"]:
+        load(ramp=True)
+    elif sys.argv[1:] == ["broker"]:
+        broker()
     elif sys.argv[1:] == ["restore"]:
         restore()
     else:
-        raise SystemExit("specify load or restore")
+        raise SystemExit("specify load, ramp, broker or restore")

@@ -69,7 +69,8 @@ function ScopedDeskPanel({
   const suffix = contactId ? 'contactId=' + encodeURIComponent(contactId) : '';
   const key = ['desk', tenant, actor, accountId, ...(contactId ? ['contact', contactId] : [])];
   const url = '/accounts/' + encodeURIComponent(accountId) + '/desk';
-  const options = { retry: false, gcTime: 0, refetchInterval: 30000 } as const;
+  const [blocked, setBlocked] = useState(false);
+  const options = { enabled: !blocked && !disconnected, retry: false, gcTime: 0, refetchInterval: 30000 } as const;
   const summary = useQuery({
     ...options,
     queryKey: [...key, page],
@@ -79,7 +80,7 @@ function ScopedDeskPanel({
   const queue = useQuery({
     ...options,
     queryKey: [...key, 'referrals'],
-    enabled: review && !!summary.data?.referrals && summary.isSuccess,
+    enabled: options.enabled && review && !!summary.data?.referrals && summary.isSuccess,
     queryFn: ({ signal }) =>
       api.get<Referral[]>(url + '/referrals' + (suffix ? '?' + suffix : ''), { signal }),
   });
@@ -167,6 +168,25 @@ function ScopedDeskPanel({
       setBusy(false);
     }
   }
+  if (blocked) return (
+    <p role="alert">
+      Your access to Desk history is restricted.{' '}
+      <button disabled={busy} onClick={async () => {
+        setBusy(true);
+        setNotice('');
+        try {
+          const result = await summary.refetch();
+          if (result.isSuccess) setBlocked(false);
+        } finally { setBusy(false); }
+      }}>Check access</button>{' '}
+      {contactId && <button disabled={busy} onClick={() => {
+        selectContact('');
+        setPage(1);
+        setNotice('');
+        setBlocked(false);
+      }}>Change contact</button>}
+    </p>
+  );
   if (expired) return <p role="status">Desk access has expired. Refresh after renewal.</p>;
   if (disconnected)
     return <p role="status">Desk disconnected for this account. Existing cases remain in Desk.</p>;
@@ -284,6 +304,7 @@ function ScopedDeskPanel({
                   number={c.number}
                   canReply={!!data.reply && canReply}
                   identity={JSON.stringify(key)}
+                  onDenied={setBlocked}
                 />
               )}
             </div>
@@ -395,7 +416,9 @@ function Conversation({
   number,
   canReply,
   identity,
+  onDenied,
 }: {
+  onDenied: (blocked: boolean) => void;
   contactId: string;
   base: string;
   caseId: string;
@@ -429,6 +452,10 @@ function Conversation({
         { signal },
       ),
   });
+  useEffect(() => {
+    if ((thread.error as { response?: { status?: number } } | null)?.response?.status === 403) onDenied(true);
+  }, [thread.error, onDenied]);
+
   async function download(messageId: string, attachmentId: string) {
     setBusy(true);
     setStatus('');
@@ -446,8 +473,9 @@ function Conversation({
       link.download = file.filename.replace(/[^a-zA-Z0-9_-]/g, '_') + '.' + extension;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    } catch {
-      setStatus('Attachment unavailable or restricted.');
+    } catch (error) {
+      if ((error as { response?: { status?: number } })?.response?.status === 403) onDenied(true);
+      setStatus(deskFailure(error, 'Attachment unavailable or restricted.'));
     } finally {
       setBusy(false);
     }
@@ -470,7 +498,7 @@ function Conversation({
       await thread.refetch();
     } catch (error) {
       setStatus(deskFailure(error, 'Reply not confirmed. Retry with the same text in this tab.'));
-      if ((error as { response?: { status?: number } })?.response?.status === 403) await thread.refetch();
+      if ((error as { response?: { status?: number } })?.response?.status === 403) onDenied(true);
     } finally {
       setBusy(false);
     }

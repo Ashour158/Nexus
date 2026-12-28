@@ -272,8 +272,13 @@ it('does not redisplay cached messages while confirming access on reopen', async
   expect(screen.queryByText('Restricted thread')).toBeNull();
   await screen.findByText(/Loading messages/);
   rejectRead({ response: { status: 403 } });
-  await screen.findByText(/access to Desk history is restricted/);
+  await screen.findByText('Check access');
+  expect(screen.queryByText(/Public conversation/)).toBeNull();
   expect(screen.queryByText('Restricted thread')).toBeNull();
+  mock.get.mockRejectedValueOnce({response:{status:403}});
+  fireEvent.click(screen.getByText('Check access'));
+  await waitFor(() => expect(screen.getByText('Check access')).toBeEnabled());
+  expect(screen.queryByText(/Public conversation/)).toBeNull();
 });
 
 it.each([[401, /Sign in again/], [409, /conflicts with/], [422, /could not accept/], [504, /temporarily unavailable/]] as const)(

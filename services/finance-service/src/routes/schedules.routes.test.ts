@@ -34,6 +34,24 @@ describe('schedule authorization and validation', () => {
     } finally { await app.close(); }
   });
 
+  it('keeps service quote billing behind completion approval even on an active draft', async () => {
+    const { app, db } = await fixture(['quotes:read', 'quotes:update']);
+    const tx = {
+      $queryRaw: vi.fn(),
+      quote: { findFirst: vi.fn().mockResolvedValue({ id: 'q', status: 'DRAFT', pricingBreakdown: {} }) },
+      serviceEstimate: { findFirst: vi.fn().mockResolvedValue({ ticketId: 'case-1' }) },
+      paymentSchedule: { create: vi.fn() },
+    };
+    db.$transaction.mockImplementation(fn => fn(tx));
+    try {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/quotes/q/payment-schedule',
+        payload: { milestones: [{ label: 'Advance', trigger: 'ON_ACCEPTANCE', percentage: '100' }] } });
+      expect(res.statusCode).toBe(422);
+      expect(tx.serviceEstimate.findFirst).toHaveBeenCalledWith({ where: { tenantId: 'workspace', quoteId: 'q' } });
+      expect(tx.paymentSchedule.create).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it('does not add payment terms to quotes under review or no longer active', async () => {
     const { app, db } = await fixture(['quotes:read', 'quotes:update']);
     const tx = { $queryRaw: vi.fn(), quote: { findFirst: vi.fn() }, paymentSchedule: { create: vi.fn() } };

@@ -3,6 +3,10 @@ NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py
 NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py --combined
 NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py --combined --replay
 
+With --combined --replay --correct, also mount the matching Desk scripts and
+SLA, Billing and shared builds. An ephemeral tenant-bound operator key signs a
+correction for a second ticket. No secret is persisted or sent outside the clone.
+
 The optional --replay drill requires the early-clock and usage-receipt migrations
 and matching SLA and Billing consumers. See Desk services/sla-engine/RECOVERY.md.
 It samples 13 batches per phase and kills only the clone SLA worker after a committed reply.
@@ -15,6 +19,7 @@ Restored data never leaves a network-disabled namespace. All passwords and keys
 except the test user passwords are fresh. Never interrupt a source container.
 Uses the normal login budget. This is not a 500-session capacity certification.
 """
+import base64
 import importlib.util
 import json
 import re
@@ -32,7 +37,7 @@ spec.loader.exec_module(ops)
 run, sql, require = ops.run, ops.sql, ops.require
 
 
-def start_desk(pg, key, companion):
+def start_desk(pg, key, companion, verification=None):
     """Separate JWT trust and client mounts, shared offline network namespace."""
     sql(pg, "postgres", f"ALTER ROLE ticket_outbox_relay LOGIN PASSWORD '{key}';")
     pem = sp.check_output(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
@@ -76,6 +81,9 @@ def start_desk(pg, key, companion):
             elif k.endswith(("_SECRET", "_KEY", "_TOKEN", "_KEY_ID", "_PASSWORD")):
                 env[k] = values.setdefault(k, secrets.token_hex(32))
         env["PORT"] = {"tenant": "3302", "auth": "3301"}.get(name, env["PORT"])
+        if verification and name in ("sla-engine", "billing", "ticket-engine"):
+            env["TICKET_RECOVERY_PUBLIC_KEY"] = verification
+            env["TICKET_RECOVERY_TENANT"] = "desk26"
         wd = "/repo/" + ("" if name == "ticket-engine" else "services/") + name
         client = Path.cwd() / "desk" / wd[6:] / ".qa/client"
         require(client.is_dir(), "missing client")
@@ -95,7 +103,7 @@ const {TOPICS} = require('@nexusdesk/shared');
 (async()=>{
   const admin = new Kafka({brokers:['127.0.0.1:9092']}).admin();
   await admin.connect();
-  const names = [...new Set([...Object.values(TOPICS), 'nexus.crm.leads', 'ticket.created.dlq'])];
+  const names = [...new Set([...Object.values(TOPICS), 'nexus.crm.leads', 'ticket.created.dlq', 'desk.recovery.sla-billing.v1', 'desk.recovery.sla-billing.v1.dlq'])];
   await admin.createTopics({waitForLeaders:true,topics:names.map(topic=>({topic,numPartitions:1,replicationFactor:1}))});
   const actual = await admin.listTopics();
   if(!names.every(t=>actual.includes(t))) throw Error('incomplete topic registry');
@@ -209,7 +217,30 @@ def replay_worker(pg, jobs, restart, policy):
     print("PASS crash after destination commit, delayed creation, private suppression, replay and unrelated tenant", flush=True)
 
 
-def exercise(combined=False, replay=False):
+def correction(pg, sender, signing):
+    row = json.loads(sql(pg, "ticket_engine", """SELECT row_to_json(r) FROM (
+        SELECT id, tenant_id, aggregate_id, event_type, status, correlation_id, payload,
+        to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS occurred FROM ticket.outbox_events
+        WHERE event_type='ticket.created' AND tenant_id='desk26' AND payload->>'subject'='Isolated correction'
+    ) r"""))
+    ticket = row["aggregate_id"]
+    require(re.fullmatch("[A-Za-z0-9_-]{1,128}", ticket), "unexpected correction identifier")
+
+    def verify_count(count):
+        require(sql(pg, "sla_engine", f"SELECT count(*) FROM sla.sla_instances WHERE ticket_id='{ticket}'"
+                    f" AND tenant_id='desk26' AND status='ACTIVE'") == count, "unexpected corrected SLA count")
+        require(sql(pg, "billing", f"SELECT count(*) FROM billing.usage_source_receipts WHERE source_id='{ticket}'"
+                    f" AND tenant_id='desk26' AND meter_key='tickets'") == count, "unexpected corrected usage count")
+
+    verify_count("0")
+    print(run("docker", "exec", "-i", "-w", "/repo", sender, "node", "scripts/acceptance/desk-correction.cjs",
+              data=json.dumps({"row": row, "key": signing.decode()}).encode(), timeout=95), flush=True)
+    verify_count("1")
+    print("PASS authorized correction restored one SLA and one usage receipt", flush=True)
+
+
+def exercise(combined=False, replay=False, correct=False):
+    require(not correct or replay, "--correct requires --replay")
     require(not replay or combined, "--replay requires --combined")
     ops.capacity()
     source = ops.service("pg")
@@ -278,7 +309,19 @@ def exercise(combined=False, replay=False):
             for database, table in [("sla_engine","sla.sla_early_clocks"), ("billing","billing.usage_source_receipts")]:
                 require(sql(pg, database, f"SELECT to_regclass('{table}')"), f"missing replay migration for {table}")
         if combined:
-            jobs = start_desk(pg, key, companion)
+            verification = None
+            if correct:
+                signing = sp.check_output(["openssl", "genpkey", "-algorithm", "ED25519"])
+                verification = sp.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"], input=signing)
+                verification = base64.b64encode(verification).decode()
+                # Take over delivery for exactly one test creation. The harness sends its
+                # incompatible version into the disposable broker after restart.
+                sql(pg, "ticket_engine", """CREATE FUNCTION test_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN NEW.status:='PUBLISHED'; NEW.published_at:=now(); RETURN NEW; END $$;
+                    CREATE TRIGGER synthetic_delivery BEFORE INSERT ON ticket.outbox_events FOR EACH ROW
+                    WHEN (NEW.tenant_id='desk26' AND NEW.event_type='ticket.created'
+                        AND NEW.payload->>'subject'='Isolated correction') EXECUTE FUNCTION test_delivery();""")
+            jobs = start_desk(pg, key, companion, verification)
         common = dict(HOST="127.0.0.1", NODE_ENV="development", REDIS_URL="redis://127.0.0.1:6379",
                       KAFKA_BROKERS="127.0.0.1:9092", KAFKA_BROKER="127.0.0.1:9092",
                       NODE_OPTIONS="--max-old-space-size=320", NEXUS_TENANT_ENFORCEMENT="on",
@@ -312,7 +355,7 @@ def exercise(combined=False, replay=False):
         client = sp.Popen(["docker", "exec", "-i", replica, "node", "--input-type=module", "-e", PROBE, "combined" if combined else "crm"],
                           stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         client.stdin.write(json.dumps({
-            "batches": 13 if replay else 4,
+            "correct": correct, "batches": 13 if replay else 4,
             "password": Path("keys/test-password").read_text().strip(),
             "accounts": sql(pg, "crm_service", """SELECT id FROM "Account" WHERE "tenantId"='crm26'""").splitlines(),
             "tickets": sql(pg, "ticket_engine", "SELECT id FROM ticket.tickets WHERE tenant_id='desk26'").splitlines()
@@ -359,6 +402,9 @@ def exercise(combined=False, replay=False):
                 require(int(sql(pg, "billing", usages)) == prior_usage + 2,
                         "usage mismatch after one outage case and one reordered case")
                 print("PASS usage billed once per distinct source even on re-enveloped delivery")
+                if correct:
+                    correction(pg, jobs["ticket-engine"][0], signing)
+                    require(int(sql(pg, "billing", usages)) == prior_usage + 3, "recovery changed usage twice")
         # The lead writer uses direct publication rather than the mutation extension.
         # Read the fresh broker, which cannot contain any pre-recovery leads.
         newest = sql(pg, "crm_service", """SELECT id FROM "Lead" WHERE "tenantId"='crm26'
@@ -383,7 +429,7 @@ PROBE = r"""
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {setTimeout as pause} from 'node:timers/promises';
-const {password,accounts,tickets,batches} = JSON.parse(await new Response(process.stdin).text());
+const {password,accounts,tickets,batches,correct} = JSON.parse(await new Response(process.stdin).text());
 const roles = ['sales_rep','seller27','sales_manager','admin','super_admin','customer_success','finance','marketing','read_only','manager1'];
 const call = async (port, path, token, data) => {
   const res = await fetch('http://127.0.0.1:'+port+'/api/v1/'+path, {
@@ -471,6 +517,13 @@ if(combined){
     assigneeId:'team29-AGENT',slaPolicyId:policy.id});
   assert.ok(ticket.id); tickets.push(ticket.id);
   console.log('persisted',ticket.id);
+  if(correct){
+    const repair=await desk(3010,'/api/v1/tickets',deskTokens[0],{
+      subject:'Isolated correction',description:'Controlled quarantine test',
+      requesterId:'buyer1',requesterEmail:'buyer1@example.test',groupId:'synthetic',
+      assigneeId:'team29-AGENT',slaPolicyId:policy.id});
+    assert.ok(repair.id); tickets.push(repair.id);
+  }
 }
 await exercise('broker-down');
 await signal('restart','/tmp/up');
@@ -505,4 +558,4 @@ if __name__ == "__main__":
     require(os.getenv("NEXUS_ACCEPTANCE") == "pilot26" and Path.cwd() == Path("/srv/nexus-accept-450-9"),
             "isolated deployment required")
     os.umask(0o077)
-    exercise("--combined" in sys.argv, "--replay" in sys.argv)
+    exercise("--combined" in sys.argv, "--replay" in sys.argv, "--correct" in sys.argv)

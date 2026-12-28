@@ -1,3 +1,4 @@
+import { verifyBeforeService } from './service-estimates.js';
 import { z } from 'zod';
 import { ConflictError, NotFoundError } from '@nexus/service-utils';
 import { TOPICS } from '@nexus/kafka';
@@ -87,6 +88,7 @@ export async function recordAdvance(tx: Tx, outbox: OutboxWriter, invoice: Sourc
   const existing = await tx.serviceAdvance.findMany({ where: { tenantId, ...target, status: { notIn: ['CANCELLED','REFUNDED'] } } });
   check(existing.reduce((sum, row) => sum.plus(row.amount.toString()), amount).lte(draft ? balances(invoice).outstandingAmount : invoice.total.toString()),
     'Deposits exceed the invoice balance.');
+  await verifyBeforeService(tx,invoice);
   const row = await tx.serviceAdvance.create({ data: { tenantId, ...target, currency, recordedBy: actor,
     reference, receivedAt, amount: amount.toFixed(precision(currency)) } });
   return audit(tx, outbox, row, actor);
@@ -136,6 +138,7 @@ export async function decideAdvance(tx: Tx, outbox: OutboxWriter, invoice: Sourc
   }
   check(draft && row.status === 'PENDING',
     'Only unapplied deposits on a draft can be changed.');
+  if (!cancel) await verifyBeforeService(tx,invoice);
   return audit(tx, outbox, await tx.serviceAdvance.update({ where: { id, tenantId, ...target },
     data: { status: decision, ...(cancel ? { cancelledBy: actor, cancellation: reason, cancelledAt: new Date() }
       : { verifiedBy: actor, verification: reason, verifiedAt: new Date() }) } }), actor);

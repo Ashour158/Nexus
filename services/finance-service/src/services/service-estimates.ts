@@ -82,13 +82,24 @@ function assertBillable(coverage: z.infer<typeof verifiedCase>['coverage'], revi
   if (revision !== undefined) check(revision === coverage.revision, 'Warranty coverage changed. Review the service estimate.');
 }
 
-export async function verifyServiceClearance(release: ServiceEstimate) {
+// Work may begin before resolution, but never on stale customer or coverage evidence.
+export async function verifyBeforeService(db: Pick<Prisma.TransactionClient, 'serviceEstimate'>,
+  document: {tenantId:string; accountId:string; quoteId?:string|null}) {
+  const {tenantId, accountId, quoteId} = document;
+  if (!quoteId) return;
+  const release = await db.serviceEstimate.findFirst({where:{tenantId,quoteId}});
+  if (!release) return;
+  check(release.accountId === accountId, 'Review the account on the service estimate.');
+  await verifyServiceClearance(release, false);
+}
+
+export async function verifyServiceClearance(release: ServiceEstimate, completed = true) {
   if (!release.deskSource) return;
   const ref = deskSource.parse(release.deskSource);
   check(deskKey(ref) === release.ticketId, 'Review the service estimate source.');
-  const current = await verifyDeskCase(release.accountId,ref,undefined,ref,true,release);
+  const current = await verifyDeskCase(release.accountId,ref,undefined,ref,completed,release);
   assertBillable(current.coverage,release.coverageRevision);
-  check(Date.parse(current.resolvedAt!) === release.resolutionAt?.getTime(), 'Case resolution changed. Review the service estimate.');
+  if (completed) check(Date.parse(current.resolvedAt!) === release.resolutionAt?.getTime(), 'Case resolution changed. Review the service estimate.');
 }
 
 // A correctly scoped Desk case cannot be used to quote into a different deal.

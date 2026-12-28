@@ -1,3 +1,4 @@
+import { verifyBeforeService } from './service-estimates.js';
 import { enqueueAsset } from '../workers/desk-assets.worker.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -246,7 +247,7 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
    */
   async function writeFulfillment(ctx: EngineContext, order: OrderRow,
     write: (tx: Prisma.TransactionClient, current: OrderRow) => Promise<OrderFulfillment>,
-    operation: 'create' | 'update', acceptanceKey?: string) {
+    operation: 'create' | 'update', acceptanceKey?: string, checkCoverage = true) {
     const tenantId = actor(ctx).tenantId;
     return withCreditGate(prisma, {
       tenantId, accountId: order.accountId, actorId: actor(ctx).userId, entityType: 'ORDER',
@@ -265,6 +266,7 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       if (!['CONFIRMED', 'FULFILLING'].includes(current.status)) {
         throw new BusinessRuleError('Only confirmed orders with remaining deliveries may be fulfilled.');
       }
+      if (checkCoverage) await verifyBeforeService(tx,current);
       const fulfillment = await write(tx, current);
       const result = await reconcileOrderStatus(tx, ctx, current);
       const { progress, nextStatus } = result;
@@ -400,7 +402,7 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
           }, tx);
         }
         return saved;
-      }, 'create', batch?.acceptanceKey).catch((error: unknown) => {
+      }, 'create', batch?.acceptanceKey, input.status !== 'CANCELLED').catch((error: unknown) => {
         if (batch && (error as { code?: string }).code === 'P2002') {
           throw new BusinessRuleError('A serial is already registered for this manufacturer.');
         }
@@ -472,7 +474,8 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
         throw new BusinessRuleError('Accepted serialized quantities, status and dates cannot be rewritten.');
       }
       const { fulfillment, progress } = await writeFulfillment(ctx, order, tx =>
-        tx.orderFulfillment.update({ where: { id: existing.id, tenantId }, data: update }), 'update');
+        tx.orderFulfillment.update({ where: { id: existing.id, tenantId }, data: update }), 'update', undefined,
+        input.status !== 'CANCELLED' && (input.status !== undefined || input.deliveredQtyByLine !== undefined || input.deliveredAt !== undefined));
       return { fulfillment, ...progress };
     },
   };

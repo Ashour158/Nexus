@@ -62,6 +62,31 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         const order = await convert();
         expect((await convert()).id).toBe(order.id);
         expect(await db.salesOrder.count({ where })).toBe(1);
+        if (currency === 'OMR') {
+          vi.stubEnv('DESK_BILLING_SECRET',randomUUID());
+          vi.stubEnv('INTERNAL_SERVICE_TOKEN',randomUUID());
+          const current = { ...deskSource, number:'QA-29', accountId, status:'OPEN', resolvedAt:null, updatedAt:new Date().toISOString(),
+            coverage:{ state:'REVOKED', revision:'a'.repeat(64) } };
+          vi.stubGlobal('fetch',vi.fn(async (url:string, opts:RequestInit) => {
+            expect(url).toContain('/internal/accounts/' + accountId + '/desk/billing-check');
+            expect(new Headers(opts.headers).get('x-desk-signature')).toMatch(/^[a-f0-9]{64}$/);
+            return Response.json({success:true,data:current});
+          }));
+          await expect(invoices.orderAdvance(tenantId,order.id,'operator',{
+            reference:'PRE-29',amount:'1.000',currency,receivedAt:new Date().toISOString()
+          })).rejects.toThrow(/warranty/);
+          const deliver = () => delivery.createFulfillment(ctx,order.id,{deliveredQtyByLine:{'order-line-0':1}});
+          for (const state of ['APPROVED','PENDING','REVOKED']) {
+            current.coverage.state = state;
+            await expect(deliver()).rejects.toThrow(/warranty/);
+          }
+          current.coverage.state = 'REJECTED';
+          current.coverage.revision = 'b'.repeat(64);
+          await expect(deliver()).rejects.toThrow(/coverage changed/);
+          expect(await db.orderFulfillment.count({where})).toBe(0);
+          expect(await db.serviceAdvance.count({where})).toBe(0);
+          current.coverage = {state:'NONE',revision:'a'.repeat(64)};
+        }
         if (currency === 'OMR' || currency === 'KWD') {
           const deposit = { reference:'PRE-27', amount:'12.345',currency,receivedAt:new Date().toISOString() };
           const record = () => invoices.orderAdvance(tenantId,order.id,'operator',deposit);

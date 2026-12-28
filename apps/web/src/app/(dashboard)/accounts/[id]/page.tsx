@@ -307,7 +307,7 @@ function AccountDetailPageContent() {
               </div>
             </div>
 
-            <InfoCard title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
+            <InfoCard as="div" title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
               <HealthBlock health={health} fallbackScore={account.healthScore} />
             </InfoCard>
 
@@ -319,7 +319,7 @@ function AccountDetailPageContent() {
               <DetailItem label="Territory" value={account.territoryId ?? 'Unassigned'} />
             </InfoCard>
 
-            <InfoCard title="Tags" icon={<Tag className="h-4 w-4" />}>
+            <InfoCard as="div" title="Tags" icon={<Tag className="h-4 w-4" />}>
               <TagCloud values={account.tags ?? []} />
             </InfoCard>
           </aside>
@@ -526,14 +526,14 @@ function OverviewTab({ account, health, ownerName }: { account: Account; health:
   );
 }
 
-function InfoCard({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
+function InfoCard({ title, icon, children, as: Body = 'dl' }: { as?: 'dl' | 'div'; title: string; icon: ReactNode; children: ReactNode }) {
   return (
     <div className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
       <div className="mb-4 flex items-center gap-2 text-sm font-bold text-on-surface">
         <span className="text-primary">{icon}</span>
         {title}
       </div>
-      <dl className="space-y-2 text-sm">{children}</dl>
+      <Body className="space-y-2 text-sm">{children}</Body>
     </div>
   );
 }

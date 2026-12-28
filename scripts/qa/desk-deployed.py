@@ -178,7 +178,44 @@ def run(role):
     print(role, "case recovery and cross-contact assertions finished")
 
 
+def seller_intake():
+    """Requires opt-in and explicit pilot shares on the named account and contact."""
+    account = "cacmepilot260000000000001"
+    contact = "cbuyerpilot26000000000001"
+    target = "/api/v1/accounts/" + account + "/desk"
+    intake = target + "/intake"
+    t = login("SALES_REP")
+    if not t:
+        raise SystemExit("Seller login failed")
+    query = "?contactId=" + contact
+    check("no seller history", req(57301, target + query, t)[0], 403)
+    code, picker = req(57301, intake, t)
+    check("confirmed contact", code, 200)
+    check("no history fields", set(picker), {"connected", "create", "contacts", "pending"})
+    if code != 200:
+        return
+    key = dict(contactId=contact, intentId=str(uuid.uuid4()))
+    body = dict(**key, subject="Seller assistance " + key["intentId"], description="Pilot handoff", priority="HIGH")
+    check("unconfirmed", req(57301, intake, t, {**body, "contactId": "unknown"})[0], 403)
+    # Discard the first delivery before consuming its receipt.
+    request = u.Request("http://127.0.0.1:57301" + intake, data=json.dumps(body).encode(),
+                        headers={"Authorization": "Bearer " + t, "Content-Type": "application/json"})
+    with client.open(request, timeout=20) as response:
+        check("accepted", response.status, 200)
+    status, restored = req(57301, intake + "/recover", t, key)
+    check("recover", status, 200)
+    check("receipt only", set(restored), {"case"})
+    check("number only", set(restored.get("case", {})), {"number"})
+    check("retry", req(57301, intake, t, body), (200, restored))
+    check("conflict", req(57301, intake, t, {**body, "subject": "Different issue"})[0], 409)
+    check("still no history", req(57301, target + query, t)[0], 403)
+    print("Seller receipt", restored.get("case", {}).get("number"))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--seller-intake"]:
+        seller_intake()
+        sys.exit(bool(errors))
     for role in (
         sys.argv[1:]
         or "SUPER_ADMIN ADMIN SALES_MANAGER SALES_REP FINANCE CUSTOMER_SUCCESS MARKETING READ_ONLY".split()

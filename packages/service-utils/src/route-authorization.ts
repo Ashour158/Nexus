@@ -249,6 +249,11 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   if (kind === 'read' && calendarPath === '/tickets/renewal-risk') {
     return { enforced: true, kind, resources: ['contracts'], read: [PERMISSIONS.CONTRACTS.READ], write: [] };
   }
+  // This handoff does not modify the account. The CRM route additionally requires
+  // the seller role, tenant opt-in, a named actor and access to a confirmed contact.
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/intake(?:\/recover)?$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['accounts'], read: [], write: [PERMISSIONS.ACCOUNTS.READ] };
+  }
   if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/reply$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.UPDATE] };
   }

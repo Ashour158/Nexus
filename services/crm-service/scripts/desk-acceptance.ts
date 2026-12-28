@@ -117,7 +117,7 @@ async function exercise() {
         createdAt: call.issuedAt,
         internalNote: 'hidden',
       };
-      if (call.operation === 'receipt') return Response.json({ accountId, case: item });
+      if (call.operation === 'receipt') return Response.json({ accountId, case: item, contactId: call.payload.contactId });
       if (call.operation === 'conversation')
         return Response.json({ accountId, caseId: 'case1', messages: [message], total: 1 });
       if (call.operation === 'attachment')
@@ -340,6 +340,32 @@ async function exercise() {
       app.inject({ method: 'GET', url: path + '?contactId=' + contactId, headers: auth() });
     assert.equal((await selected('unconfirmed')).statusCode, 403);
     const contactId = people[0]!.contactId;
+    const previousRole = role;
+    role = 'SALES_REP';
+    permissions = ['accounts:read', 'contacts:read'];
+    const intake = path + '/intake';
+    const picker = () => app.inject({ method: 'GET', url: intake + '?contactId=' + contactId, headers: auth() });
+    delete process.env.DESK_SELLER_INTAKE_TENANTS;
+    assert.equal((await picker()).statusCode, 403);
+    process.env.DESK_SELLER_INTAKE_TENANTS = tenantId;
+    assert.equal((await read()).statusCode, 403);
+    assert.equal((await picker()).json().data.cases, undefined);
+    const request = { ...payload, contactId, intentId: randomUUID() };
+    const submit = (body: object) => app.inject({ method: 'POST', url: intake, payload: body, headers: auth() });
+    assert.equal((await submit({ ...request, contactId: 'unknown' })).statusCode, 403);
+    lost = true;
+    assert.equal((await submit(request)).statusCode, 503);
+    assert.equal((await picker()).json().data.pending[0].intentId, request.intentId);
+    const restored = await app.inject({
+      method: 'POST', url: intake + '/recover', headers: auth(), payload: { contactId, intentId: request.intentId },
+    });
+    assert.deepEqual(restored.json().data, { case: { number: 'D-42' } });
+    assert.equal((await submit({ ...request, subject: 'Other' })).statusCode, 409);
+    role = 'MARKETING';
+    assert.equal((await picker()).statusCode, 403);
+    delete process.env.DESK_SELLER_INTAKE_TENANTS;
+    role = previousRole;
+    permissions = [...full, 'contacts:read'];
     const originalConfig = process.env.NEXUS_DESK_BRIDGE;
     beforeResponse = async () => {
       const changed = JSON.parse(originalConfig!);

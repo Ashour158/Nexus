@@ -28,11 +28,12 @@ const summary = {
   total: 0,
   cases: [],
 };
-function mount() {
+function mount(intakeOnly = false) {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
       <DeskPanel
+        intakeOnly={intakeOnly}
         accountId="account/one"
         deals={[
           { id: 'mine', name: 'Renewal', ownerId: 'seller' },
@@ -48,6 +49,22 @@ beforeEach(() => {
   mock.grants = new Set(['tickets:create', 'deals:update']);
   mock.get.mockResolvedValue(summary);
 });
+it('submits scoped seller requests without querying support history', async () => {
+  mock.grants.clear();
+  mock.get.mockResolvedValue({ connected: true, create: true, contacts: [{ id: 'buyer', name: 'Buyer' }] });
+  mock.post.mockResolvedValue({ case: { number: 'S42' } });
+  mount(true);
+  fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'buyer' } });
+  fireEvent.click(await screen.findByText('Open a case in Desk'));
+  const subject = screen.getByLabelText('Subject');
+  fireEvent.change(subject, { target: { value: 'Request' } });
+  fireEvent.submit(subject.closest('form')!);
+  expect(await screen.findByText(/S42 confirmed/)).toBeTruthy();
+  expect(mock.post).toHaveBeenCalledWith(url + '/intake', expect.objectContaining({ contactId: 'buyer' }));
+  expect(mock.get.mock.calls.every(([path]) => path.startsWith(url + '/intake?'))).toBe(true);
+  expect(screen.queryByText(/No Desk cases/)).toBeNull();
+});
+
 afterEach(() => {
   cleanup();
   sessionStorage.clear();

@@ -47,14 +47,16 @@ export function DeskPanel(props: Parameters<typeof ScopedDeskPanel>[0]) {
 function ScopedDeskPanel({
   accountId,
   deals,
+  intakeOnly = false,
 }: {
+  intakeOnly?: boolean;
   accountId: string;
   deals: { id: string; name: string; ownerId?: string | null }[];
 }) {
   const actor = useAuthStore((s) => s.userId);
   const tenant = useAuthStore((s) => s.tenantId);
   const quotes = useAuthStore((s) => s.hasPermission('quotes:read'));
-  const create = useAuthStore((s) => s.hasPermission('tickets:create'));
+  const create = useAuthStore((s) => s.hasPermission('tickets:create')) || intakeOnly;
   const canReply = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canDisconnect = useAuthStore((s) => s.hasPermission('integrations:manage'));
   const draft = useRef<HTMLFormElement>(null);
@@ -67,8 +69,8 @@ function ScopedDeskPanel({
   const [contactId, selectContact] = useState('');
   const person = contactId ? { contactId } : {};
   const suffix = contactId ? 'contactId=' + encodeURIComponent(contactId) : '';
-  const key = ['desk', tenant, actor, accountId, ...(contactId ? ['contact', contactId] : [])];
-  const url = '/accounts/' + encodeURIComponent(accountId) + '/desk';
+  const key = ['desk', tenant, actor, accountId, ...(intakeOnly ? ['intake'] : []), ...(contactId ? ['contact', contactId] : [])];
+  const url = '/accounts/' + encodeURIComponent(accountId) + '/desk' + (intakeOnly ? '/intake' : '');
   const [blocked, setBlocked] = useState(false);
   const options = { enabled: !blocked && !disconnected, retry: false, gcTime: 0, refetchInterval: 30000 } as const;
   const summary = useQuery({
@@ -223,7 +225,7 @@ function ScopedDeskPanel({
               Change contact
             </button>
           )}
-          {deskFailure(summary.error, 'Desk history unavailable or restricted.')}{' '}
+          {deskFailure(summary.error, 'Desk access is unavailable or restricted.')}{' '}
           <button onClick={() => void summary.refetch()}>Retry</button>
         </p>
         {settings}
@@ -258,6 +260,7 @@ function ScopedDeskPanel({
       )}
       {(!data.contacts?.length || contactId) && (
         <div key={contactId} className="space-y-3">
+          {intakeOnly ? <p>You can submit a request for this contact. Support history stays private.</p> : <>
           <h2 className="font-bold">
             Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}
           </h2>
@@ -314,6 +317,7 @@ function ScopedDeskPanel({
             {page > 1 && <button onClick={() => setPage(page - 1)}>Previous</button>}
             {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>Next</button>}
           </div>
+          </>}
           {create &&
             data.create &&
             data.pending?.map((p) => (

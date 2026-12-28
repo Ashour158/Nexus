@@ -183,6 +183,7 @@ function AccountDetailPageContent() {
     queryFn: ({ signal }) => loadAccountRelations(accountId, 'contracts', signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
+  const seller = useAuthStore(s => s.roles.includes('SALES_REP'));
   const canReadTickets = useAuthStore(s => s.hasPermission('tickets:read'));
   const ticketsQuery = useQuery({
     queryKey: ['accounts', accountId, 'tickets'],
@@ -450,7 +451,8 @@ function AccountDetailPageContent() {
           {tab === 'quotes' && (quotesQuery.isError ? <button className="p-4 underline" onClick={() => void quotesQuery.refetch()}>Could not load quotes. Retry</button> : <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />)}
           {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
-          {tab === 'tickets' && !canReadTickets && <p>Ask your administrator for ticket access to view support history.</p>}
+          {tab === 'tickets' && !canReadTickets && seller && <DeskPanel intakeOnly accountId={accountId} deals={[]} />}
+          {tab === 'tickets' && !canReadTickets && !seller && <p>Ask your administrator for ticket access to view support history.</p>}
           {tab === 'tickets' && canReadTickets && <DeskPanel accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (

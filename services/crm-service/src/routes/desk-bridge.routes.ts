@@ -128,6 +128,42 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         .send({ error: 'Desk command refused', requestId: req.id });
     }
   });
+  // A seller can submit on behalf of a confirmed contact without reading support history.
+  const intake = '/api/v1/accounts/:id/desk/intake';
+  const seller = [requirePermission(P.ACCOUNTS.READ), requirePermission(P.CONTACTS.READ)];
+  async function sellerScope(req: FastifyRequest) {
+    const user = req.user as JwtPayload;
+    const tenants = (process.env.DESK_SELLER_INTAKE_TENANTS ?? '').split(',').map(t => t.trim());
+    if (!user.tenantId || !tenants.includes(user.tenantId) || !user.roles.includes('SALES_REP'))
+      throw new BridgeError(403);
+    const current = await scope(req, 'select');
+    if (!current.grant?.link.scopes.includes('create') || !current.contacts.length)
+      throw new BridgeError(403);
+    return { ...current, grant: current.grant };
+  }
+  app.get(intake, { preHandler: seller }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { tenantId, grant, id, actor, contacts, contactId } = await sellerScope(req);
+    const pending = contactId ? await db.deskReceipt.findMany({
+      where: {
+        tenantId, pairId: grant.pair.pairId, epoch: grant.pair.epoch, accountId: id,
+        actorId: actor, contactId, kind: 'CREATE', status: 'PENDING',
+      },
+      orderBy: { createdAt: 'asc' }, take: 20, select: { intentId: true, createdAt: true },
+    }) : [];
+    return { success: true, data: { connected: true, create: true, contacts, pending } };
+  });
+  for (const operation of ['create', 'receipt'] as const) {
+    app.post(intake + (operation === 'receipt' ? '/recover' : ''), { preHandler: seller }, async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const before = await sellerScope(req);
+      if (!before.contactId) throw new BridgeError(403);
+      const result = await withCurrentAccess(req, operation, req.body);
+      const receipt = z.object({ case: z.object({ number: z.union([z.string(), z.number()]) }) }).parse(result.data);
+      return { success: true, data: receipt };
+    });
+  }
+
   app.get('/api/v1/accounts/:id/desk', { preHandler: read }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { tenantId, actor, id, grant, contacts, contactId } = await scope(req, 'select');

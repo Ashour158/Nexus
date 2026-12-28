@@ -823,12 +823,15 @@ model ServiceAdvance {
   cancelledAt DateTime?
   cancellation String?
   paymentId String? @unique
+  payment Payment? @relation(fields: [paymentId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: NoAction)
   appliedAt DateTime?
   @@unique([tenantId, reference])
   @@index([tenantId, invoiceId])
 }
 
 model Payment {
+  // The composite foreign key enforces tenant scope. Unique paymentId limits this to one row.
+  serviceAdvances ServiceAdvance[]
   id            String        @id @default(cuid())
   tenantId      String
   // Nullable on purpose: money can arrive before the AR invoice exists (a Stripe

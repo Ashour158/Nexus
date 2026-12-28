@@ -129,7 +129,6 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     }
   });
   // A seller can submit on behalf of a confirmed contact without reading support history.
-  const intake = '/api/v1/accounts/:id/desk/intake';
   const seller = [requirePermission(P.ACCOUNTS.READ), requirePermission(P.CONTACTS.READ)];
   async function sellerScope(req: FastifyRequest) {
     const user = req.user as JwtPayload;
@@ -141,7 +140,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       throw new BridgeError(403);
     return { ...current, grant: current.grant };
   }
-  app.get(intake, { preHandler: seller }, async (req, reply) => {
+  app.get('/api/v1/accounts/:id/desk/intake', { preHandler: seller }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { tenantId, grant, id, actor, contacts, contactId } = await sellerScope(req);
     const pending = contactId ? await db.deskReceipt.findMany({
@@ -153,16 +152,21 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     }) : [];
     return { success: true, data: { connected: true, create: true, contacts, pending, expiresAt: grant.pair.expiresAt } };
   });
-  for (const operation of ['create', 'receipt'] as const) {
-    app.post(intake + (operation === 'receipt' ? '/recover' : ''), { preHandler: seller }, async (req, reply) => {
-      reply.header('Cache-Control', 'private, no-store');
-      const before = await sellerScope(req);
-      if (!before.contactId) throw new BridgeError(403);
-      const result = await withCurrentAccess(req, operation, req.body);
-      const receipt = z.object({ case: z.object({ number: z.union([z.string(), z.number()]) }) }).parse(result.data);
-      return { success: true, data: receipt };
-    });
+  async function sellerReceipt(req: FastifyRequest, operation: 'create' | 'receipt') {
+    const before = await sellerScope(req);
+    if (!before.contactId) throw new BridgeError(403);
+    const result = await withCurrentAccess(req, operation, req.body);
+    const receipt = z.object({ case: z.object({ number: z.union([z.string(), z.number()]) }) }).parse(result.data);
+    return { success: true, data: receipt };
   }
+  app.post('/api/v1/accounts/:id/desk/intake', { preHandler: seller }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return sellerReceipt(req, 'create');
+  });
+  app.post('/api/v1/accounts/:id/desk/intake/recover', { preHandler: seller }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return sellerReceipt(req, 'receipt');
+  });
 
   app.get('/api/v1/accounts/:id/desk', { preHandler: read }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');

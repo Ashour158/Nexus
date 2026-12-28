@@ -20,7 +20,7 @@ type Receipt = Omit<RecordPaymentInput, 'amount'> & { amount: string | number };
 // A proof decision, a cheque clearance and the ordinary payment command all
 // share this one reconciliation path and one transaction-bound outbox.
 export async function applyLockedReceipt(
-  tx: Prisma.TransactionClient, outbox: OutboxWriter, invoice: Invoice, input?: Receipt, actor?: string,
+  tx: Prisma.TransactionClient, outbox: OutboxWriter, invoice: Invoice, input?: Receipt, actor?: string, advanceId?: string,
 ) {
   const { tenantId, id: invoiceId } = invoice;
   checkDocumentCurrency(invoice.currency);
@@ -37,6 +37,19 @@ export async function applyLockedReceipt(
       throw new ConflictError('Payment', 'reference already used with different details');
     }
     return { payment: { ...duplicate, replayed: true }, updated: invoice };
+  }
+  // A service bank reference belongs to one receipt in the whole tenant, even
+  // when an operator changes the invoice, account, currency or reference case.
+  // Serialize with recordAdvance before looking up the winner. Never accept an
+  // allocation claim solely from gateway fields supplied by a payment caller.
+  if (!advanceId && input?.gateway === 'SERVICE_ADVANCE') {
+    throw new BusinessRuleError('Service deposits must be applied on invoice issue.');
+  }
+  if (reference && !advanceId) {
+    const normalized = reference.toUpperCase();
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${tenantId + ':advance:' + normalized}, 0))`;
+    if (await tx.serviceAdvance.findFirst({ where: { tenantId, reference: normalized, status: { not: 'CANCELLED' } },
+      select: { id:true } })) throw new ConflictError('Payment', 'Bank reference already reserved by a service deposit');
   }
   if (invoice.status === 'VOID') throw new BusinessRuleError('Cannot record payment on a voided invoice');
   if (invoice.status === 'PAID') throw new ConflictError('Invoice', 'already paid');

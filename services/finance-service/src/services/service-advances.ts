@@ -93,7 +93,7 @@ export async function applyAdvances(tx: Tx, outbox: OutboxWriter, invoice: Invoi
       'Verify or cancel pending service deposits before issuing.');
     const result = await applyLockedReceipt(tx, outbox, current, { method: 'BANK_TRANSFER', currency: row.currency,
       reference: row.reference, gateway: 'SERVICE_ADVANCE', gatewayRef: 'advance:' + row.id,
-      amount: row.amount.toString(), paidAt: row.receivedAt.toISOString() }, row.verifiedBy);
+      amount: row.amount.toString(), paidAt: row.receivedAt.toISOString() }, row.verifiedBy, row.id);
     current = result.updated;
     await audit(tx, outbox, await tx.serviceAdvance.update({ where: { id: row.id, tenantId, status:'VERIFIED' },
       data: { status:'APPLIED', paymentId: result.payment.id, appliedAt: new Date() } }), row.verifiedBy);

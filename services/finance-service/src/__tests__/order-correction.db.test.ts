@@ -232,6 +232,9 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         if (currency === 'KWD') {
           const applied = await db.serviceAdvance.findFirstOrThrow({where:{...where,status:'APPLIED'}});
           expect(applied.paymentId).toBeTruthy();
+          // A second manual receipt must not consume this deposit again.
+          await expect(invoices.recordPayment(tenantId, invoice.id, { ...receipt, reference:' pre-27 ' })).rejects.toThrow(/reserved/);
+          await expect(invoices.recordPayment(tenantId, invoice.id, { ...receipt, gateway:'SERVICE_ADVANCE' })).rejects.toThrow(/on invoice issue/);
           expect((await db.payment.findFirstOrThrow({where})).amount.toString()).toEqual('12.345');
         } else {
           await invoices.recordPayment(tenantId, invoice.id, receipt);

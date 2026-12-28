@@ -57,6 +57,7 @@ function fakePrisma(row: ReturnType<typeof invoiceRow>) {
       count: vi.fn(async () => 1),
       findMany: vi.fn(async () => [row]),
     },
+    serviceAdvance: { findFirst: vi.fn(async () => null) },
     payment: {
       findMany: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
       create: vi.fn(),

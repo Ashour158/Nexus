@@ -16,9 +16,13 @@ and reads during worker and broker interruptions, then verify consumer effects p
 
 Here only a disposable broker is interrupted. A synthetic sink validates envelopes and
 quarantine. The offline restore exercises the reconciliation gate on the same host.
-Private evidence remains a sidecar bound to the restored comment, not a CRM file import.
-Off-host restore, independent keys, pilot user sign-in after failover and resuming writers
-remain separate acceptance gates. Keep the source quiet while capturing the snapshots.
+Snapshot imports use the restore owner. Temporary row triggers freeze the cohort before
+each direction change. The application role writes a new Desk reply and probes both
+sides before and after backout. Private evidence stays bound to the restored comment
+in an offline archive. Keep the source quiet while capturing snapshots.
+
+Use desk-recovery.py --combined for password logins, resumed writes and SLA subscription.
+Independent infrastructure, key custody and production writer cutover remain open.
 """
 import concurrent.futures as futures
 import hashlib
@@ -454,6 +458,52 @@ def migration(pg, store):
           ('adjust27','crm26','cold27','qa-AGENT','request28','LABOR',12.345,'KWD','fee27',NULL,'reversal');
         COMMIT;
     """)
+    # Database-enforced single-writer rehearsal. Restrict the disposable cohort
+    # before extracting its watermark. Only the restore owner may import while frozen.
+    # Probe the app role on both sides before and after each ownership transition.
+    def fence(db, enabled):
+        tables = ([('"Ticket"', 'id'), ('"TicketComment"', 'ticketId')] if db == crm else
+                  [('ticket.tickets', 'id'), ('ticket.ticket_threads', 'ticket_id')])
+        cohort = "cold27" if db == crm else "warm27"
+        ddl = """
+          CREATE OR REPLACE FUNCTION qa_frozen() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF current_user <> 'postgres' AND
+              (to_jsonb(OLD)->>TG_ARGV[0] = TG_ARGV[1] OR to_jsonb(NEW)->>TG_ARGV[0] = TG_ARGV[1])
+            THEN RAISE EXCEPTION 'writer frozen' USING ERRCODE = 'P0027'; END IF;
+            IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+            RETURN NEW;
+          END; $$;
+        """
+        for table, field in tables:
+            ddl += f"DROP TRIGGER IF EXISTS qa_fence ON {table};"
+            if enabled:
+                ddl += (f"CREATE TRIGGER qa_fence BEFORE INSERT OR UPDATE OR DELETE ON {table} "
+                        f"FOR EACH ROW EXECUTE FUNCTION qa_frozen('{field}', '{cohort}');")
+        sql(pg, db, 'BEGIN;' + ddl + 'COMMIT;')
+
+    def writer(db, frozen):
+        tenant = "crm26" if db == crm else "desk26"
+        edit = ('UPDATE "TicketComment" SET body=body WHERE id=\'public27\' AND "tenantId"=\'crm26\'' if db == crm
+                else "UPDATE ticket.ticket_threads SET body=body WHERE id='public27' AND tenant_id='desk26'")
+        sql(pg, db, f"""
+            BEGIN;
+            SET LOCAL ROLE app_user;
+            SET LOCAL app.current_tenant = '{tenant}';
+            SET LOCAL app.current_tenant_id = '{tenant}';
+            DO $$ BEGIN
+              {edit};
+              IF NOT FOUND OR {str(frozen).lower()} THEN RAISE EXCEPTION 'incorrect writer'; END IF;
+            EXCEPTION WHEN SQLSTATE 'P0027' THEN
+              IF NOT {str(frozen).lower()} THEN RAISE; END IF;
+            END $$;
+            ROLLBACK;
+        """)
+
+    writer(crm, False)
+    fence(crm, True)
+    writer(crm, True)
+    fence(desk, True)
     ledger = fingerprint(pg, crm, ['"TicketServiceEntry"', '"CsatSurvey"', '"Ticket"'])
     ticket = sql(pg, crm, """
         SELECT json_build_object('subject',t.subject,'body',t.description,'due',t."resolutionDueAt",
@@ -508,9 +558,16 @@ def migration(pg, store):
     require(sql(pg, desk, """SELECT count(*) FROM ticket.tickets WHERE id='warm27'
         AND tenant_id='desk26' AND satisfaction_score=4 AND satisfaction_comment='prior cycle'
         AND due_at='2027-01-04 14:00';""") == "1", "missing survey or deadline")
-    sql(pg, desk, """INSERT INTO ticket.ticket_threads
+    writer(desk, True)
+    fence(desk, False)
+    writer(crm, True)
+    writer(desk, False)
+    sql(pg, desk, """BEGIN;
+        SET LOCAL ROLE app_user;
+        SET LOCAL app.current_tenant = 'desk26';
+        INSERT INTO ticket.ticket_threads
         (id,tenant_id,ticket_id,author_id,author_type,body,is_internal,channel) VALUES
-        ('after27','desk26','warm27','buyer1','CUSTOMER','New answer',false,'web');""")
+        ('after27','desk26','warm27','buyer1','CUSTOMER','New answer',false,'web'); COMMIT;""")
     # The CRM ticket store has no attachment column. Preserve private evidence in
     # a separate offline archive. It must never bind to the public buyer response.
     require(run("docker", "inspect", store, "--format", "{{.HostConfig.NetworkMode}}") == "none",
@@ -529,6 +586,9 @@ def migration(pg, store):
             AND ticket_id='warm27';
     """)
     # Freeze the received cohort. Replay twice into CRM without re-posting the commercial ledger.
+    fence(desk, True)
+    writer(desk, True)
+    writer(crm, True)
     delta = record(comments(desk))
     apply = f"""INSERT INTO "TicketComment" (id,"tenantId","ticketId","authorId",body,"isInternal","createdAt")
           SELECT r->>'id','crm26','cold27',r->>'author',r->>'body',(r->>'private')::boolean,
@@ -551,6 +611,10 @@ def migration(pg, store):
     require(sql(pg, crm, """SELECT count(*) FROM "TicketComment" WHERE id='private27'
             AND "tenantId"='crm26' AND "ticketId"='cold27' AND "isInternal";""") == "1",
             "archive cannot be safely linked to the restored private thread")
+    fence(crm, False)
+    writer(crm, False)
+    writer(desk, True)
+    print("PASS application writer CRM -> frozen -> Desk -> frozen -> CRM with replay")
     print("PASS private evidence retained in offline archive and bound to restored internal comment")
     for db, tables in effects.items():
         require(before[db] == fingerprint(pg, db, tables), "unexpected effects on " + db)
@@ -566,7 +630,7 @@ def restore():
                    {"POSTGRES_PASSWORD": secrets.token_hex(32)}, ["postgres", "-c", "listen_addresses="])
         targets.append(pg)
         wait_ready(pg, "sh", "-ec", 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres')
-        sql(pg, "postgres", "CREATE ROLE app_user; CREATE ROLE nexus_app; "
+        sql(pg, "postgres", "CREATE ROLE app_user; CREATE ROLE nexus_app; GRANT nexus_app TO app_user; "
             "CREATE ROLE ticket_outbox_relay; CREATE ROLE pilot26_relay;")
         for db, tables in TABLES.items():
             capacity()

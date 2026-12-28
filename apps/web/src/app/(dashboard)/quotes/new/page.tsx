@@ -54,6 +54,7 @@ export default function NewQuotePage(): JSX.Element {
 function AuthorizedNewQuotePage(): JSX.Element {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const serviceTicketId = searchParams.get('serviceTicketId');
   const preDealId = searchParams.get('dealId') ?? '';
 
   const [step, setStep] = useState(0);
@@ -156,7 +157,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
           : undefined,
         items: pricedItems,
       };
-      return createQuote.mutateAsync(payload);
+      return createQuote.mutateAsync(serviceTicketId ? { ...payload, serviceTicketId } : payload);
     },
     onSuccess: (created) => router.push('/quotes/' + created.id),
   });
@@ -297,7 +298,8 @@ function AuthorizedNewQuotePage(): JSX.Element {
   return (
     <div className="space-y-3">
       <header className="crm-header">
-        <h1 className="text-2xl font-semibold text-on-surface">New quote</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">{serviceTicketId ? 'New service estimate' : 'New quote'}</h1>
+        {serviceTicketId && <p>Choose a deal for the ticket customer. After acceptance, an independent approver must release billing for the completed work.</p>}
         <p className="text-sm text-on-surface-variant">
           Four-step builder: customer, products, CPQ pricing, then review and create.
         </p>

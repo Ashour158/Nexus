@@ -1,3 +1,4 @@
+import { serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, orderOwners, guardOrderRecord } from '../lib/order-access.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
@@ -248,7 +249,12 @@ export async function registerQuotesRoutes(
           const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
-          const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt), parsed.data);
+          const { serviceTicketId } = z.object({ serviceTicketId: serviceTicket.optional() }).parse(request.body);
+          if (serviceTicketId) {
+            await verifyServiceTicket(jwt.tenantId, serviceTicketId, parsed.data.accountId, request.headers.authorization);
+          }
+          const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt),
+            { ...parsed.data, ...(serviceTicketId && { serviceTicketId }) });
           return reply.code(201).send({
             success: true,
             data: visibleQuoteData(jwt, data),

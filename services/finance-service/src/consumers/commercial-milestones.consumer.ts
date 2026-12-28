@@ -48,6 +48,7 @@ export async function advanceMilestone(
     where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
     select: { id: true },
   });
+  if (!schedule && order.quoteId && await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: order.quoteId } })) return;
   if (!schedule) await draft(orderId);
 }
 

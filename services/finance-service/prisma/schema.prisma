@@ -206,6 +206,7 @@ model Quote {
   revisions        QuoteRevision[]
   documents        QuoteDocument[]
   eSignEnvelopes   QuoteESignEnvelope[]
+  serviceEstimate  ServiceEstimate?
 
   @@unique([tenantId, quoteNumber])
   @@index([tenantId, dealId])
@@ -215,6 +216,27 @@ model Quote {
   @@index([tenantId, dueDate])
   @@index([tenantId, archivedAt])
   @@unique([id, tenantId])
+}
+
+/// A service charge originates in CPQ and needs an independent release after completion.
+model ServiceEstimate {
+  id String @id @default(cuid())
+  tenantId String
+  ticketId String
+  accountId String
+  quoteId String
+  quote Quote @relation(fields: [quoteId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  requestedById String
+  requestedAt DateTime @default(now())
+  approvedById String?
+  approvedAt DateTime?
+  orderId String?
+  approvalDigest String?
+  resolutionAt DateTime?
+
+  @@unique([tenantId, ticketId])
+  @@unique([quoteId, tenantId])
+  @@unique([tenantId, orderId])
 }
 
 /// Admin-controlled quote-number format + atomic sequence, one row per tenant.

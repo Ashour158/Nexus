@@ -1,3 +1,4 @@
+import { approveServiceBilling } from '../services/service-estimates.js';
 import { dispatchAssets } from '../workers/desk-assets.worker.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
@@ -46,13 +47,14 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           { ...base, quantity: 4, unitPrice: value(12345), discountPercent: 0, discountAmount: 0,
             taxPercent: 0, taxAmount: 0, total: value(49380) }];
         const quote = await quotes.createQuote(tenantId, {
+          ...(currency === 'KWD' && { serviceTicketId: 'cticket123456789012345678' }),
           name: 'Order test', items, currency, dealId: 'deal', accountId, ownerId: actor.userId, customFields: {},
         } as never, { items, approvalRequired: false, approvalReasons: [] } as never);
         expect(quote.total.toFixed(digits)).toBe(exact(76528));
         const persisted = await db.quoteLine.findFirstOrThrow({ where: { tenantId, quoteId: quote.id, sortOrder: 0 } });
         expect(persisted.listPrice?.toFixed(digits)).toBe(exact(12345));
         expect(persisted.discountAmount.toFixed(digits)).toBe(exact(10));
-        await db.quote.update({ where: { tenantId, id: quote.id }, data: { status: 'ACCEPTED', version: 2 } });
+        await db.quote.update({ where: { tenantId, id: quote.id }, data: { status: 'ACCEPTED', version: 2, acceptedAt: ctx.now } });
         await db.quoteRevision.create({ data: { tenantId, quoteId: quote.id, version: 2, status: 'ACCEPTED', reason: 'accepted', snapshot: {} } });
         const convert = () => commercial.convertQuoteToOrder(ctx, quote.id, { idempotencyKey: 'sale' });
         const order = await convert();
@@ -131,6 +133,28 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         } });
         await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine })).rejects.toThrow();
         expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'order.updated' } })).toBe(1);
+        if (currency === 'KWD') {
+          const ticket = { id: 'cticket123456789012345678', tenantId, accountId, status: 'OPEN',
+            resolvedAt: null as string | null, updatedAt: ctx.now.toISOString() };
+          const reviewer = randomUUID();
+          const review = (id = reviewer) => approveServiceBilling(db, tenantId, order.id, id, 'Bearer caller', posted.updatedAt.toISOString());
+          vi.stubGlobal('fetch', vi.fn(async (_url: string, opts: RequestInit) => {
+            expect(new Headers(opts.headers).get('authorization')).toBe('Bearer caller');
+            return Response.json({ data: ticket });
+          }));
+          await expect(invoices.createInvoiceFromOrder(tenantId, order.id)).rejects.toThrow(/independent approver/);
+          await expect(review()).rejects.toThrow(/Resolve the service ticket/);
+          ticket.status = 'RESOLVED';
+          ticket.resolvedAt = ctx.now.toISOString();
+          ticket.accountId = randomUUID();
+          await expect(review()).rejects.toThrow(/same customer/);
+          ticket.accountId = accountId;
+          await expect(review(actor.userId)).rejects.toThrow(/different approver/);
+          const approvals = await Promise.all([review(), review()]);
+          expect(approvals.map(row => row.replay).sort()).toEqual([false, true]);
+          expect(await db.invoice.count({ where })).toBe(0);
+          vi.unstubAllGlobals();
+        }
         const invoice = await invoices.createInvoiceFromOrder(tenantId, order.id);
         expect((await invoices.createInvoiceFromOrder(tenantId, order.id)).id).toBe(invoice.id);
         expect(invoice.total.toFixed(digits)).toBe(exact(38264));
@@ -158,12 +182,14 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
       });
     } finally {
       vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
       await raw.invoiceCredit.deleteMany({ where });
       await raw.payment.deleteMany({ where });
       await raw.invoice.deleteMany({ where });
       await raw.deskUnitDispatch.deleteMany({ where });
       await raw.deliveredUnit.deleteMany({ where });
       await raw.salesOrder.deleteMany({ where });
+      await raw.serviceEstimate.deleteMany({ where });
       await raw.quote.deleteMany({ where });
       await raw.cpqTransitionLedger.deleteMany({ where });
       await raw.outboxMessage.deleteMany({ where });

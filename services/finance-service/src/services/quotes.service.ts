@@ -38,6 +38,7 @@ type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   /** Price Books (feature 1) — optional; threaded onto Quote.priceBookId. */
   priceBookId?: string | null;
   requestedById?: string;
+  serviceTicketId?: string;
 };
 
 interface ListPagination {
@@ -508,6 +509,9 @@ export function createQuotesService(
         const created = await prisma.quote.create({
           data: {
               tenantId,
+              ...(data.serviceTicketId && { serviceEstimate: { create: {
+                ticketId: data.serviceTicketId, accountId: data.accountId, requestedById: data.requestedById ?? data.ownerId,
+              } } }),
               dealId: data.dealId,
               accountId: data.accountId,
               contactId: data.contactId ?? null,
@@ -600,7 +604,7 @@ export function createQuotesService(
           err instanceof Prisma.PrismaClientKnownRequestError &&
           err.code === 'P2002'
         ) {
-          throw new ConflictError('Quote', 'quoteNumber');
+          throw new ConflictError('Quote', data.serviceTicketId ? 'ticket already linked to an estimate' : 'quoteNumber');
         }
         throw err;
       }

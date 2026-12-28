@@ -74,3 +74,32 @@ for (const scope of ['reply', 'attachment', 'referrals']) {
     assert.throws(() => prepare([x]));
   });
 }
+
+test('multiple confirmed contacts disclose Desk identities only to Desk and reject duplicates', () => {
+  const x = pair(),
+    link = x.links[0];
+  delete link.requesterId;
+  delete link.requesterEmail;
+  link.requesters = ['one', 'two'].map((contactId) => ({
+    confirmed: true,
+    contactId,
+    requesterId: 'desk-' + contactId,
+    requesterEmail: contactId + '@example.test',
+  }));
+  const { crm, desk } = prepare([x]);
+  assert.deepEqual(crm[0].links[0].requesters, [
+    { contactId: 'one', confirmed: true },
+    { contactId: 'two', confirmed: true },
+  ]);
+  assert.deepEqual(desk[0].links[0].requesters, link.requesters);
+  for (const bad of [
+    { confirmed: false },
+    { contactId: 'one' },
+    { requesterId: 'desk-one' },
+    { requesterEmail: 'ONE@example.test' },
+  ]) {
+    const dup = structuredClone(x);
+    Object.assign(dup.links[0].requesters[1], bad);
+    assert.throws(() => prepare([dup]));
+  }
+});

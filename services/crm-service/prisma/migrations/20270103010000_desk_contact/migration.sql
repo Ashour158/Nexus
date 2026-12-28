@@ -1,0 +1,1 @@
+ALTER TABLE "DeskReceipt" ADD COLUMN IF NOT EXISTS "contactId" TEXT;

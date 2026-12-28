@@ -1817,7 +1817,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       );
     },
 
-    async createQuote(ctx: EngineContext, data: CreateQuoteInput) {
+    async createQuote(ctx: EngineContext, data: CreateQuoteInput & { serviceTicketId?: string }) {
       const tenantId = actor(ctx).tenantId;
       // Standalone builder quotes are allowed for normal API users — a quote no
       // longer has to originate from an RFQ. When the caller doesn't supply

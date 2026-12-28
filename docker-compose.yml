@@ -329,6 +329,7 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      TICKET_SERVICE_URL: http://ticket-service:3029
       NEXUS_DESK_ASSETS: ${NEXUS_DESK_ASSETS:-}
       INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
       INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}

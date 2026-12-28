@@ -1,6 +1,7 @@
 'use client';
 
 import { MentionPicker, mentionedIds, type Mention } from '@/components/mention-picker';
+import { ServiceEstimatePanel } from '@/components/tickets/service-estimate';
 import { ServiceLedger } from '@/components/tickets/service-ledger';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useQuery } from '@tanstack/react-query';
@@ -349,6 +350,7 @@ function TicketDetailPageContent() {
               {tab === 'history' && <HistoryTab ticketId={ticket.id} userName={userName} />}
             </div>
           </div>
+          {ticket.accountId && <ServiceEstimatePanel ticketId={ticket.id} />}
           <ServiceLedger ticketId={ticket.id} userName={userName} />
         </div>
 

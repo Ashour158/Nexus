@@ -60,6 +60,7 @@ export interface SalesOrder {
   quoteId?: string | null;
   ownerId: string;
   orderNumber: string;
+  serviceEstimate?: { approvedAt: string | null; ticketId?: string; canRelease: boolean } | null;
   invoice?: { id: string; invoiceNumber: string } | null;
   name: string;
   status: SalesOrderStatus;
@@ -146,6 +147,7 @@ export function useCreateInvoiceFromOrder() {
 }
 
 type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string; remainderOnly?: boolean } |
+  { action: 'release'; updatedAt: string } |
   { action: 'return'; unitId: string; reason: string; replacementSerial?: string } |
   { action: 'deliver'; deliveredQtyByLine: Record<string, number>; units?: DeliveryUnit[] };
 
@@ -173,6 +175,7 @@ export function useOrderLifecycle(id: string) {
   const command = useMutation<unknown, Error, OrderCommand>({
     mutationFn: input => {
       if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason, remainderOnly: input.remainderOnly });
+      if (input.action === 'release') return apiClients.finance.post(path + '/service-approval', { updatedAt: input.updatedAt });
       if (input.action === 'return') return apiClients.finance.post(path + '/units/' + encodeURIComponent(input.unitId) + '/return',
         { reason: input.reason, replacementSerial: input.replacementSerial });
       if (input.action === 'deliver') return apiClients.finance.post(path + '/fulfillments', {

@@ -1,3 +1,4 @@
+import { assertServiceBilling } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
@@ -359,8 +360,8 @@ export function createInvoicesService(
           throw new BusinessRuleError('Order must be confirmed before invoicing');
         }
         const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, order.customFields, order.subtotal, order.discountAmount, order.currency);
-        const source = order.quoteId && !opts.dueDate
-          ? await prisma.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { paymentTerms: true } })
+        const source = order.quoteId
+          ? await prisma.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { paymentTerms: true, serviceEstimate: true } })
           : null;
         const terms = source?.paymentTerms?.trim().toUpperCase();
         const days = terms === 'PREPAID' ? 0 : /^NET_\d{1,3}$/.test(terms ?? '') ? Number(terms?.slice(4)) : null;
@@ -374,6 +375,7 @@ export function createInvoicesService(
           if (!current || !['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(current.status)) {
             throw new BusinessRuleError('The order changed. Refresh it before invoicing.');
           }
+          assertServiceBilling(current, source?.serviceEstimate);
           if (await tx.paymentSchedule.findFirst({
             where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
           })) throw new BusinessRuleError('Use the payment schedule to invoice this order.');

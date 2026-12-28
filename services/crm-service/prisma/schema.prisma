@@ -1651,6 +1651,7 @@ model DealWeeklySnapshot {
 }
 
 model DeskReceipt {
+  contactId String?
   id        String @id @default(cuid())
   tenantId  String
   pairId    String

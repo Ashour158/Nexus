@@ -94,7 +94,8 @@ async function exercise() {
         updatedAt: call.issuedAt,
         privateNote: 'never project',
       };
-      if (call.operation === 'summary') return Response.json({ accountId, cases: [item], total: 1 });
+      if (call.operation === 'summary')
+        return Response.json({ contactId: call.payload.contactId, accountId, cases: [item], total: 1 });
       const message = {
         id: 'm1',
         body: 'Hello',
@@ -257,8 +258,55 @@ async function exercise() {
     );
     assert.equal((await decide()).statusCode, 200);
     assert.equal((await decide()).statusCode, 409);
+    assert.equal((await read()).json().data.review.declined, 1);
+    assert.equal(
+      (await seed.deskReceipt.findFirstOrThrow({ where: { tenantId, kind: 'REFERRAL' } })).reason,
+      null,
+    );
     Object.assign(body, { requestId: randomUUID(), operation: 'referrals', payload: { caseId: 'case1' } });
     assert.equal((await send()).json().referrals[0].status, 'DECLINED');
+    const people = ['one', 'two'].map((s) => ({ contactId: randomUUID(), confirmed: true, firstName: s }));
+    await seed.contact.createMany({
+      data: people.map((p) => ({
+        id: p.contactId,
+        tenantId,
+        accountId,
+        ownerId: actorId,
+        firstName: p.firstName,
+        lastName: 'Example',
+      })),
+    });
+    const multi = {
+      ...pair,
+      links: [
+        {
+          ...pair.links[0],
+          requesters: people.map(({ contactId, confirmed }) => ({ contactId, confirmed })),
+        },
+      ],
+    };
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([multi]);
+    assert.equal((await read()).statusCode, 403);
+    permissions = [...full, 'contacts:read'];
+    const selection = await read();
+    assert.equal(selection.statusCode, 200, selection.body);
+    assert.equal(selection.json().data.contacts.length, 2);
+    assert.equal(selection.json().data.cases, undefined);
+    const selected = (contactId: string) =>
+      app.inject({ method: 'GET', url: path + '?contactId=' + contactId, headers: auth() });
+    assert.equal((await selected('unconfirmed')).statusCode, 403);
+    const contactId = people[0]!.contactId;
+    const summary = await selected(contactId);
+    assert.equal(summary.statusCode, 200, summary.body);
+    assert.equal(summary.json().data.pending.length, 0);
+    Object.assign(body, { requestId: randomUUID(), operation: 'account', payload: { contactId } });
+    assert.equal((await send()).json().contactId, contactId);
+    await seed.contact.update({ where: { id: contactId }, data: { deletedAt: new Date() } });
+    assert.equal((await selected(contactId)).statusCode, 403);
+    body.requestId = randomUUID();
+    assert.equal((await send()).statusCode, 403);
+    assert.equal((await selected(people[1]!.contactId)).statusCode, 200);
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
     const unlink = () =>
       app.inject({
         method: 'POST',
@@ -288,6 +336,7 @@ async function exercise() {
     globalThis.fetch = saved;
     await app.close();
     await seed.deskReceipt.deleteMany({ where: { tenantId } });
+    await seed.contact.deleteMany({ where: { tenantId } });
     await seed.account.deleteMany({ where: { tenantId } });
     await seed.$disconnect();
     await db.$disconnect();

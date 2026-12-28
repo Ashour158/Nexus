@@ -248,7 +248,7 @@ interface CreateQuoteResponse {
 
 export function useCreateQuote() {
   const qc = useQueryClient();
-  return useMutation<Quote, Error, CreateQuoteInput>({
+  return useMutation<Quote, Error, CreateQuoteInput & { serviceTicketId?: string }>({
     mutationFn: async (data) => {
       const res = await apiClients.quotes.post<CreateQuoteResponse>('/quotes', data);
       return res.quote;

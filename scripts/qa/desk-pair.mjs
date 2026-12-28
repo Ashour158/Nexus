@@ -54,10 +54,29 @@ export function prepare(inventory, now = Date.now()) {
       unitLinks = [];
     for (const link of links) {
       const { confirmed, accountId, requesterId, requesterEmail, scopes, crmActors, deskActors } = link;
-      requireValid(confirmed === true && identifier(accountId) && identifier(requesterId));
-      requireValid(typeof requesterEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requesterEmail));
+      requireValid(confirmed === true && identifier(accountId));
+      const multi = link.requesters !== undefined;
+      if (multi)
+        requireValid(
+          Array.isArray(link.requesters) &&
+            link.requesters.length >= 1 &&
+            link.requesters.length <= 100 &&
+            requesterId === undefined &&
+            requesterEmail === undefined,
+        );
       unique('account', crmTenantId, accountId);
-      unique('requester', deskTenantId, requesterId);
+      const identities = (multi ? link.requesters : [link]).map((person) => {
+        const { requesterId, requesterEmail, contactId } = person;
+        requireValid(person.confirmed === true && identifier(requesterId));
+        if (multi) {
+          requireValid(identifier(contactId));
+          unique('contact', crmTenantId, contactId);
+        }
+        requireValid(typeof requesterEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requesterEmail));
+        unique('requester', deskTenantId, requesterId);
+        unique('email', deskTenantId, requesterEmail.toLowerCase());
+        return { confirmed: true, contactId, requesterId, requesterEmail };
+      });
       requireValid(
         actors(scopes).length &&
           scopes.every((x) =>
@@ -98,8 +117,14 @@ export function prepare(inventory, now = Date.now()) {
         crmActors,
         deskActors,
       };
-      crmLinks.push(shared);
-      deskLinks.push({ ...shared, requesterId, requesterEmail });
+      crmLinks.push(
+        multi
+          ? { ...shared, requesters: identities.map(({ contactId }) => ({ contactId, confirmed: true })) }
+          : shared,
+      );
+      deskLinks.push(
+        multi ? { ...shared, requesters: identities } : { ...shared, requesterId, requesterEmail },
+      );
     }
     if (unitLinks.length) {
       const assetGrant = { ...common, secret: randomBytes(32).toString('hex') };

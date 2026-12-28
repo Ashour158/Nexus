@@ -5,6 +5,8 @@ import { api } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 
 type Summary = {
+  contacts?: { id: string; name: string }[];
+  review?: { accepted: number; declined: number; pending: number; oldest?: string };
   connected: boolean;
   pending?: { intentId: string; createdAt: string }[];
   conversation?: boolean;
@@ -38,19 +40,24 @@ export function DeskPanel({
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const key = ['desk', tenant, actor, accountId];
+  const [contactId, selectContact] = useState('');
+  const person = contactId ? { contactId } : {};
+  const suffix = contactId ? 'contactId=' + encodeURIComponent(contactId) : '';
+  const key = ['desk', tenant, actor, accountId, ...(contactId ? ['contact', contactId] : [])];
   const url = '/accounts/' + encodeURIComponent(accountId) + '/desk';
   const options = { retry: false, gcTime: 0, refetchInterval: 30000 } as const;
   const summary = useQuery({
     ...options,
     queryKey: [...key, page],
-    queryFn: ({ signal }) => api.get<Summary>(url + '?page=' + page, { signal }),
+    queryFn: ({ signal }) =>
+      api.get<Summary>(url + '?page=' + page + (suffix ? '&' + suffix : ''), { signal }),
   });
   const queue = useQuery({
     ...options,
     queryKey: [...key, 'referrals'],
     enabled: review && !!summary.data?.referrals && summary.isSuccess,
-    queryFn: ({ signal }) => api.get<Referral[]>(url + '/referrals', { signal }),
+    queryFn: ({ signal }) =>
+      api.get<Referral[]>(url + '/referrals' + (suffix ? '?' + suffix : ''), { signal }),
   });
   const data = summary.data;
   const [expired, setExpired] = useState(false);
@@ -78,7 +85,10 @@ export function DeskPanel({
   async function recover(intentId: string) {
     setBusy(true);
     try {
-      const result = await api.post<{ case: { number: string | number } }>(url + '/recover', { intentId });
+      const result = await api.post<{ case: { number: string | number } }>(url + '/recover', {
+        ...person,
+        intentId,
+      });
       const storageKey = JSON.stringify(key);
       if (sessionStorage.getItem(storageKey) === intentId) sessionStorage.removeItem(storageKey);
       setNotice('Desk case ' + result.case.number + ' confirmed.');
@@ -96,6 +106,7 @@ export function DeskPanel({
       const intentId = sessionStorage.getItem(storageKey) ?? crypto.randomUUID();
       sessionStorage.setItem(storageKey, intentId);
       const result = await api.post<{ case: { number: string | number } }>(url, {
+        ...person,
         ...Object.fromEntries(new FormData(form)),
         intentId,
       });
@@ -116,11 +127,11 @@ export function DeskPanel({
     setBusy(true);
     try {
       await api.patch(
-        url + '/referrals/' + encodeURIComponent(id),
+        url + '/referrals/' + encodeURIComponent(id) + (suffix ? '?' + suffix : ''),
         dealId ? { status: 'ACCEPTED', dealId } : { status: 'DECLINED' },
       );
       setNotice(dealId ? 'Referral linked to your deal.' : 'Referral declined.');
-      await queue.refetch();
+      await Promise.all([queue.refetch(), summary.refetch()]);
     } catch {
       setNotice('Decision not confirmed. Refresh and check ownership before retrying.');
     } finally {
@@ -130,144 +141,199 @@ export function DeskPanel({
   if (expired) return <p role="status">Desk access has expired. Refresh after renewal.</p>;
   if (disconnected)
     return <p role="status">Desk disconnected for this account. Existing cases remain in Desk.</p>;
+  const settings = canDisconnect && (
+    <details>
+      <summary>Connection settings</summary>
+      {data?.expiresAt && <p>Access expires {new Date(data.expiresAt).toLocaleString()}.</p>}
+      <p>
+        Disconnecting blocks CRM case and referral access for this account until a new grant is issued.
+        Equipment sync has a separate grant. Existing cases stay in Desk. In-flight requests may finish.
+      </p>
+      <label>
+        <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> I
+        understand this affects everyone on this account.
+      </label>
+      <button disabled={!confirm || busy} className={action} onClick={() => void disconnect()}>
+        Disconnect account
+      </button>
+    </details>
+  );
   if (summary.isError)
     return (
-      <p role="status">
-        Desk history unavailable or restricted. <button onClick={() => void summary.refetch()}>Retry</button>
-      </p>
+      <>
+        {' '}
+        <p role="status">
+          {contactId && (
+            <button
+              onClick={() => {
+                selectContact('');
+                setPage(1);
+                setNotice('');
+              }}
+            >
+              Change contact
+            </button>
+          )}
+          Desk history unavailable or restricted.{' '}
+          <button onClick={() => void summary.refetch()}>Retry</button>
+        </p>
+        {settings}
+        <p role="status">{notice}</p>
+      </>
     );
   if (!data?.connected) return null;
   return (
     <section aria-label="Nexus Desk" className="mb-6 space-y-3 border-b border-outline-variant pb-5 text-sm">
-      <h2 className="font-bold">
-        Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}
-      </h2>
-      <p>
-        Checked {new Date(data.asOf).toLocaleTimeString()} ·{' '}
-        <button className="underline" onClick={() => void summary.refetch()}>
-          Refresh
-        </button>
-      </p>
-      {data.cases.map((c) => (
-        <div key={c.id}>
-          <div className="flex flex-wrap justify-between gap-3 border-b border-outline-variant py-2">
-            <strong>#{c.number}</strong>
-            <span>{c.status}</span>
-            <span>{c.priority}</span>
-            <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
-          </div>
-          {data.conversation && (
-            <Conversation
-              base={url}
-              caseId={c.id}
-              number={c.number}
-              canReply={!!data.reply && canReply}
-              identity={JSON.stringify(key)}
-            />
-          )}
-        </div>
-      ))}
-      {data.total === 0 && <p>No Desk cases for this linked requester.</p>}
-      <div className="flex gap-4">
-        {page > 1 && <button onClick={() => setPage(page - 1)}>Previous</button>}
-        {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>Next</button>}
-      </div>
-      {create &&
-        data.create &&
-        data.pending?.map((p) => (
-          <p key={p.intentId}>
-            Unconfirmed request from {new Date(p.createdAt).toLocaleString()} ·{' '}
-            <button disabled={busy} className="underline" onClick={() => void recover(p.intentId)}>
-              Check existing case
-            </button>
-          </p>
-        ))}
-      {create && data.create && (
-        <details>
-          <summary className="cursor-pointer font-semibold">Open a case in Desk</summary>
-          <form
-            className="mt-3 grid max-w-xl gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submit(e.currentTarget);
+      {!!data.contacts?.length && (
+        <label className="flex items-center gap-3">
+          Desk contact
+          <select
+            className={field}
+            disabled={busy}
+            value={contactId}
+            onChange={(e) => {
+              selectContact(e.target.value);
+              setConfirm(false);
+              setNotice('');
+              setPage(1);
             }}
           >
-            <label className="grid">
-              Subject
-              <input className={field} name="subject" minLength={3} maxLength={150} required />
-            </label>
-            <label className="grid">
-              Details shared with Desk
-              <textarea className={field} name="description" maxLength={3000} required />
-            </label>
-            <label className="grid">
-              Priority
-              <select className={field} name="priority" defaultValue="MEDIUM">
-                <option value="LOW">Low</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="HIGH">High</option>
-              </select>
-            </label>
-            <button className={action} disabled={busy}>
-              Submit to Desk
-            </button>
-          </form>
-        </details>
+            <option value="">Choose a contact</option>
+            {data.contacts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
-      {review &&
-        data.referrals &&
-        (queue.isError ? (
-          <p>Referrals unavailable.</p>
-        ) : (
-          queue.data?.map((r) => (
-            <form
-              key={r.id}
-              className="flex flex-wrap items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void decide(r.id, String(new FormData(e.currentTarget).get('dealId')));
-              }}
-            >
-              <p className="w-full">Desk referral · {r.reason}</p>
-              <select className={field} aria-label="Your deal" name="dealId" required defaultValue="">
-                <option disabled value="">
-                  Select your deal
-                </option>
-                {deals
-                  .filter((d) => d.ownerId === actor)
-                  .map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-              </select>
-              <button className={action} disabled={busy}>
-                Accept and link
-              </button>
-              <button type="button" disabled={busy} onClick={() => void decide(r.id, '')}>
-                Decline
-              </button>
-            </form>
-          ))
-        ))}
-      <p role="status">{notice}</p>
-      {canDisconnect && (
-        <details>
-          <summary>Connection settings</summary>
-          {data.expiresAt && <p>Access expires {new Date(data.expiresAt).toLocaleString()}.</p>}
+      {(!data.contacts?.length || contactId) && (
+        <div key={contactId} className="space-y-3">
+          <h2 className="font-bold">
+            Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}
+          </h2>
           <p>
-            Disconnecting blocks CRM case and referral access for this account until a new grant is issued.
-            Equipment sync has a separate grant. Existing cases stay in Desk. In-flight requests may finish.
+            Checked {new Date(data.asOf).toLocaleTimeString()} ·{' '}
+            <button className="underline" onClick={() => void summary.refetch()}>
+              Refresh
+            </button>
           </p>
-          <label>
-            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> I
-            understand this affects everyone on this account.
-          </label>
-          <button disabled={!confirm || busy} className={action} onClick={() => void disconnect()}>
-            Disconnect account
-          </button>
-        </details>
+          {review && data.review && (
+            <p>
+              Sales referrals · {data.review.pending} awaiting review · {data.review.accepted} linked to deals
+              · {data.review.declined} declined
+              {data.review.oldest && (
+                <> · Waiting since {new Date(data.review.oldest).toLocaleDateString()}</>
+              )}
+            </p>
+          )}
+          {data.cases.map((c) => (
+            <div key={c.id}>
+              <div className="flex flex-wrap justify-between gap-3 border-b border-outline-variant py-2">
+                <strong>#{c.number}</strong>
+                <span>{c.status}</span>
+                <span>{c.priority}</span>
+                <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
+              </div>
+              {data.conversation && (
+                <Conversation
+                  base={url}
+                  contactId={contactId}
+                  caseId={c.id}
+                  number={c.number}
+                  canReply={!!data.reply && canReply}
+                  identity={JSON.stringify(key)}
+                />
+              )}
+            </div>
+          ))}
+          {data.total === 0 && <p>No Desk cases for this linked requester.</p>}
+          <div className="flex gap-4">
+            {page > 1 && <button onClick={() => setPage(page - 1)}>Previous</button>}
+            {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>Next</button>}
+          </div>
+          {create &&
+            data.create &&
+            data.pending?.map((p) => (
+              <p key={p.intentId}>
+                Unconfirmed request from {new Date(p.createdAt).toLocaleString()} ·{' '}
+                <button disabled={busy} className="underline" onClick={() => void recover(p.intentId)}>
+                  Check existing case
+                </button>
+              </p>
+            ))}
+          {create && data.create && (
+            <details>
+              <summary className="cursor-pointer font-semibold">Open a case in Desk</summary>
+              <form
+                className="mt-3 grid max-w-xl gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submit(e.currentTarget);
+                }}
+              >
+                <label className="grid">
+                  Subject
+                  <input className={field} name="subject" minLength={3} maxLength={150} required />
+                </label>
+                <label className="grid">
+                  Details shared with Desk
+                  <textarea className={field} name="description" maxLength={3000} required />
+                </label>
+                <label className="grid">
+                  Priority
+                  <select className={field} name="priority" defaultValue="MEDIUM">
+                    <option value="LOW">Low</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HIGH">High</option>
+                  </select>
+                </label>
+                <button className={action} disabled={busy}>
+                  Submit to Desk
+                </button>
+              </form>
+            </details>
+          )}
+          {review &&
+            data.referrals &&
+            (queue.isError ? (
+              <p>Referrals unavailable.</p>
+            ) : (
+              queue.data?.map((r) => (
+                <form
+                  key={r.id}
+                  className="flex flex-wrap items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void decide(r.id, String(new FormData(e.currentTarget).get('dealId')));
+                  }}
+                >
+                  <p className="w-full">Desk referral · {r.reason}</p>
+                  <select className={field} aria-label="Your deal" name="dealId" required defaultValue="">
+                    <option disabled value="">
+                      Select your deal
+                    </option>
+                    {deals
+                      .filter((d) => d.ownerId === actor)
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                  </select>
+                  <button className={action} disabled={busy}>
+                    Accept and link
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => void decide(r.id, '')}>
+                    Decline
+                  </button>
+                </form>
+              ))
+            ))}
+          <p role="status">{notice}</p>
+        </div>
       )}
+      {settings}
       <h2 className="font-bold">CRM tickets</h2>
     </section>
   );
@@ -281,12 +347,14 @@ type PublicMessage = {
   attachments?: { id: string; filename: string; sizeBytes: number }[];
 };
 function Conversation({
+  contactId,
   base,
   caseId,
   number,
   canReply,
   identity,
 }: {
+  contactId: string;
   base: string;
   caseId: string;
   number: string | number;
@@ -306,7 +374,14 @@ function Conversation({
     refetchInterval: 30000,
     queryFn: ({ signal }) =>
       api.get<{ messages: PublicMessage[]; total: number }>(
-        base + '/conversation?' + new URLSearchParams({ caseId, page: String(page), limit: '10' }),
+        base +
+          '/conversation?' +
+          new URLSearchParams({
+            ...(contactId ? { contactId } : {}),
+            caseId,
+            page: String(page),
+            limit: '10',
+          }),
         { signal },
       ),
   });
@@ -315,7 +390,9 @@ function Conversation({
     setStatus('');
     try {
       const file = await api.get<{ contentBase64: string; mimeType: string; filename: string }>(
-        base + '/attachment?' + new URLSearchParams({ caseId, messageId, attachmentId }),
+        base +
+          '/attachment?' +
+          new URLSearchParams({ ...(contactId ? { contactId } : {}), caseId, messageId, attachmentId }),
       );
       const bytes = Uint8Array.from(atob(file.contentBase64), (ch) => ch.charCodeAt(0));
       const link = document.createElement('a');
@@ -336,7 +413,12 @@ function Conversation({
     try {
       const intentId = sessionStorage.getItem(key) ?? crypto.randomUUID();
       sessionStorage.setItem(key, intentId);
-      await api.post(base + '/reply', { intentId, caseId, body: new FormData(form).get('body') });
+      await api.post(base + '/reply', {
+        ...(contactId ? { contactId } : {}),
+        intentId,
+        caseId,
+        body: new FormData(form).get('body'),
+      });
       sessionStorage.removeItem(key);
       form.reset();
       setStatus('Public reply confirmed.');

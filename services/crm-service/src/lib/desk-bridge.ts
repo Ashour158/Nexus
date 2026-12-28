@@ -4,6 +4,7 @@ import { checkCommercialAccess, NexusError, runInTenantScope } from '@nexus/serv
 import type { CrmPrisma } from '../prisma.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const identity = { contactId: id.optional() };
 const uuid = z.string().uuid();
 const grants = z.array(
   z.object({
@@ -27,6 +28,11 @@ const grants = z.array(
     links: z.array(
       z.object({
         accountId: id,
+        requesters: z
+          .array(z.object({ contactId: id, confirmed: z.literal(true) }).strict())
+          .min(1)
+          .max(100)
+          .optional(),
         confirmed: z.literal(true),
         crmActors: z.array(id),
         deskActors: z.array(id),
@@ -58,9 +64,12 @@ const envelope = z
     payload: z.unknown(),
   })
   .strict();
-const referral = z.object({ intentId: uuid, caseId: id, reason: z.string().trim().min(1).max(500) }).strict();
+const referral = z
+  .object({ ...identity, intentId: uuid, caseId: id, reason: z.string().trim().min(1).max(500) })
+  .strict();
 export const createCase = z
   .object({
+    ...identity,
     intentId: uuid,
     subject: z.string().trim().min(3).max(150),
     description: z.string().trim().min(1).max(3000),
@@ -69,6 +78,7 @@ export const createCase = z
   .strict();
 export const pageQuery = z
   .object({
+    ...identity,
     page: z.coerce.number().int().min(1).max(10000).default(1),
     limit: z.coerce.number().int().min(1).max(50).default(10),
   })
@@ -106,6 +116,15 @@ export function connection(tenantId: string, accountId: string) {
   const active = matches[0]!;
   check(pairs.filter((p) => p.pairId === active.pair.pairId || p.secret === active.pair.secret).length === 1);
   check(Date.parse(active.pair.expiresAt) > Date.now());
+  for (const r of active.link.requesters ?? []) {
+    check(
+      pairs
+        .filter((p) => p.crmTenantId === tenantId)
+        .flatMap((p) => p.links)
+        .flatMap((l) => l.requesters ?? [])
+        .filter((other) => other.contactId === r.contactId).length === 1,
+    );
+  }
   return active;
 }
 type Active = NonNullable<ReturnType<typeof connection>>;
@@ -115,6 +134,24 @@ export async function ensureLinked(db: CrmPrisma, active: Active) {
     where: { tenantId, pairId, epoch, kind: 'UNLINK', accountId: active.link.accountId },
   });
   check(!revoked);
+}
+async function verifyContact(db: CrmPrisma, active: Active, contactId?: string) {
+  if (!active.link.requesters) {
+    check(contactId === undefined);
+    return;
+  }
+  check(contactId && active.link.requesters.some((r) => r.contactId === contactId));
+  check(
+    await db.contact.findFirst({
+      where: {
+        id: contactId,
+        tenantId: active.pair.crmTenantId,
+        accountId: active.link.accountId,
+        deletedAt: null,
+      },
+      select: { id: true },
+    }),
+  );
 }
 const fileType = z.enum(['application/pdf', 'image/png', 'image/jpeg']);
 const filename = z
@@ -133,10 +170,11 @@ const message = z.object({
 const requests = {
   create: createCase,
   summary: pageQuery,
-  receipt: z.object({ intentId: uuid }).strict(),
+  receipt: z.object({ ...identity, intentId: uuid }).strict(),
   conversation: pageQuery.extend({ caseId: id }),
   reply: z
     .object({
+      ...identity,
       caseId: id,
       intentId: uuid,
       body: z
@@ -147,7 +185,7 @@ const requests = {
         .refine((s) => !s.includes('\0')),
     })
     .strict(),
-  attachment: z.object({ caseId: id, messageId: id, attachmentId: id }).strict(),
+  attachment: z.object({ ...identity, caseId: id, messageId: id, attachmentId: id }).strict(),
 };
 function sign(secret: string, body: unknown) {
   return createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex');
@@ -169,7 +207,16 @@ async function claim(
   const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
   try {
     return await db.deskReceipt.create({
-      data: { ...key, actorId, accountId, digest, reason, remoteId, status: 'PENDING' },
+      data: {
+        ...key,
+        contactId: z.object(identity).parse(payload).contactId,
+        actorId,
+        accountId,
+        digest,
+        reason,
+        remoteId,
+        status: 'PENDING',
+      },
     });
   } catch (e) {
     if ((e as { code?: string }).code !== 'P2002') throw e;
@@ -204,24 +251,39 @@ export async function receive(db: CrmPrisma, body: unknown, signature: unknown, 
     });
     check(account);
     await ensureLinked(db, active);
+    const { contactId } = z.object(identity).parse(payload);
+    await verifyContact(db, active, contactId);
     await claim(db, tenantId, pairId, epoch, actorId, accountId, 'NONCE', requestId, {});
     await db.deskReceipt.deleteMany({
       where: { tenantId, kind: 'NONCE', createdAt: { lt: new Date(Date.now() - 300000) } },
     });
     if (operation === 'account') {
-      z.object({}).strict().parse(payload);
-      return { accountId, name: account.name };
+      z.object(identity).strict().parse(payload);
+      return { contactId, accountId, name: account.name };
     }
     if (operation === 'referrals') {
-      const { caseId } = z.object({ caseId: id }).strict().parse(payload);
+      const { caseId } = z
+        .object({ ...identity, caseId: id })
+        .strict()
+        .parse(payload);
       const rows = await db.deskReceipt.findMany({
-        where: { tenantId, pairId, epoch, kind: 'REFERRAL', actorId, accountId, remoteId: caseId },
+        where: {
+          tenantId,
+          pairId,
+          epoch,
+          kind: 'REFERRAL',
+          actorId,
+          contactId: contactId ?? null,
+          accountId,
+          remoteId: caseId,
+        },
         orderBy: { createdAt: 'desc' },
         take: 50,
         select: { id: true, status: true },
       });
       return {
         accountId,
+        contactId,
         caseId,
         referrals: rows.map((row) => ({ referralId: row.id, status: row.status })),
       };
@@ -241,7 +303,7 @@ export async function receive(db: CrmPrisma, body: unknown, signature: unknown, 
       data.reason,
       data.caseId,
     );
-    return { accountId, referralId: row.id, status: row.status };
+    return { contactId, accountId, referralId: row.id, status: row.status };
   });
 }
 export async function dispatch(
@@ -261,11 +323,21 @@ export async function dispatch(
   await ensureLinked(db, active);
   const { pairId, epoch, deskOrigin, secret, deskTenantId } = active.pair;
   const data = requests[operation].parse(payload);
+  await verifyContact(db, active, data.contactId);
   let receipt;
   if ('intentId' in data) {
     if (operation === 'receipt') {
       receipt = await db.deskReceipt.findFirst({
-        where: { tenantId, pairId, epoch, actorId, accountId, kind: 'CREATE', intentId: data.intentId },
+        where: {
+          tenantId,
+          pairId,
+          epoch,
+          actorId,
+          accountId,
+          kind: 'CREATE',
+          contactId: data.contactId ?? null,
+          intentId: data.intentId,
+        },
       });
       check(receipt, 403);
     } else
@@ -330,6 +402,8 @@ export async function dispatch(
         current.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
     );
     await ensureLinked(db, current);
+    await verifyContact(db, current, data.contactId);
+    check(z.object(identity).parse(result).contactId === data.contactId, 503);
     if ('caseId' in data) {
       const bound = z.object({ accountId: z.literal(accountId), caseId: z.literal(data.caseId) });
       if ('attachmentId' in data) {

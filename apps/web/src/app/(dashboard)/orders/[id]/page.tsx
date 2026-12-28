@@ -88,6 +88,17 @@ function OrderActions({ order }: { order: SalesOrder }) {
           {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>{remainderOnly ? 'Cancel remaining quantities' : 'Cancel order'}</Button>}
         </div>}
       </div>
+      {order.serviceEstimate && <section className="rounded border p-3">
+        <h3 className="font-medium">Service billing</h3>
+        {order.serviceEstimate.ticketId && <Link className="underline" href={'/tickets/' + order.serviceEstimate.ticketId}>Review ticket</Link>}
+        {order.serviceEstimate.approvedAt ? <p>Released on {formatDate(order.serviceEstimate.approvedAt)}</p> : <>
+          <p>Resolve the ticket and finish delivery. A separate approver must review the final charges.</p>
+          {canApprove && order.serviceEstimate.ticketId && order.serviceEstimate.canRelease && ['FULFILLED', 'CLOSED'].includes(order.status) &&
+            <Button disabled={disabled} onClick={() => command.mutate({ action: 'release', updatedAt: order.updatedAt })}>
+              Approve billing · {formatCurrency(order.total, order.currency)}
+            </Button>}
+        </>}
+      </section>}
       {acceptedUnits.length > 0 && <details>
         <summary className="cursor-pointer font-medium">Accepted equipment ({acceptedUnits.length})</summary>
         <ul>{acceptedUnits.map(unit => <li key={unit.id} className="border-t border-outline-variant py-2">
@@ -241,7 +252,7 @@ function AuthorizedOrderDetailPage(): JSX.Element {
             </div>
             <div className="flex flex-col items-end gap-2">
               {order.invoice && <Link className="text-primary underline" href={`/invoices/${order.invoice.id}`}>Open invoice · {order.invoice.invoiceNumber}</Link>}
-              {canInvoice && !order.invoice && <Button
+              {canInvoice && !order.invoice && (!order.serviceEstimate || order.serviceEstimate.approvedAt) && <Button
                 variant="primary"
                 onClick={handleCreateInvoice}
                 disabled={createInvoice.isPending || !INVOICEABLE.has(order.status) || schedule.data !== null || schedule.isError}

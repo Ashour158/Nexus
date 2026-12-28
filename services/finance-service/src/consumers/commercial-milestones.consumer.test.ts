@@ -37,6 +37,7 @@ describe('commercial milestones', () => {
       salesOrder: { findFirst: vi.fn().mockResolvedValueOnce({ status: 'CANCELLED' })
         .mockResolvedValue({ status: 'CONFIRMED', quoteId: 'q' }) },
       invoice: { findFirst: vi.fn().mockResolvedValueOnce({ id: 'void' }).mockResolvedValue(null) },
+      serviceEstimate: { findFirst: vi.fn().mockResolvedValue(null) },
       paymentSchedule: { findFirst: vi.fn().mockResolvedValueOnce({ id: 'scheduled' }).mockResolvedValue(null) },
     } as unknown as FinancePrisma;
     const draft = vi.fn();

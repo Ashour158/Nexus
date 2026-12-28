@@ -184,3 +184,31 @@ it('reconciles after a lost tab without creating a new case', async () => {
   await screen.findByText('Desk case T-15 confirmed.');
   expect(mock.post).toHaveBeenCalledWith(url + '/recover', { intentId: 'uuid' });
 });
+
+it('waits for a confirmed contact choice and clears the previous case list on switching', async () => {
+  const contacts = [
+    { id: 'one', name: 'Rana' },
+    { id: 'two', name: 'Salma' },
+  ];
+  mock.get
+    .mockResolvedValueOnce({ connected: true, contacts })
+    .mockResolvedValueOnce({
+      ...summary,
+      contacts,
+      cases: [
+        { id: 'c', number: 985, priority: 'HIGH', status: 'OPEN', updatedAt: new Date().toISOString() },
+      ],
+    })
+    .mockResolvedValue({ ...summary, contacts, cases: [], total: 0 });
+  mount();
+  const picker = await screen.findByRole('combobox', { name: 'Desk contact' });
+  expect(screen.queryByText(/No Desk cases/)).toBeNull();
+  fireEvent.change(picker, { target: { value: 'one' } });
+  await screen.findByText('#985');
+  expect(mock.get).toHaveBeenCalledWith(url + '?page=1&contactId=one', expect.anything());
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Desk contact' }), {
+    target: { value: 'two' },
+  });
+  await screen.findByText(/No Desk cases/);
+  expect(screen.queryByText('#985')).toBeNull();
+});

@@ -1,3 +1,4 @@
+import { approveServiceBilling, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -138,6 +139,40 @@ export async function registerOrdersRoutes(
         }
       );
 
+      r.get('/service-estimates/by-ticket/:ticketId', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.READ), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        const { ticketId } = z.object({ ticketId: serviceTicket }).parse(request.params);
+        const jwt = request.user as JwtPayload;
+        const tenantId = jwt.tenantId;
+        const row = await prisma.serviceEstimate.findFirst({ where: { tenantId, ticketId } });
+        if (!row) return reply.send({ success: true, data: { linked: false } });
+        await verifyServiceTicket(tenantId, ticketId, row.accountId, request.headers.authorization);
+        await guardOrderRecord(prisma, jwt, row.quoteId, PERMISSIONS.QUOTES.READ, 'quote');
+        const quote = await prisma.quote.findFirstOrThrow({ where: { tenantId, id: row.quoteId },
+          select: { id: true, quoteNumber: true, status: true, currency: true, total: true } });
+        const order = await prisma.salesOrder.findFirst({ where: { tenantId, quoteId: quote.id, status: { not: 'CANCELLED' } },
+          select: { id: true, orderNumber: true, status: true } });
+        if (order) await guardOrderRecord(prisma, jwt, order.id, PERMISSIONS.QUOTES.READ);
+        const invoice = order && checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)
+          ? await prisma.invoice.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'VOID' } },
+            select: { id: true, invoiceNumber: true, status: true, total: true, paidAmount: true, creditedAmount: true } }) : null;
+        return reply.header('Cache-Control', 'private, no-store').send({
+          success: true, data: { linked: true, quote, order, approvedAt: row.approvedAt, invoice },
+        });
+      });
+
+      r.post('/orders/:id/service-approval', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.APPROVE), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+        const { updatedAt } = z.object({ updatedAt: z.string().datetime() }).strict().parse(request.body);
+        const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+        const data = await approveServiceBilling(prisma, jwt.tenantId, id, jwt.sub, request.headers.authorization, updatedAt);
+        return reply.send({ success: true, data });
+      });
+
       r.get(
         '/orders/:id',
         { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) },
@@ -146,14 +181,20 @@ export async function registerOrdersRoutes(
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ);
           const order = await commercial.getOrder(engineContextFromJwt(request.id, jwt), id);
+          const estimate = order.quoteId && await prisma.serviceEstimate.findFirst({
+            where: { tenantId: jwt.tenantId, quoteId: order.quoteId },
+          });
+          const serviceEstimate = estimate ? { approvedAt: estimate.approvedAt,
+            canRelease: estimate.requestedById !== jwt.sub && order.ownerId !== jwt.sub,
+            ...(checkPermission(jwt.permissions ?? [], PERMISSIONS.TICKETS.READ) && { ticketId: estimate.ticketId }) } : null;
           if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)) {
-            return reply.send({success:true,data:order});
+            return reply.send({success:true,data:{...order,serviceEstimate}});
           }
           const invoice = await prisma.invoice.findFirst({
             where:{tenantId:jwt.tenantId,orderId:id,status:{not:'VOID'},paymentMilestoneId:null},
             select:{id:true,invoiceNumber:true},
           });
-          return reply.send({ success: true, data:{...order,invoice} });
+          return reply.send({ success: true, data:{...order,invoice,serviceEstimate} });
         }
       );
 

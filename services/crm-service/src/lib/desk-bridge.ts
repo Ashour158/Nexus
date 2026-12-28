@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { NexusError, runInTenantScope } from '@nexus/service-utils';
+import { checkCommercialAccess, NexusError, runInTenantScope } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
@@ -30,7 +30,18 @@ const grants = z.array(
         confirmed: z.literal(true),
         crmActors: z.array(id),
         deskActors: z.array(id),
-        scopes: z.array(z.enum(['account', 'referral', 'summary', 'create'])),
+        scopes: z.array(
+          z.enum([
+            'account',
+            'referral',
+            'summary',
+            'create',
+            'conversation',
+            'reply',
+            'attachment',
+            'referrals',
+          ]),
+        ),
       }),
     ),
   }),
@@ -43,7 +54,7 @@ const envelope = z
     accountId: id,
     requestId: uuid,
     issuedAt: z.string().datetime(),
-    operation: z.enum(['account', 'referral']),
+    operation: z.enum(['account', 'referral', 'referrals']),
     payload: z.unknown(),
   })
   .strict();
@@ -97,6 +108,47 @@ export function connection(tenantId: string, accountId: string) {
   check(Date.parse(active.pair.expiresAt) > Date.now());
   return active;
 }
+type Active = NonNullable<ReturnType<typeof connection>>;
+export async function ensureLinked(db: CrmPrisma, active: Active) {
+  const { crmTenantId: tenantId, pairId, epoch } = active.pair;
+  const revoked = await db.deskReceipt.findFirst({
+    where: { tenantId, pairId, epoch, kind: 'UNLINK', accountId: active.link.accountId },
+  });
+  check(!revoked);
+}
+const fileType = z.enum(['application/pdf', 'image/png', 'image/jpeg']);
+const filename = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[^\\/\x00-\x1f\x7f]+$/);
+const file = z.object({ id, filename, mimeType: fileType, sizeBytes: z.number().int().min(1).max(2097152) });
+const message = z.object({
+  id,
+  author: z.enum(['AGENT', 'CUSTOMER']),
+  body: z.string().max(65536),
+  createdAt: z.string().datetime(),
+  attachments: z.array(file).max(32).optional(),
+});
+const requests = {
+  create: createCase,
+  summary: pageQuery,
+  receipt: z.object({ intentId: uuid }).strict(),
+  conversation: pageQuery.extend({ caseId: id }),
+  reply: z
+    .object({
+      caseId: id,
+      intentId: uuid,
+      body: z
+        .string()
+        .trim()
+        .min(1)
+        .max(3000)
+        .refine((s) => !s.includes('\0')),
+    })
+    .strict(),
+  attachment: z.object({ caseId: id, messageId: id, attachmentId: id }).strict(),
+};
 function sign(secret: string, body: unknown) {
   return createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex');
 }
@@ -145,11 +197,13 @@ export async function receive(db: CrmPrisma, body: unknown, signature: unknown, 
       active.link.scopes.includes(operation),
   );
   return runInTenantScope({ tenantId }, async () => {
+    await checkCommercialAccess(tenantId, 'crm-service', '/api/v1/desk-bridge/command');
     const account = await db.account.findFirst({
       where: { id: accountId, tenantId, deletedAt: null },
       select: { name: true },
     });
     check(account);
+    await ensureLinked(db, active);
     await claim(db, tenantId, pairId, epoch, actorId, accountId, 'NONCE', requestId, {});
     await db.deskReceipt.deleteMany({
       where: { tenantId, kind: 'NONCE', createdAt: { lt: new Date(Date.now() - 300000) } },
@@ -157,6 +211,20 @@ export async function receive(db: CrmPrisma, body: unknown, signature: unknown, 
     if (operation === 'account') {
       z.object({}).strict().parse(payload);
       return { accountId, name: account.name };
+    }
+    if (operation === 'referrals') {
+      const { caseId } = z.object({ caseId: id }).strict().parse(payload);
+      const rows = await db.deskReceipt.findMany({
+        where: { tenantId, pairId, epoch, kind: 'REFERRAL', actorId, accountId, remoteId: caseId },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        select: { id: true, status: true },
+      });
+      return {
+        accountId,
+        caseId,
+        referrals: rows.map((row) => ({ referralId: row.id, status: row.status })),
+      };
     }
     const data = referral.parse(payload);
     check(!data.reason.includes('\0'), 422);
@@ -181,17 +249,38 @@ export async function dispatch(
   tenantId: string,
   actorId: string,
   accountId: string,
-  operation: 'summary' | 'create',
+  operation: keyof typeof requests,
   payload: unknown,
 ) {
   const active = connection(tenantId, accountId);
-  check(active && active.link.crmActors.includes(actorId) && active.link.scopes.includes(operation));
+  check(
+    active &&
+      active.link.crmActors.includes(actorId) &&
+      active.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
+  );
+  await ensureLinked(db, active);
   const { pairId, epoch, deskOrigin, secret, deskTenantId } = active.pair;
-  const data = operation === 'create' ? createCase.parse(payload) : pageQuery.parse(payload);
-  const receipt =
-    'intentId' in data
-      ? await claim(db, tenantId, pairId, epoch, actorId, accountId, 'CREATE', data.intentId, data)
-      : null;
+  const data = requests[operation].parse(payload);
+  let receipt;
+  if ('intentId' in data) {
+    if (operation === 'receipt') {
+      receipt = await db.deskReceipt.findFirst({
+        where: { tenantId, pairId, epoch, actorId, accountId, kind: 'CREATE', intentId: data.intentId },
+      });
+      check(receipt, 403);
+    } else
+      receipt = await claim(
+        db,
+        tenantId,
+        pairId,
+        epoch,
+        actorId,
+        accountId,
+        operation === 'reply' ? 'REPLY' : 'CREATE',
+        data.intentId,
+        data,
+      );
+  }
   const body = {
     pairId,
     epoch,
@@ -215,8 +304,70 @@ export async function dispatch(
       },
     });
     check(response.ok, [403, 409, 422].includes(response.status) ? response.status : 503);
-    const result: unknown = await response.json();
-    check(connection(tenantId, accountId)?.pair.epoch === epoch);
+    // Bound untrusted peer responses even if content-length is absent or compressed.
+    const reader = response.body?.getReader();
+    check(reader, 503);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const maxBytes = operation === 'attachment' ? 2900000 : 4194304;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new BridgeError(503);
+      }
+      chunks.push(value);
+    }
+    const result: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const current = connection(tenantId, accountId);
+    check(
+      current &&
+        current.pair.epoch === epoch &&
+        current.pair.pairId === pairId &&
+        current.link.crmActors.includes(actorId) &&
+        current.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
+    );
+    await ensureLinked(db, current);
+    if ('caseId' in data) {
+      const bound = z.object({ accountId: z.literal(accountId), caseId: z.literal(data.caseId) });
+      if ('attachmentId' in data) {
+        const download = bound
+          .extend({
+            messageId: z.literal(data.messageId),
+            attachmentId: z.literal(data.attachmentId),
+            filename,
+            mimeType: fileType,
+            contentBase64: z.string().min(4).max(2796204),
+          })
+          .parse(result);
+        const bytes = Buffer.from(download.contentBase64, 'base64');
+        check(bytes.length <= 2097152 && bytes.toString('base64') === download.contentBase64, 503);
+        return download;
+      }
+      if ('body' in data) {
+        const sent = bound
+          .extend({ message: message.extend({ author: z.literal('AGENT') }).omit({ attachments: true }) })
+          .parse(result);
+        check(receipt);
+        const saved = await db.deskReceipt.updateMany({
+          where: { id: receipt.id, tenantId, OR: [{ remoteId: null }, { remoteId: sent.message.id }] },
+          data: { status: 'CONFIRMED', remoteId: sent.message.id },
+        });
+        check(saved.count === 1, 409);
+        return sent;
+      }
+      const messages = current.link.scopes.includes('attachment')
+        ? message
+        : message.omit({ attachments: true });
+      return bound
+        .extend({
+          messages: z.array(messages).max(requests.conversation.parse(data).limit),
+          total: z.number().int().nonnegative(),
+        })
+        .parse(result);
+    }
     if (!receipt)
       return z
         .object({

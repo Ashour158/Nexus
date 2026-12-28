@@ -92,6 +92,27 @@ function OrderActions({ order }: { order: SalesOrder }) {
         <summary className="cursor-pointer font-medium">Accepted equipment ({acceptedUnits.length})</summary>
         <ul>{acceptedUnits.map(unit => <li key={unit.id} className="border-t border-outline-variant py-2">
           {unit.manufacturer} · {unit.serialNumber} · {unit.site} · {new Date(unit.acceptedAt).toLocaleDateString()}
+          <p className="text-on-surface-variant">
+            {unit.warrantyUntil && <>Warranty through {new Date(unit.warrantyUntil).toISOString().slice(0, 10)} · </>}
+            {unit.maintenanceIntervalDays && <>Maintenance every {unit.maintenanceIntervalDays} days · </>}
+            {!unit.dispatches?.length ? 'Local record' : unit.dispatches.some(job => job.status === 'RETRY')
+              ? 'Desk sync pending retry' : unit.dispatches.some(job => job.status === 'PENDING') ? 'Desk sync pending' : 'Synced with Desk'}
+          </p>
+          {unit.retiredAt ? <p>{acceptedUnits.some(next => next.replacesUnitId === unit.id) ? 'Replaced' : 'Returned'} · {unit.retirementReason}</p>
+            : canChange && canApprove && !mode && <details>
+              <summary className="cursor-pointer text-primary">Return or replace {unit.serialNumber}</summary>
+              <form className="my-2 grid max-w-lg gap-2" onSubmit={event => {
+                event.preventDefault();
+                const values = new FormData(event.currentTarget);
+                command.mutate({ action: 'return', unitId: unit.id,
+                  reason: String(values.get('reason')).trim(), replacementSerial: String(values.get('replacementSerial')).trim() || undefined });
+              }}>
+                <p>Record custody only. Issue any credit separately. Replacements keep the original coverage dates.</p>
+                <label>Reason<input name="reason" required minLength={3} maxLength={250} className="block w-full rounded border bg-surface p-2" /></label>
+                <label>Replacement serial (leave blank for a return)<input name="replacementSerial" maxLength={120} className="block w-full rounded border bg-surface p-2" /></label>
+                <Button type="submit" disabled={disabled}>Confirm return or replacement</Button>
+              </form>
+            </details>}
         </li>)}</ul>
       </details>}
       {canChange && mode && (mode !== 'cancel' || canCancel) && <form className="space-y-3" onSubmit={event => {
@@ -109,12 +130,15 @@ function OrderActions({ order }: { order: SalesOrder }) {
             const manufacturer = String(values.get('maker' + i) ?? '').trim();
             const site = String(values.get('site' + i) ?? '').trim();
             const serials = String(values.get('serials' + i) ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-            if (!serials.length && !manufacturer && !site) continue;
+            const end = String(values.get('warranty' + i) ?? '');
+            const interval = Number(values.get('interval' + i));
+            if (!serials.length && !manufacturer && !site && !end && !interval) continue;
             if (!manufacturer || !site || serials.length !== deliveredQtyByLine[line.key]) {
               setManifestError(line.name + ': Enter a manufacturer, site and one serial per delivered unit.');
               return;
             }
-            units.push(...serials.map(serialNumber => ({ lineId: line.key, manufacturer, site, serialNumber })));
+            units.push(...serials.map(serialNumber => ({ lineId: line.key, manufacturer, site, serialNumber,
+              warrantyUntil: end ? end + 'T23:59:59.000Z' : undefined, maintenanceIntervalDays: interval || undefined })));
           }
           command.mutate({ action: 'deliver', deliveredQtyByLine, units: units.length ? units : undefined }, { onSuccess: reset });
         }
@@ -132,10 +156,13 @@ function OrderActions({ order }: { order: SalesOrder }) {
         </label>
           <details className="my-2 max-w-xl">
             <summary className="cursor-pointer text-primary">Record serials for {line.name} (optional)</summary>
-            <p className="my-2">Only record accepted units. This does not grant warranty coverage.</p>
+            <p className="my-2">Only record accepted units. Use verified service terms. Leave unconfirmed coverage blank.</p>
             <div className="grid gap-2 sm:grid-cols-2">
               <label>Manufacturer<input name={'maker' + i} maxLength={120} className="block w-full rounded border bg-surface p-2" /></label>
               <label>Delivery site<input name={'site' + i} maxLength={240} className="block w-full rounded border bg-surface p-2" /></label>
+              {canApprove && <><label>Warranty through (UTC)<input type="date" name={'warranty' + i} className="block w-full rounded border bg-surface p-2" /></label>
+              <label>Maintenance interval in days<input type="number" min={1} max={3650} step={1} name={'interval' + i} className="block w-full rounded border bg-surface p-2" /></label>
+              </>}
               <label className="sm:col-span-2">Serial numbers, one per line<textarea name={'serials' + i} rows={3} className="block w-full rounded border bg-surface p-2" /></label>
             </div>
           </details>

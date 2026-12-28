@@ -1,11 +1,15 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 
 type Summary = {
   connected: boolean;
+  pending?: { intentId: string; createdAt: string }[];
+  conversation?: boolean;
+  reply?: boolean;
+  expiresAt?: string;
   create: boolean;
   referrals: boolean;
   total: number;
@@ -26,6 +30,10 @@ export function DeskPanel({
   const actor = useAuthStore((s) => s.userId);
   const tenant = useAuthStore((s) => s.tenantId);
   const create = useAuthStore((s) => s.hasPermission('tickets:create'));
+  const canReply = useAuthStore((s) => s.hasPermission('tickets:update'));
+  const canDisconnect = useAuthStore((s) => s.hasPermission('integrations:manage'));
+  const [confirm, setConfirm] = useState(false);
+  const [disconnected, setDisconnected] = useState(false);
   const review = useAuthStore((s) => s.hasPermission('deals:update'));
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
@@ -45,6 +53,42 @@ export function DeskPanel({
     queryFn: ({ signal }) => api.get<Referral[]>(url + '/referrals', { signal }),
   });
   const data = summary.data;
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    const deadline = data?.expiresAt;
+    if (!deadline) return;
+    function expire() {
+      if (Date.parse(deadline!) <= Date.now()) setExpired(true);
+    }
+    expire();
+    const interval = setInterval(expire, 1000);
+    return () => clearInterval(interval);
+  }, [data?.expiresAt]);
+  async function disconnect() {
+    setBusy(true);
+    try {
+      await api.post(url + '/disconnect', { confirmAccountId: accountId });
+      setDisconnected(true);
+    } catch {
+      setNotice('Disconnect not confirmed. Refresh before retrying.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function recover(intentId: string) {
+    setBusy(true);
+    try {
+      const result = await api.post<{ case: { number: string | number } }>(url + '/recover', { intentId });
+      const storageKey = JSON.stringify(key);
+      if (sessionStorage.getItem(storageKey) === intentId) sessionStorage.removeItem(storageKey);
+      setNotice('Desk case ' + result.case.number + ' confirmed.');
+      await summary.refetch();
+    } catch {
+      setNotice('No confirmation available. Ask support to reconcile before filing again.');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(form: HTMLFormElement) {
     setBusy(true);
     const storageKey = JSON.stringify(key);
@@ -83,6 +127,9 @@ export function DeskPanel({
       setBusy(false);
     }
   }
+  if (expired) return <p role="status">Desk access has expired. Refresh after renewal.</p>;
+  if (disconnected)
+    return <p role="status">Desk disconnected for this account. Existing cases remain in Desk.</p>;
   if (summary.isError)
     return (
       <p role="status">
@@ -92,7 +139,9 @@ export function DeskPanel({
   if (!data?.connected) return null;
   return (
     <section aria-label="Nexus Desk" className="mb-6 space-y-3 border-b border-outline-variant pb-5 text-sm">
-      <h2 className="font-bold">Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}</h2>
+      <h2 className="font-bold">
+        Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}
+      </h2>
       <p>
         Checked {new Date(data.asOf).toLocaleTimeString()} ·{' '}
         <button className="underline" onClick={() => void summary.refetch()}>
@@ -100,11 +149,22 @@ export function DeskPanel({
         </button>
       </p>
       {data.cases.map((c) => (
-        <div key={c.id} className="flex flex-wrap justify-between gap-3 border-b border-outline-variant py-2">
-          <strong>#{c.number}</strong>
-          <span>{c.status}</span>
-          <span>{c.priority}</span>
-          <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
+        <div key={c.id}>
+          <div className="flex flex-wrap justify-between gap-3 border-b border-outline-variant py-2">
+            <strong>#{c.number}</strong>
+            <span>{c.status}</span>
+            <span>{c.priority}</span>
+            <span>{new Date(c.updatedAt).toLocaleDateString()}</span>
+          </div>
+          {data.conversation && (
+            <Conversation
+              base={url}
+              caseId={c.id}
+              number={c.number}
+              canReply={!!data.reply && canReply}
+              identity={JSON.stringify(key)}
+            />
+          )}
         </div>
       ))}
       {data.total === 0 && <p>No Desk cases for this linked requester.</p>}
@@ -112,6 +172,16 @@ export function DeskPanel({
         {page > 1 && <button onClick={() => setPage(page - 1)}>Previous</button>}
         {page * 10 < data.total && <button onClick={() => setPage(page + 1)}>Next</button>}
       </div>
+      {create &&
+        data.create &&
+        data.pending?.map((p) => (
+          <p key={p.intentId}>
+            Unconfirmed request from {new Date(p.createdAt).toLocaleString()} ·{' '}
+            <button disabled={busy} className="underline" onClick={() => void recover(p.intentId)}>
+              Check existing case
+            </button>
+          </p>
+        ))}
       {create && data.create && (
         <details>
           <summary className="cursor-pointer font-semibold">Open a case in Desk</summary>
@@ -181,7 +251,159 @@ export function DeskPanel({
           ))
         ))}
       <p role="status">{notice}</p>
+      {canDisconnect && (
+        <details>
+          <summary>Connection settings</summary>
+          {data.expiresAt && <p>Access expires {new Date(data.expiresAt).toLocaleString()}.</p>}
+          <p>
+            Disconnecting blocks CRM case and referral access for this account until a new grant is issued.
+            Equipment sync has a separate grant. Existing cases stay in Desk. In-flight requests may finish.
+          </p>
+          <label>
+            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> I
+            understand this affects everyone on this account.
+          </label>
+          <button disabled={!confirm || busy} className={action} onClick={() => void disconnect()}>
+            Disconnect account
+          </button>
+        </details>
+      )}
       <h2 className="font-bold">CRM tickets</h2>
     </section>
+  );
+}
+
+type PublicMessage = {
+  id: string;
+  author: 'AGENT' | 'CUSTOMER';
+  body: string;
+  createdAt: string;
+  attachments?: { id: string; filename: string; sizeBytes: number }[];
+};
+function Conversation({
+  base,
+  caseId,
+  number,
+  canReply,
+  identity,
+}: {
+  base: string;
+  caseId: string;
+  number: string | number;
+  canReply: boolean;
+  identity: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const key = JSON.stringify([identity, 'thread', caseId]);
+  const thread = useQuery({
+    queryKey: [key, page],
+    enabled: open,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30000,
+    queryFn: ({ signal }) =>
+      api.get<{ messages: PublicMessage[]; total: number }>(
+        base + '/conversation?' + new URLSearchParams({ caseId, page: String(page), limit: '10' }),
+        { signal },
+      ),
+  });
+  async function download(messageId: string, attachmentId: string) {
+    setBusy(true);
+    setStatus('');
+    try {
+      const file = await api.get<{ contentBase64: string; mimeType: string; filename: string }>(
+        base + '/attachment?' + new URLSearchParams({ caseId, messageId, attachmentId }),
+      );
+      const bytes = Uint8Array.from(atob(file.contentBase64), (ch) => ch.charCodeAt(0));
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      const extension =
+        file.mimeType === 'application/pdf' ? 'pdf' : file.mimeType === 'image/png' ? 'png' : 'jpg';
+      link.download = file.filename.replace(/[^a-zA-Z0-9_-]/g, '_') + '.' + extension;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch {
+      setStatus('Attachment unavailable or restricted.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function send(form: HTMLFormElement) {
+    setBusy(true);
+    try {
+      const intentId = sessionStorage.getItem(key) ?? crypto.randomUUID();
+      sessionStorage.setItem(key, intentId);
+      await api.post(base + '/reply', { intentId, caseId, body: new FormData(form).get('body') });
+      sessionStorage.removeItem(key);
+      form.reset();
+      setStatus('Public reply confirmed.');
+      setPage(1);
+      await thread.refetch();
+    } catch {
+      setStatus('Reply not confirmed. Retry with the same text in this tab.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="py-2">
+      <button className="underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Public conversation · #{number}
+      </button>
+      {open &&
+        (thread.isError ? (
+          <p role="alert">
+            Conversation unavailable. <button onClick={() => void thread.refetch()}>Retry</button>
+          </p>
+        ) : !thread.data ? (
+          <p>Loading messages…</p>
+        ) : (
+          <div className="space-y-3 p-3">
+            <p>{thread.data.total} public messages · Newest first</p>
+            {thread.data.messages.map((m) => (
+              <article key={m.id} className="border-l-2 border-outline-variant pl-3">
+                <strong>{m.author === 'CUSTOMER' ? 'Customer' : 'Support'}</strong> ·{' '}
+                {new Date(m.createdAt).toLocaleString()}
+                <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                {m.attachments?.map((file) => (
+                  <button
+                    className="underline"
+                    key={file.id}
+                    disabled={busy}
+                    onClick={() => void download(m.id, file.id)}
+                  >
+                    Download {file.filename}
+                  </button>
+                ))}
+              </article>
+            ))}
+            {page > 1 && <button onClick={() => setPage(page - 1)}>Newer messages</button>}
+            {page * 10 < thread.data.total && (
+              <button onClick={() => setPage(page + 1)}>Older messages</button>
+            )}
+            {canReply && (
+              <form
+                className="grid gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void send(e.currentTarget);
+                }}
+              >
+                <label className="grid">
+                  Public reply visible to the customer
+                  <textarea name="body" maxLength={3000} className={field} disabled={busy} required />
+                </label>
+                <button disabled={busy} className={action}>
+                  Send public reply
+                </button>
+              </form>
+            )}
+            <p role="status">{status}</p>
+          </div>
+        ))}
+    </div>
   );
 }

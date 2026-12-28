@@ -11,7 +11,7 @@ import { createDiscountRequestsService } from '../services/discount-requests.ser
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { createFulfillmentService, deliveryUnits } from '../services/fulfillment.service.js';
+import { createFulfillmentService, deliveryUnits, unitRetirement } from '../services/fulfillment.service.js';
 
 const OrderListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -236,8 +236,25 @@ export async function registerOrdersRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
+          if (parsed.data.units?.some(unit => unit.warrantyUntil || unit.maintenanceIntervalDays)) {
+            requireCancellationGrant(jwt);
+            await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+          }
           const result = await fulfillment.createFulfillment(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.code(201).send({ success: true, data: result });
+        }
+      );
+
+      r.post(
+        '/orders/:id/units/:unitId/return',
+        { preHandler: [requirePermission(PERMISSIONS.QUOTES.UPDATE), requirePermission(PERMISSIONS.QUOTES.APPROVE)] },
+        async (request, reply) => {
+          const { id, unitId } = z.object({ id: z.string().min(1), unitId: z.string().cuid() }).parse(request.params);
+          const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+          const result = await fulfillment.retireUnit(engineContextFromJwt(request.id, jwt), id, unitId, unitRetirement.parse(request.body));
+          return reply.send({ success: true, data: result });
         }
       );
 

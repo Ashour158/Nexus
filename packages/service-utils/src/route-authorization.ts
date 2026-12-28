@@ -245,7 +245,13 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   if (kind === 'read' && calendarPath === '/tickets/renewal-risk') {
     return { enforced: true, kind, resources: ['contracts'], read: [PERMISSIONS.CONTRACTS.READ], write: [] };
   }
-  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk$/.test(calendarPath ?? '')) {
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/reply$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.UPDATE] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/disconnect$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['integrations'], read: [], write: [PERMISSIONS.INTEGRATIONS.MANAGE] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk(?:\/recover)?$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.CREATE] };
   }
   if (method.toUpperCase() === 'PATCH' && /^\/accounts\/[^/]+\/desk\/referrals\/[^/]+$/.test(calendarPath ?? '')) {

@@ -39,7 +39,16 @@ async function exercise() {
         accountId,
         crmActors: [actorId],
         deskActors: ['agent'],
-        scopes: ['summary', 'create', 'referral', 'account'],
+        scopes: [
+          'summary',
+          'create',
+          'referral',
+          'account',
+          'conversation',
+          'reply',
+          'referrals',
+          'attachment',
+        ],
       },
     ],
   };
@@ -86,6 +95,27 @@ async function exercise() {
         privateNote: 'never project',
       };
       if (call.operation === 'summary') return Response.json({ accountId, cases: [item], total: 1 });
+      const message = {
+        id: 'm1',
+        body: 'Hello',
+        author: 'AGENT',
+        createdAt: call.issuedAt,
+        internalNote: 'hidden',
+      };
+      if (call.operation === 'receipt') return Response.json({ accountId, case: item });
+      if (call.operation === 'conversation')
+        return Response.json({ accountId, caseId: 'case1', messages: [message], total: 1 });
+      if (call.operation === 'attachment')
+        return Response.json({
+          accountId,
+          caseId: 'case1',
+          messageId: 'm1',
+          attachmentId: 'a1',
+          filename: 'a.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: 'JVBERg==',
+        });
+      if (call.operation === 'reply') return Response.json({ accountId, caseId: 'case1', message });
       effects.add(call.payload.intentId);
       if (lost) {
         lost = false;
@@ -112,6 +142,20 @@ async function exercise() {
         payload: { ...payload, intentId: randomUUID() },
       });
       assert.equal(probe.statusCode, canCreate ? 200 : 403, profile + probe.body);
+      const thread = await app.inject({
+        method: 'GET',
+        url: path + '/conversation?caseId=case1',
+        headers: auth(),
+      });
+      assert.equal(thread.statusCode, canView ? 200 : 403, profile + thread.body);
+      if (canView) assert.equal(thread.json().data.messages[0].internalNote, undefined);
+      const reply = await app.inject({
+        method: 'POST',
+        url: path + '/reply',
+        headers: auth(),
+        payload: { caseId: 'case1', intentId: randomUUID(), body: 'Hello' },
+      });
+      assert.equal(reply.statusCode, canCreate ? 200 : 403, profile + reply.body);
       console.log(profile, response.statusCode, referrals.statusCode, probe.statusCode);
     }
     effects.clear();
@@ -126,6 +170,27 @@ async function exercise() {
     permissions = full;
     const lostResponse = await post();
     assert.equal(lostResponse.statusCode, 503, lostResponse.body);
+    assert.equal((await read()).json().data.pending.length, 1);
+    const recover = await app.inject({
+      method: 'POST',
+      url: path + '/recover',
+      headers: auth(),
+      payload: { intentId: payload.intentId },
+    });
+    assert.equal(recover.statusCode, 200, recover.body);
+    assert.equal((await read()).json().data.pending.length, 0);
+    const file = await app.inject({
+      method: 'GET',
+      url: path + '/attachment?caseId=case1&messageId=m1&attachmentId=a1',
+      headers: auth(),
+    });
+    assert.equal(file.statusCode, 200, file.body);
+    const mismatch = await app.inject({
+      method: 'GET',
+      url: path + '/attachment?caseId=case1&messageId=m1&attachmentId=diff',
+      headers: auth(),
+    });
+    assert.equal(mismatch.statusCode, 503);
     assert.equal((await post()).statusCode, 200);
     payload.subject = 'Different';
     assert.equal((await post()).statusCode, 409);
@@ -192,6 +257,23 @@ async function exercise() {
     );
     assert.equal((await decide()).statusCode, 200);
     assert.equal((await decide()).statusCode, 409);
+    Object.assign(body, { requestId: randomUUID(), operation: 'referrals', payload: { caseId: 'case1' } });
+    assert.equal((await send()).json().referrals[0].status, 'DECLINED');
+    const unlink = () =>
+      app.inject({
+        method: 'POST',
+        url: path + '/disconnect',
+        headers: auth(),
+        payload: { confirmAccountId: accountId },
+      });
+    assert.equal((await unlink()).statusCode, 403);
+    permissions = ['*'];
+    const revoked = await unlink();
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal((await read()).statusCode, 403);
+    body.requestId = randomUUID();
+    assert.equal((await send()).statusCode, 403);
+    pair.epoch++;
     pair.links[0].crmActors = [];
     process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
     assert.equal((await read()).statusCode, 403);

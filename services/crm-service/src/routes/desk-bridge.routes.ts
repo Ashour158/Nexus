@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { CrmPrisma } from '../prisma.js';
 import { canReadAccountDetail } from '../lib/sharing.js';
 import { resolveSubordinateIds } from '../lib/access-context.js';
-import { BridgeError, connection, dispatch, receive } from '../lib/desk-bridge.js';
+import { ensureLinked, BridgeError, connection, dispatch, receive } from '../lib/desk-bridge.js';
 
 export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
   const read = [requirePermission(P.ACCOUNTS.READ), requirePermission(P.TICKETS.READ)];
@@ -29,6 +29,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       throw new BridgeError(403);
     const grant = connection(jwt.tenantId, id);
     if (grant && !grant.link.crmActors.includes(jwt.sub)) throw new BridgeError(403);
+    if (grant) await ensureLinked(db, grant);
     return { tenantId: jwt.tenantId, actor: jwt.sub, id, grant };
   }
   app.post('/api/v1/desk-bridge/command', { bodyLimit: 16384 }, async (req, reply) => {
@@ -47,21 +48,96 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     const { tenantId, actor, id, grant } = await scope(req);
     if (!grant) return { success: true, data: { connected: false } };
     const result = await dispatch(db, tenantId, actor, id, 'summary', req.query);
+    const pending = await db.deskReceipt.findMany({
+      where: {
+        tenantId,
+        pairId: grant.pair.pairId,
+        epoch: grant.pair.epoch,
+        accountId: id,
+        actorId: actor,
+        kind: 'CREATE',
+        status: 'PENDING',
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 20,
+      select: { intentId: true, createdAt: true },
+    });
     return {
       success: true,
       data: {
         ...result,
         connected: true,
+        pending,
+        conversation: grant.link.scopes.includes('conversation'),
+        reply: grant.link.scopes.includes('reply'),
+        expiresAt: grant.pair.expiresAt,
         create: grant.link.scopes.includes('create'),
         referrals: grant.link.scopes.includes('referral'),
         asOf: new Date().toISOString(),
       },
     };
   });
-  app.post('/api/v1/accounts/:id/desk', { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] }, async (req) => {
+  app.post(
+    '/api/v1/accounts/:id/desk',
+    { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] },
+    async (req) => {
+      const { tenantId, actor, id } = await scope(req);
+      return { success: true, data: await dispatch(db, tenantId, actor, id, 'create', req.body) };
+    },
+  );
+  app.post(
+    '/api/v1/accounts/:id/desk/recover',
+    { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] },
+    async (req) => {
+      const { tenantId, actor, id } = await scope(req);
+      return { success: true, data: await dispatch(db, tenantId, actor, id, 'receipt', req.body) };
+    },
+  );
+  app.get('/api/v1/accounts/:id/desk/conversation', { preHandler: read }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const { tenantId, actor, id } = await scope(req);
-    return { success: true, data: await dispatch(db, tenantId, actor, id, 'create', req.body) };
+    return { success: true, data: await dispatch(db, tenantId, actor, id, 'conversation', req.query) };
   });
+  app.get('/api/v1/accounts/:id/desk/attachment', { preHandler: read }, async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { tenantId, actor, id } = await scope(req);
+    return { success: true, data: await dispatch(db, tenantId, actor, id, 'attachment', req.query) };
+  });
+  app.post(
+    '/api/v1/accounts/:id/desk/reply',
+    { preHandler: [...read, requirePermission(P.TICKETS.UPDATE)] },
+    async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { tenantId, actor, id } = await scope(req);
+      return { success: true, data: await dispatch(db, tenantId, actor, id, 'reply', req.body) };
+    },
+  );
+  app.post(
+    '/api/v1/accounts/:id/desk/disconnect',
+    { preHandler: [...read, requirePermission(P.INTEGRATIONS.MANAGE)] },
+    async (req) => {
+      const { tenantId, actor, id, grant } = await scope(req);
+      const { confirmAccountId } = z
+        .object({ confirmAccountId: z.literal(id) })
+        .strict()
+        .parse(req.body);
+      if (!grant) throw new BridgeError(403);
+      await db.deskReceipt.create({
+        data: {
+          tenantId,
+          actorId: actor,
+          accountId: id,
+          pairId: grant.pair.pairId,
+          epoch: grant.pair.epoch,
+          kind: 'UNLINK',
+          intentId: confirmAccountId,
+          status: 'REVOKED',
+          digest: 'revoked',
+        },
+      });
+      return { success: true, data: { connected: false } };
+    },
+  );
   async function referrals(req: FastifyRequest) {
     const { tenantId, actor, id, grant } = await scope(req);
     if (!grant?.link.scopes.includes('referral')) throw new BridgeError(403);

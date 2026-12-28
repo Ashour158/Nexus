@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { dispatchAssets } from '../workers/desk-assets.worker.js';
+import { createHmac, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { createTestEngineContext } from '@nexus/domain-core';
 import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
@@ -59,7 +60,11 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         expect(await db.salesOrder.count({ where })).toBe(1);
         const deliveredQtyByLine = { 'order-line-0': 1, 'order-line-1': 2 };
         if (currency === 'KWD') {
-          const unit = { lineId: 'order-line-0', manufacturer: 'Example', site: 'Site A', serialNumber: 'x01' };
+          const pair = { pairId: 'confirmed', epoch: 1, crmTenantId: tenantId, deskTenantId: 'desk',
+            deskOrigin: 'https://assets.example.test', secret: randomUUID(), expiresAt: new Date(Date.now() + 600000).toISOString(),
+            links: [{ accountId, confirmed: true, crmActors: [actor.userId], scopes: ['units'] }] };
+          vi.stubEnv('NEXUS_DESK_ASSETS', JSON.stringify([pair]));
+          const unit = { warrantyUntil: '2099-12-31T23:59:59.000Z', maintenanceIntervalDays: 90, lineId: 'order-line-0', manufacturer: 'Example', site: 'Site A', serialNumber: 'x01' };
           const accept = () => delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine, units: [unit] });
           await expect(delivery.createFulfillment(ctx, order.id, {
             deliveredQtyByLine, units: [{ ...unit, lineId: 'order-line-1' }],
@@ -77,6 +82,44 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(delivery.createFulfillment(ctx, order.id, {
             deliveredQtyByLine, units: [{ ...unit, serialNumber: 'X01', site: 'Site B' }],
           })).rejects.toThrow(/already registered/);
+          const first = await db.deliveredUnit.findFirstOrThrow({ where });
+          const received: { payload: { eventId: string; action: string }; requestId: string }[] = [];
+          const send: typeof fetch = async (target, options) => {
+            expect(target).toBe('https://assets.example.test/api/v1/assets/crm/units');
+            const body = String(options?.body);
+            const headers = new Headers(options?.headers);
+            expect(headers.get('x-tenant-id')).toBe('desk');
+            expect(headers.get('x-nexus-signature')).toBe(createHmac('sha256', pair.secret).update(body).digest('hex'));
+            const envelope = JSON.parse(body);
+            const { eventId, unitId, action } = envelope.payload;
+            received.push(envelope);
+            if (received.length === 1) throw new Error('lost response');
+            return Response.json({ eventId, unitId, assetId: 'asset-' + unitId, status: action === 'RETURNED' ? 'RETURNED' : 'ACTIVE' });
+          };
+          const retry = () => db.deskUnitDispatch.updateMany({ where: { tenantId, status: 'RETRY' }, data: { nextAt: new Date(0) } });
+          expect(await dispatchAssets(db, tenantId, send)).toBe(1);
+          await retry();
+          vi.stubEnv('NEXUS_DESK_ASSETS', JSON.stringify([{ ...pair, epoch: 2 }]));
+          expect(await dispatchAssets(db, tenantId, send)).toBe(1);
+          expect(received).toHaveLength(1);
+          await retry();
+          vi.stubEnv('NEXUS_DESK_ASSETS', JSON.stringify([pair]));
+          await Promise.all([dispatchAssets(db, tenantId, send), dispatchAssets(db, tenantId, send)]);
+          expect(received).toHaveLength(2);
+          expect(received[1].payload).toEqual(received[0].payload);
+          expect(received[1].requestId).not.toBe(received[0].requestId);
+          expect(received[1].payload).toMatchObject({ action: 'ACCEPTED', warrantyUntil: unit.warrantyUntil, maintenanceIntervalDays: 90 });
+          const swap = () => delivery.retireUnit(ctx, order.id, first.id, { reason: 'Faulty unit', replacementSerial: 'x02' });
+          const [swapped, repeated] = await Promise.all([swap(), swap()]);
+          expect(swapped.replacementId).toBe(repeated.replacementId);
+          expect(swapped.replay).not.toBe(repeated.replay);
+          await expect(delivery.retireUnit(ctx, order.id, first.id, { reason: 'Conflict' })).rejects.toThrow(/already been/);
+          expect(await dispatchAssets(db, tenantId, send)).toBe(0);
+          expect(received[2].payload).toMatchObject({ action: 'SWAPPED', replacesUnitId: first.id, serialNumber: 'X02', maintenanceIntervalDays: 90 });
+          await delivery.retireUnit(ctx, order.id, swapped.replacementId!, { reason: 'Returned to depot' });
+          expect(await dispatchAssets(db, tenantId, send)).toBe(0);
+          expect(received[3].payload).toMatchObject({ action: 'RETURNED', unitId: swapped.replacementId });
+          expect(await db.deskUnitDispatch.count({ where: { tenantId, status: 'SENT' } })).toBe(3);
         } else await delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine });
         await expect(delivery.createFulfillment(ctx, order.id, { deliveredQtyByLine: { 'order-line-0': 2 } })).rejects.toThrow(/exceeds/);
         await expect(commercial.cancelOrder(ctx, order.id, 'Whole order')).rejects.toThrow(/deliveries/);
@@ -118,6 +161,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
       await raw.invoiceCredit.deleteMany({ where });
       await raw.payment.deleteMany({ where });
       await raw.invoice.deleteMany({ where });
+      await raw.deskUnitDispatch.deleteMany({ where });
       await raw.deliveredUnit.deleteMany({ where });
       await raw.salesOrder.deleteMany({ where });
       await raw.quote.deleteMany({ where });

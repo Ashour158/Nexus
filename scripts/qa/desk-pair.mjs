@@ -21,7 +21,9 @@ export function prepare(inventory, now = Date.now()) {
   requireValid(Array.isArray(inventory) && inventory.length > 0);
   const seen = new Set(),
     crm = [],
-    desk = [];
+    desk = [],
+    finance = [],
+    assets = [];
   function unique(...key) {
     const k = JSON.stringify(key);
     requireValid(!seen.has(k));
@@ -48,7 +50,8 @@ export function prepare(inventory, now = Date.now()) {
       secret: randomBytes(32).toString('hex'),
     };
     const crmLinks = [],
-      deskLinks = [];
+      deskLinks = [],
+      unitLinks = [];
     for (const link of links) {
       const { confirmed, accountId, requesterId, requesterEmail, scopes, crmActors, deskActors } = link;
       requireValid(confirmed === true && identifier(accountId) && identifier(requesterId));
@@ -57,7 +60,19 @@ export function prepare(inventory, now = Date.now()) {
       unique('requester', deskTenantId, requesterId);
       requireValid(
         actors(scopes).length &&
-          scopes.every((x) => ['account', 'summary', 'create', 'referral'].includes(x)),
+          scopes.every((x) =>
+            [
+              'account',
+              'summary',
+              'create',
+              'referral',
+              'conversation',
+              'attachment',
+              'reply',
+              'referrals',
+              'units',
+            ].includes(x),
+          ),
       );
       requireValid(!scopes.includes('create') || scopes.includes('summary'));
       requireValid(
@@ -65,14 +80,46 @@ export function prepare(inventory, now = Date.now()) {
       );
       requireValid(actors(crmActors).length || !scopes.includes('summary'));
       requireValid(actors(deskActors).length || !scopes.includes('account'));
-      const shared = { confirmed, accountId, scopes, crmActors, deskActors };
+      requireValid(!scopes.includes('conversation') || scopes.includes('summary'));
+      requireValid(
+        !['attachment', 'reply'].some((s) => scopes.includes(s)) || scopes.includes('conversation'),
+      );
+      requireValid(!scopes.includes('referrals') || scopes.includes('referral'));
+      if (scopes.includes('units')) {
+        requireValid(identifier(link.customerId) && crmActors.length);
+        unique('customer', deskTenantId, link.customerId);
+        unitLinks.push({ confirmed, accountId, customerId: link.customerId, crmActors, scopes: ['units'] });
+      }
+      if (scopes.length === 1 && scopes[0] === 'units') continue;
+      const shared = {
+        confirmed,
+        accountId,
+        scopes: scopes.filter((s) => s !== 'units'),
+        crmActors,
+        deskActors,
+      };
       crmLinks.push(shared);
       deskLinks.push({ ...shared, requesterId, requesterEmail });
     }
+    if (unitLinks.length) {
+      const assetGrant = { ...common, secret: randomBytes(32).toString('hex') };
+      assets.push({ ...assetGrant, links: unitLinks });
+      finance.push({
+        ...assetGrant,
+        deskOrigin: origin(entry.assetOrigin),
+        links: unitLinks.map(({ confirmed, accountId, crmActors, scopes }) => ({
+          confirmed,
+          accountId,
+          crmActors,
+          scopes,
+        })),
+      });
+    }
+    if (!crmLinks.length) continue;
     crm.push({ ...common, deskOrigin: origin(entry.deskOrigin), links: crmLinks });
     desk.push({ ...common, crmOrigin: origin(entry.crmOrigin), links: deskLinks });
   }
-  return { crm, desk };
+  return { crm, desk, finance, assets };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {

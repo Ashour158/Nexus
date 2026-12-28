@@ -1,3 +1,4 @@
+import { enqueueAsset } from '../workers/desk-assets.worker.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { withCreditGate } from '../use-cases/credit-gate.js';
@@ -24,7 +25,14 @@ export const deliveryUnits = z.array(z.object({
   manufacturer: unitText.toUpperCase(),
   serialNumber: unitText.toUpperCase(),
   site: z.string().trim().min(1).max(240),
+  warrantyUntil: z.string().datetime().optional(),
+  maintenanceIntervalDays: z.number().int().min(1).max(3650).optional(),
 }).strict()).min(1).max(500);
+
+export const unitRetirement = z.object({
+  reason: z.string().trim().min(3).max(250),
+  replacementSerial: unitText.toUpperCase().optional(),
+}).strict();
 
 export type CreateFulfillmentInput = {
   units?: z.infer<typeof deliveryUnits>;
@@ -320,7 +328,9 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       const [fulfillments, invoiced] = await Promise.all([
         prisma.orderFulfillment.findMany({
           where: { tenantId, orderId },
-          include: { units: true },
+          include: { units: { include: { dispatches: {
+            select: { status: true, action: true, sentAt: true }, orderBy: { createdAt: 'desc' },
+          } } } },
           orderBy: { createdAt: 'desc' },
         }),
         invoicedTotalFor(tenantId, orderId),
@@ -356,6 +366,9 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       if (batch && (!Number.isFinite(acceptedAt.getTime()) || acceptedAt > ctx.now)) {
         throw new BusinessRuleError('Unit acceptance cannot be in the future.');
       }
+      if (batch?.units.some(unit => unit.warrantyUntil && new Date(unit.warrantyUntil) <= acceptedAt)) {
+        throw new BusinessRuleError('Warranty end must be after acceptance.');
+      }
       const { fulfillment, progress } = await writeFulfillment(ctx, order, async (tx, current) => {
         if (batch && manifest(input, current, delivered)?.acceptanceKey !== batch.acceptanceKey) {
           throw new BusinessRuleError('Order lines changed. Please refresh.');
@@ -378,6 +391,8 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
           include: { units: true },
         });
         for (const unit of saved.units) {
+          await enqueueAsset(tx, { tenantId, accountId: current.accountId, actorId: actor(ctx).userId,
+            orderId, unitId: unit.id, action: 'ACCEPTED' });
           await emit(ctx, 'order.units.accepted', orderId, {
             orderId, fulfillmentId: saved.id, accountId: current.accountId, unitId: unit.id,
             lineId: unit.lineId, productId: unit.productId, manufacturer: unit.manufacturer,
@@ -392,6 +407,46 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
         throw error;
       });
       return { fulfillment, ...progress };
+    },
+
+    // Retirement is custody evidence only. Credits, invoice adjustments and
+    // payments continue through the existing finance approval paths.
+    async retireUnit(ctx: EngineContext, orderId: string, unitId: string, input: z.infer<typeof unitRetirement>) {
+      const { tenantId, userId: actorId } = actor(ctx);
+      const { reason, replacementSerial } = unitRetirement.parse(input);
+      return prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${orderId} FOR UPDATE`;
+        const order = await tx.salesOrder.findFirst({ where: { tenantId, id: orderId } });
+        const unit = await tx.deliveredUnit.findFirst({
+          where: { tenantId, id: unitId, fulfillment: { tenantId, orderId } },
+        });
+        if (!unit || !order) throw new NotFoundError('DeliveredUnit', unitId);
+        if (unit.retiredAt) {
+          const replacement = await tx.deliveredUnit.findFirst({ where: { tenantId, replacesUnitId: unitId } });
+          if (unit.retirementReason !== reason || unit.retiredById !== actorId || replacement?.serialNumber !== replacementSerial) {
+            throw new BusinessRuleError('This unit has already been returned or replaced.');
+          }
+          return { unitId, replacementId: replacement?.id, replay: true };
+        }
+        if (ctx.now < unit.acceptedAt) throw new BusinessRuleError('Return must follow acceptance.');
+        const previous = await tx.deskUnitDispatch.findFirst({
+          where: { tenantId, unitId, action: { in: ['ACCEPTED', 'SWAPPED'] } },
+        });
+        await tx.deliveredUnit.update({ where: { tenantId, id: unitId },
+          data: { retiredAt: ctx.now, retiredById: actorId, retirementReason: reason } });
+        const replacement = replacementSerial ? await tx.deliveredUnit.create({ data: {
+          tenantId, fulfillmentId: unit.fulfillmentId, lineId: unit.lineId, productId: unit.productId,
+          manufacturer: unit.manufacturer, serialNumber: replacementSerial, site: unit.site, acceptedAt: ctx.now,
+          acceptedById: actorId, replacesUnitId: unitId, warrantyUntil: unit.warrantyUntil,
+          maintenanceIntervalDays: unit.maintenanceIntervalDays,
+        } }) : null;
+        await enqueueAsset(tx, { tenantId, accountId: order.accountId, actorId, orderId,
+          unitId: replacement?.id ?? unitId, action: replacement ? 'SWAPPED' : 'RETURNED' }, previous);
+        return { unitId, replacementId: replacement?.id, replay: false };
+      }).catch((error: unknown) => {
+        if ((error as { code?: string }).code === 'P2002') throw new BusinessRuleError('Replacement serial already registered.');
+        throw error;
+      });
     },
 
     async updateFulfillment(ctx: EngineContext, fulfillmentId: string, input: UpdateFulfillmentInput) {

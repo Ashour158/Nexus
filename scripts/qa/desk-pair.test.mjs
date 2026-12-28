@@ -51,3 +51,26 @@ for (const [label, mutate] of Object.entries({
     assert.throws(() => prepare([x]));
   });
 }
+
+test('separates equipment authority from conversations and requester identity', () => {
+  const input = pair();
+  input.assetOrigin = 'https://assets.example.test';
+  input.links[0].customerId = 'c';
+  input.links[0].scopes.push('units', 'conversation', 'attachment', 'reply', 'referrals');
+  const { finance, assets, crm, desk } = prepare([input]);
+  assert.equal(finance[0].secret, assets[0].secret);
+  assert.notEqual(finance[0].secret, crm[0].secret);
+  assert.deepEqual(finance[0].links[0].scopes, ['units']);
+  assert.equal(assets[0].links[0].customerId, 'c');
+  assert.ok(!JSON.stringify(finance).includes('requester'));
+  assert.ok(!desk[0].links[0].scopes.includes('units'));
+  delete input.links[0].customerId;
+  assert.throws(() => prepare([input]));
+});
+for (const scope of ['reply', 'attachment', 'referrals']) {
+  test('reject unbound ' + scope, () => {
+    const x = pair();
+    x.links[0].scopes = ['summary', scope];
+    assert.throws(() => prepare([x]));
+  });
+}

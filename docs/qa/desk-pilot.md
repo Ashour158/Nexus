@@ -2,6 +2,17 @@
 
 **Release on hold.** Each product owns its database, session, permissions and events. Deploy each service's migrations before its code. Keep both bridge variables absent for standalone operation. No existing ticket is transferred.
 
+## Expanded pilot
+
+The CRM ticket connector supports summary, create, receipt, conversation, reply and attachment. Reverse operations include account, referral and referrals. Keep all grants off until independently approved. The signed Desk asset service has its own key and origin. Revoke it separately.
+
+- To read public conversations, add conversation with summary. Add reply for public messages and attachment for approved files. Replies require tickets:update. Downloads are limited to 2 MiB per file, PDF, JPEG or PNG, with authorization repeated for each request. Files are downloaded as binary. Internal comments and unscanned files are excluded. Peer responses are bounded.
+- For referral review status add referrals alongside account, summary and referral. The sending Desk actor can look up their own outcomes. A referral does not create a deal.
+- On an uncertain case submission, retry identical details or use Check existing case on the account. The latter resolves the original intent without creating a second case. A missing confirmation needs investigation. Do not refile automatically.
+- Under Connection settings, a mapped integrations manager can disable one account's CRM case and referral link immediately for the current epoch. This writes a tenant-scoped revocation receipt. Re-enabling requires a new grant epoch. Close open sessions and reconcile in-flight actions. This control does not disable the equipment channel.
+- To approve equipment separately, include units, the explicit Desk customerId and a dedicated HTTPS assetOrigin on the inventory entry (customerId belongs on each link). The CLI writes finance.json for finance-service NEXUS_DESK_ASSETS and assets.json for Desk asset NEXUS_CRM_ASSETS. The two files share a distinct key. Neither ticket connector receives it. Deploy all migrations for Finance, asset, warranty and PPM before enabling. After disconnect remove both asset variables and restart workers. Verify pending handoffs first.
+- The asset worker delivers ACCEPTED, SWAPPED and RETURNED via /api/v1/assets/crm/units. Compare the shared fixtures in contracts/desk/assets.v1.json. Reconcile the unit and service terms on both sides before enabling live vendor actions. Returning a unit does not authorize credit or initiate a refund.
+
 ## Pairing
 
 1. Record release SHAs, tested backups, queue lag, open counts, clocks and approvers on both systems. Start with one test tenant pair and one unambiguous requester. Confirm that the requester history and CRM display name can be shared with the named actors. Exclude shared mailboxes, multiple contacts, restricted accounts and consent exclusions. Never include private notes in referrals.
@@ -20,9 +31,9 @@ Peer JSON POST commands carry x-tenant-id for the destination and x-nexus-signat
 | CRM /api/v1/desk-bridge/command | account | Empty object | Account name |
 | CRM | referral | intentId, caseId, reason | Referral ID and current decision |
 
-Open Accounts → Support Tickets in CRM. An assigned viewer must be able to read the account and tickets. The default super admin and admin can read, create and review. Sales managers can read and review. Customer success can read and create. Sales reps, finance, marketing and read-only users have no default access to these connected actions. The explicit grant is also required. Acceptance links to an existing deal owned by the reviewer on that account. The UI shows the oldest 50 pending requests and loaded deal choices. Retry an uncertain create in the same tab with identical details. If the tab was lost, reconcile before refiling. Never switch writers during an outage.
+Open Accounts → Support Tickets in CRM. An assigned viewer must be able to read the account and tickets. The default super admin and admin can read, create and review. Sales managers can read and review. Customer success can read and create. Sales reps, finance, marketing and read-only users have no default access to these connected actions. The explicit grant is also required. Acceptance links to an existing deal owned by the reviewer on that account. The UI shows the oldest 50 pending referrals and loaded deal choices. Receipt recovery lists the oldest 20 uncertain case submissions. Retry an uncertain create in the same tab with identical details. If the tab was lost, reconcile before refiling. Never switch writers during an outage.
 
-Service lines require explicit finance verification. Serialized fulfillment alone cannot establish commissioning. Keep order.units.accepted internal until asset sharing is approved.
+Service lines require explicit finance verification. Serialized fulfillment alone cannot establish commissioning. The separate equipment channel requires explicit approval.
 
 ## Checks
 
@@ -36,18 +47,18 @@ Service lines require explicit finance verification. Serialized fulfillment alon
 |---|---|---|---|
 | 1 | P0 | Desk read scope | Scoped customer reads and requester checks. Repeat with live portal sessions and tenants. |
 | 2 | P0 | Account, contact and requester identity | Explicit mappings only. Multi-contact resolution and reversible merges remain open. |
-| 3 | P0 | Two case writers | Desk case receipts. Public portal convergence and cross-tab recovery remain open. |
+| 3 | P0 | Two case writers | Receipt recovery works across reloads. Customer portal convergence remains open. |
 | 4 | P0 | Event durability | Native outbox changes and receipts. Broker replay and crash drills remain open. |
 | 5 | P0 | Response clocks and surveys | Status handling updated. Verify holidays, CSAT and reopen in live queues. |
 | 6 | P0 | Commercial posting | Verified service line guard. Invoice, tax, credit and reversal reconciliation requires Finance. |
-| 7 | P0 | Desk deployment evidence | No deployment attempted. Check credentials, component inventory, restore and rollback. |
+| 7 | P0 | Desk deployment evidence | No staging deployment attempted. Check credentials, component inventory, restore and rollback. |
 | 8 | P0 | Privacy and plan boundaries | Explicit grants and roles. Live plan revocation, exports and privacy workflows remain open. |
 | 9 | P0 | Contract completeness | Desk DTO changes. Verify generated clients and backward compatibility. |
-| 10 | P1 | Equipment provenance | Unit tracking and acceptance event. Commissioning, swaps, warranties and returns require additional integration. |
+| 10 | P1 | Equipment provenance | Signed equipment intake, swaps, returns, warranty and schedule updates. Verify broker delivery and commissioning. |
 | 11 | P1 | Maintenance completion | PPM correlation work. Verify equipment and checklist completion with a live broker. |
 | 12 | P1 | Portfolio visibility | CRM queue ordering changes. Recheck deep paging as real users. |
-| 13 | P1 | Synchronized administration | Offline pairing and reconciliation tools. No self-service approvals or live lag console. |
-| 14 | P1 | Handoff after customer updates | Sales decisions. Suppression, outcome sync and renewal attribution remain open. |
+| 13 | P1 | Synchronized administration | Pairing tools, account disconnect, receipt recovery and asset delivery status. Dual approval and aggregate lag console remain open. |
+| 14 | P1 | Handoff after customer updates | Review decisions visible in Desk. Suppression and renewal attribution remain open. |
 | 15 | P1 | Health and analytics | Shadow checks. No combined production health or revenue dashboard. |
 | 16 | P1 | Capacity and combined recovery | No combined load or recovery evidence for this candidate. |
 | 17 | P2 | Navigation and vocabulary | Contextual panels. Full bilingual mobile and accessibility acceptance outstanding. |

@@ -506,8 +506,43 @@ model DeliveredUnit {
   acceptedById   String
   createdAt      DateTime         @default(now())
 
+  warrantyUntil DateTime?
+  maintenanceIntervalDays Int?
+  replacesUnitId String?
+  retiredAt DateTime?
+  retiredById String?
+  retirementReason String?
+  dispatches DeskUnitDispatch[]
+
+  @@unique([id, tenantId])
+  @@unique([tenantId, replacesUnitId])
   @@unique([tenantId, manufacturer, serialNumber])
   @@index([tenantId, fulfillmentId])
+}
+
+model DeskUnitDispatch {
+  id           String @id @default(uuid())
+  tenantId     String
+  unitId       String
+  unit         DeliveredUnit @relation(fields: [unitId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  orderId      String
+  accountId    String
+  actorId      String
+  pairId       String
+  epoch        Int
+  deskTenantId String
+  deskOrigin   String
+  predecessor  String?
+  action       String
+  status       String @default("PENDING")
+  attempts     Int @default(0)
+  nextAt       DateTime @default(now())
+  assetId      String?
+  sentAt       DateTime?
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, unitId, action])
+  @@index([tenantId, status, nextAt])
 }
 
 enum OrderFulfillmentStatus {

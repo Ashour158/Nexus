@@ -178,3 +178,19 @@ These observations include a synthetic private deployment. Keep each release gat
 Run `NEXUS_ACCEPTANCE=pilot26 python3 scripts/qa/desk-deployed.py` only from the private acceptance working directory on the disposable test host. This probe creates real synthetic cases and public replies. The auth and CRM APIs must be on loopback ports 57300 and 57301. Use isolated crm26 and desk26 tenants, the confirmed acme26 fixture and the pilot role addresses at example.test. Store the generated password outside Git at keys/test-password with owner-only permissions. Customer Success needs explicit shares for the test account and contacts. The probe signs in with the standard role manifest and checks both positive and negative cases.
 
 The pilot used two different managers for quoting and release. One paid USD order was verified with a synthetic bank transfer, credit, reversal and retries. This does not prove buyer e-signature, real money movement or prepaid coverage. Keep the broader checklist above open for independent business acceptance.
+
+## Deposit and warranty release checks
+
+Use the Desk warranty and ticket builds together. Apply the finance service advance migration before restarting Finance. Set DESK_BILLING_SECRET to the same independently generated, private value of at least 32 bytes in CRM and Finance only. The internal billing projection also requires the standard service credential. The signature binds time, tenant, account, case, contact and requester. Requests outside 30 seconds are rejected. Verify time synchronization. No requester can use this endpoint to read customer messages.
+
+Only approved draft service invoices accept confirmed bank evidence. Use an independent reviewer with invoice void permission and an audit reason. Pending evidence must be verified or cancelled before issue. Verified advances apply when the invoice is issued. New service work requires the warranty and resolution snapshot to remain valid. Reassess older estimates without that snapshot. These controls do not connect a bank or issue a refund.
+
+### Private drills
+
+The scripts below are specific to the disposable pilot26 private deployment. They rely on its private login helper, Compose services, and synthetic fixture identifiers. Never supply a live database or a customer's credentials.
+
+- Run `NEXUS_ACCEPTANCE=pilot26 python3 app/desk-cycle.py` to copy the CRM database into a randomly named scratch database, exercise contact removal, reassignment, disconnect and stale grant denial, then drop only that disposable copy. Reads use the actual Desk peer. The peer must contain the pilot message and clean image.
+- Run `NEXUS_ACCEPTANCE=pilot26 python3 app/desk-operations.py load` for the bounded mixed-role sample. Use `restore` instead of `load` for the offline restore and rollback rehearsal. Use independent infrastructure for formal capacity and disaster recovery evidence.
+- Run `services/crm-service/scripts/desk-acceptance.ts` with the local desk_test database to check the separate billing signature, removed contact, duplicate request and revoked grant boundaries against the Fastify routes.
+
+These drills supplement the original matrix. External payment verification, a full cutover, physical offline field work and independent human acceptance still require separate evidence.

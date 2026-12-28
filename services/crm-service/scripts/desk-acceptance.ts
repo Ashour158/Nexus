@@ -190,6 +190,26 @@ async function exercise() {
     assert.equal(verified.json().data.epoch, 1);
     assert.equal(verified.json().data.privateNote, undefined);
     assert.equal((await verify('wrong')).statusCode, 503);
+    process.env.DESK_BILLING_SECRET = randomUUID();
+    process.env.INTERNAL_SERVICE_TOKEN = randomUUID();
+    const bill = (caseId = 'case1', timestamp = String(Date.now()), requestedBy = actorId) => {
+      const signature = createHmac('sha256', process.env.DESK_BILLING_SECRET!)
+        .update(JSON.stringify([timestamp, tenantId, accountId, 'case1', '', actorId])).digest('hex');
+      return app.inject({
+        method: 'GET',
+        url: '/internal/accounts/' + accountId + '/desk/billing-check?caseId=' + caseId + '&requesterId=' + requestedBy,
+        headers: {
+          'x-tenant-id': tenantId, 'x-service-token': process.env.INTERNAL_SERVICE_TOKEN!,
+          'x-desk-timestamp': timestamp, 'x-desk-signature': signature,
+        },
+      });
+    };
+    const projection = await bill();
+    assert.equal(projection.statusCode, 200, projection.body);
+    assert.equal(projection.json().data.privateNote, undefined);
+    assert.equal((await bill('wrong')).statusCode, 403);
+    assert.equal((await bill('case1', String(Date.now() - 60000))).statusCode, 403);
+    assert.equal((await bill('case1', undefined, 'another')).statusCode, 403);
     permissions = full;
     const lostResponse = await post();
     assert.equal(lostResponse.statusCode, 503, lostResponse.body);
@@ -323,7 +343,12 @@ async function exercise() {
     assert.equal(summary.json().data.pending.length, 0);
     Object.assign(body, { requestId: randomUUID(), operation: 'account', payload: { contactId } });
     assert.equal((await send()).json().contactId, contactId);
-    await seed.contact.update({ where: { id: contactId }, data: { deletedAt: new Date() } });
+    await seed.contact.update({ where: { id: contactId }, data: { isActive: false } });
+    assert.equal((await selected(contactId)).statusCode, 403);
+    body.requestId = randomUUID();
+    assert.equal((await send()).statusCode, 403);
+    assert.equal((await selected(people[1]!.contactId)).statusCode, 200);
+    await seed.contact.update({ where: { id: contactId }, data: { isActive: true, deletedAt: new Date() } });
     assert.equal((await selected(contactId)).statusCode, 403);
     body.requestId = randomUUID();
     assert.equal((await send()).statusCode, 403);
@@ -340,6 +365,7 @@ async function exercise() {
     permissions = ['*'];
     const revoked = await unlink();
     assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal((await bill()).statusCode, 403);
     assert.equal((await read()).statusCode, 403);
     body.requestId = randomUUID();
     assert.equal((await send()).statusCode, 403);

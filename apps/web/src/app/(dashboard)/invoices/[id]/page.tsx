@@ -23,6 +23,7 @@ import { formatCurrency } from '@/lib/format';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { currencyDigits } from '@/lib/currency';
+import { ServiceAdvances } from '@/components/finance/ServiceAdvances';
 import { InvoiceCredits } from '@/components/finance/InvoiceCredits';
 import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
@@ -40,6 +41,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
   const hasPermission = useAuthStore((s) => s.hasPermission);
+  const actor = useAuthStore(s => s.userId);
   const canRead = hasPermission('invoices:read');
   const { confirm, ConfirmDialog } = useConfirm();
   const invoiceQuery = useInvoice(canRead ? id : '');
@@ -123,7 +125,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
   const reconciled = existing && intent && existing.status === 'COMPLETED' &&
     new Decimal(existing.amount).eq(intent.amount) && existing.currency === intent.currency && existing.method === intent.method;
   const ready = !blocked && paymentsQuery.isSuccess && !paymentsQuery.isFetching;
-  const canVoid = !intent && !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const canVoid = !inv.serviceAdvances?.some(a => a.status === 'PENDING' || a.status === 'VERIFIED') && !intent && !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
@@ -213,7 +215,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
             </Button>
           )}
           {inv.status === 'DRAFT' && hasPermission('invoices:update') && (
-            <Button disabled={sending || voidInvoice.isPending} onClick={async () => {
+            <Button disabled={sending || voidInvoice.isPending || !!inv.serviceAdvances?.some(a => a.status === 'PENDING')} onClick={async () => {
               const warning = [
                 !inv.issuerName && 'No issuing entity configured. Check Legal Entities.',
                 !Number(inv.taxAmount) && 'No tax applied. Check tax settings or verify exemption.',
@@ -382,6 +384,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
         <Metric label="Balance due" value={formatCurrency(balance.toString(), inv.currency)} />
       </section>
 
+      {hasPermission('invoices:update') && <ServiceAdvances invoice={inv} actor={actor} canReview={hasPermission('invoices:void')} />}
       {inv.serviceContribution !== undefined && (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold">Estimated service contribution</h2>

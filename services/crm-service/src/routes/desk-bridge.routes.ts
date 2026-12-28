@@ -1,9 +1,13 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS as P,
   resolveRecordScope,
   checkPermission,
+  verifyInternalServiceToken,
+  runInTenantScope,
+  checkCommercialAccess,
   requirePermission,
 } from '@nexus/service-utils';
 import { z } from 'zod';
@@ -43,6 +47,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         where: {
           tenantId: jwt.tenantId,
           accountId: id,
+          isActive: true,
           deletedAt: null,
           id: { in: grant.link.requesters.map((r) => r.contactId) },
         },
@@ -71,6 +76,36 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     } else if (contactId) throw new BridgeError(403);
     return { tenantId: jwt.tenantId, actor: jwt.sub, id, grant, contacts, contactId };
   }
+  // Finance authenticates independently of the original CRM requester.
+  // Return only the service-case projection. No account history or files.
+  app.get('/internal/accounts/:id/desk/billing-check', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const key = process.env.DESK_BILLING_SECRET;
+    const tenantId = req.headers['x-tenant-id'];
+    const stamp = req.headers['x-desk-timestamp'];
+    const signature = req.headers['x-desk-signature'];
+    if (!verifyInternalServiceToken(req.headers['x-service-token']) ||
+        !key || key.trim().length < 32 || typeof tenantId !== 'string' || !tenantId ||
+        typeof stamp !== 'string' || !/^\d{13}$/.test(stamp) || Math.abs(Date.now() - Number(stamp)) > 30000 ||
+        typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)) throw new BridgeError(403);
+    const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+    const { id } = z.object({ id: identifier }).parse(req.params);
+    const { caseId, contactId, requesterId } = z.object({
+      caseId: identifier, contactId: identifier.optional(), requesterId: identifier,
+    }).strict().parse(req.query);
+    const binding = JSON.stringify([stamp, tenantId, id, caseId, contactId ?? '', requesterId]);
+    const expected = createHmac('sha256', key).update(binding).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) throw new BridgeError(403);
+    return runInTenantScope({ tenantId }, async () => {
+      await checkCommercialAccess(tenantId, 'crm-service', '/api/v1/desk-bridge/command');
+      const account = await db.account.findFirst({
+        where: { id, tenantId, deletedAt: null }, select: { id: true },
+      });
+      if (!account) throw new BridgeError(403);
+      const data = await dispatch(db, tenantId, requesterId, id, 'service-case', { caseId, contactId });
+      return { success: true, data };
+    });
+  });
   app.post('/api/v1/desk-bridge/command', { bodyLimit: 16384 }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     try {
@@ -139,10 +174,10 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
           grant.link.scopes.includes('service-case') &&
           checkPermission((req.user as JwtPayload).permissions ?? [], P.QUOTES.READ),
         conversation: grant.link.scopes.includes('conversation'),
-        reply: grant.link.scopes.includes('reply'),
+        reply: grant.link.scopes.includes('reply') && checkPermission((req.user as JwtPayload).permissions ?? [], P.TICKETS.UPDATE),
         expiresAt: grant.pair.expiresAt,
-        create: grant.link.scopes.includes('create'),
-        referrals: grant.link.scopes.includes('referral'),
+        create: grant.link.scopes.includes('create') && checkPermission((req.user as JwtPayload).permissions ?? [], P.TICKETS.CREATE),
+        referrals: !!stats,
         asOf: new Date().toISOString(),
       },
     };

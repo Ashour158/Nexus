@@ -94,7 +94,13 @@ const ticket = z.object({
 });
 export class BridgeError extends NexusError {
   constructor(statusCode: number) {
-    super('DESK_BRIDGE', 'Desk connection unavailable', statusCode);
+    const messages: Record<number, string> = {
+      403: 'You no longer have access to this Desk record.',
+      404: 'The requested Desk record could not be found.',
+      409: 'This Desk request conflicts with an earlier action. Refresh before retrying.',
+      422: 'Desk could not accept these details. Check the request and try again.',
+    };
+    super('DESK_BRIDGE', messages[statusCode] ?? 'Desk connection unavailable', statusCode);
   }
 }
 function check(condition: unknown, code = 403): asserts condition {
@@ -148,6 +154,7 @@ async function verifyContact(db: CrmPrisma, active: Active, contactId?: string) 
         id: contactId,
         tenantId: active.pair.crmTenantId,
         accountId: active.link.accountId,
+        isActive: true,
         deletedAt: null,
       },
       select: { id: true },
@@ -416,6 +423,10 @@ export async function dispatch(
             status: id,
             updatedAt: z.string().datetime(),
             resolvedAt: z.string().datetime().nullable(),
+            coverage: z.object({
+              state: z.enum(['NONE', 'PENDING', 'APPROVED', 'REJECTED', 'REVOKED']),
+              revision: z.string().regex(/^[a-f0-9]{64}$/),
+            }).strict().optional(),
           })
           .parse(result);
         return { ...source, deskTenantId, pairId, epoch };

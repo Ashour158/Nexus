@@ -36,6 +36,10 @@ export interface InvoiceLineItem {
 }
 
 export interface Invoice {
+  serviceAdvances?: Array<{
+    id: string; reference: string; currency: string; amount: string; recordedBy: string;
+    receivedAt: string; status: 'PENDING' | 'VERIFIED' | 'CANCELLED' | 'APPLIED';
+  }>;
   serviceContribution?: { currency: string; netRevenue: string; quotedCost: string; contribution: string } | null;
   enabledProviders?: string[];
   id: string;

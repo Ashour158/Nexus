@@ -91,6 +91,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'crm-service', method: 'POST', path: '/api/v1/internal/workspace-provision/samples/remove', capability: 'crm-service.workspace-provision.samples.remove.write', issuers: [] },
   { service: 'crm-service', method: 'POST', path: '/api/v1/internal/workspace-provision', capability: 'crm-service.workspace-provision.write', issuers: [] },
   { service: 'crm-service', method: 'PATCH', path: '/internal/accounts/:id/owner', capability: 'crm-service.accounts.id.owner.update', issuers: [] },
+  { service: 'crm-service', method: 'GET', path: '/internal/accounts/:id/desk/billing-check', capability: 'crm-service.accounts.id.desk.billing-check.read', issuers: ['finance-service'] },
   { service: 'crm-service', method: 'GET', path: '/internal/accounts/:id', capability: 'crm-service.accounts.id.read', issuers: [] },
   { service: 'crm-service', method: 'POST', path: '/internal/automation/activities', capability: 'crm-service.automation.activities.write', issuers: [] },
   { service: 'crm-service', method: 'POST', path: '/internal/automation/assign', capability: 'crm-service.automation.assign.write', issuers: [] },

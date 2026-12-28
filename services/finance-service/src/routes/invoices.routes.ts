@@ -1,3 +1,4 @@
+import { advanceInput, decisionInput, serviceInvoice } from '../services/service-advances.js';
 import { deliverInvoice, deliveryConfig, deliveryView } from '../services/invoice-delivery.js';
 import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
@@ -127,6 +128,11 @@ export async function registerInvoicesRoutes(
             });
           }
           const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
+          const serviceAdvances = checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.UPDATE) &&
+            await serviceInvoice(prisma,invoice) ? await prisma.serviceAdvance.findMany({
+              where:{tenantId:jwt.tenantId,invoiceId:id}, orderBy:{createdAt:'asc'},
+              select:{id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true},
+            }) : undefined;
           let contribution: ReturnType<typeof serviceMargin> | undefined;
           if (invoice.sentAt && invoice.status !== 'VOID' && invoice.orderId && invoice.quoteId &&
               checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.READ) &&
@@ -155,7 +161,7 @@ export async function registerInvoicesRoutes(
           const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
             event?.status === 'FAILED' ? 'FAILED' :
             event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
-          return reply.send({ success: true, data: { ...detail, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...detail, serviceAdvances, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -295,6 +301,24 @@ export async function registerInvoicesRoutes(
           return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
+
+      r.post('/invoices/:id/service-advances', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id } = IdParamSchema.parse(request.params);
+          const command = advanceInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check bank receipt details',command.error.flatten());
+          const data = await invoices.recordAdvance(tenantId,id,sub,command.data);
+          return reply.code(data.replayed ? 200 : 201).send({ success:true, data });
+        });
+      r.post('/invoices/:id/service-advances/:advanceId/decision', { preHandler: requirePermission(PERMISSIONS.INVOICES.VOID) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id, advanceId } = z.object({id:z.string().cuid(),advanceId:z.string().cuid()}).parse(request.params);
+          const command = decisionInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check deposit decision',command.error.flatten());
+          return reply.send({ success:true, data:await invoices.decideAdvance(tenantId,id,sub,advanceId,command.data) });
+        });
 
       r.get('/invoices/:id/credits', { preHandler: requirePermission(PERMISSIONS.INVOICES.READ) },
         async (request, reply) => {

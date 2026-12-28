@@ -48,7 +48,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
             taxPercent: 0, taxAmount: 0, total: value(49380) }];
         const deskSource = { caseId: 'case-one', pairId: 'verified', epoch: 3, deskTenantId: 'desk-unit', contactId: 'staff' };
         const quote = await quotes.createQuote(tenantId, {
-          ...(currency === 'OMR' && { deskSource, serviceTicketId: 'desk:desk-unit:case-one', contactId: 'staff' }),
+          ...(currency === 'OMR' && { deskSource, coverageRevision:'a'.repeat(64), serviceTicketId: 'desk:desk-unit:case-one', contactId: 'staff' }),
           ...(currency === 'KWD' && { serviceTicketId: 'cticket123456789012345678' }),
           name: 'Order test', items, currency, dealId: 'deal', accountId, ownerId: actor.userId, customFields: {},
         } as never, { items, approvalRequired: false, approvalReasons: [] } as never);
@@ -167,7 +167,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         if (currency === 'OMR') {
           const reviewer = randomUUID();
           const review = (id = reviewer) => approveServiceBilling(db, tenantId, order.id, id, 'Bearer user', posted.updatedAt.toISOString());
-          const current = { ...deskSource, number: 'D-10', accountId, status: 'OPEN', resolvedAt: null as string | null, updatedAt: new Date().toISOString() };
+          const current = { ...deskSource, coverage:{state:'NONE', revision:'a'.repeat(64)}, number: 'D-10', accountId, status: 'OPEN', resolvedAt: null as string | null, updatedAt: new Date().toISOString() };
           vi.stubGlobal('fetch', vi.fn(async (url: string, opts: RequestInit) => {
             expect(new Headers(opts.headers).get('authorization')).toBe('Bearer user');
             expect(url).toContain('/api/v1/accounts/' + accountId + '/desk/service-case?caseId=case-one&contactId=staff');
@@ -185,7 +185,16 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(review(actor.userId)).rejects.toThrow(/different approver/);
           const results = await Promise.all([review(), review()]);
           expect(results.filter(x => x.replay)).toHaveLength(1);
-          vi.unstubAllGlobals();
+          vi.stubEnv('DESK_BILLING_SECRET',randomUUID());
+          vi.stubEnv('INTERNAL_SERVICE_TOKEN',randomUUID());
+          let revoked = true;
+          vi.stubGlobal('fetch', vi.fn(async (url:string, opts:RequestInit) => {
+            expect(url).toContain('/internal/accounts/' + accountId + '/desk/billing-check');
+            expect(new Headers(opts.headers).get('x-desk-signature')).toMatch(/^[a-f0-9]{64}$/);
+            const data = { ...current, ...(revoked && {coverage:{state:'REVOKED',revision:'b'.repeat(64)}}) };
+            revoked = false;
+            return Response.json({success:true,data});
+          }));
         }
         const invoice = await invoices.createInvoiceFromOrder(tenantId, order.id);
         expect((await invoices.createInvoiceFromOrder(tenantId, order.id)).id).toBe(invoice.id);
@@ -197,11 +206,37 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(invoices.sendInvoice(tenantId, invoice.id)).rejects.toThrow(/returned units/);
           await db.deliveredUnit.update({ where: { tenantId, id: active.id }, data: { retiredAt: null } });
         }
+        if (currency === 'OMR') await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/warranty/);
+        if (currency === 'KWD') {
+          const deposit = { reference: 'PRE-27', amount:'12.345', currency, receivedAt:new Date().toISOString() };
+          const record = () => invoices.recordAdvance(tenantId,invoice.id,'operator',deposit);
+          const entries = await Promise.all([record(),record()]);
+          expect(entries.map(e=>e.replayed).sort()).toEqual([false,true]);
+          const key = entries[0]!.advance.id;
+          const review = (by:string) => invoices.decideAdvance(tenantId,invoice.id,by,key,{decision:'VERIFIED',reason:'Bank statement matched'});
+          await expect(review('operator')).rejects.toThrow(/Another reviewer/);
+          await expect(invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,amount:'10'})).rejects.toThrow();
+          await expect(invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,reference:'OVER',amount:'32'})).rejects.toThrow(/exceed/);
+          await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/pending service deposits/);
+          await review('checker');
+          expect((await review('checker')).replayed).toBe(true);
+          const second = await invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,reference:'PRE-28'});
+          const cancel = () => invoices.decideAdvance(tenantId,invoice.id,'checker',second.advance.id,
+            {decision:'CANCELLED',reason:'Incorrect allocation'});
+          await cancel();
+          expect((await cancel()).replayed).toBe(true);
+        }
         await invoices.sendInvoice(tenantId, invoice.id);
         const receipt = { reference: 'cash', currency, method: 'BANK_TRANSFER' as const, amount: value(12345) };
         await expect(invoices.recordPayment(tenantId, invoice.id, { ...receipt, amount: value(12345.1) })).rejects.toThrow();
-        await invoices.recordPayment(tenantId, invoice.id, receipt);
-        await invoices.recordPayment(tenantId, invoice.id, receipt);
+        if (currency === 'KWD') {
+          const applied = await db.serviceAdvance.findFirstOrThrow({where:{...where,status:'APPLIED'}});
+          expect(applied.paymentId).toBeTruthy();
+          expect((await db.payment.findFirstOrThrow({where})).amount.toString()).toEqual('12.345');
+        } else {
+          await invoices.recordPayment(tenantId, invoice.id, receipt);
+          await invoices.recordPayment(tenantId, invoice.id, receipt);
+        }
         const reconcile = async (outstanding: number) => {
           const rows = await db.invoice.findMany({ where });
           const exposure = evaluateCreditExposure(profile, { amount: '0', currency }, rows, [posted], [], ctx.now);
@@ -223,6 +258,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
       await raw.invoiceCredit.deleteMany({ where });
+      await raw.serviceAdvance.deleteMany({where});
       await raw.payment.deleteMany({ where });
       await raw.invoice.deleteMany({ where });
       await raw.deskUnitDispatch.deleteMany({ where });

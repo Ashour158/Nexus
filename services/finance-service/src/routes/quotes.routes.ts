@@ -252,18 +252,19 @@ export async function registerQuotesRoutes(
           const { serviceTicketId, deskSource: source } = z.object({
             serviceTicketId: serviceTicket.optional(), deskSource: deskSource.optional(),
           }).parse(request.body);
+          let coverageRevision: string | undefined;
           if (source) {
             if (serviceTicketId || (source.contactId && source.contactId !== parsed.data.contactId)) {
               throw new ValidationError('Use a single service source and the confirmed Desk contact.');
             }
-            await verifyDeskQuote(source, parsed.data, request.headers.authorization);
+            coverageRevision = await verifyDeskQuote(source, parsed.data, request.headers.authorization);
           }
           if (serviceTicketId) {
             await verifyServiceTicket(jwt.tenantId, serviceTicketId, parsed.data.accountId, request.headers.authorization);
           }
           const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt),
             { ...parsed.data, ...(serviceTicketId && { serviceTicketId }),
-              ...(source && { deskSource: source, serviceTicketId: deskKey(source) }) });
+              ...(source && { deskSource: source, coverageRevision, serviceTicketId: deskKey(source) }) });
           return reply.code(201).send({
             success: true,
             data: visibleQuoteData(jwt, data),

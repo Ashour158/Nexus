@@ -1818,7 +1818,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     },
 
     async createQuote(ctx: EngineContext, data: CreateQuoteInput & {
-      serviceTicketId?: string; deskSource?: import('../services/service-estimates.js').DeskSource;
+      serviceTicketId?: string; coverageRevision?:string; deskSource?: import('../services/service-estimates.js').DeskSource;
     }) {
       const tenantId = actor(ctx).tenantId;
       // Standalone builder quotes are allowed for normal API users — a quote no

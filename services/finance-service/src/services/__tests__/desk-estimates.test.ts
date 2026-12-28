@@ -13,7 +13,7 @@ it('requires caller-visible CRM anchors in addition to an active Desk case', asy
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer reviewer');
     const data = url.endsWith('/deals/deal') ? { id: 'deal', ...deal } :
       url.endsWith('/contacts/buyer') ? { id: 'buyer', ...customer } :
-        { ...source, accountId: 'account', number: 'D-1', updatedAt: new Date().toISOString(), status: 'OPEN' };
+        { ...source, coverage: {state: 'NONE',revision:'a'.repeat(64)}, accountId: 'account', number: 'D-1', updatedAt: new Date().toISOString(), status: 'OPEN' };
     return Response.json({ success: true, data });
   });
   vi.stubGlobal('fetch', peer);

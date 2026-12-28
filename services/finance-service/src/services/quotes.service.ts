@@ -40,6 +40,7 @@ type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   priceBookId?: string | null;
   requestedById?: string;
   serviceTicketId?: string;
+  coverageRevision?: string;
   deskSource?: import('./service-estimates.js').DeskSource;
 };
 
@@ -514,7 +515,7 @@ export function createQuotesService(
               tenantId,
               ...(data.serviceTicketId && { serviceEstimate: { create: {
                 ...(costSnapshot && { costSnapshot }),
-                ...(data.deskSource && { deskSource: data.deskSource }),
+                ...(data.deskSource && { deskSource: data.deskSource, coverageRevision: data.coverageRevision }),
                 ticketId: data.serviceTicketId, accountId: data.accountId, requestedById: data.requestedById ?? data.ownerId,
               } } }),
               dealId: data.dealId,

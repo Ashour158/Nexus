@@ -1,4 +1,5 @@
-import { assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
+import { applyAdvances, decideAdvance, recordAdvance } from './service-advances.js';
+import { verifyServiceClearance, assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
@@ -176,6 +177,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.orderId && invoice.quoteId && await tx.serviceAdvance.count({where:{tenantId: invoice.tenantId,invoiceId: invoice.id,status:{ in:['PENDING','VERIFIED'] }}})) throw new BusinessRuleError('Cancel service deposits before voiding.');
     if (invoice.creditedAmount?.gt(0)) throw new BusinessRuleError('Reverse outstanding credits before voiding.');
     if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
@@ -232,6 +234,12 @@ export function createInvoicesService(
   const inflightInvoiceByOrder = new Map<string, Promise<Invoice>>();
 
   return {
+    recordAdvance(tenantId:string,id:string,actor:string,command:Parameters<typeof recordAdvance>[4]) {
+      return withInvoice(tenantId,id,(tx,invoice)=>recordAdvance(tx,outbox,invoice,actor,command));
+    },
+    decideAdvance(tenantId:string,id:string,actor:string,advanceId:string,command:Parameters<typeof decideAdvance>[5]) {
+      return withInvoice(tenantId,id,(tx,invoice)=>decideAdvance(tx,outbox,invoice,actor,advanceId,command));
+    },
     postCredit(tenantId: string, id: string, actor: string, command: Parameters<typeof postLockedCredit>[4]) {
       return withInvoice(tenantId, id, (tx, invoice) => postLockedCredit(tx, outbox, invoice, actor, command));
     },
@@ -517,12 +525,15 @@ export function createInvoicesService(
             existing.total.toString() !== snapshot.total.toString() || existing.orderId !== snapshot.orderId) {
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
+        let applyDeposits = false;
         if (existing.orderId && existing.quoteId) {
           const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });
           if (release) {
             await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${existing.orderId} FOR UPDATE`;
             const order = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id: existing.orderId } });
             assertServiceBilling(order, release);
+            await verifyServiceClearance(release);
+            applyDeposits = true;
             await reconcileServiceDelivery(tx, order);
             check(order.accountId === existing.accountId && order.currency === existing.currency &&
               order.total.eq(existing.total) && order.taxAmount.eq(existing.taxAmount) &&
@@ -546,7 +557,7 @@ export function createInvoicesService(
           payload: { invoiceId: id, accountId: updated.accountId, currency: updated.currency, total: new Decimal(amount).toNumber(),
             issuedAt: issuedAt.toISOString(), sentAt: sentAt.toISOString() },
         });
-        return updated;
+        return applyDeposits ? applyAdvances(tx,outbox,updated) : updated;
       });
     },
 

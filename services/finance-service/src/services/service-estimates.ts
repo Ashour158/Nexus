@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { BusinessRuleError, NotFoundError, NexusError } from '@nexus/service-utils';
 import { check, checkOrderAmounts, Money, precision } from '../lib/settlement-engine.js';
@@ -16,6 +16,10 @@ export const deskSource = deskCase.extend({
 
 export type DeskSource = z.infer<typeof deskSource>;
 const verifiedCase = deskSource.extend({
+  coverage: z.object({
+    state: z.enum(['NONE','APPROVED','REJECTED','PENDING','REVOKED']),
+    revision: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   accountId: sourceId, status: sourceId, number: z.union([z.string().min(1).max(80), z.number().int()]),
   resolvedAt: z.string().datetime().nullish(), updatedAt: z.string().datetime(),
 }).strip();
@@ -27,15 +31,30 @@ export function deskKey(source: DeskSource): string {
 }
 
 export async function verifyDeskCase(accountId: string, ref: z.infer<typeof deskCase>,
-  authorization?: string, bound?: DeskSource, completed = false) {
-  if (!authorization || !sourceId.safeParse(accountId).success) throw new NotFoundError('Desk case', ref.caseId);
+  authorization?: string, bound?: DeskSource, completed = false, billing?: ServiceEstimate) {
+  if ((!authorization && !billing) || !sourceId.safeParse(accountId).success) throw new NotFoundError('Desk case', ref.caseId);
   const origin = (process.env.CRM_SERVICE_URL || 'http://crm-service:3001').replace(/\/$/, '');
   const query = new URLSearchParams({ caseId: ref.caseId });
   if (ref.contactId) query.set('contactId', ref.contactId);
-  const url = origin + '/api/v1/accounts/' + encodeURIComponent(accountId) + '/desk/service-case?' + query;
+  let url = origin + '/api/v1/accounts/' + encodeURIComponent(accountId) + '/desk/service-case?' + query;
+  const headers: Record<string,string> = {};
+  if (billing) {
+    const { tenantId,requestedById } = billing;
+    const secret = process.env.DESK_BILLING_SECRET;
+    const service = process.env.INTERNAL_SERVICE_TOKEN;
+    if (!secret || !service || !requestedById) throw new BusinessRuleError('Configure Desk billing verification before issuing.');
+    const timestamp = String(Date.now());
+    query.set('requesterId',requestedById);
+    url = origin + '/internal/accounts/' + encodeURIComponent(accountId) + '/desk/billing-check?' + query;
+    headers['x-service-token'] = service;
+    headers['x-tenant-id'] = tenantId;
+    headers['x-desk-timestamp'] = timestamp;
+    headers['x-desk-signature'] = createHmac('sha256',secret)
+      .update(JSON.stringify([timestamp,tenantId,accountId,ref.caseId,ref.contactId ?? '',requestedById])).digest('hex');
+  } else headers.authorization = authorization!;
   const unavailable = () => new NexusError('DESK_UNAVAILABLE', 'Cannot verify Desk service history. Retry shortly.', 503);
   const response = await fetch(url, {
-    headers: { authorization }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    headers, redirect: 'error', signal: AbortSignal.timeout(5000),
   }).catch(() => null);
   if (!response || response.status >= 500 || response.status === 429) throw unavailable();
   if (!response.ok) throw new NotFoundError('Desk case', ref.caseId);
@@ -53,7 +72,21 @@ export async function verifyDeskCase(accountId: string, ref: z.infer<typeof desk
   }
   const { caseId, contactId, pairId, epoch, deskTenantId } = current;
   return { source: { caseId, ...(contactId && { contactId }), pairId, epoch, deskTenantId },
-    number: current.number, status: current.status, resolvedAt: current.resolvedAt };
+    coverage: current.coverage, number: current.number, status: current.status, resolvedAt: current.resolvedAt };
+}
+
+function assertBillable(coverage: z.infer<typeof verifiedCase>['coverage'], revision?: string | null) {
+  check(['NONE','REJECTED'].includes(coverage.state), 'Resolve warranty coverage before charging for this work.');
+  if (revision !== undefined) check(revision === coverage.revision, 'Warranty coverage changed. Review the service estimate.');
+}
+
+export async function verifyServiceClearance(release: ServiceEstimate) {
+  if (!release.deskSource) return;
+  const ref = deskSource.parse(release.deskSource);
+  check(deskKey(ref) === release.ticketId, 'Review the service estimate source.');
+  const current = await verifyDeskCase(release.accountId,ref,undefined,ref,true,release);
+  assertBillable(current.coverage,release.coverageRevision);
+  check(Date.parse(current.resolvedAt!) === release.resolutionAt?.getTime(), 'Case resolution changed. Review the service estimate.');
 }
 
 // A correctly scoped Desk case cannot be used to quote into a different deal.
@@ -63,7 +96,8 @@ export async function verifyDeskQuote(source: DeskSource,
   if (!quote.contactId || (source.contactId && source.contactId !== quote.contactId)) {
     throw new BusinessRuleError('Choose the confirmed buyer for this Desk case.');
   }
-  await verifyDeskCase(quote.accountId, source, authorization, source);
+  const current = await verifyDeskCase(quote.accountId, source, authorization, source);
+  assertBillable(current.coverage);
   if (!authorization) throw new NotFoundError('Desk case', source.caseId);
   const origin = (process.env.CRM_SERVICE_URL || 'http://crm-service:3001').replace(/\/$/, '');
   const unavailable = () => new NexusError('CRM_UNAVAILABLE', 'Cannot verify the deal and buyer. Retry shortly.', 503);
@@ -79,6 +113,7 @@ export async function verifyDeskQuote(source: DeskSource,
     }) }).safeParse(await response.json().catch(() => null));
     if (!linked.success) throw new BusinessRuleError('Choose an open deal and active buyer for the same Desk account.');
   }));
+  return current.coverage.revision;
 }
 
 const caseRecord = z.object({ id: z.string(), accountId: z.string(), tenantId: z.string(), status: z.string(),
@@ -163,6 +198,7 @@ export async function approveServiceBilling(db: FinancePrisma, tenantId: string,
   const ticket = remote
     ? await verifyDeskCase(snapshot.accountId, remote, authorization, remote, true)
     : await verifyServiceTicket(tenantId, estimate.ticketId, snapshot.accountId, authorization, true);
+  if ('coverage' in ticket) assertBillable(ticket.coverage, estimate.coverageRevision);
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${orderId} FOR UPDATE`;
     const order = await tx.salesOrder.findFirst({ where: { tenantId, id: orderId, quoteId: estimate.quoteId, accountId: estimate.accountId } });

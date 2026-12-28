@@ -220,6 +220,7 @@ model Quote {
 
 /// A service charge originates in CPQ and needs an independent release after completion.
 model ServiceEstimate {
+  coverageRevision String?
   deskSource Json?
   costSnapshot Json?
   id String @id @default(cuid())
@@ -728,6 +729,7 @@ model Invoice {
   payments       Payment[]
   creditedAmount Decimal @default(0) @db.Decimal(19, 3)
   credits        InvoiceCredit[]
+  serviceAdvances ServiceAdvance[]
 
   @@unique([tenantId, invoiceNumber])
   @@index([tenantId, accountId])
@@ -802,6 +804,30 @@ enum InvoiceStatus {
 // IS NOT NULL` backs payment idempotency. Prisma's schema cannot express a
 // filtered unique, so it lives in migration
 // 20260721000000_money_path_idempotency_backstops, not as a @@unique here.
+model ServiceAdvance {
+  id String @id @default(cuid())
+  tenantId String
+  invoiceId String
+  invoice Invoice @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  reference String
+  currency String
+  amount Decimal @db.Decimal(19, 3)
+  receivedAt DateTime
+  recordedBy String
+  createdAt DateTime @default(now())
+  status String @default("PENDING")
+  verifiedBy String?
+  verifiedAt DateTime?
+  verification String?
+  cancelledBy String?
+  cancelledAt DateTime?
+  cancellation String?
+  paymentId String? @unique
+  appliedAt DateTime?
+  @@unique([tenantId, reference])
+  @@index([tenantId, invoiceId])
+}
+
 model Payment {
   id            String        @id @default(cuid())
   tenantId      String

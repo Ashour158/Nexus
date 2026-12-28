@@ -44,9 +44,9 @@ export function AccountChoice({search,setSearch,accountId,setAccountId}:{
   </>;
 }
 
-export function ContactChoice({contactId, setContactId}: {contactId: string; setContactId: (value: string)=>void}) {
+export function ContactChoice({accountId, contactId, setContactId}: {accountId?: string; contactId: string; setContactId: (value: string)=>void}) {
   const [search, setSearch] = useState('');
-  const contacts = useContacts({search: search.trim() || undefined, limit: 50});
+  const contacts = useContacts({accountId: accountId || undefined, search: search.trim() || undefined, limit: 50});
   return <div>
     <label className={labelClass} htmlFor="ticket-contact">Contact</label>
     <input id="ticket-contact" className={fieldClass} placeholder="Search contacts" value={search} onChange={e=>setSearch(e.target.value)}/>
@@ -223,8 +223,11 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
             <label className={labelClass} style={labelStyle} htmlFor="ticket-account">
               Account
             </label>
-            {open && <AccountChoice {...{search,setSearch,accountId,setAccountId}} />}
-            {open && !handoff && <ContactChoice {...{contactId,setContactId}} />}
+            {open && <AccountChoice {...{search,setSearch,accountId}} setAccountId={id => {
+              if (id !== accountId) setContactId('');
+              setAccountId(id);
+            }} />}
+            {open && !handoff && <ContactChoice key={accountId} {...{accountId,contactId,setContactId}} />}
             <p className="text-xs">Only shared records appear here. Ask the account owner or administrator to share missing customers.</p>
           </div>}
           {!limited && open && canAssign && <div className="sm:col-span-2">

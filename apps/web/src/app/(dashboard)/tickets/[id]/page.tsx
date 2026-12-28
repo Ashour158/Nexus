@@ -69,8 +69,11 @@ function TicketCorrection({ticket}: {ticket: Ticket}) {
     <label>Description<textarea name="description" defaultValue={ticket.description ?? ''}/></label>
     <label>Requester email<input type="email" name="email" defaultValue={ticket.requesterEmail ?? ''}/></label>
     <label htmlFor="ticket-account">Account</label>
-    <AccountChoice {...{search,setSearch,accountId,setAccountId}}/>
-    <ContactChoice {...{contactId,setContactId}}/>
+    <AccountChoice {...{search,setSearch,accountId}} setAccountId={id => {
+      if (id !== accountId) setContactId('');
+      setAccountId(id);
+    }}/>
+    <ContactChoice key={accountId} {...{accountId,contactId,setContactId}}/>
     <Button type="submit" disabled={update.isPending}>Save changes</Button>
     <Button type="button" variant="outline" onClick={()=>setOpen(false)}>Cancel</Button>
   </form>;

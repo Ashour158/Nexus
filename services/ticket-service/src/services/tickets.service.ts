@@ -507,10 +507,20 @@ export function createTicketsService(
         requesterContactId: string | null;
         requesterEmail: string | null;
         accountId: string | null;
-      }>
+      }>,
+      checkLinks: (links: { accountId: string | null; requesterContactId: string | null }) => Promise<void>,
     ) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
+
+      // Verify the resulting pair, including the unchanged half of a partial edit.
+      // The write below is conditional on this same ticket version.
+      if (patch.accountId !== undefined || patch.requesterContactId !== undefined) {
+        await checkLinks({
+          accountId: patch.accountId === undefined ? existing.accountId : patch.accountId,
+          requesterContactId: patch.requesterContactId === undefined ? existing.requesterContactId : patch.requesterContactId,
+        });
+      }
 
       // A priority change re-derives SLA targets from the matching policy,
       // honouring the ticket's already-stamped entitlement tier and keeping

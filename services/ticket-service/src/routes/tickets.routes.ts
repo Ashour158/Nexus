@@ -20,12 +20,17 @@ async function validateLinks(request: FastifyRequest, tenantId: string, input: {
     const res = await fetch(base + '/api/v1' + path + encodeURIComponent(id), {
       signal: AbortSignal.timeout(5000),
       headers: { authorization: request.headers.authorization ?? '', 'x-tenant-id': tenantId },
+      redirect: 'error',
     }).catch(() => null);
     if (!res || res.status >= 500) throw new NexusError('SERVICE_UNAVAILABLE', 'Cannot verify ticket details. Try again shortly.', 503);
     if (!res.ok) throw invalid();
-    const result = await res.json() as { data?: {id?: string; data?: Array<{id: string}>} };
+    const result = await res.json() as { data?: {id?: string; accountId?: string | null; isActive?: boolean; data?: Array<{id: string}>} };
     const data = field === 'assigneeId' ? result.data?.data : result.data;
     if (Array.isArray(data) ? !data.some(item => item.id === id) : data?.id !== id) throw invalid();
+    if (field === 'requesterContactId' && (result.data?.isActive === false ||
+        (input.accountId && result.data?.accountId !== input.accountId))) {
+      throw new ValidationError('Choose an active contact belonging to the selected account.');
+    }
   }
 }
 
@@ -268,8 +273,8 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const parsed = PatchBody.safeParse(request.body);
     if (!parsed.success) throw new ValidationError('Check the ticket fields.', parsed.error.flatten());
     const body = parsed.data;
-    await validateLinks(request, tenantId, body);
-    const data = await tickets.updateTicket(tenantId, id, actorId, body);
+    const data = await tickets.updateTicket(tenantId, id, actorId, body,
+      links => validateLinks(request, tenantId, links));
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
   });

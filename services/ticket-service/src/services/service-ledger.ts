@@ -177,13 +177,31 @@ export function createServiceLedger(prisma: TicketPrisma) {
             amounts.push({ currency: group.currency, category: group.category, sign, amount: group._sum.amount!.toFixed(3) });
           }
         }
+        // Reversal rows intentionally have no authorization. Drop each canceled
+        // pair together so the original work retains its correct attribution.
+        const bySource = [];
+        for (const source of ['CRM', 'DESK'] as const) {
+          const grouped = await tx.ticketServiceEntry.groupBy({
+            by: ['currency', 'category'], where: { ...where, reversalOfId: null, reversal: null,
+              workAuthorizationId: source === 'DESK' ? { not: null } : null },
+            _sum: { amount: true },
+          });
+          const lines = grouped.map(group => ({ currency: group.currency, category: group.category,
+            sign: 1 as const, amount: group._sum.amount!.toFixed(3) }));
+          const detail = serviceBreakdown(lines);
+          for (const row of summarizeEntries(lines)) {
+            const costs = detail.find(item => item.currency === row.currency)!;
+            const labor = costs.costLines.find(item => item.category === 'LABOR')?.amount ?? null;
+            bySource.push({ source, ...row, labor, marginPercent: costs.marginPercent });
+          }
+        }
         const entries = await tx.ticketServiceEntry.findMany({
           where, skip: (page - 1) * 25, take: 26, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, actorId: true, category: true, currency: true, amount: true, sourceLine: true,
             workAuthorization: { select: { serviceCaseRef: true, verifiedById: true, verifiedAt: true } },
             createdAt: true, reason: true, reversal: { select: { id: true } }, reversalOf: { select: { sourceLine: true } } },
         });
-        return { totals: summarizeEntries(amounts), breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
+        return { bySource, totals: summarizeEntries(amounts), breakdown: serviceBreakdown(amounts), hasMore: entries.length > 25, entries: entries.slice(0, 25).map(row => ({
           id: row.id, actorId: row.actorId, category: row.category, currency: row.currency, amount: row.amount.toFixed(digits(row.currency)),
           workAuthorization: row.workAuthorization,
           sourceLine: row.sourceLine ?? row.reversalOf?.sourceLine, reason: row.reason, reversed: !!row.reversal, createdAt: row.createdAt,

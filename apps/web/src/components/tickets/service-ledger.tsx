@@ -16,6 +16,8 @@ type Line = {
   actorId: string; createdAt: string; reversed: boolean; reason: string | null;
 };
 type Statement = {
+  bySource?: Array<{ source: 'CRM' | 'DESK'; currency: string; costs: string; revenue: string;
+    labor: string | null; contribution: string | null; marginPercent: string | null }>;
   breakdown?: Array<{ currency: string; marginPercent: string | null; costLines: { category: keyof typeof labels; amount: string }[] }>;
   totals: Array<{ currency: string; costs: string; revenue: string; contribution: string | null }>;
   entries: Line[]; hasMore: boolean;
@@ -92,6 +94,15 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
             {row.marginPercent !== null && <p>{row.currency} · Direct margin {row.marginPercent}%</p>}
             <ul>{row.costLines.map(cost => <li key={cost.category}>{labels[cost.category]} · {row.currency} {cost.amount}</li>)}</ul>
           </div>)}
+          {!!ledger.data.bySource?.length && <details className="my-3">
+            <summary>Reconcile by work source</summary>
+            <p>Desk includes manually verified case references. Missing labor is unknown. Amounts exclude reversed entries.</p>
+            {ledger.data.bySource.map(row => <div key={row.source + row.currency} className="my-2 tabular-nums">
+              <strong>{row.source === 'DESK' ? 'Desk' : 'CRM'} / {row.currency}</strong>
+              <p>Labor {row.labor ?? 'unknown'} · Total direct costs {row.costs} · Revenue {row.revenue}</p>
+              <p>Contribution {row.contribution ?? 'unknown'} · Margin {row.marginPercent === null ? 'unknown' : row.marginPercent + '%'}</p>
+            </div>)}
+          </details>}
           <ul className="divide-y">
             {ledger.data.entries.map(entry => <li className="space-y-1 break-words py-2" key={entry.id}>
               <strong>{entry.reason ? 'Reversal · ' : ''}{labels[entry.category]} · {entry.amount} {entry.currency}</strong>

@@ -68,11 +68,15 @@ describeWithDb('Ticket deadline queue and transactional dispatch', TICKET_DB_URL
     expect((await post({ ...body, amount: '12.344' })).statusCode).toBe(409);
     const result = await Promise.all([post(body), post({ ...body, requestId: randomUUID() })]);
     expect(result.map(r => r.statusCode).sort()).toEqual([201, 409]);
+    const statement = async () => (await ctx.app.inject({ method: 'GET', url, headers })).json().data;
+    expect((await statement()).bySource).toEqual([{ source: 'DESK', currency: 'KWD', labor: '12.345',
+      revenue: '0.000', costs: '12.345', contribution: null, marginPercent: null }]);
     const reversal = { reversalOfId: result.find(r => r.statusCode === 201)!.json().data.id, reason: 'Correct labor', requestId: randomUUID() };
     expect((await post(reversal)).statusCode).toBe(201);
     expect((await post(reversal)).statusCode).toBe(200);
     expect((await post({ ...reversal, requestId: randomUUID() })).statusCode).toBe(409);
     expect((await post({ ...body, requestId: randomUUID() })).statusCode).toBe(409);
     expect(await ctx.prisma.ticketServiceEntry.count()).toBe(2);
+    expect((await statement()).bySource).toEqual([]);
   });
 });

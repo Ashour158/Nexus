@@ -36,10 +36,15 @@ it('shows the ticket margin alongside net costs independently from the page of l
   fixture.get.mockResolvedValueOnce({
     entries: [], hasMore: false,
     totals: [{ currency: 'KWD', revenue: '16.000', costs: '12.345', contribution: '3.655' }],
+    bySource: [{ source: 'DESK', currency: 'KWD', labor: '12.345', revenue: '16.000',
+      costs: '12.345', contribution: '3.655', marginPercent: '22.84' }],
     breakdown: [{ currency: 'KWD', marginPercent: '22.84', costLines: [{ category: 'LABOR', amount: '12.345' }] }],
   });
   mount();
   open();
+  fireEvent.click(await screen.findByText('Reconcile by work source'));
+  expect(screen.getByText('Desk / KWD')).toBeTruthy();
+  expect(screen.getByText(/Labor 12.345/)).toBeTruthy();
   await screen.findByText('KWD · Direct margin 22.84%');
   expect(screen.getByText('Labor · KWD 12.345')).toBeTruthy();
 });

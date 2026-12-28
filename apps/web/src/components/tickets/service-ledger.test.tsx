@@ -55,7 +55,7 @@ it('keeps adjustments unavailable to read-only reviewers', async () => {
   mount();
   open();
   await screen.findByText(/Needs both revenue and cost evidence/);
-  expect(screen.queryByText('Reverse GL-77/1')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Reverse GL-77/1' })).toBeNull();
   expect(screen.queryByText('Record entry')).toBeNull();
 });
 
@@ -72,7 +72,7 @@ it('retries the same posting after a lost response and requires an explicit reve
   await screen.findByText('Ledger entry confirmed.');
   expect(fixture.post.mock.calls[0]).toEqual(fixture.post.mock.calls[1]);
   expect(fixture.post.mock.calls[0][1]).toMatchObject({ requestId: expect.any(String), amount: '3.456', currency: 'KWD' });
-  fireEvent.click(await screen.findByText('Reverse GL-77/1'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Reverse GL-77/1' }));
   fireEvent.change(screen.getByLabelText('Reason for reversal'), { target: { value: 'Incorrect labor code' } });
   fireEvent.click(screen.getByText('Confirm reversal'));
   await waitFor(() => expect(fixture.post.mock.calls[2][1]).toEqual({
@@ -92,8 +92,8 @@ it('ties a labor review to the posted amount and withholds self approval', async
   mount();
   open();
   await screen.findByText(/Overhead unavailable/);
-  expect(screen.queryByText('Review labor GL-2')).toBeNull();
-  fireEvent.click(screen.getByText('Review labor GL-1'));
+  expect(screen.queryByRole('button', { name: 'Review labor GL-2' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Review labor GL-1' }));
   for (const [label, value] of [['Unique timesheet line', 'TS-33'], ['Work date', '2025-03-01'],
     ['Worked minutes', '90'], ['Approved rate reference', 'PAY-1'], ['Hourly cost in KWD', '8.230'],
     ['Overhead policy reference', 'OH-3'], ['Overhead in basis points (1500 = 15%)', '1500']]) {
@@ -120,7 +120,7 @@ it('renders the Arabic labor review while preserving currency codes and source r
     <ServiceLedger ticketId="ticket-a" userName={() => 'Alice'} />
   </QueryClientProvider></NavigationLocale.Provider>);
   fireEvent.click(screen.getByRole('button', { name: /عرض تكاليف الخدمة/ }));
-  fireEvent.click(await screen.findByText('مراجعة العمالة GL-1'));
+  fireEvent.click(await screen.findByRole('button', { name: 'مراجعة العمالة GL-1' }));
   expect(screen.getByText(/KWD 12.345/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'تأكيد مراجعة العمالة' })).toBeTruthy();
 });

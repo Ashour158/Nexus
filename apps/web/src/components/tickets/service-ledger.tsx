@@ -139,11 +139,11 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
               {write && entry.category === 'LABOR' && !entry.reason && !entry.reversed && !entry.laborReview &&
                 (entry.actorId === userId || entry.workAuthorization?.verifiedById === userId
                   ? <p>{t('Awaiting another finance reviewer.', 'بانتظار مراجع مالي آخر.')}</p>
-                  : <button type="button" className="me-4 underline" disabled={blocked || editing}
-                    onClick={() => { post.reset(); setReview(entry); }}>{t('Review labor', 'مراجعة العمالة')} {entry.sourceLine}</button>)}
+                  : <button type="button" className="block max-w-full text-start underline" disabled={blocked || editing}
+                    onClick={() => { post.reset(); setReview(entry); }}>{t('Review labor', 'مراجعة العمالة')} <bdi className="break-all">{entry.sourceLine}</bdi></button>)}
               {entry.reversed ? t('Reversed', 'معكوس') : write && !entry.reason &&
-                <button type="button" disabled={blocked || editing} className="underline" onClick={() => { post.reset(); setReverse(entry); }}>
-                  {t('Reverse', 'عكس')} {entry.sourceLine}
+                <button type="button" disabled={blocked || editing} className="block max-w-full text-start underline" onClick={() => { post.reset(); setReverse(entry); }}>
+                  {t('Reverse', 'عكس')} <bdi className="break-all">{entry.sourceLine}</bdi>
                 </button>}
             </li>)}
           </ul>
@@ -161,9 +161,9 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
         if (reverse) body.reversalOfId = reverse.id;
         post.mutate(body);
       }}>
-        <fieldset disabled={blocked} className="grid gap-3 [&_input]:block [&_input]:w-full [&_select]:block [&_select]:w-full">
+        <fieldset disabled={blocked} className="grid min-w-0 grid-cols-1 gap-3 [&_input]:block [&_input]:w-full [&_select]:block [&_select]:w-full">
           {review ? <>
-            <legend>{t('Review', 'مراجعة')} {review.sourceLine} · {review.currency} {review.amount}</legend>
+            <legend className="max-w-full break-all">{t('Review', 'مراجعة')} {review.sourceLine} · {review.currency} {review.amount}</legend>
             <p>{t('Use approved payroll and allocation documents. Enter references without employee names. Incorrect postings must be reversed.', 'استخدم مستندات الرواتب والتوزيع المعتمدة. أدخل المراجع دون أسماء الموظفين. يجب عكس القيود الخاطئة.')}</p>
             <label>{t('Unique timesheet line', 'مرجع فريد لبند سجل الدوام')}<input required name="shiftLine" minLength={3} maxLength={120} /></label>
             <label>{t('Work date', 'تاريخ العمل')}<input type="date" required name="workDate" max={new Date().toISOString().slice(0, 10)} /></label>
@@ -175,11 +175,11 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
             <label><input type="checkbox" required />{t('I checked the approved shift, cost rate and overhead policy independently.', 'راجعت بشكل مستقل الوردية والتعرفة وسياسة توزيع التكاليف غير المباشرة المعتمدة.')}</label>
             <button type="button" onClick={() => { setReview(null); post.reset(); }}>{t('Cancel review', 'إلغاء المراجعة')}</button>
           </> : reverse ? <>
-            <legend>{t('Reverse', 'عكس')} {reverse.sourceLine} · {reverse.amount} {reverse.currency}</legend>
+            <legend className="max-w-full break-all">{t('Reverse', 'عكس')} {reverse.sourceLine} · {reverse.amount} {reverse.currency}</legend>
             <label>{t('Reason for reversal', 'سبب العكس')}<input name="reason" required minLength={3} maxLength={250} /></label>
             <button type="button" onClick={() => { setReverse(null); post.reset(); }}>{t('Cancel reversal', 'إلغاء العكس')}</button>
           </> : <>
-            <legend>{t('Record a posted accounting line', 'تسجيل قيد محاسبي مرحل')}</legend>
+            <legend className="max-w-full break-all">{t('Record a posted accounting line', 'تسجيل قيد محاسبي مرحل')}</legend>
             <label>{t('Category', 'الفئة')}<select name="category" required defaultValue="">
               <option value="" disabled>{t('Select a category', 'اختر الفئة')}</option>
               {Object.entries(categories).map(([code, label]) => <option key={code} value={code}>{label}</option>)}

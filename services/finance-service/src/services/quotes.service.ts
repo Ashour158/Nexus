@@ -3,6 +3,7 @@ import { deliveredPackage } from './quote-package.js';
 import { verifyQuoteRelease } from './quote-release.js';
 import { checkDocumentCurrency, check, precision } from '../lib/settlement-engine.js';
 import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
+import { snapshotServiceCosts } from './service-margin.js';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
   BusinessRuleError,
@@ -488,6 +489,7 @@ export function createQuotesService(
       if (supplied.policyVersion && supplied.policyVersion !== review.policy.policyVersion) {
         throw new BusinessRuleError('Pricing or approval policy changed. Recalculate before saving.');
       }
+      const costSnapshot = data.serviceTicketId ? await snapshotServiceCosts(prisma, tenantId, data.currency, pricingResult) : undefined;
       const quoteNumber = await generateQuoteNumber(prisma, tenantId);
       const expiry = data.validUntil
         ? new Date(data.validUntil)
@@ -511,6 +513,7 @@ export function createQuotesService(
           data: {
               tenantId,
               ...(data.serviceTicketId && { serviceEstimate: { create: {
+                ...(costSnapshot && { costSnapshot }),
                 ...(data.deskSource && { deskSource: data.deskSource }),
                 ticketId: data.serviceTicketId, accountId: data.accountId, requestedById: data.requestedById ?? data.ownerId,
               } } }),

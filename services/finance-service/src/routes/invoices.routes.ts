@@ -2,7 +2,8 @@ import { deliverInvoice, deliveryConfig, deliveryView } from '../services/invoic
 import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
-import { guardOrderRecord } from '../lib/order-access.js';
+import { serviceMargin } from '../services/service-margin.js';
+import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { creditCommand } from '../services/invoice-credits.js';
@@ -12,6 +13,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  checkPermission,
   currentInternalServiceToken,
   requirePermission,
   ValidationError,
@@ -125,6 +127,25 @@ export async function registerInvoicesRoutes(
             });
           }
           const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
+          let contribution: ReturnType<typeof serviceMargin> | undefined;
+          if (invoice.sentAt && invoice.status !== 'VOID' && invoice.orderId && invoice.quoteId &&
+              checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.READ) &&
+              checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.APPROVE)) {
+            const tenantId = jwt.tenantId;
+            const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.APPROVE);
+            const evidence = await prisma.serviceEstimate.findFirst({
+              where: { tenantId, accountId: invoice.accountId, orderId: invoice.orderId, quoteId: invoice.quoteId,
+                approvedAt: { not: null }, ...(owners && { quote: { ownerId: { in: owners } } }) },
+              select: { costSnapshot: true },
+            });
+            if (evidence) {
+              const corrections = await prisma.invoiceCredit.findMany({
+                where: { tenantId, invoiceId: id, currency: invoice.currency },
+                select: { netAmount: true, taxAmount: true },
+              });
+              contribution = serviceMargin(invoice, evidence.costSnapshot, corrections);
+            }
+          }
           // A broker acknowledgement proves publication only. Never infer an
           // email, portal delivery or buyer receipt from the SENT lifecycle state.
           const event = invoice.sentAt ? await prisma.outboxMessage.findFirst({
@@ -134,7 +155,7 @@ export async function registerInvoicesRoutes(
           const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
             event?.status === 'FAILED' ? 'FAILED' :
             event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
-          return reply.send({ success: true, data: { ...detail, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...detail, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
         }
       );
 

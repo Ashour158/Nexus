@@ -382,6 +382,20 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
         <Metric label="Balance due" value={formatCurrency(balance.toString(), inv.currency)} />
       </section>
 
+      {inv.serviceContribution !== undefined && (
+        <section className="rounded-lg border border-outline-variant bg-surface p-4">
+          <h2 className="text-sm font-semibold">Estimated service contribution</h2>
+          {inv.serviceContribution ? <>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <Metric label="Revenue after credits, excluding tax" value={formatCurrency(inv.serviceContribution.netRevenue, inv.currency)} />
+              <Metric label="Quoted cost" value={formatCurrency(inv.serviceContribution.quotedCost, inv.currency)} />
+              <Metric label="Contribution" value={formatCurrency(inv.serviceContribution.contribution, inv.currency)} />
+            </div>
+            <p className="mt-2 text-xs">Uses original quoted costs. Credits reduce revenue. Actual labor, overhead and recovered costs are excluded.</p>
+          </> : <p className="mt-2 text-sm">Verified costs or matching invoice lines are unavailable.</p>}
+        </section>
+      )}
+
       <section className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <div className="rounded-lg border border-outline-variant bg-surface">

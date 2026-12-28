@@ -133,7 +133,8 @@ export function summarizeInvoices(groups: Array<{
 }>): CurrencyBalance[] {
   const balances = new Map<string, CurrencyBalance>();
   for (const { currency, status, _sum } of groups) {
-    const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
+    const zero = new Decimal(0).toFixed(precision(currency));
+    const balance = balances.get(currency) ?? { currency, outstanding: zero, collected: zero };
     const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0).minus(_sum.creditedAmount?.toString() ?? 0);
     const paid = status === 'PAID' && _sum.paidAmount === null ? net : new Decimal(_sum.paidAmount?.toString() ?? '0');
     if (status !== 'DRAFT') {

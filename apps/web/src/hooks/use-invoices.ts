@@ -36,6 +36,7 @@ export interface InvoiceLineItem {
 }
 
 export interface Invoice {
+  serviceContribution?: { currency: string; netRevenue: string; quotedCost: string; contribution: string } | null;
   enabledProviders?: string[];
   id: string;
   tenantId: string;

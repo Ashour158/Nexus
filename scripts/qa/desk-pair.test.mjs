@@ -187,6 +187,9 @@ test('pairing CLI requires two signatures, records one issuance and binds rotati
   assert.equal(result.status,0,result.stderr);
   const get=(file)=>JSON.parse(readFileSync(join(bundle,file+'.json'),'utf8'))[0];
   assert.equal(get('crm').secret,get('desk').secret);
+  assert.match(get('crm').rosterDigest,/^[a-f0-9]{64}$/);
+  assert.equal(get('crm').rosterDigest,get('desk').rosterDigest);
+  assert.equal(get('crm').rosterDigest,get('issued').rosterDigest);
   assert(!result.stdout.includes(get('crm').secret));
   assert.equal(run('desk-pair.mjs',inventory,join(root,'replayed'),...signatures).status,1);
   const route=roster.routes[0];
@@ -201,4 +204,47 @@ test('pairing CLI requires two signatures, records one issuance and binds rotati
   assert.equal(reserve(root,[source],sign())[0].epoch,2);
   assert.notEqual(prepare([source]).crm[0].secret,get('crm').secret);
   assert.throws(()=>reserve(root,[source],sign()));
+});
+
+test('account merge and split require explicit review and retain historical aliases', t => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root,'epochs'));
+  const { source, roster, sign } = signed();
+  const route = roster.routes[0];
+  const first = source.links[0];
+  const { requesterId, requesterEmail, ...base } = first;
+  const a = { confirmed:true, requesterId, requesterEmail, contactId:'one' };
+  const b = { confirmed:true, requesterId:'other', requesterEmail:'other@example.test', contactId:'two' };
+  const split = [{ ...base, requesters:[a] }, { ...base, accountId:'b', requesters:[b] }];
+  const rotate = (links, epoch, previous) => {
+    source.links = links;
+    source.epoch = route.epoch = epoch;
+    source.previousDigest = previous?.digest;
+    source.reconciliationRef = route.reconciliationRef = 'review'+epoch;
+    route.identities = links.flatMap(link => link.requesters.map(person => ({
+      ...person, accountId:link.accountId, active:true, sharedMailbox:false, reviewRef:route.reconciliationRef,
+    })));
+    writeFileSync(join(root,'roster.json'),JSON.stringify(roster));
+  };
+  const issue = () => reserve(root,[source],sign())[0];
+  rotate(split,1);
+  const firstEpoch = issue();
+  rotate([{ ...base, requesters:[a,b] }],2,firstEpoch);
+  assert.throws(issue);
+  source.identityMoves = [{ requesterId:'other', fromEpoch:1, fromAccountId:'b', fromContactId:'two',
+    toAccountId:'a', toContactId:'two', reviewRef:'review2' }];
+  const merged = issue();
+  rotate(split,3,merged);
+  assert.throws(issue);
+  source.identityMoves = [{ requesterId:'other', fromEpoch:2, fromAccountId:'a', fromContactId:'two',
+    toAccountId:'b', toContactId:'two', reviewRef:'review3' }];
+  const restored = issue();
+  assert.deepEqual(restored.aliases.filter(x=>x.requesterId==='other').map(x=>x.accountId),['b','a','b']);
+  delete source.identityMoves;
+  rotate([split[0]],4,restored);
+  const removed = issue();
+  b.requesterId = 'replacement';
+  rotate(split,5,removed);
+  assert.throws(issue);
 });

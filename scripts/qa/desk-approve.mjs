@@ -80,9 +80,48 @@ export function authorize(proposals, approvals, roster, now = Date.now()) {
       expect(verify(null, message(p, side, a.actorId, a.signedAt), key, signature));
       sidesAudit.push({ side, tenantId, actorId: a.actorId, fingerprint, signedAt: a.signedAt, terms: policy.terms });
     }
-    audit.push({ pairId: p.pairId, epoch: p.epoch, digest: digest(p), issuedAt: now, approvals: sidesAudit });
+    const rosterDigest = digest([route, [p.crmTerms, p.crmOrigin], [p.deskTerms, p.deskOrigin]]);
+    audit.push({ pairId: p.pairId, epoch: p.epoch, digest: digest(p), issuedAt: now,
+      crmTenantId: p.crmTenantId, deskTenantId: p.deskTenantId, rosterDigest, approvals: sidesAudit });
   }
   return audit;
+}
+
+// A requester is the durable case owner. Account IDs are aliases scoped to an
+// epoch, never lookup fallbacks. Retain retired identities as tombstones so a
+// later rotation cannot bypass review by temporarily omitting the requester.
+function recordAliases(entry, proposal, previous) {
+  if (previous) {
+    expect(previous.crmTenantId === entry.crmTenantId && previous.deskTenantId === entry.deskTenantId);
+    expect(Array.isArray(previous.aliases));
+  }
+  const aliases = previous?.aliases ?? [];
+  const moves = proposal.identityMoves ?? [];
+  expect(Array.isArray(moves));
+  const used = new Set();
+  for (const link of proposal.links) {
+    for (const person of link.requesters ?? [link]) {
+      const { requesterId, contactId } = person;
+      const emailDigest = digest(person.requesterEmail.toLowerCase());
+      const prior = aliases.findLast((a) => a.requesterId === requesterId);
+      // A retired contact or mailbox must never silently acquire another
+      // requester's tickets, even when the old identity left the current roster.
+      expect(!aliases.some((a) => a.requesterId !== requesterId &&
+        (a.emailDigest === emailDigest || (contactId && a.contactId === contactId))));
+      const target = { accountId: link.accountId, contactId: contactId ?? null };
+      if (prior && (prior.accountId !== target.accountId || prior.contactId !== target.contactId ||
+          prior.emailDigest !== emailDigest || prior.epoch !== entry.epoch - 1)) {
+        const move = only(moves.filter((m) => m.requesterId === requesterId));
+        expect(move.fromEpoch === prior.epoch && move.fromAccountId === prior.accountId &&
+          move.fromContactId === prior.contactId && move.toAccountId === target.accountId &&
+          move.toContactId === target.contactId && move.reviewRef === proposal.reconciliationRef);
+        used.add(move);
+      }
+      aliases.push({ epoch: entry.epoch, requesterId, ...target, emailDigest });
+    }
+  }
+  expect(used.size === moves.length);
+  entry.aliases = aliases;
 }
 
 // The ledger directory is provisioned separately. Never create it from caller input.
@@ -91,12 +130,23 @@ export function reserve(root, proposals, approvals, now = Date.now()) {
   const audit = authorize(proposals, approvals, read(join(root, 'roster.json')), now);
   const records = audit.map((entry) => {
     const prefix = join(root, 'epochs', digest(entry.pairId) + '-');
+    const proposal = proposals.find((p) => p.pairId === entry.pairId);
+    let previous;
     if (entry.epoch > 1) {
-      const previous = read(prefix + (entry.epoch - 1) + '.json');
+      previous = read(prefix + (entry.epoch - 1) + '.json');
       expect(previous.pairId === entry.pairId && previous.epoch === entry.epoch - 1);
       expect(previous.digest === proposals.find((p) => p.pairId === entry.pairId).previousDigest);
       expect(/^[a-f0-9]{64}$/.test(previous.digest));
+      if (previous.aliases === undefined) {
+        // Upgrade an old receipt only from its exact, independently retained proposal.
+        const prior = read(prefix + previous.epoch + '.proposal.json');
+        expect(digest(prior) === previous.digest && prior.epoch === previous.epoch && prior.pairId === entry.pairId);
+        previous.crmTenantId = prior.crmTenantId;
+        previous.deskTenantId = prior.deskTenantId;
+        recordAliases(previous, prior);
+      }
     }
+    recordAliases(entry, proposal, previous);
     return [prefix + entry.epoch + '.json', entry];
   });
   for (const [file, entry] of records) {

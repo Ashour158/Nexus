@@ -1,12 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { runInTenantScope } from '@nexus/service-utils';
+import { currentDeskSeats, runInTenantScope } from '@nexus/service-utils';
 import type { FastifyBaseLogger } from 'fastify';
 import type { FinancePrisma } from '../prisma.js';
 import type { Prisma, DeskUnitDispatch } from '../../../../node_modules/.prisma/finance-client/index.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const grants = z.array(z.object({
+  rosterDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   pairId: id, epoch: z.number().int().positive().max(2147483647),
   secret: z.string().refine(s => Buffer.byteLength(s.trim()) >= 32),
   expiresAt: z.string().datetime(), crmTenantId: id, deskTenantId: id,
@@ -29,7 +30,7 @@ function grant(tenantId: string, accountId: string, actorId: string) {
     .flatMap(pair => pair.links.filter(link => link.accountId === accountId).map(link => ({ link, pair })));
   if (links.length !== 1) return;
   const { link, pair } = links[0]!;
-  if (!link.crmActors.includes(actorId) || !link.scopes.includes('units') || Date.parse(pair.expiresAt) <= Date.now()) return;
+  if (!currentDeskSeats(pair, link)?.crmActors.includes(actorId) || !link.scopes.includes('units') || Date.parse(pair.expiresAt) <= Date.now()) return;
   if (all.filter(other => pair.pairId === other.pairId || pair.secret === other.secret).length !== 1) return;
   return pair;
 }

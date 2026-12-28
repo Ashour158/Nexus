@@ -164,6 +164,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       mkdirSync(dir, { mode: 0o700 });
       const audit = reserve(root, inventory, approvals);
       for (const [key, value] of Object.entries(grants)) {
+        for (const grant of value) {
+          grant.rosterDigest = audit.find((a) => a.pairId === grant.pairId).rosterDigest;
+        }
         writeFileSync(join(dir, key + '.json'), JSON.stringify(value), { mode: 0o600, flag: 'wx' });
       }
       // Operators must publish only complete bundles.

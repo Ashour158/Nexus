@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { checkCommercialAccess, NexusError, runInTenantScope } from '@nexus/service-utils';
+import { currentDeskSeats, checkCommercialAccess, NexusError, runInTenantScope } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
@@ -8,6 +8,7 @@ const identity = { contactId: id.optional() };
 const uuid = z.string().uuid();
 const grants = z.array(
   z.object({
+    rosterDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     pairId: id,
     epoch: z.number().int().positive().max(2147483647),
     secret: z.string().refine((s) => Buffer.byteLength(s.trim()) >= 32),
@@ -132,6 +133,10 @@ export function connection(tenantId: string, accountId: string) {
         .filter((other) => other.contactId === r.contactId).length === 1,
     );
   }
+  const seats = currentDeskSeats(active.pair, active.link);
+  check(seats);
+  active.link.crmActors = seats.crmActors;
+  active.link.deskActors = seats.deskActors ?? [];
   return active;
 }
 type Active = NonNullable<ReturnType<typeof connection>>;

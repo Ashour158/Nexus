@@ -59,7 +59,21 @@ Publish only after successful exit and an `issued.json` receipt. Protect the emi
 
 For rotation first disconnect both ticket and equipment channels, drain pending work and reconcile using the [pilot guide](desk-pilot.md). Increment the epoch on the roster route and proposal. Put the same new `reconciliationRef` in both. Copy the previous receipt's `digest` to the proposal's `previousDigest`. Both owners sign again. When adopting a pre-ledger installation, independently verify the old inventory and seed its last reviewed epoch receipt under `epochs/<SHA256 of JSON.stringify(pairId)>-<epoch>.json` with pairId, epoch and the lowercase SHA256 digest of JSON.stringify(previous proposal). Do not issue a fresh epoch 1 over an existing deployment.
 
-Offline approval controls issuance. The runtime trusts the injected configuration and checks roles, access, expiry and unlink receipts. Revoke grants and invalidate sessions promptly on changes to seats, plan, identity or administrator authority. Keep direct configuration and roster writes restricted to prevent bypass. This procedure does not replace an independent production sign-off.
+## Enforce revocation on live connections
+
+Mount a protected local snapshot of the approved roster read-only at `NEXUS_DESK_ROSTER_PATH` in CRM, finance, Desk ticket and asset services. Keep private keys, ledger, and grants separate. The runtime copy needs routes and tenant policies only. Omit admin lists. Preserve exact route field order and values. Use atomic replacement on every seat, entitlement or routing change and monitor distribution. The services read this file on each grant lookup. A missing or malformed snapshot, an expired policy, an overallocated tenant, changed terms or altered identity route blocks newly issued grants. Seat removal narrows the original actor list immediately on the next lookup after publication. Adding a seat cannot widen a grant. Stop dispatch and drain in-flight requests before sensitive changes. Revoke the route on administrator changes until both owners approve again.
+
+Legacy grants without a roster digest retain their old behavior until the snapshot is mounted. Rotate them before launch to bind identity routes, terms and origins. This control depends on publication of current roster snapshots, and does not poll a billing system.
+
+## Reconcile account merges and splits
+
+Keep each original Desk requester ID, email and CRM contact. A move to another account, return from retirement, contact change or revised email requires one signed `identityMoves` item per affected requester in the proposal. The same reconciliation reference must appear on the approved roster route. For example, for a move in epoch 3 use
+
+```json
+{"identityMoves":[{"requesterId":"person","fromEpoch":2,"fromAccountId":"old","fromContactId":"c","toAccountId":"merged","toContactId":"c","reviewRef":"review3"}]}
+```
+
+Use null for a missing contact. A split uses a fresh epoch and the reverse move. The issuer appends all prior epoch aliases to the receipt, rejects reassignment of a prior contact or mailbox to another requester, and never consults historical mappings for live authorization. Desk matches current requester and email. Reconcile native cases separately before changing an email. For pre-history receipts, place the exact prior proposal alongside the receipt with the suffix `.proposal.json` replacing `.json`. The operator must verify and retain earlier history separately. The issuer validates the proposal against the prior digest before seeding aliases. Protect receipts and alias history as personal data.
 
 ## Repeat the campaign consent handoff
 

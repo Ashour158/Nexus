@@ -4,6 +4,7 @@ NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py load
 NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py ramp
 NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py broker
 NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py restore
+NEXUS_ACCEPTANCE=pilot26 python3 desk-operations.py staggered
 
 Read-only on source data except ordinary authentication events. Never print tokens or rows.
 
@@ -621,7 +622,73 @@ def migration(pg, store):
     print("PASS clone-only CRM to Desk to CRM, paused clock, CSAT, private note, reply replay, financial anchors")
 
 
-def restore():
+def staggered_restore(pg, targets):
+    """Cut a Desk snapshot before a known receipt, then restore newer CRM and Finance.
+
+    Stage the exact receipt as a recovery record outside both instances. Use an
+    independent postmaster + tmpfs and fresh credentials. All runtime roles
+    stay NOLOGIN until the business ledger and every expected fingerprint agree.
+    """
+    capacity()
+    require(run("docker", "inspect", pg, "--format", "{{.HostConfig.NetworkMode}}") == "none",
+            "staggered snapshots require an offline source")
+    expected = {db: fingerprint(pg, db, tables) for db, tables in TABLES.items()}
+    reconcile(pg)
+    recovery = spawn("pg", ["--tmpfs", "/var/lib/postgresql/data:rw,size=500m"],
+                     {"POSTGRES_PASSWORD": secrets.token_hex(32)}, ["postgres", "-c", "listen_addresses="])
+    targets.append(recovery)
+    wait_ready(recovery, "sh", "-ec", 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres')
+    require(recovery != pg and run("docker", "inspect", recovery, "--format",
+            "{{.HostConfig.NetworkMode}}") == "none", "recovery needs a separate isolated instance")
+    sql(recovery, "postgres", "CREATE ROLE app_user NOLOGIN; CREATE ROLE nexus_app NOLOGIN; GRANT nexus_app TO app_user; "
+        "CREATE ROLE ticket_outbox_relay NOLOGIN; CREATE ROLE pilot26_relay NOLOGIN;")
+    journal = sql(pg, "ticket_engine", """
+        WITH missing AS (
+          DELETE FROM ticket.crm_case_receipts WHERE tenant_id='desk26' AND intent_id=(
+            SELECT intent_id FROM ticket.crm_case_receipts WHERE tenant_id='desk26'
+            AND intent_id LIKE 'reply:%' ORDER BY intent_id LIMIT 1
+          ) RETURNING *
+        ) SELECT encode(convert_to(row_to_json(missing)::text,'UTF8'),'hex') FROM missing;
+    """)
+    require(bool(journal) and bytes.fromhex(journal).hex() == journal, "no unique receipt to repair")
+    replay = f"""INSERT INTO ticket.crm_case_receipts
+        SELECT * FROM json_populate_record(NULL::ticket.crm_case_receipts,
+           convert_from(decode('{journal}', 'hex'),'UTF8')::json)
+        ON CONFLICT DO NOTHING;"""
+    archives = {}
+    captured = {}
+    for db in ["ticket_engine", "sla_engine", "ticket_service", "finance_service", "crm_service"]:
+        capacity()
+        archives[db] = sp.check_output(["docker", "exec", pg, "pg_dump", "-U", "postgres",
+                                        "-Fc", db], timeout=45)
+        captured[db] = time.monotonic()
+        if db == "ticket_engine":
+            sql(pg, db, replay)
+            require(fingerprint(pg, db, TABLES[db]) == expected[db], "source replay failed")
+    print("Desk-to-CRM archive skew seconds", round(captured["crm_service"] - captured["ticket_engine"], 3))
+    begin = time.monotonic()
+    for db, archive in archives.items():
+        run("docker", "exec", recovery, "createdb", "-U", "postgres", db)
+        run("docker", "exec", "-i", recovery, "pg_restore", "--exit-on-error", "-U", "postgres",
+            "-d", db, data=archive)
+    try:
+        reconcile(recovery)
+    except RuntimeError as exc:
+        require(str(exc) == "restore mismatch for confirmed receipt", "unexpected refusal")
+    else:
+        raise RuntimeError("stale Desk restore admitted writes")
+    require(sql(recovery, "postgres", "SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname <> 'postgres'") == "0",
+            "application login admitted before verification")
+    sql(recovery, "ticket_engine", "BEGIN;" + replay * 2 + "COMMIT;")
+    reconcile(recovery)
+    for db, tables in TABLES.items():
+        require(fingerprint(recovery, db, tables) == expected[db], f"replay mismatch in {db}")
+    print("PASS stale cut rejected, duplicate journal replay reconciled", sum(map(len, TABLES.values())),
+          "tables in seconds", round(time.monotonic() - begin, 3))
+    return recovery
+
+
+def restore(staggered=False):
     source = service("pg")
     started = time.monotonic()
     targets = []
@@ -642,7 +709,10 @@ def restore():
                 "-d", db, data=archive)
             require(fingerprint(pg, db, tables) == original, "table fingerprint mismatch " + db)
             print("PASS", db, len(tables), "table fingerprints")
-        replay_gap(pg)
+        if staggered:
+            pg = staggered_restore(pg, targets)
+        else:
+            replay_gap(pg)
         reconcile(pg)
         store = spawn("minio", ["--tmpfs", "/data:rw,size=96m,mode=1777"],
                       {"MINIO_ROOT_USER": secrets.token_hex(8), "MINIO_ROOT_PASSWORD": secrets.token_hex(24)},
@@ -671,5 +741,7 @@ if __name__ == "__main__":
         broker()
     elif sys.argv[1:] == ["restore"]:
         restore()
+    elif sys.argv[1:] == ["staggered"]:
+        restore(staggered=True)
     else:
-        raise SystemExit("specify load, ramp, broker or restore")
+        raise SystemExit("specify load, ramp, broker, restore or staggered")

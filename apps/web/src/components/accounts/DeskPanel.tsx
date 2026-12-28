@@ -92,7 +92,7 @@ export function DeskPanel({
   if (!data?.connected) return null;
   return (
     <section aria-label="Nexus Desk" className="mb-6 space-y-3 border-b border-outline-variant pb-5 text-sm">
-      <h2 className="font-bold">Nexus Desk · {data.total} cases</h2>
+      <h2 className="font-bold">Nexus Desk · {data.total} {data.total === 1 ? 'case' : 'cases'}</h2>
       <p>
         Checked {new Date(data.asOf).toLocaleTimeString()} ·{' '}
         <button className="underline" onClick={() => void summary.refetch()}>

@@ -8,7 +8,6 @@ import { resolveSubordinateIds } from '../lib/access-context.js';
 import { BridgeError, connection, dispatch, receive } from '../lib/desk-bridge.js';
 
 export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
-  const base = '/api/v1/accounts/:id/desk';
   const read = [requirePermission(P.ACCOUNTS.READ), requirePermission(P.TICKETS.READ)];
   const review = [...read, requirePermission(P.DEALS.UPDATE)];
   async function scope(req: FastifyRequest) {
@@ -43,7 +42,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         .send({ error: 'Desk command refused', requestId: req.id });
     }
   });
-  app.get(base, { preHandler: read }, async (req, reply) => {
+  app.get('/api/v1/accounts/:id/desk', { preHandler: read }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { tenantId, actor, id, grant } = await scope(req);
     if (!grant) return { success: true, data: { connected: false } };
@@ -59,7 +58,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       },
     };
   });
-  app.post(base, { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] }, async (req) => {
+  app.post('/api/v1/accounts/:id/desk', { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] }, async (req) => {
     const { tenantId, actor, id } = await scope(req);
     return { success: true, data: await dispatch(db, tenantId, actor, id, 'create', req.body) };
   });
@@ -78,7 +77,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       },
     };
   }
-  app.get(base + '/referrals', { preHandler: review }, async (req, reply) => {
+  app.get('/api/v1/accounts/:id/desk/referrals', { preHandler: review }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { where } = await referrals(req);
     return {
@@ -91,7 +90,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       }),
     };
   });
-  app.patch(base + '/referrals/:receipt', { preHandler: review }, async (req) => {
+  app.patch('/api/v1/accounts/:id/desk/referrals/:receipt', { preHandler: review }, async (req) => {
     const { actor, where } = await referrals(req);
     const { receipt } = z.object({ receipt: z.string().min(1) }).parse(req.params);
     const decision = z

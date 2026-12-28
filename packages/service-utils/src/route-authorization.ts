@@ -141,6 +141,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   // inherit the ticket permissions instead of inventing new strings no role
   // grants. (`knowledge` deliberately stays unmapped: KB reads are gated
   // in-handler by requireAnyPermission because they serve two audiences.)
+  'desk-bridge': 'tickets',
   csat: 'tickets',
   queues: 'tickets',
   'support-queues': 'tickets',

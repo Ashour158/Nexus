@@ -53,7 +53,7 @@ it('submits scoped seller requests without querying support history', async () =
   mock.grants.clear();
   mock.get.mockResolvedValue({ connected: true, create: true, contacts: [{ id: 'buyer', name: 'Buyer' }] });
   mock.post.mockResolvedValue({ case: { number: 'S42' } });
-  mount(true);
+  const client = mount(true);
   fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'buyer' } });
   fireEvent.click(await screen.findByText('Open a case in Desk'));
   const subject = screen.getByLabelText('Subject');
@@ -63,6 +63,11 @@ it('submits scoped seller requests without querying support history', async () =
   expect(mock.post).toHaveBeenCalledWith(url + '/intake', expect.objectContaining({ contactId: 'buyer' }));
   expect(mock.get.mock.calls.every(([path]) => path.startsWith(url + '/intake?'))).toBe(true);
   expect(screen.queryByText(/No Desk cases/)).toBeNull();
+  mock.get.mockRejectedValue({ response: { status: 403 } });
+  await client.invalidateQueries();
+  await screen.findByText(/access to Desk history is restricted/);
+  expect(screen.queryByText(/S42 confirmed/)).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
 });
 
 afterEach(() => {

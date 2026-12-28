@@ -87,6 +87,9 @@ function ScopedDeskPanel({
       api.get<Referral[]>(url + '/referrals' + (suffix ? '?' + suffix : ''), { signal }),
   });
   const data = summary.data;
+  useEffect(() => {
+    if (summary.isError) setNotice('');
+  }, [summary.isError]);
   const [expired, setExpired] = useState(false);
   useEffect(() => {
     const deadline = data?.expiresAt;
@@ -228,8 +231,7 @@ function ScopedDeskPanel({
           {deskFailure(summary.error, 'Desk access is unavailable or restricted.')}{' '}
           <button onClick={() => void summary.refetch()}>Retry</button>
         </p>
-        {settings}
-        <p role="status">{notice}</p>
+        {!intakeOnly && settings}
       </>
     );
   if (!data?.connected) return null;

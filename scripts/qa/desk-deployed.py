@@ -191,7 +191,7 @@ def seller_intake():
     check("no seller history", req(57301, target + query, t)[0], 403)
     code, picker = req(57301, intake, t)
     check("confirmed contact", code, 200)
-    check("no history fields", set(picker), {"connected", "create", "contacts", "pending"})
+    check("no history fields", set(picker), {"connected", "create", "contacts", "pending", "expiresAt"})
     if code != 200:
         return
     key = dict(contactId=contact, intentId=str(uuid.uuid4()))

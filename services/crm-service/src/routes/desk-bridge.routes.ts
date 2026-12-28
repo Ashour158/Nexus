@@ -151,7 +151,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       },
       orderBy: { createdAt: 'asc' }, take: 20, select: { intentId: true, createdAt: true },
     }) : [];
-    return { success: true, data: { connected: true, create: true, contacts, pending } };
+    return { success: true, data: { connected: true, create: true, contacts, pending, expiresAt: grant.pair.expiresAt } };
   });
   for (const operation of ['create', 'receipt'] as const) {
     app.post(intake + (operation === 'receipt' ? '/recover' : ''), { preHandler: seller }, async (req, reply) => {

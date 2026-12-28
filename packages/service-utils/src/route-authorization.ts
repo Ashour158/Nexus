@@ -141,6 +141,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   // inherit the ticket permissions instead of inventing new strings no role
   // grants. (`knowledge` deliberately stays unmapped: KB reads are gated
   // in-handler by requireAnyPermission because they serve two audiences.)
+  'service-estimates': 'quotes',
   'desk-bridge': 'tickets',
   csat: 'tickets',
   queues: 'tickets',
@@ -239,6 +240,9 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   // Engagement events do not edit the article. All other mutations retain their normal guards.
   if (method.toUpperCase() === 'POST' && /^\/knowledge\/articles\/[^/]+\/(view|helpful)$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['knowledge'], read: [], write: [PERMISSIONS.KNOWLEDGE.READ] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/orders\/[^/]+\/service-approval$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['quotes'], read: [], write: [PERMISSIONS.QUOTES.APPROVE] };
   }
   // Only the risk classification is available to contract readers. Ticket
   // routes also re-authorize the linked contract and account as this user.

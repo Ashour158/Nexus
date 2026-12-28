@@ -141,3 +141,34 @@ Rollback — Halt expansion on any tenant mix-up, missing case, lost note, dupli
 - [ ] **Scale** (SRE and support lead). Run current CRM workload plus realistic concurrent Desk workload and event backlog. Interrupt broker and restart workers. Record CPU, memory, p95, p99, errors, effect counts and lag per tenant. Meet agreed targets and no tenant crossover.
 - [ ] **Disaster recovery** (Independent operator). Restore CRM, Desk and connection ledgers to different points on alternate infrastructure with separate key custody. Reconcile watermarks before writes. Prove signed-in reads, jobs, attachments and no duplicate financial or message effects.
 - [ ] **Accessibility and usability** (All eight CRM personas plus Desk roles and external buyers). Repeat the same tasks in English and Arabic, keyboard, narrow screen and physical offline device. Compare unaided baseline and new workflow. Independent sign-off with measured times, mistakes and abandonment. No user must retype a verified customer identity.
+
+## Contact and billing rollout
+
+For multiple requesters replace the link's requesterId and requesterEmail with a requesters array. Each entry requires confirmed=true, contactId, requesterId and requesterEmail. Use a fresh grant epoch after changing a mapping. Never transfer an old epoch to a replacement contact. Deploy the CRM DeskReceipt contact migration first. The CLI rejects repeated people and shared inboxes within a tenant. CRM receives only confirmed local IDs. A CRM operator also needs permission to read the contact. When a contact moves or is removed, leave their old cases in Desk and review the grant before reconnecting. CRM discards the free text when a referral is decided.
+
+Service estimates apply to native CRM tickets. Select a deal for the same account, obtain customer acceptance, fulfill the order and resolve the ticket. A separate approver with ticket access must release billing against those terms. Verify the invoice, payment and any credits on the same order. Do not convert a remote case to a second native ticket to trigger billing.
+
+## Findings register
+
+These are local observations. Keep each release gate open until its deployed acceptance scenario has evidence.
+
+| # | Finding | Current evidence and remaining work |
+|---|---|---|
+| 1 | Desk read scope | Scoped Customer360, portal and staff reads tested locally. Repeat through the deployed gateways. |
+| 2 | Account, contact and requester identity | Named contact selection and confirmed mappings on both sides. Transfers and mergers need new grants. No automatic lineage or split. |
+| 3 | Two case writers | CRM native tickets and Desk cases retain separate authorities. No tested migration cutover. |
+| 4 | Event durability | Lost create recovery and replay tested locally. Unattended reconciliation across interrupted deployments remains open. |
+| 5 | Response clocks and surveys | Desk owns service clocks. CRM escalation and survey outcomes remain open. |
+| 6 | Commercial posting | Native estimates, independent billing approval and payment corrections tested. Remote Desk estimates, deposit offsets and cancelled estimate replacement remain open. |
+| 7 | Desk deployment evidence | Signed peer overrides render. Production topology still needs portal and Customer360 plus an integrated rollout. |
+| 8 | Privacy and plan boundaries | Contact, account, actor and tenant checks plus decided referral text removal. Cross-system privacy jobs and continuous seat checks remain open. |
+| 9 | Contract completeness | Paired handler smoke covers both directions. Verify real transport, signed peers and upgrade compatibility. |
+| 10 | Equipment provenance | Signed intake and commissioning with duplicate protection. Confirm the warranty start policy in the pilot. |
+| 11 | Maintenance completion | Maintenance evidence UI wired. Verify completed work through billing and coverage. |
+| 12 | Portfolio visibility | Customer view distinguishes partial availability. Cross-account portfolio reporting remains open. |
+| 13 | Synchronized administration | Disconnect and expiring grants available. No self-service dual approval and rotation workflow. |
+| 14 | Handoff after customer updates | Public replies and files are scoped by contact. Live push and outage recovery for replies remain open. |
+| 15 | Health and analytics | Account referral counts and wait time available. Combined service health and SLA analytics remain open. |
+| 16 | Capacity and combined recovery | No independent combined capacity or off-host restore result. |
+| 17 | Navigation and vocabulary | Named contact selection and field navigation tested in isolation. Bilingual, keyboard and offline device acceptance remain open. |
+| 18 | Desk ticket reporting integrity | Local replay coverage exists. Production source parity and delayed event reconciliation remain open. |

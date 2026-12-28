@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
@@ -34,6 +34,7 @@ export function DeskPanel({
   const create = useAuthStore((s) => s.hasPermission('tickets:create'));
   const canReply = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canDisconnect = useAuthStore((s) => s.hasPermission('integrations:manage'));
+  const draft = useRef<HTMLFormElement>(null);
   const [confirm, setConfirm] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const review = useAuthStore((s) => s.hasPermission('deals:update'));
@@ -90,7 +91,10 @@ export function DeskPanel({
         intentId,
       });
       const storageKey = JSON.stringify(key);
-      if (sessionStorage.getItem(storageKey) === intentId) sessionStorage.removeItem(storageKey);
+      if (sessionStorage.getItem(storageKey) === intentId) {
+        sessionStorage.removeItem(storageKey);
+        draft.current?.reset();
+      }
       setNotice('Desk case ' + result.case.number + ' confirmed.');
       await summary.refetch();
     } catch {
@@ -119,6 +123,7 @@ export function DeskPanel({
       setNotice(
         'Case not confirmed. Retry the same details in this tab. Check with support before submitting another case.',
       );
+      await summary.refetch();
     } finally {
       setBusy(false);
     }
@@ -266,6 +271,7 @@ export function DeskPanel({
             <details>
               <summary className="cursor-pointer font-semibold">Open a case in Desk</summary>
               <form
+                ref={draft}
                 className="mt-3 grid max-w-xl gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();

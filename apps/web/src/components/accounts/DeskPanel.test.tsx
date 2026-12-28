@@ -129,7 +129,9 @@ it.each(['accept', 'decline'])(
     mock.get
       .mockResolvedValueOnce({ ...summary, referrals: true })
       .mockResolvedValueOnce([{ id: 'ref/42', reason: 'Upgrade' }])
-      .mockResolvedValue([]);
+      .mockImplementation(async (path: string) =>
+        path.includes('/referrals') ? [] : { ...summary, referrals: true },
+      );
     mock.patch.mockResolvedValue({});
     mount();
     await screen.findByText(/Desk referral/);
@@ -211,4 +213,23 @@ it('waits for a confirmed contact choice and clears the previous case list on sw
   });
   await screen.findByText(/No Desk cases/);
   expect(screen.queryByText('#985')).toBeNull();
+});
+
+it('clears the current draft when a lost response is reconciled', async () => {
+  mock.get
+    .mockResolvedValueOnce(summary)
+    .mockImplementation(async () => ({
+      ...summary,
+      pending: [{ intentId: mock.post.mock.calls[0]![1].intentId, createdAt: new Date().toISOString() }],
+    }));
+  mock.post.mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce({ case: { number: 'D-54' } });
+  mount();
+  fireEvent.click(await screen.findByText('Open a case in Desk'));
+  fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Install' } });
+  fireEvent.change(screen.getByLabelText('Details shared with Desk'), { target: { value: 'Schedule' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit to Desk' }));
+  fireEvent.click(await screen.findByText('Check existing case'));
+  await screen.findByText('Desk case D-54 confirmed.');
+  expect((screen.getByLabelText('Subject') as HTMLInputElement).value).toBe('');
+  expect(mock.post.mock.calls[1]![1].intentId).toEqual(mock.post.mock.calls[0]![1].intentId);
 });

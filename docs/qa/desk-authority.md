@@ -60,3 +60,13 @@ Publish only after successful exit and an `issued.json` receipt. Protect the emi
 For rotation first disconnect both ticket and equipment channels, drain pending work and reconcile using the [pilot guide](desk-pilot.md). Increment the epoch on the roster route and proposal. Put the same new `reconciliationRef` in both. Copy the previous receipt's `digest` to the proposal's `previousDigest`. Both owners sign again. When adopting a pre-ledger installation, independently verify the old inventory and seed its last reviewed epoch receipt under `epochs/<SHA256 of JSON.stringify(pairId)>-<epoch>.json` with pairId, epoch and the lowercase SHA256 digest of JSON.stringify(previous proposal). Do not issue a fresh epoch 1 over an existing deployment.
 
 Offline approval controls issuance. The runtime trusts the injected configuration and checks roles, access, expiry and unlink receipts. Revoke grants and invalidate sessions promptly on changes to seats, plan, identity or administrator authority. Keep direct configuration and roster writes restricted to prevent bypass. This procedure does not replace an independent production sign-off.
+
+## Repeat the campaign consent handoff
+
+Use three disposable local PostgreSQL databases with the respective Prisma schemas and generated clients. Set CRM_DATABASE_URL, CAMPAIGN_DATABASE_URL and COMM_DATABASE_URL to their separate test databases. Only 127.0.0.1 and names starting with qa_ or the dedicated desk_test are accepted. Keep all three service processes stopped for these databases. Run the following from the repository root.
+
+```sh
+pnpm exec tsx services/comm-service/scripts/consent-acceptance.ts
+```
+
+The rehearsal queues three synthetic contacts through the real campaign service, then withdraws CRM consent for one and handles an unsubscribe for another. The delivery worker uses actual loopback CRM and campaign HTTP routes. Only the allowed recipient should reach the in-memory delivery sink. Replaying the intents and receipts must leave one sent event, two suppressed events and exactly three contacts and three memberships. The script invokes the production consumer handlers with stored outbox messages and cleans up its tenant. It does not connect to Kafka or an email provider. Run the simultaneous ticket event and service notification scenario separately.

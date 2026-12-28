@@ -103,3 +103,102 @@ test('multiple confirmed contacts disclose Desk identities only to Desk and reje
     assert.throws(() => prepare([dup]));
   }
 });
+
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { approve, authorize, reserve } from './desk-approve.mjs';
+
+function signed() {
+  const source = { ...pair(), crmTerms: 'v2', deskTerms: 'v3' };
+  const sides = ['crm', 'desk'];
+  const owners = sides.map(() => generateKeyPairSync('ed25519'));
+  const roster = {
+    routes: [{pairId: 'pair', crmTenantId: 'one', deskTenantId: 'two', epoch: 1, enabled:true,
+      identities:[{accountId:'a',requesterId:'person',requesterEmail:'user@example.test',
+        reviewRef:'review1',active:true,sharedMailbox:false}]}],
+    tenants: sides.map((side,i) => ({
+      side, tenantId: source[side+'TenantId'], terms: source[side+'Terms'], entitled: true,
+      validUntil: source.expiresAt, origin: source[side+'Origin'], seats: 1,
+      activeActors: source.links[0][side+'Actors'].slice(),
+      admins: [{actorId: 'owner'+i, principalId:'human'+i, role:'SUPER_ADMIN', active:true,
+        publicKey: owners[i].publicKey.export({type:'spki', format:'pem'})}],
+    })),
+  };
+  const sign = () => sides.map((side,i) => approve(source, side, 'owner'+i, owners[i].privateKey));
+  return { source, roster, approvals: sign(), sign, owners };
+}
+
+for (const [label, alter] of Object.entries({
+  'missing independent approval': x=>x.approvals.pop(),
+  'self-approved across tenants': x=>x.roster.tenants[1].admins[0].principalId='human0',
+  'reused key across owners': x=>{
+    x.roster.tenants[1].admins[0].publicKey=x.roster.tenants[0].admins[0].publicKey;
+    x.approvals[1]=approve(x.source,'desk','owner1',x.owners[0].privateKey);
+  },
+  'inactive admin': x=>x.roster.tenants[0].admins[0].active=false,
+  'wrong role': x=>x.roster.tenants[1].admins[0].role='AGENT',
+  'stale decision': x=>x.approvals[0]=approve(x.source,'crm','owner0',x.owners[0].privateKey,Date.now()-900001),
+  'changed scope after signature': x=>x.source.links[0].scopes.push('service-case'),
+  'shared inbox': x=>x.roster.routes[0].identities[0].sharedMailbox=true,
+  'former buyer': x=>x.roster.routes[0].identities[0].active=false,
+  'unverified personal alias': x=>x.roster.routes[0].identities=[],
+  'ambiguous alias': x=>x.roster.routes[0].identities.push({...x.roster.routes[0].identities[0]}),
+  'merge without stewardship': x=>{x.source.links[0].accountId='moved';x.approvals=x.sign();},
+  'missing email': x=>{delete x.source.links[0].requesterEmail;x.approvals=x.sign();},
+  'withdrawn seat': x=>x.roster.tenants[0].activeActors=[],
+  'seat overage': x=>x.roster.tenants[1].activeActors.push('agent2'),
+  'terms changed': x=>x.roster.tenants[1].terms='new',
+  'suspended': x=>x.roster.tenants[0].entitled=false,
+  'grant outlives entitlement': x=>x.roster.tenants[1].validUntil=new Date().toISOString(),
+  'wrong destination': x=>{x.source.deskTenantId='third'; x.approvals=x.sign();},
+  'pending replacement': x=>x.roster.routes[0].enabled=false,
+  'unsigned asset destination': x=>{x.source.links[0].scopes.push('units');x.source.assetOrigin='https://other.test';x.source.links[0].customerId=x.roster.routes[0].identities[0].customerId='unit-owner';x.approvals=x.sign();},
+})) test('authority refuses '+label,()=>{
+  const fixture=signed();
+  alter(fixture);
+  assert.throws(()=>authorize([fixture.source],fixture.approvals,fixture.roster));
+});
+
+test('pairing CLI requires two signatures, records one issuance and binds rotation to reconciled history',t=>{
+  const root=mkdtempSync(join(tmpdir(),'nexus-approval-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'epochs'));
+  const {source,roster,owners,sign}=signed();
+  const put=(file,data)=>{const path=join(root,file);writeFileSync(path,JSON.stringify(data));return path;};
+  const inventory=put('inventory.json',[source]);
+  put('roster.json',roster);
+  function run(script,...args){
+    return spawnSync(process.execPath,[join(import.meta.dirname,script),...args], {
+      encoding:'utf8',env:{...process.env,NEXUS_DESK_AUTHORITY_ROOT:root},
+    });
+  }
+  const signatures=['crm','desk'].map((side,i)=>{
+    const key=join(root,side+'.pem'),sig=join(root,side+'.approval');
+    writeFileSync(key,owners[i].privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+    assert.equal(run('desk-approve.mjs',inventory,'pair',side,'owner'+i,key,sig).status,0);
+    return sig;
+  });
+  const bundle=join(root,'issued');
+  assert.equal(run('desk-pair.mjs',inventory,bundle,signatures[0]).status,1);
+  const result=run('desk-pair.mjs',inventory,bundle,...signatures);
+  assert.equal(result.status,0,result.stderr);
+  const get=(file)=>JSON.parse(readFileSync(join(bundle,file+'.json'),'utf8'))[0];
+  assert.equal(get('crm').secret,get('desk').secret);
+  assert(!result.stdout.includes(get('crm').secret));
+  assert.equal(run('desk-pair.mjs',inventory,join(root,'replayed'),...signatures).status,1);
+  const route=roster.routes[0];
+  source.epoch=route.epoch=2;
+  put('roster.json',roster);
+  assert.throws(()=>reserve(root,[source],sign()));
+  route.reconciliationRef=source.reconciliationRef='review2';
+  put('roster.json',roster);
+  source.previousDigest='0'.repeat(64);
+  assert.throws(()=>reserve(root,[source],sign()));
+  source.previousDigest=get('issued').digest;
+  assert.equal(reserve(root,[source],sign())[0].epoch,2);
+  assert.notEqual(prepare([source]).crm[0].secret,get('crm').secret);
+  assert.throws(()=>reserve(root,[source],sign()));
+});

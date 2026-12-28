@@ -138,7 +138,7 @@ type Active = NonNullable<ReturnType<typeof connection>>;
 export async function ensureLinked(db: CrmPrisma, active: Active) {
   const { crmTenantId: tenantId, pairId, epoch } = active.pair;
   const revoked = await db.deskReceipt.findFirst({
-    where: { tenantId, pairId, epoch, kind: 'UNLINK', accountId: active.link.accountId },
+    where: { tenantId, pairId, epoch: { gte: epoch }, kind: 'UNLINK', accountId: active.link.accountId },
   });
   check(!revoked);
 }
@@ -407,6 +407,9 @@ export async function dispatch(
       current &&
         current.pair.epoch === epoch &&
         current.pair.pairId === pairId &&
+        current.pair.deskTenantId === deskTenantId &&
+        current.pair.deskOrigin === deskOrigin &&
+        current.pair.secret === secret &&
         current.link.crmActors.includes(actorId) &&
         current.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
     );

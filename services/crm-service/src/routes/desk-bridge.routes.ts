@@ -78,6 +78,17 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
   }
   // Finance authenticates independently of the original CRM requester.
   // Return only the service-case projection. No account history or files.
+  // A peer call can outlive a record share. Repeat both local visibility checks before
+  // returning any customer data, including cached-looking summary and binary responses.
+  async function withCurrentAccess(req: FastifyRequest, operation: Parameters<typeof dispatch>[4], payload: unknown) {
+    const before = await scope(req);
+    const data = await dispatch(db, before.tenantId, before.actor, before.id, operation, payload);
+    const after = await scope(req);
+    if (!after.grant || after.grant.pair.secret !== before.grant?.pair.secret ||
+        after.grant.pair.epoch !== before.grant?.pair.epoch) throw new BridgeError(403);
+    return { success: true, data };
+  }
+
   app.get('/internal/accounts/:id/desk/billing-check', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const key = process.env.DESK_BILLING_SECRET;
@@ -156,7 +167,9 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
             _min: { createdAt: true },
           })
         : undefined;
-    await ensureLinked(db, grant);
+    const current = await scope(req, 'select');
+    if (!current.grant || current.grant.pair.secret !== grant.pair.secret ||
+        current.grant.pair.epoch !== grant.pair.epoch) throw new BridgeError(403);
     return {
       success: true,
       data: {
@@ -168,7 +181,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
           declined: stats.find((s) => s.status === 'DECLINED')?._count._all ?? 0,
         },
         connected: true,
-        contacts,
+        contacts: current.contacts,
         pending,
         serviceCase:
           grant.link.scopes.includes('service-case') &&
@@ -186,16 +199,14 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     '/api/v1/accounts/:id/desk',
     { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] },
     async (req) => {
-      const { tenantId, actor, id } = await scope(req);
-      return { success: true, data: await dispatch(db, tenantId, actor, id, 'create', req.body) };
+      return withCurrentAccess(req, 'create', req.body);
     },
   );
   app.post(
     '/api/v1/accounts/:id/desk/recover',
     { preHandler: [...read, requirePermission(P.TICKETS.CREATE)] },
     async (req) => {
-      const { tenantId, actor, id } = await scope(req);
-      return { success: true, data: await dispatch(db, tenantId, actor, id, 'receipt', req.body) };
+      return withCurrentAccess(req, 'receipt', req.body);
     },
   );
   app.get(
@@ -203,27 +214,23 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     { preHandler: [...read, requirePermission(P.QUOTES.READ)] },
     async (req, reply) => {
       reply.header('Cache-Control', 'private, no-store');
-      const { tenantId, actor, id } = await scope(req);
-      return { success: true, data: await dispatch(db, tenantId, actor, id, 'service-case', req.query) };
+      return withCurrentAccess(req, 'service-case', req.query);
     },
   );
   app.get('/api/v1/accounts/:id/desk/conversation', { preHandler: read }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    const { tenantId, actor, id } = await scope(req);
-    return { success: true, data: await dispatch(db, tenantId, actor, id, 'conversation', req.query) };
+    return withCurrentAccess(req, 'conversation', req.query);
   });
   app.get('/api/v1/accounts/:id/desk/attachment', { preHandler: read }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    const { tenantId, actor, id } = await scope(req);
-    return { success: true, data: await dispatch(db, tenantId, actor, id, 'attachment', req.query) };
+    return withCurrentAccess(req, 'attachment', req.query);
   });
   app.post(
     '/api/v1/accounts/:id/desk/reply',
     { preHandler: [...read, requirePermission(P.TICKETS.UPDATE)] },
     async (req, reply) => {
       reply.header('Cache-Control', 'private, no-store');
-      const { tenantId, actor, id } = await scope(req);
-      return { success: true, data: await dispatch(db, tenantId, actor, id, 'reply', req.body) };
+      return withCurrentAccess(req, 'reply', req.body);
     },
   );
   app.post(

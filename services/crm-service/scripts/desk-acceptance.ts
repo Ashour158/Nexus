@@ -79,6 +79,7 @@ async function exercise() {
     process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
     const effects = new Set<string>();
     let lost = false;
+    let beforeResponse: (() => Promise<void>) | undefined;
     globalThis.fetch = async (target, init) => {
       assert.equal(target, pair.deskOrigin + '/api/v1/crm-bridge/command');
       const call = JSON.parse(String(init?.body));
@@ -106,6 +107,7 @@ async function exercise() {
           privateNote: 'never',
           deskTenantId: 'untrusted',
         });
+      if (beforeResponse) await beforeResponse();
       if (call.operation === 'summary')
         return Response.json({ contactId: call.payload.contactId, accountId, cases: [item], total: 1 });
       const message = {
@@ -338,6 +340,20 @@ async function exercise() {
       app.inject({ method: 'GET', url: path + '?contactId=' + contactId, headers: auth() });
     assert.equal((await selected('unconfirmed')).statusCode, 403);
     const contactId = people[0]!.contactId;
+    const originalConfig = process.env.NEXUS_DESK_BRIDGE;
+    beforeResponse = async () => {
+      const changed = JSON.parse(originalConfig!);
+      changed[0].secret = randomUUID();
+      process.env.NEXUS_DESK_BRIDGE = JSON.stringify(changed);
+    };
+    assert.equal((await selected(contactId)).statusCode, 403);
+    process.env.NEXUS_DESK_BRIDGE = originalConfig;
+    beforeResponse = async () => {
+      await seed.account.update({ where: { id: accountId }, data: { deletedAt: new Date() } });
+    };
+    assert.equal((await selected(contactId)).statusCode, 403);
+    await seed.account.update({ where: { id: accountId }, data: { deletedAt: null } });
+    beforeResponse = undefined;
     const summary = await selected(contactId);
     assert.equal(summary.statusCode, 200, summary.body);
     assert.equal(summary.json().data.pending.length, 0);

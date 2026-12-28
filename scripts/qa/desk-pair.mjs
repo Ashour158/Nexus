@@ -1,4 +1,5 @@
 // Offline pairing. Input is a private operator inventory. Never emit a secret to the console.
+import { reserve } from './desk-approve.mjs';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -55,6 +56,8 @@ export function prepare(inventory, now = Date.now()) {
     for (const link of links) {
       const { confirmed, accountId, requesterId, requesterEmail, scopes, crmActors, deskActors } = link;
       requireValid(confirmed === true && identifier(accountId));
+      // A top-level contactId would be silently discarded by the single-requester grant.
+      requireValid(link.contactId === undefined);
       const multi = link.requesters !== undefined;
       if (multi)
         requireValid(
@@ -151,13 +154,20 @@ export function prepare(inventory, now = Date.now()) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const grants = prepare(JSON.parse(readFileSync(process.argv[2], 'utf8')));
+    const inventory = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+    const grants = prepare(inventory);
     const dir = process.argv[3];
     if (dir) {
+      const root = process.env.NEXUS_DESK_AUTHORITY_ROOT;
+      requireValid(root && process.argv.length === 4 + 2 * inventory.length);
+      const approvals = process.argv.slice(4).map((file) => JSON.parse(readFileSync(file, 'utf8')));
       mkdirSync(dir, { mode: 0o700 });
+      const audit = reserve(root, inventory, approvals);
       for (const [key, value] of Object.entries(grants)) {
         writeFileSync(join(dir, key + '.json'), JSON.stringify(value), { mode: 0o600, flag: 'wx' });
       }
+      // Operators must publish only complete bundles.
+      writeFileSync(join(dir, 'issued.json'), JSON.stringify(audit), { mode: 0o600, flag: 'wx' });
     }
     console.log(
       JSON.stringify({
@@ -168,7 +178,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
   } catch {
     console.error(
-      'Pairing refused. Verify grants, distinct approvals, unique links, limits and fresh output directory.',
+      'Pairing refused. Check the authority roster, approvals, seats, expiry, epoch history and fresh destination.',
     );
     process.exitCode = 1;
   }

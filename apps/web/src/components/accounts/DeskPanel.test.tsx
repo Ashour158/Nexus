@@ -253,3 +253,35 @@ it('launches estimates only under the peer and CRM quote grants', async () => {
     (await screen.findByRole('link', { name: 'Service estimate for case D-7' })).getAttribute('href'),
   ).toBe('/quotes/new?deskCaseId=case1&accountId=account%2Fone');
 });
+
+it('does not redisplay cached messages while confirming access on reopen', async () => {
+  mock.get.mockResolvedValueOnce({
+    ...summary, conversation: true, total: 1,
+    cases: [{ id: 't', number: 'T42', status: 'NEW', priority: 'HIGH', updatedAt: summary.asOf }],
+  }).mockResolvedValueOnce({
+    total: 1, messages: [{ id: 'm', author: 'CUSTOMER', body: 'Restricted thread', createdAt: summary.asOf }],
+  });
+  let rejectRead!: (e: unknown) => void;
+  mock.get.mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; }));
+  mount();
+  const toggle = await screen.findByText(/Public conversation/);
+  fireEvent.click(toggle);
+  await screen.findByText('Restricted thread');
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(screen.queryByText('Restricted thread')).toBeNull();
+  await screen.findByText(/Loading messages/);
+  rejectRead({ response: { status: 403 } });
+  await screen.findByText(/access to Desk history is restricted/);
+  expect(screen.queryByText('Restricted thread')).toBeNull();
+});
+
+it.each([[401, /Sign in again/], [409, /conflicts with/], [422, /could not accept/], [504, /temporarily unavailable/]] as const)(
+  'distinguishes Desk response %s without showing an empty list',
+  async (status, label) => {
+    mock.get.mockRejectedValueOnce({ response: { status } });
+    mount();
+    await screen.findByText(label);
+    expect(screen.queryByText(/No Desk cases/)).toBeNull();
+  },
+);

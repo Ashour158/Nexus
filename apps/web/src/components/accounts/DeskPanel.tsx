@@ -23,7 +23,28 @@ type Referral = { id: string; reason: string };
 const field = 'rounded-md border border-outline-variant bg-surface p-2';
 const action = 'rounded-md bg-primary px-3 py-2 text-on-primary disabled:opacity-50';
 
-export function DeskPanel({
+function deskFailure(error: unknown, fallback: string) {
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  switch (status) {
+    case 401: return 'Sign in again to check Desk access.';
+    case 403: return 'Your access to Desk history is restricted.';
+    case 404: return 'Desk could not find this record.';
+    case 409: return 'This action conflicts with an earlier request. Refresh and check the existing record before retrying.';
+    case 422: return 'Desk could not accept these details. Check the request before retrying.';
+    case 502:
+    case 503:
+    case 504: return 'Desk is temporarily unavailable.';
+    default: return fallback;
+  }
+}
+
+export function DeskPanel(props: Parameters<typeof ScopedDeskPanel>[0]) {
+  const tenant = useAuthStore((s) => s.tenantId);
+  const actor = useAuthStore((s) => s.userId);
+  return <ScopedDeskPanel key={JSON.stringify([tenant, actor, props.accountId])} {...props} />;
+}
+
+function ScopedDeskPanel({
   accountId,
   deals,
 }: {
@@ -121,10 +142,10 @@ export function DeskPanel({
       setNotice('Desk case ' + result.case.number + ' confirmed.');
       setPage(1);
       await summary.refetch();
-    } catch {
-      setNotice(
+    } catch (error) {
+      setNotice(deskFailure(error,
         'Case not confirmed. Retry the same details in this tab. Check with support before submitting another case.',
-      );
+      ));
       await summary.refetch();
     } finally {
       setBusy(false);
@@ -139,8 +160,9 @@ export function DeskPanel({
       );
       setNotice(dealId ? 'Referral linked to your deal.' : 'Referral declined.');
       await Promise.all([queue.refetch(), summary.refetch()]);
-    } catch {
-      setNotice('Decision not confirmed. Refresh and check ownership before retrying.');
+    } catch (error) {
+      setNotice(deskFailure(error, 'Decision not confirmed. Refresh and check ownership before retrying.'));
+      await Promise.all([queue.refetch(), summary.refetch()]);
     } finally {
       setBusy(false);
     }
@@ -181,14 +203,7 @@ export function DeskPanel({
               Change contact
             </button>
           )}
-          {(
-            {
-              403: 'Your access to Desk history is restricted.',
-              404: 'Desk could not find this record.',
-              503: 'Desk is temporarily unavailable.',
-            } as Record<number, string>
-          )[(summary.error as { response?: { status?: number } }).response?.status ?? 0] ??
-            'Desk history unavailable or restricted.'}{' '}
+          {deskFailure(summary.error, 'Desk history unavailable or restricted.')}{' '}
           <button onClick={() => void summary.refetch()}>Retry</button>
         </p>
         {settings}
@@ -324,7 +339,7 @@ export function DeskPanel({
           {review &&
             data.referrals &&
             (queue.isError ? (
-              <p>Referrals unavailable.</p>
+              <p>{deskFailure(queue.error, 'Referrals unavailable.')} <button onClick={() => void queue.refetch()}>Retry</button></p>
             ) : (
               queue.data?.map((r) => (
                 <form
@@ -389,12 +404,14 @@ function Conversation({
   identity: string;
 }) {
   const [open, setOpen] = useState(false);
+  // Closing a conversation must retire its cached disclosure, even during a pending request.
+  const [view, setView] = useState(0);
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const key = JSON.stringify([identity, 'thread', caseId]);
   const thread = useQuery({
-    queryKey: [key, page],
+    queryKey: [key, view, page],
     enabled: open,
     retry: false,
     gcTime: 0,
@@ -451,21 +468,29 @@ function Conversation({
       setStatus('Public reply confirmed.');
       setPage(1);
       await thread.refetch();
-    } catch {
-      setStatus('Reply not confirmed. Retry with the same text in this tab.');
+    } catch (error) {
+      setStatus(deskFailure(error, 'Reply not confirmed. Retry with the same text in this tab.'));
+      if ((error as { response?: { status?: number } })?.response?.status === 403) await thread.refetch();
     } finally {
       setBusy(false);
     }
   }
   return (
     <div className="py-2">
-      <button className="underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="underline" aria-expanded={open} onClick={() => {
+        setStatus('');
+        if (open) {
+          setView((v) => v + 1);
+          setPage(1);
+        }
+        setOpen(!open);
+      }}>
         Public conversation · #{number}
       </button>
       {open &&
         (thread.isError ? (
           <p role="alert">
-            Conversation unavailable. <button onClick={() => void thread.refetch()}>Retry</button>
+            {deskFailure(thread.error, 'Conversation unavailable.')} <button onClick={() => void thread.refetch()}>Retry</button>
           </p>
         ) : !thread.data ? (
           <p>Loading messages…</p>

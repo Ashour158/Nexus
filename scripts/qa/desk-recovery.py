@@ -1,7 +1,11 @@
 """Isolated sign-in and write recovery. Invoke alongside desk-operations.py.
 NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py
 NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py --combined
+NEXUS_ACCEPTANCE=pilot26 python3 app/desk-recovery.py --combined --replay
 
+The optional --replay drill requires the early-clock and usage-receipt migrations
+and matching SLA and Billing consumers. See Desk services/sla-engine/RECOVERY.md.
+It samples 13 batches per phase and kills only the clone SLA worker after a committed reply.
 The combined option additionally restores seven Desk databases and starts a fresh
 broker with the Desk topic registry. Three staff and ten CRM users perform four
 batches of concurrent reads during each phase. A Desk ticket must survive a broker
@@ -91,7 +95,7 @@ const {TOPICS} = require('@nexusdesk/shared');
 (async()=>{
   const admin = new Kafka({brokers:['127.0.0.1:9092']}).admin();
   await admin.connect();
-  const names = [...new Set([...Object.values(TOPICS), 'nexus.crm.leads'])];
+  const names = [...new Set([...Object.values(TOPICS), 'nexus.crm.leads', 'ticket.created.dlq'])];
   await admin.createTopics({waitForLeaders:true,topics:names.map(topic=>({topic,numPartitions:1,replicationFactor:1}))});
   const actual = await admin.listTopics();
   if(!names.every(t=>actual.includes(t))) throw Error('incomplete topic registry');
@@ -102,7 +106,111 @@ const {TOPICS} = require('@nexusdesk/shared');
 """
 
 
-def exercise(combined=False):
+# Only runs in an isolated clone after actual outage and read checks.
+# Emit no message bodies, signed grants, ids or credentials.
+SEND = r"""
+const {Kafka,logLevel}=require('kafkajs');
+const assert=require('node:assert/strict');
+const kafka=new Kafka({brokers:['127.0.0.1:9092'],logLevel:logLevel.NOTHING});
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+(async () => {
+ const phase=process.argv[1],p=kafka.producer(),admin=kafka.admin();
+ await p.connect(); await admin.connect();
+ const offsets=async topic=>BigInt((await admin.fetchTopicOffsets(topic))[0].high);
+ const committed=async(topic,groupId)=>BigInt((await admin.fetchOffsets({groupId,topics:[topic]}))[0].partitions[0].offset);
+ const settle=async (topic,groupId)=>{
+   const high=await offsets(topic);
+   let ack;
+   for(let i=0;i<110;i++){
+     ack=await committed(topic,groupId);
+     if(ack===high)break;
+     await pause(350);
+   }
+   assert.equal(ack,high,topic+' uncommitted offsets');
+   console.log('PASS topic',topic,'group',groupId,'high',String(high),'lag 0');
+ };
+ const send=async (topic,tenantId,suffix,payload,version=1)=>{
+   const e={eventType:topic,eventId:'drill-'+tenantId+'-'+suffix,tenantId,version,correlationId:'drill',
+    timestamp:'2026-12-28T00:00:00.000Z',aggregateId:'qa-reordered',payload:{...payload,ticketId:'qa-reordered'}};
+   await p.send({topic,messages:[{key:tenantId,value:JSON.stringify(e)}]});
+ };
+ if(phase==='early'){
+   await settle('ticket.created','sla-ticket-created');
+   await send('ticket.updated','desk26','resolve',{after:{status:'RESOLVED',resolvedAt:'2026-12-28T00:05:00.000Z'}});
+   await send('ticket.commented','desk26','private',{authorType:'AGENT',isInternal:true,commentedAt:'2026-12-28T00:00:20.000Z'});
+   for (const time of [3,1,3]) {
+     await send('ticket.commented','desk26','comment-'+time,{authorType:'AGENT',isInternal:false,commentedAt:'2026-12-28T00:0'+time+':00.000Z'});
+   }
+   for(const topic of ['ticket.updated','ticket.commented'])await settle(topic,'sla-engine-group');
+ } else {
+   if(phase==='late'){
+     await send('ticket.created','desk26','bad-version',{ticketId:'qa-incompatible'},999);
+     await send('ticket.created','other31','create',{slaPolicyId:'other31',createdAt:'2026-12-28T00:00:00.000Z'});
+   }
+   for(const id of ['create','create','rewrapped']){
+     await send('ticket.created','desk26',id,{slaPolicyId:process.argv[2],createdAt:'2026-12-28T00:00:00.000Z'});
+   }
+   if(phase==='verify'){
+     await settle('ticket.created','sla-ticket-created');
+     await settle('ticket.created','billing-service-usage');
+     assert.equal(await offsets('ticket.created.dlq'),2n);
+     const quarantine=kafka.consumer({groupId:'qa-dead-letter-read'});
+     await quarantine.connect();
+     await quarantine.subscribe({topic:'ticket.created.dlq',fromBeginning:true});
+     const sinks=[];
+     await quarantine.run({eachMessage:async ({message})=>{
+       const envelope=JSON.parse(message.value.toString());
+       const sla=envelope.eventType==='kafka.consumer.dlq';
+       const source=(sla?envelope.payload:envelope).payload;
+       sinks.push([sla?'sla':'billing',source?.eventId]);
+     }});
+     for(let i=0;i<60&&sinks.length<2;i++)await pause(250);
+     await quarantine.disconnect();
+     assert.deepEqual(sinks.sort(),[['billing','drill-desk26-bad-version'],['sla','drill-desk26-bad-version']]);
+     console.log('PASS one incompatible event quarantined by each of SLA and Billing');
+   }
+ }
+ await p.disconnect();await admin.disconnect();
+})().catch(err=>{console.error(err.message);process.exit(1);});
+"""
+
+
+def replay_worker(pg, jobs, restart, policy):
+    worker = jobs["sla-engine"][0]
+    sender = jobs["ticket-engine"][0]
+
+    def step(phase):
+        print(run("docker", "exec", "-w", "/repo", sender, "node", "-e", SEND, phase, policy, timeout=60), flush=True)
+
+    def check(statement, expected):
+        require(sql(pg, "sla_engine", statement) == expected, "replay reconciliation mismatch: " + expected)
+
+    sql(pg, "sla_engine", """INSERT INTO sla.sla_policies
+        (id, tenant_id, name, response_time_minutes, resolution_time_minutes, escalation_levels, updated_at)
+        VALUES ('other31','other31','Synthetic unrelated tenant',10,30,'[]'::jsonb,NOW())""")
+    step("early")
+    check("""SELECT count(*) FROM sla.sla_early_clocks WHERE tenant_id='desk26' AND ticket_id='qa-reordered'
+        AND first_response_at='2026-12-28T00:01Z' AND resolved_at='2026-12-28T00:05Z'""","1")
+    check("""SET ROLE app_user; SET app.current_tenant='other31';
+        SELECT count(*) FROM sla.sla_early_clocks WHERE ticket_id='qa-reordered'""","0")
+    require(run("docker", "inspect", worker, "--format", '{{index .Config.Labels "pilot"}}') == "resume29",
+            "refusing to stop a non-clone")
+    run("docker", "kill", worker)
+    step("late")
+    recovered = restart()
+    ops.wait_ready(recovered, "node", "-e", "fetch('http://127.0.0.1:3003/').then(()=>process.exit(0))")
+    step("verify")
+    check("""SELECT count(*) FROM sla.sla_instances WHERE ticket_id='qa-reordered'""","2")
+    check("""SELECT count(*) FROM sla.sla_instances WHERE tenant_id='desk26' AND ticket_id='qa-reordered'
+        AND status='MET' AND first_response_at='2026-12-28 00:01' AND resolved_at='2026-12-28 00:05'""","1")
+    check("""SELECT count(*) FROM sla.sla_instances WHERE tenant_id='other31' AND ticket_id='qa-reordered'
+        AND policy_id='other31'""","1")
+    check("SELECT count(*) FROM sla.sla_early_clocks WHERE ticket_id='qa-reordered'", "0")
+    print("PASS crash after destination commit, delayed creation, private suppression, replay and unrelated tenant", flush=True)
+
+
+def exercise(combined=False, replay=False):
+    require(not replay or combined, "--replay requires --combined")
     ops.capacity()
     source = ops.service("pg")
     targets = []
@@ -134,7 +242,11 @@ def exercise(combined=False):
             require(original == ops.fingerprint(pg, db, tables), "fingerprints changed")
             print("PASS restored", db, len(tables), flush=True)
 
+        sla_launch = []
+
         def companion(name, args, env=None, options=()):
+            if name == 'sla-engine' and not sla_launch:
+                sla_launch.extend([name, args, env, options])
             ops.capacity()
             image = run("docker", "inspect", ops.service(name), "--format", "{{.Image}}")
             cmd = ["docker", "run", "--rm", "-d", "--network", "container:" + pg, "--cpus", "1",
@@ -159,11 +271,14 @@ def exercise(combined=False):
             touch /tmp/down
             while ! test -e /tmp/restart; do sleep 1; done
             exec kafka-server-start /tmp/qa.properties
-        """], {"KAFKA_HEAP_OPTS": "-Xms128m -Xmx192m"}, ["--tmpfs", "/tmp:rw,size=360m,mode=1777"])
+        """], {"KAFKA_HEAP_OPTS": "-Xms128m -Xmx320m"}, ["--tmpfs", "/tmp:rw,size=360m,mode=1777"])
         ready = ["bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9092"]
         ops.wait_ready(kafka, *ready)
+        if replay:
+            for database, table in [("sla_engine","sla.sla_early_clocks"), ("billing","billing.usage_source_receipts")]:
+                require(sql(pg, database, f"SELECT to_regclass('{table}')"), f"missing replay migration for {table}")
         if combined:
-            start_desk(pg, key, companion)
+            jobs = start_desk(pg, key, companion)
         common = dict(HOST="127.0.0.1", NODE_ENV="development", REDIS_URL="redis://127.0.0.1:6379",
                       KAFKA_BROKERS="127.0.0.1:9092", KAFKA_BROKER="127.0.0.1:9092",
                       NODE_OPTIONS="--max-old-space-size=320", NEXUS_TENANT_ENFORCEMENT="on",
@@ -191,9 +306,13 @@ def exercise(combined=False):
             """).splitlines()))
 
         before = counts()
+        usages = "SELECT COALESCE(SUM(quantity),0) FROM billing.usage_meters WHERE tenant_id='desk26' AND meter_key='tickets'"
+        if replay:
+            prior_usage = int(sql(pg, "billing", usages))
         client = sp.Popen(["docker", "exec", "-i", replica, "node", "--input-type=module", "-e", PROBE, "combined" if combined else "crm"],
                           stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         client.stdin.write(json.dumps({
+            "batches": 13 if replay else 4,
             "password": Path("keys/test-password").read_text().strip(),
             "accounts": sql(pg, "crm_service", """SELECT id FROM "Account" WHERE "tenantId"='crm26'""").splitlines(),
             "tickets": sql(pg, "ticket_engine", "SELECT id FROM ticket.tickets WHERE tenant_id='desk26'").splitlines()
@@ -204,9 +323,10 @@ def exercise(combined=False):
         for line in client.stdout:
             ops.capacity()
             print(line.strip(), flush=True)
-            if line.strip() == "interrupt":
+            if "p95 p99 ms" in line:
                 values = run("docker", "stats", "--no-stream", "--format", "{{.CPUPerc}} {{.MemUsage}}", *targets)
-                print("CPU memory at interruption (launch order)", values.splitlines(), flush=True)
+                print("CPU memory at phase boundary (launch order)", values.splitlines(), flush=True)
+            if line.strip() == "interrupt":
                 failure_time = time.monotonic()
                 run("docker", "exec", kafka, "touch", "/tmp/interrupt")
                 ops.wait_ready(kafka, "test", "-e", "/tmp/down")
@@ -233,6 +353,12 @@ def exercise(combined=False):
                         "AND tenant_id='desk26' AND event_type='ticket.created' AND status='PUBLISHED' "
                         "AND published_at IS NOT NULL") == "1", "outbox did not drain")
             print("PASS exactly one published Desk ticket and one active SLA")
+            if replay:
+                policy = sql(pg, "sla_engine", f"SELECT policy_id FROM sla.sla_instances WHERE tenant_id='desk26' AND ticket_id='{ticket}'")
+                replay_worker(pg, jobs, lambda: companion(*sla_launch), policy)
+                require(int(sql(pg, "billing", usages)) == prior_usage + 2,
+                        "usage mismatch after one outage case and one reordered case")
+                print("PASS usage billed once per distinct source even on re-enveloped delivery")
         # The lead writer uses direct publication rather than the mutation extension.
         # Read the fresh broker, which cannot contain any pre-recovery leads.
         newest = sql(pg, "crm_service", """SELECT id FROM "Lead" WHERE "tenantId"='crm26'
@@ -257,7 +383,7 @@ PROBE = r"""
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {setTimeout as pause} from 'node:timers/promises';
-const {password,accounts,tickets} = JSON.parse(await new Response(process.stdin).text());
+const {password,accounts,tickets,batches} = JSON.parse(await new Response(process.stdin).text());
 const roles = ['sales_rep','seller27','sales_manager','admin','super_admin','customer_success','finance','marketing','read_only','manager1'];
 const call = async (port, path, token, data) => {
   const res = await fetch('http://127.0.0.1:'+port+'/api/v1/'+path, {
@@ -307,7 +433,7 @@ if(combined) {
 }
 const exercise=async phase=>{
   const values=[];
-  for(let batch=0;batch<4;batch++) {
+  for(let batch=0;batch<batches;batch++) {
   values.push(...await Promise.all([...tokens,...deskTokens].map(async(token,i)=>{
     const start=performance.now();
     if(i>=tokens.length){
@@ -323,6 +449,10 @@ const exercise=async phase=>{
     return Math.ceil(performance.now()-start);
   })));
   await pause(1000);
+  }
+  for(const [name,deskOnly] of [['crm26',false],['desk26',true]]) {
+    const samples=values.filter((_,i)=>(i%(tokens.length+deskTokens.length)>=tokens.length)===deskOnly).sort((a,b)=>a-b);
+    if(samples.length) console.log(name,phase,'reads',samples.length,'errors 0 p95 p99',...[.95,.99].map(p=>samples[Math.ceil(samples.length*p)-1]));
   }
   values.sort((a,b)=>a-b);
   console.log(phase,'reads',values.length,'p95 p99 ms',...[.95,.99].map(p=>values[Math.ceil(values.length*p)-1]));
@@ -375,4 +505,4 @@ if __name__ == "__main__":
     require(os.getenv("NEXUS_ACCEPTANCE") == "pilot26" and Path.cwd() == Path("/srv/nexus-accept-450-9"),
             "isolated deployment required")
     os.umask(0o077)
-    exercise("--combined" in sys.argv)
+    exercise("--combined" in sys.argv, "--replay" in sys.argv)

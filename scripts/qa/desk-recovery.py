@@ -7,6 +7,10 @@ With --combined --replay --correct, also mount the matching Desk scripts and
 SLA, Billing and shared builds. An ephemeral tenant-bound operator key signs a
 correction for a second ticket. No secret is persisted or sent outside the clone.
 
+The optional --resident flag adds 487 ephemeral fixture sessions through
+the password service and verifies account ownership with bounded parallelism.
+It is a session-residency drill, not proof of peak enterprise throughput.
+
 The optional --replay drill requires the early-clock and usage-receipt migrations
 and matching SLA and Billing consumers. See Desk services/sla-engine/RECOVERY.md.
 It samples 13 batches per phase and kills only the clone SLA worker after a committed reply.
@@ -239,7 +243,8 @@ def correction(pg, sender, signing):
     print("PASS authorized correction restored one SLA and one usage receipt", flush=True)
 
 
-def exercise(combined=False, replay=False, correct=False):
+def exercise(combined=False, replay=False, correct=False, resident=False):
+    require(not resident or combined, "--resident requires --combined")
     require(not correct or replay, "--correct requires --replay")
     require(not replay or combined, "--replay requires --combined")
     ops.capacity()
@@ -340,6 +345,8 @@ def exercise(combined=False, replay=False, correct=False):
                                 ["-v", f"{Path.cwd()}/crm:/app:ro", "-w", f"/app/services/{name}-service"])
             ops.wait_ready(replica, "node", "-e",
                            f"fetch('http://127.0.0.1:{port}/health').then(r=>process.exit(r.ok?0:1))")
+            if name == "auth":
+                auth = replica
         print("HTTP ready seconds", round(time.monotonic()-started, 1), flush=True)
         ops.capacity()
 
@@ -352,10 +359,14 @@ def exercise(combined=False, replay=False, correct=False):
         usages = "SELECT COALESCE(SUM(quantity),0) FROM billing.usage_meters WHERE tenant_id='desk26' AND meter_key='tickets'"
         if replay:
             prior_usage = int(sql(pg, "billing", usages))
+        population = []
+        if resident:
+            import desk_resident
+            population = desk_resident.sessions(pg, auth, ops)
         client = sp.Popen(["docker", "exec", "-i", replica, "node", "--input-type=module", "-e", PROBE, "combined" if combined else "crm"],
                           stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         client.stdin.write(json.dumps({
-            "correct": correct, "batches": 13 if replay else 4,
+            "correct": correct, "batches": 13 if replay else 4, "population": population,
             "password": Path("keys/test-password").read_text().strip(),
             "accounts": sql(pg, "crm_service", """SELECT id FROM "Account" WHERE "tenantId"='crm26'""").splitlines(),
             "tickets": sql(pg, "ticket_engine", "SELECT id FROM ticket.tickets WHERE tenant_id='desk26'").splitlines()
@@ -387,6 +398,8 @@ def exercise(combined=False, replay=False, correct=False):
                 print("Interruption seconds", round(time.monotonic() - failure_time, 1), flush=True)
                 run("docker", "exec", replica, "touch", "/tmp/up")
         require(client.wait(timeout=10) == 0, "client failed")
+        if resident:
+            desk_resident.check(pg, ops)
         require(counts() == [x+1 for x in before], "expected exactly one new lead")
         if combined:
             require(bool(ticket), "interrupted write missing")
@@ -429,7 +442,7 @@ PROBE = r"""
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {setTimeout as pause} from 'node:timers/promises';
-const {password,accounts,tickets,batches,correct} = JSON.parse(await new Response(process.stdin).text());
+const {password,accounts,tickets,batches,correct,population} = JSON.parse(await new Response(process.stdin).text());
 const roles = ['sales_rep','seller27','sales_manager','admin','super_admin','customer_success','finance','marketing','read_only','manager1'];
 const call = async (port, path, token, data) => {
   const res = await fetch('http://127.0.0.1:'+port+'/api/v1/'+path, {
@@ -479,6 +492,30 @@ if(combined) {
 }
 const exercise=async phase=>{
   const values=[];
+  if(population.length){
+    assert.equal(population.length+identities.size,500);
+    const samples=[];
+    for(let offset=0;offset<population.length;offset+=8){
+      const started=performance.now();
+      const batch=population.slice(offset,offset+8);
+      const times=await Promise.all(batch.map(async (token,j)=>{
+        const n=String(offset+j+1).padStart(20,'0');
+        const begin=performance.now();
+        const [status,row]=await call(3001,'accounts/cac33'+n,token);
+        assert.equal(status,200,'fixture read returned '+status);
+        assert.equal(row.id,'cac33'+n);
+        assert.equal(row.ownerId,'cqa33'+n);
+        return Math.ceil(performance.now()-begin);
+      }));
+      samples.push(...times);
+      if(offset%80===0)console.log('resident progress',phase,samples.length);
+      assert.ok(Math.max(...times)<4000,'resident latency ceiling exceeded');
+      await pause(Math.max(0,500-(performance.now()-started)));
+    }
+    samples.sort((a,b)=>a-b);
+    console.log('resident',phase,'reads',samples.length,'errors 0 p95 p99',
+      ...[.95,.99].map(p=>samples[Math.ceil(samples.length*p)-1]));
+  }
   for(let batch=0;batch<batches;batch++) {
   values.push(...await Promise.all([...tokens,...deskTokens].map(async(token,i)=>{
     const start=performance.now();
@@ -558,4 +595,4 @@ if __name__ == "__main__":
     require(os.getenv("NEXUS_ACCEPTANCE") == "pilot26" and Path.cwd() == Path("/srv/nexus-accept-450-9"),
             "isolated deployment required")
     os.umask(0o077)
-    exercise("--combined" in sys.argv, "--replay" in sys.argv, "--correct" in sys.argv)
+    exercise("--combined" in sys.argv, "--replay" in sys.argv, "--correct" in sys.argv, "--resident" in sys.argv)

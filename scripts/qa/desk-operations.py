@@ -172,7 +172,7 @@ TABLES = {
     "ticket_engine": ["ticket.tickets", "ticket.ticket_threads", "ticket.ticket_attachments",
                       "ticket.crm_case_receipts", "ticket.outbox_events"],
     "crm_service": ['"DeskReceipt"', '"Deal"', '"OutboxMessage"'],
-    "finance_service": ['"Invoice"', '"Payment"', '"InvoiceCredit"', '"ServiceAdvance"', '"OutboxMessage"'],
+    "finance_service": ['"SalesOrder"', '"Invoice"', '"Payment"', '"InvoiceCredit"', '"ServiceAdvance"', '"OutboxMessage"'],
     "sla_engine": ["sla.sla_instances", "sla.outbox_events"],
 }
 
@@ -240,7 +240,7 @@ def broker():
         while ! test -e /tmp/restart; do sleep 1; done
         exec kafka-server-start /tmp/qa.properties
     """
-    lab = spawn("kafka", ["--tmpfs", "/tmp:rw,size=144m,mode=1777"],
+    lab = spawn("kafka", ["--tmpfs", "/tmp:rw,size=200m,mode=1777"],
                 {"KAFKA_HEAP_OPTS": "-Xms128m -Xmx192m"}, ["sh", "-ec", init])
     cli = ["docker", "exec", "-i", "-e", "KAFKA_HEAP_OPTS=-Xms48m -Xmx96m", lab]
     target = ["--bootstrap-server", "localhost:9092", "--topic", "qa28"]
@@ -383,10 +383,22 @@ def reconcile(pg):
             (a.status='APPLIED' AND (p.id IS NULL OR p.currency<>a.currency OR p.amount<>a.amount
               OR p.status<>'COMPLETED' OR a."verifiedBy"=a."recordedBy"))
             OR (a.status<>'APPLIED' AND a."paymentId" IS NOT NULL));
+        SELECT count(*) FROM "ServiceAdvance" a
+          LEFT JOIN "SalesOrder" o ON o.id=a."orderId" AND o."tenantId"=a."tenantId"
+          LEFT JOIN "Invoice" i ON i.id=a."invoiceId" AND i."tenantId"=a."tenantId"
+          WHERE a."tenantId"='crm26' AND (
+            (a."orderId" IS NULL AND a."invoiceId" IS NULL)
+            OR (a."orderId" IS NOT NULL AND (o.id IS NULL OR o.currency<>a.currency
+                OR (a."invoiceId" IS NOT NULL AND i."orderId" IS DISTINCT FROM o.id)))
+            OR (a."invoiceId" IS NOT NULL AND (i.id IS NULL OR i.currency<>a.currency))
+            OR (a.status IN ('REFUND_PENDING','REFUNDED') AND (a."refundRecordedBy" IS NULL
+                OR a."refundReference" IS NULL OR a."refundAt" IS NULL OR a."refundAt"<a."receivedAt"))
+            OR (a.status='REFUNDED' AND (a."refundVerifiedBy" IS NULL OR a."refundVerifiedAt" IS NULL
+                OR a."refundVerifiedBy"=a."refundRecordedBy" OR a."refundVerification" IS NULL)));
         SELECT count(*) - count(distinct "paymentId") FROM "ServiceAdvance"
           WHERE "tenantId"='crm26' AND status='APPLIED';
     """)
-    require(bad.splitlines() == ["0", "0", "0"], "invoice, applied deposit or unique receipt mismatch")
+    require(bad.splitlines() == ["0", "0", "0", "0"], "invoice, applied deposit or unique receipt mismatch")
     print("PASS per-invoice and advance controls, charge, payment, credit", totals)
 
 

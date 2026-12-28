@@ -163,6 +163,8 @@ async function exercise() {
         headers: auth(),
       });
       assert.equal(thread.statusCode, canView ? 200 : 403, profile + thread.body);
+      for (const result of [response, referrals, probe, thread])
+        assert.equal(result.headers['cache-control'], 'private, no-store', profile + ' scope-dependent response');
       if (canView) assert.equal(thread.json().data.messages[0].internalNote, undefined);
       const reply = await app.inject({
         method: 'POST',

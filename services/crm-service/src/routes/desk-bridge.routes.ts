@@ -18,6 +18,16 @@ import { resolveSubordinateIds } from '../lib/access-context.js';
 import { ensureLinked, BridgeError, connection, dispatch, receive } from '../lib/desk-bridge.js';
 
 export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
+  // Include early authorization failures and binary responses. A cached denial
+  // must not survive a seat change, nor can another actor reuse a prior result.
+  app.addHook('onSend', async (req, reply, payload) => {
+    const path = req.routeOptions.url ?? '';
+    if (path.startsWith('/api/v1/accounts/:id/desk') || path.startsWith('/internal/accounts/:id/desk') ||
+        path === '/api/v1/desk-bridge/command') {
+      reply.header('Cache-Control', 'private, no-store');
+    }
+    return payload;
+  });
   const read = [requirePermission(P.ACCOUNTS.READ), requirePermission(P.TICKETS.READ)];
   const review = [...read, requirePermission(P.DEALS.UPDATE)];
   async function scope(req: FastifyRequest, mode: 'read' | 'select' | 'disconnect' = 'read') {

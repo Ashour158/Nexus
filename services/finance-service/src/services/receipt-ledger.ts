@@ -48,7 +48,7 @@ export async function applyLockedReceipt(
   if (reference && !advanceId) {
     const normalized = reference.toUpperCase();
     await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${tenantId + ':advance:' + normalized}, 0))`;
-    if (await tx.serviceAdvance.findFirst({ where: { tenantId, reference: normalized, status: { not: 'CANCELLED' } },
+    if (await tx.serviceAdvance.findFirst({ where: { tenantId, OR: [{ reference: normalized }, { refundReference: normalized }], status: { not: 'CANCELLED' } },
       select: { id:true } })) throw new ConflictError('Payment', 'Bank reference already reserved by a service deposit');
   }
   if (invoice.status === 'VOID') throw new BusinessRuleError('Cannot record payment on a voided invoice');

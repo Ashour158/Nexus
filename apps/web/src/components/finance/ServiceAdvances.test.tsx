@@ -47,3 +47,20 @@ it('locks receipts after issue', () => {
   expect(screen.queryByText('Record deposit')).toBeNull();
   expect(screen.queryByText('Verify deposit')).toBeNull();
 });
+
+it('requires a different reviewer for an order refund and sends the order route', async () => {
+  const order = { id:'sale', currency:'KWD', status:'CONFIRMED', serviceAdvances:[
+    {id:'hold',reference:'DEP1',currency:'KWD',amount:'2.123',recordedBy:'cashier',receivedAt:'2026-01-01T00:00:00Z',
+      status:'REFUND_PENDING' as const,refundRecordedBy:'reviewer',refundReference:'BANK2',refundAt:'2026-02-02T00:00:00Z'}
+  ] };
+  const view = (actor:string) => <QueryClientProvider client={new QueryClient()}>
+    <ServiceAdvances invoice={order} prework actor={actor} canReview/>
+  </QueryClientProvider>;
+  const {rerender} = render(view('reviewer'));
+  expect(screen.queryByText('Verify refund')).toBeNull();
+  rerender(view('checker'));
+  fireEvent.change(screen.getByLabelText('Review reason'), {target:{value:'Matched debit'}});
+  fireEvent.click(screen.getByText('Verify refund'));
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/orders/sale/service-advances/hold/decision',
+    {decision:'REFUNDED',reason:'Matched debit'}));
+});

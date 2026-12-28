@@ -224,7 +224,10 @@ export async function registerOrdersRoutes(
             where:{tenantId:jwt.tenantId,orderId:id,status:{not:'VOID'},paymentMilestoneId:null},
             select:{id:true,invoiceNumber:true},
           });
-          return reply.send({ success: true, data:{...order,invoice,serviceEstimate} });
+          const serviceAdvances = estimate && !invoice && checkPermission(jwt.permissions ?? [],PERMISSIONS.INVOICES.UPDATE)
+            ? await prisma.serviceAdvance.findMany({where:{tenantId:jwt.tenantId,orderId:id,invoiceId:null},
+              orderBy:{createdAt:'asc'},select:{refundRecordedBy:true,refundAt:true,refundReference:true,refundReason:true,id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true}}) : undefined;
+          return reply.send({ success: true, data:{...order,invoice,serviceEstimate,serviceAdvances} });
         }
       );
 

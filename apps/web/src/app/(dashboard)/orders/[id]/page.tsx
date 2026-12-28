@@ -1,5 +1,6 @@
 'use client';
 
+import { ServiceAdvances } from '@/components/finance/ServiceAdvances';
 import { recordUnavailable } from '@/lib/finance-read';
 
 import { FinanceAccess } from '@/components/finance/finance-access';
@@ -55,6 +56,8 @@ function ProductLabel({item,index}:{item:OrderLineItem;index:number}) {
 }
 
 function OrderActions({ order }: { order: SalesOrder }) {
+  const actor = useAuthStore(s=>s.userId);
+  const canReview = useAuthStore(s=>s.hasPermission('invoices:void'));
   const canChange = useAuthStore(s => s.hasPermission('quotes:update'));
   const canApprove = useAuthStore(s => s.hasPermission('quotes:approve'));
   const { progress, command } = useOrderLifecycle(order.id);
@@ -88,6 +91,7 @@ function OrderActions({ order }: { order: SalesOrder }) {
           {canCancel && <Button variant="secondary" disabled={disabled} onClick={() => setMode('cancel')}>{remainderOnly ? 'Cancel remaining quantities' : 'Cancel order'}</Button>}
         </div>}
       </div>
+      {order.serviceAdvances && <ServiceAdvances prework invoice={order} actor={actor} canReview={canReview}/>}
       {order.serviceEstimate && <section className="rounded border p-3">
         <h3 className="font-medium">Service billing</h3>
         {order.serviceEstimate.deskCase && <p>Desk case #{order.serviceEstimate.deskCase.number} · {order.serviceEstimate.deskCase.status}</p>}

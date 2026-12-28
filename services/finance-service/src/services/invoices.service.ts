@@ -1,4 +1,4 @@
-import { applyAdvances, decideAdvance, recordAdvance } from './service-advances.js';
+import { lockDepositOrder, applyAdvances, decideAdvance, recordAdvance } from './service-advances.js';
 import { verifyServiceClearance, assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
@@ -177,7 +177,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
-    if (invoice.orderId && invoice.quoteId && await tx.serviceAdvance.count({where:{tenantId: invoice.tenantId,invoiceId: invoice.id,status:{ in:['PENDING','VERIFIED'] }}})) throw new BusinessRuleError('Cancel service deposits before voiding.');
+    if (invoice.orderId && invoice.quoteId && await tx.serviceAdvance.count({where:{tenantId: invoice.tenantId,invoiceId: invoice.id,status:{ in:['PENDING','VERIFIED','REFUND_PENDING'] }}})) throw new BusinessRuleError('Cancel service deposits before voiding.');
     if (invoice.creditedAmount?.gt(0)) throw new BusinessRuleError('Reverse outstanding credits before voiding.');
     if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
@@ -234,6 +234,12 @@ export function createInvoicesService(
   const inflightInvoiceByOrder = new Map<string, Promise<Invoice>>();
 
   return {
+    orderAdvance(tenantId:string,id:string,actor:string,command:Parameters<typeof recordAdvance>[4]) {
+      return prisma.$transaction(async tx => recordAdvance(tx,outbox,await lockDepositOrder(tx,tenantId,id),actor,command));
+    },
+    orderDecision(tenantId:string,id:string,actor:string,advanceId:string,command:Parameters<typeof decideAdvance>[5]) {
+      return prisma.$transaction(async tx => decideAdvance(tx,outbox,await lockDepositOrder(tx,tenantId,id),actor,advanceId,command));
+    },
     recordAdvance(tenantId:string,id:string,actor:string,command:Parameters<typeof recordAdvance>[4]) {
       return withInvoice(tenantId,id,(tx,invoice)=>recordAdvance(tx,outbox,invoice,actor,command));
     },
@@ -418,6 +424,14 @@ export function createInvoicesService(
               } as Prisma.InputJsonValue,
             },
           });
+          if (source?.serviceEstimate) {
+            const where = {tenantId,orderId,invoiceId:null,status:{in:['PENDING','VERIFIED','REFUND_PENDING']}};
+            const deposits = await tx.serviceAdvance.findMany({where});
+            if (deposits.some(d=>d.status !== 'VERIFIED' || d.currency !== invoice.currency) ||
+                deposits.reduce((sum,d)=>sum.plus(d.amount.toString()),new Decimal(0)).gt(balances(invoice).outstandingAmount))
+              throw new BusinessRuleError('Resolve outstanding service deposits before invoicing.');
+            await tx.serviceAdvance.updateMany({where,data:{invoiceId:invoice.id}});
+          }
           inserted = true;
           return createdEvent(tx, invoice);
         });

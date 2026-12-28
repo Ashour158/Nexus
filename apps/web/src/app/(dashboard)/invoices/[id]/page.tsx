@@ -125,7 +125,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
   const reconciled = existing && intent && existing.status === 'COMPLETED' &&
     new Decimal(existing.amount).eq(intent.amount) && existing.currency === intent.currency && existing.method === intent.method;
   const ready = !blocked && paymentsQuery.isSuccess && !paymentsQuery.isFetching;
-  const canVoid = !inv.serviceAdvances?.some(a => a.status === 'PENDING' || a.status === 'VERIFIED') && !intent && !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
+  const canVoid = !inv.serviceAdvances?.some(a => a.status === 'REFUND_PENDING' || a.status === 'PENDING' || a.status === 'VERIFIED') && !intent && !Number(inv.creditedAmount) && !inv.submissionState && !inv.clearedAt && hasPermission('invoices:void') && paid.isZero() && pending.isZero() &&
     !['VOID', 'PAID', 'PARTIAL'].includes(inv.status) && paymentsQuery.isSuccess &&
     !payments.some(p => p.status === 'COMPLETED');
 
@@ -215,7 +215,7 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
             </Button>
           )}
           {inv.status === 'DRAFT' && hasPermission('invoices:update') && (
-            <Button disabled={sending || voidInvoice.isPending || !!inv.serviceAdvances?.some(a => a.status === 'PENDING')} onClick={async () => {
+            <Button disabled={sending || voidInvoice.isPending || !!inv.serviceAdvances?.some(a => a.status === 'PENDING' || a.status === 'REFUND_PENDING')} onClick={async () => {
               const warning = [
                 !inv.issuerName && 'No issuing entity configured. Check Legal Entities.',
                 !Number(inv.taxAmount) && 'No tax applied. Check tax settings or verify exemption.',

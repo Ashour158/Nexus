@@ -60,6 +60,7 @@ export interface SalesOrder {
   quoteId?: string | null;
   ownerId: string;
   orderNumber: string;
+  serviceAdvances?: import('./use-invoices').Invoice['serviceAdvances'];
   serviceEstimate?: { approvedAt: string | null; ticketId?: string; deskCase?: { number:string|number; status:string } | null; canRelease: boolean } | null;
   invoice?: { id: string; invoiceNumber: string } | null;
   name: string;

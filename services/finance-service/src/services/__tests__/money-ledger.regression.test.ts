@@ -231,7 +231,7 @@ describe('money ledger regression protection', () => {
     await service.recordPayment(TENANT, 'invoice-1', command);
 
     expect(tx.serviceAdvance.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, reference: 'BANK-TRANSFER-123', status: { not: 'CANCELLED' } }, select: { id: true },
+      where: { tenantId: TENANT, OR: [{ reference: 'BANK-TRANSFER-123' }, { refundReference: 'BANK-TRANSFER-123' }], status: { not: 'CANCELLED' } }, select: { id: true },
     });
     expect(createPayment).toHaveBeenCalledTimes(1);
     expect(payments).toHaveLength(1);

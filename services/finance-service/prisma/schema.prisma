@@ -440,6 +440,7 @@ enum DiscountReasonCode {
 }
 
 model SalesOrder {
+  deposits ServiceAdvance[]
   id                    String           @id @default(cuid())
   tenantId              String
   accountId             String
@@ -807,8 +808,19 @@ enum InvoiceStatus {
 model ServiceAdvance {
   id String @id @default(cuid())
   tenantId String
-  invoiceId String
-  invoice Invoice @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  orderId String?
+  order SalesOrder? @relation(fields: [orderId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  refundReference String?
+  refundAt DateTime?
+  refundRecordedBy String?
+  refundReason String?
+  refundVerifiedBy String?
+  refundVerifiedAt DateTime?
+  refundVerification String?
+  @@unique([tenantId, refundReference])
+  @@index([tenantId, orderId])
+  invoiceId String?
+  invoice Invoice? @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
   reference String
   currency String
   amount Decimal @db.Decimal(19, 3)

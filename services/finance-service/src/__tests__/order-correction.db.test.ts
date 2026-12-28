@@ -62,6 +62,30 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         const order = await convert();
         expect((await convert()).id).toBe(order.id);
         expect(await db.salesOrder.count({ where })).toBe(1);
+        if (currency === 'OMR' || currency === 'KWD') {
+          const deposit = { reference:'PRE-27', amount:'12.345',currency,receivedAt:new Date().toISOString() };
+          const record = () => invoices.orderAdvance(tenantId,order.id,'operator',deposit);
+          const [a,b] = await Promise.all([record(),record()]);
+          expect(a.replayed).not.toBe(b.replayed);
+          expect(a.advance.invoiceId).toBeNull();
+          const key = a.advance.id;
+          const review = (by:string) => invoices.orderDecision(tenantId,order.id,by,key,{decision:'VERIFIED',reason:'Bank matched'});
+          await expect(review('operator')).rejects.toThrow(/Another reviewer/);
+          await review('checker');
+          if (currency === 'OMR') {
+            const refundAt = new Date().toISOString();
+            const refund = (refundReference='BACK-29') => invoices.orderDecision(tenantId,order.id,'operator',key,
+              {decision:'REFUND_PENDING',reason:'Order adjustment',refundReference,refundAt});
+            await expect(refund(deposit.reference)).rejects.toThrow(/already/);
+            await refund();
+            expect((await refund()).replayed).toBe(true);
+            const confirm = (by:string) => invoices.orderDecision(tenantId,order.id,by,key,{decision:'REFUNDED',reason:'Bank matched'});
+            await expect(confirm('operator')).rejects.toThrow(/Another reviewer/);
+            const reviews = await Promise.all([confirm('checker'),confirm('checker')]);
+            expect(reviews.filter(x=>x.replayed)).toHaveLength(1);
+            expect(await db.outboxMessage.count({where:{tenantId,correlationId:'invoice.advance.refunded:'+key,headers:{path:['eventType'],equals:'invoice.advance.refunded'}}})).toBe(1);
+          }
+        }
         const deliveredQtyByLine = { 'order-line-0': 1, 'order-line-1': 2 };
         let returnEquipment: (() => Promise<void>) | undefined;
         if (currency === 'KWD') {
@@ -208,7 +232,7 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
         }
         if (currency === 'OMR') await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/warranty/);
         if (currency === 'KWD') {
-          const deposit = { reference: 'PRE-27', amount:'12.345', currency, receivedAt:new Date().toISOString() };
+          const deposit = { reference: 'PENDING-27', amount:'12.345', currency, receivedAt:new Date().toISOString() };
           const record = () => invoices.recordAdvance(tenantId,invoice.id,'operator',deposit);
           const entries = await Promise.all([record(),record()]);
           expect(entries.map(e=>e.replayed).sort()).toEqual([false,true]);
@@ -218,8 +242,8 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,amount:'10'})).rejects.toThrow();
           await expect(invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,reference:'OVER',amount:'32'})).rejects.toThrow(/exceed/);
           await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/pending service deposits/);
-          await review('checker');
-          expect((await review('checker')).replayed).toBe(true);
+          await invoices.decideAdvance(tenantId,invoice.id,'checker',key,{decision:'CANCELLED',reason:'Incorrect receipt'});
+          expect(await db.serviceAdvance.count({where:{tenantId,invoiceId:invoice.id,status:'VERIFIED'}})).toBe(1);
           const second = await invoices.recordAdvance(tenantId,invoice.id,'operator',{...deposit,reference:'PRE-28'});
           const cancel = () => invoices.decideAdvance(tenantId,invoice.id,'checker',second.advance.id,
             {decision:'CANCELLED',reason:'Incorrect allocation'});

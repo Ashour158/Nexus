@@ -131,7 +131,7 @@ export async function registerInvoicesRoutes(
           const serviceAdvances = checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.UPDATE) &&
             await serviceInvoice(prisma,invoice) ? await prisma.serviceAdvance.findMany({
               where:{tenantId:jwt.tenantId,invoiceId:id}, orderBy:{createdAt:'asc'},
-              select:{id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true},
+              select:{refundRecordedBy:true,refundAt:true,refundReference:true,refundReason:true,id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true},
             }) : undefined;
           let contribution: ReturnType<typeof serviceMargin> | undefined;
           if (invoice.sentAt && invoice.status !== 'VOID' && invoice.orderId && invoice.quoteId &&
@@ -301,6 +301,26 @@ export async function registerInvoicesRoutes(
           return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
+
+      r.post('/orders/:id/service-advances', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id } = IdParamSchema.parse(request.params);
+          await guardOrderRecord(prisma,request.user as JwtPayload,id,PERMISSIONS.QUOTES.READ);
+          const command = advanceInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check bank receipt details',command.error.flatten());
+          const data = await invoices.orderAdvance(tenantId,id,sub,command.data);
+          return reply.code(data.replayed ? 200 : 201).send({ success:true, data });
+        });
+      r.post('/orders/:id/service-advances/:advanceId/decision', { preHandler: requirePermission(PERMISSIONS.INVOICES.VOID) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id, advanceId } = z.object({id:z.string().cuid(),advanceId:z.string().cuid()}).parse(request.params);
+          await guardOrderRecord(prisma,request.user as JwtPayload,id,PERMISSIONS.QUOTES.READ);
+          const command = decisionInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check deposit decision',command.error.flatten());
+          return reply.send({ success:true, data:await invoices.orderDecision(tenantId,id,sub,advanceId,command.data) });
+        });
 
       r.post('/invoices/:id/service-advances', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
         async (request, reply) => {

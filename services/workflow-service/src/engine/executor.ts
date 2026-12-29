@@ -68,7 +68,7 @@ export class WorkflowExecutor {
       where: { id: executionId },
       include: { workflow: true, steps: { where: { status: 'COMPLETED' }, select: { nodeId: true } } },
     });
-    if (!execution) return;
+    if (!execution || execution.status!=='RUNNING') return;
 
     const nodes = asNodes(execution.workflow.nodes);
     const edges = asEdges(execution.workflow.edges);
@@ -114,7 +114,7 @@ export class WorkflowExecutor {
             'graph',
             `Execution points at node "${currentNodeId}", which is not in the workflow. Stopping here.`
           );
-          break;
+          throw new Error('Workflow destination no longer exists');
         }
         context.currentNodeId = currentNodeId;
 
@@ -141,9 +141,12 @@ export class WorkflowExecutor {
         const result = await this.executeNode(node, ['EMAIL', 'NOTIFY'].includes(node.type)
           ? { ...context, producer: intentWriter(this.prisma, execution.tenantId, running.id) }
           : context, edges);
+        if(result.output?.skipped)throw new Error(String(result.output.reason??'Workflow action skipped'));
+        // A pending JOIN must poll the same node again without tripping cycle detection.
+        const polling = node.type==='JOIN' && result.pauseUntil;
         await this.prisma.workflowStep.update({
           where: { id: running.id },
-          data: { status: 'COMPLETED', output: (result.output ?? {}) as object, completedAt: new Date() },
+          data: { status: polling?'SKIPPED':'COMPLETED', output: (result.output ?? {}) as object, completedAt: new Date() },
         });
         runningStepId = undefined;
 
@@ -274,7 +277,7 @@ export class WorkflowExecutor {
    */
   async resumeFromApproval(
     executionId: string,
-    outcome: 'approved' | 'rejected'
+    outcome: 'approved' | 'rejected',expectedNodeId:string
   ): Promise<boolean> {
     const execution = await this.prisma.workflowExecution.findUnique({
       where: { id: executionId },
@@ -285,14 +288,14 @@ export class WorkflowExecutor {
     const nodes = asNodes(execution.workflow.nodes);
     const edges = asEdges(execution.workflow.edges);
     const approvalNodeId = execution.currentNodeId;
-    if (!approvalNodeId) return false;
+    if (!approvalNodeId || approvalNodeId!==expectedNodeId) return false;
     const approvalNode = nodes.find((n) => n.id === approvalNodeId);
     // Only resume executions that are genuinely parked on an approval node.
     if (!approvalNode || approvalNode.type !== 'APPROVAL_REQUEST') return false;
 
     // Pick the next node: prefer an edge whose condition matches the outcome
     // (e.g. condition 'approved'/'rejected', or 'true'/'false'), else the
-    // default unconditional edge, else any outgoing edge.
+    // default unconditional edge only on approval. A rejection requires its own path.
     const outgoing = edges.filter((e) => e.from === approvalNodeId);
     const wantLabels =
       outcome === 'approved'
@@ -302,12 +305,12 @@ export class WorkflowExecutor {
       (e) => typeof e.condition === 'string' && wantLabels.includes(e.condition.trim().toLowerCase())
     );
     const nextNodeId =
-      labelled?.to ?? outgoing.find((e) => !e.condition)?.to ?? outgoing[0]?.to ?? null;
+      labelled?.to ?? (outcome==='approved'?outgoing.find(e=>!e.condition)?.to:null) ?? null;
 
     // Idempotency guard: atomically claim the resume. Only one event wins the
     // transition PAUSED -> RUNNING for this specific approval node.
     const claim = await this.prisma.workflowExecution.updateMany({
-      where: { id: executionId, status: 'PAUSED', currentNodeId: approvalNodeId },
+      where: { id: executionId,tenantId:execution.tenantId,status: 'PAUSED', currentNodeId: approvalNodeId },
       data: { status: 'RUNNING', currentNodeId: nextNodeId, resumeAt: null },
     });
     if (claim.count === 0) return false; // lost the race / already resumed

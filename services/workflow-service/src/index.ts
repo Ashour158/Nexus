@@ -191,7 +191,7 @@ setInterval(async () => {
           const batch = due.slice(i, i + CONCURRENCY);
           await Promise.all(
             batch.map(({ id }: { id: string }) =>
-              executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
+              executions.resumeDueExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
             )
           );
         }

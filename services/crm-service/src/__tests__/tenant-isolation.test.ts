@@ -284,7 +284,7 @@ describeWithDb('crm deal rooms under RLS', OWNER_URL && APP_URL, () => {
       payload: {
         firstName,
         lastName: 'Boundary',
-        ownerId: cuid(),
+        ownerId: `user-${tenantId}`,
         accountId,
         email: `${firstName.toLowerCase()}.${randomBytes(4).toString('hex')}@example.com`,
       },

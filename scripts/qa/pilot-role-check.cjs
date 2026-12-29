@@ -66,6 +66,7 @@ async function check(browser, surface, role, lang) {
     if(process.env.PILOT_WALK==='1' && !negative && lang==='en' && !portal){
       const routes=surface===1 ? ['/profile','/tickets', ...(['admin','super_admin'].includes(role)?['/settings/sla']:[])] :
         ['/settings/profile','/notifications',
+         ...(role==='super_admin'?['/settings/coding-rules']:[]),
          ...(['super_admin','admin'].includes(role)?['/settings/currencies','/products','/reporting','/command-center','/forecast','/tickets/new']:[]),
          ...(['sales_manager','sales_rep'].includes(role)?['/deals','/quotes','/forecast']:[]),
          ...(['super_admin','admin','sales_rep','sales_manager'].includes(role)?['/contacts/new']:[])];
@@ -76,7 +77,7 @@ async function check(browser, surface, role, lang) {
         result.pages.push(entry);
         const capture=r=>{
           const path=new URL(r.url()).pathname;
-          if(r.status()>=400 && path.includes('/api/'))entry.failures.push({path,status:r.status()});
+          if(r.status()>=400 && (path.includes('/api/') || path.startsWith('/bff/')))entry.failures.push({path,status:r.status()});
         };
         p.on('response',capture);
         try{
@@ -89,6 +90,17 @@ async function check(browser, surface, role, lang) {
           if(await privacy.isVisible())await privacy.click();
           const content=await p.locator('body').innerText();
           assert(content.trim().length>35 && !/Application error|Internal Server Error|This page could not be found/i.test(content));
+          if(route==='/settings/coding-rules' && process.env.PILOT_REPAIR==='isolated-register'){
+            const [response]=await Promise.all([
+              p.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname.endsWith('/settings/reference-repair'),{timeout:30000}),
+              p.getByRole('button',{name:'Check references'}).click({timeout:12000}),
+            ]);
+            entry.repairStatus=response.status();
+            assert(response.ok());
+            entry.checked=(await response.json()).data.checked;
+            assert(Number.isInteger(entry.checked) && entry.checked>0);
+            await p.getByText(/checked · /).waitFor({timeout:8000});
+          }
           if(route==='/contacts/new') {
             const choose=p.locator('select').filter({has:p.locator('option[value="INDIVIDUAL"]')}).first();
             await choose.selectOption('INDIVIDUAL',{timeout:8000});

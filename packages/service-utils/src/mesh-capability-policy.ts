@@ -166,6 +166,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'crm-service', method: 'POST', path: '/internal/field-keys/validate', capability: 'crm-service.field-keys.validate.write', issuers: ['metadata-service'] },
   { service: 'auth-service', method: 'POST', path: '/internal/setup-audit', capability: 'auth-service.setup-audit.write', issuers: ['data-service','integration-service','metadata-service','crm-service','finance-service','comm-service'] },
   { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/register', capability: 'metadata-service.codes.entityType.register.write', issuers: ['crm-service', 'finance-service', 'ticket-service', 'campaign-service', 'billing-service', 'workflow-service'] },
+  { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/reconcile', capability: 'metadata-service.codes.entityType.reconcile.write', issuers: ['crm-service', 'finance-service', 'ticket-service', 'campaign-service', 'billing-service', 'workflow-service'] },
   { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/allocate', capability: 'metadata-service.codes.entityType.allocate.write', issuers: ['crm-service'] },
   { service: 'storage-service', method: 'POST', path: '/internal/files/upload', capability: 'storage-service.files.upload.write', issuers: [] },
   { service: 'territory-service', method: 'POST', path: '/internal/territories/assign-lead', capability: 'territory-service.territories.assign-lead.write', issuers: [] },

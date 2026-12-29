@@ -60,6 +60,29 @@ try{
   await db.userProfile.update({where,data:{departmentId}});
   assert.equal(await check(i),false);
   assert.equal(await db.auditLog.count({where:{tenantId,resource:'ServiceAgentGrant'}}),5);
+  const list=async()=> (await app.inject({method:'GET',url:'/api/v1/service-workspace/agents',headers:{actor:'0'}})).json().data;
+  const remove=async(grantId:string)=> (await app.inject({method:'POST',url:'/api/v1/service-workspace',headers:{actor:'0'},
+    payload:{action:'revoke',userId:ids[i],grantId}})).statusCode;
+  assert.equal((await list()).occupied,0);
+  assert.equal(await act(0,'invite',ids[i]),200);
+  assert.equal(await act(i,'accept'),200);
+  const replacement=(await decision(i)).grantId;
+  assert.equal(await remove(original),409);
+  assert.equal(await check(i),true);
+  const config=process.env.NEXUS_DESK_WORKSPACES!;
+  const detached=JSON.parse(config);
+  detached[0].agents.splice(i,1);
+  process.env.NEXUS_DESK_WORKSPACES=JSON.stringify(detached);
+  assert.equal(await check(i),false);
+  const snapshot=await list();
+  assert.equal(snapshot.occupied,1);
+  assert.equal(snapshot.members.find((m:{id:string})=>m.id===ids[i]).status,'disconnected');
+  assert.equal(await remove(replacement),200);
+  assert.equal((await list()).occupied,0);
+  process.env.NEXUS_DESK_WORKSPACES=config;
+  assert.equal(await check(i),false);
+  assert.equal(await act(0,'invite',ids[i===2?3:2]),200);
+  console.log('PASS orphaned seat recovery, stale grant rejection and safe reuse');
   console.log('PASS 8 CRM roles, self-invite, department isolation, last seat, acceptance, wrong email, wrong tenant, revoke, transfer and return');
 }finally{
   await app.close();

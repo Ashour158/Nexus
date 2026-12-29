@@ -436,6 +436,24 @@ jobs:
           # DATABASE_URL is not set" and the whole job failed at that line.
           FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance" \
             pnpm --filter @nexus/finance-service exec prisma db push --skip-generate
+      - name: Check Desk seats and reference recovery against disposable databases
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_crm
+          METADATA_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_metadata
+          AUTH_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa_nx37
+        run: |
+          set -euo pipefail
+          createdb qa40_crm
+          createdb qa40_metadata
+          createdb qa_nx37
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/metadata-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/auth-service exec prisma migrate deploy
+          timeout --kill-after=10s 120s pnpm exec tsx services/auth-service/scripts/desk-agent-acceptance.ts
+          timeout --kill-after=10s 120s pnpm exec tsx services/metadata-service/scripts/reference-recovery.ts
       - name: Apply the auth schema and its policies
         env:
           PGHOST: 127.0.0.1

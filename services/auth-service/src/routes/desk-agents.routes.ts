@@ -97,51 +97,86 @@ export async function registerDeskAgentRoutes(app:FastifyInstance, db:AuthPrisma
     if(!w || !authorized(process.env.DESK_AGENT_ACCESS_TOKEN)) return {success:true,data:{configured:false}};
     const members=await db.user.findMany({where:{...eligibility(w),id:{in:w.agents.map(p=>p.userId),not:jwt.sub}},
       select:{id:true,firstName:true,lastName:true,email:true},orderBy:[{firstName:'asc'},{id:'asc'}]});
-    const grants=await db.serviceAgentGrant.findMany({where:{tenantId:w.tenantId,revokedAt:null}});
+    const grants=await db.serviceAgentGrant.findMany({
+      where:{tenantId:w.tenantId,revokedAt:null},
+      orderBy:[{acceptedAt:'asc'},{id:'asc'}],
+    });
+    const now=new Date();
+    const occupied=grants.filter(g=>g.acceptedAt || g.expiresAt>now);
+    const active=new Set(grants.filter(g=>g.acceptedAt && g.deskTenantId===w.deskTenantId &&
+      g.departmentId===w.departmentId).slice(0,w.seats).map(g=>g.id));
+    const eligible=new Map(members.map(m=>[m.id,m]));
+    const mapping=new Map(w.agents.map(pair=>[pair.userId,pair.deskUserId]));
+    const stale=occupied.filter(g=>g.userId!==jwt.sub && (!eligible.has(g.userId) || mapping.get(g.userId)!==g.deskUserId ||
+      g.deskTenantId!==w.deskTenantId || g.departmentId!==w.departmentId || g.invitedBy===g.userId));
+    const staleIds=new Set(stale.map(g=>g.userId));
+    const former=stale.length ? await db.user.findMany({
+      where:{tenantId:w.tenantId,id:{in:[...staleIds]}},
+      select:{id:true,firstName:true,lastName:true,email:true},
+    }) : [];
+    const names=new Map(former.map(m=>[m.id,m]));
     const byUser=new Map(grants.map(g=>[g.userId,g]));
-    return {success:true,data:{configured:true,seats:w.seats,members:members.map(m=>{
+    const listed=members.filter(m=>!staleIds.has(m.id)).map(m=>{
       const g=byUser.get(m.id);
-      const status=!g?'none':g.acceptedAt?'accepted':g.expiresAt>new Date()?'pending':'expired';
-      return {...m,status};
-    })}};
+      const status=!g?'none':g.acceptedAt?(active.has(g.id)?'accepted':'suspended'):g.expiresAt>now?'pending':'expired';
+      return {...m,status,grantId:g?.id};
+    });
+    const withdrawn=stale.map(g=>({
+      ...(names.get(g.userId) ?? {id:g.userId,firstName:'Former employee',lastName:'',email:''}),
+      status:'disconnected',grantId:g.id,
+    }));
+    return {success:true,data:{configured:true,seats:w.seats,occupied:occupied.length,
+      members:[...withdrawn,...listed]}};
   });
   app.post('/api/v1/service-workspace',async(req,reply)=>{
     const jwt=req.user as JwtPayload;
-    const parsed=z.object({action:z.enum(['invite','accept','revoke']),userId:key.optional()}).strict().safeParse(req.body);
+    const parsed=z.object({action:z.enum(['invite','accept','revoke']),userId:key.optional(),grantId:key.optional()}).strict().safeParse(req.body);
     if(!parsed.success) return reply.code(400).send({success:false});
-    const {action,userId}=parsed.data;
+    const {action,userId,grantId}=parsed.data;
     const w=workspaces().find(x=>x.tenantId===jwt.tenantId);
-    if(!w || !authorized(process.env.DESK_AGENT_ACCESS_TOKEN) ||
+    if(!w || !authorized(process.env.DESK_AGENT_ACCESS_TOKEN) || (action!=='accept' && !userId) ||
       (action==='accept' ? userId!==undefined : (!jwt.roles?.includes('SUPER_ADMIN') || userId===jwt.sub))) {
       return reply.code(403).send({success:false});
     }
     const pair=w.agents.find(x=>x.userId===(action==='accept'?jwt.sub:userId));
-    if(!pair) return reply.code(403).send({success:false});
+    if(!pair && !(action==='revoke' && grantId && userId)) return reply.code(403).send({success:false});
     const tenantId=w.tenantId;
     const ok=await db.$transaction(async tx=>{
       // Serialize the seat check, invitation and acceptance per tenant.
       await tx.$queryRaw`SELECT id FROM "Tenant" WHERE id = ${tenantId} FOR UPDATE`;
-      const where={tenantId,userId:pair.userId};
       const now=new Date();
       if(action==='revoke') {
-        if(!(await tx.serviceAgentGrant.updateMany({where:{tenantId,userId:pair.userId,revokedAt:null},data:{revokedAt:now}})).count) return false;
+        // A removed mapping cannot be used for admission. Its exact grant can
+        // still be retired, without touching a replacement issued meanwhile.
+        const current=await tx.serviceAgentGrant.findFirst({
+          where:{tenantId,userId,revokedAt:null,...(grantId?{id:grantId}:{})},
+        });
+        if(!current || (!grantId && !pair)) return false;
+        const retired=await tx.serviceAgentGrant.updateMany({
+          where:{tenantId,userId:current.userId,id:current.id,revokedAt:null},data:{revokedAt:now},
+        });
+        if(retired.count!==1) return false;
+        await tx.auditLog.create({data:{tenantId,userId:jwt.sub,resource:'ServiceAgentGrant',
+          resourceId:current.userId,action:'desk.agent.revoke',newValue:{deskTenantId:current.deskTenantId,deskUserId:current.deskUserId}}});
+        return true;
+      }
+      if(!pair) return false;
+      const where={tenantId,userId:pair.userId};
+      if(!await tx.user.findFirst({where:{...eligibility(w),id:pair.userId},select:{id:true}})) return false;
+      if(action==='invite') {
+        const occupied={tenantId,revokedAt:null,OR:[{acceptedAt:{not:null}},{expiresAt:{gt:now}}]};
+        if(await tx.serviceAgentGrant.count({where:occupied})>=w.seats ||
+           await tx.serviceAgentGrant.findFirst({where:{...occupied,...where}})) return false;
+        const data={id:randomUUID(),...matches(w,pair),invitedBy:jwt.sub,invitedAt:now,acceptedAt:null,revokedAt:null,
+          expiresAt:new Date(now.getTime()+7*86400000)};
+        await tx.serviceAgentGrant.upsert({where:{tenantId_userId:where},create:data,update:data});
       } else {
-        if(!await tx.user.findFirst({where:{...eligibility(w),id:pair.userId},select:{id:true}})) return false;
-        if(action==='invite') {
-          const occupied={tenantId,revokedAt:null,OR:[{acceptedAt:{not:null}},{expiresAt:{gt:now}}]};
-          if(await tx.serviceAgentGrant.count({where:occupied})>=w.seats ||
-             await tx.serviceAgentGrant.findFirst({where:{...occupied,...where}})) return false;
-          const data={id:randomUUID(),...matches(w,pair),invitedBy:jwt.sub,invitedAt:now,acceptedAt:null,revokedAt:null,
-            expiresAt:new Date(now.getTime()+7*86400000)};
-          await tx.serviceAgentGrant.upsert({where:{tenantId_userId:where},create:data,update:data});
-        } else {
-          if(await tx.serviceAgentGrant.count({where:{tenantId,acceptedAt:{not:null},revokedAt:null}})>=w.seats) return false;
-          const result=await tx.serviceAgentGrant.updateMany({
-            where:{...matches(w,pair),tenantId,invitedBy:{not:jwt.sub},revokedAt:null,acceptedAt:null,expiresAt:{gt:now}},
-            data:{acceptedAt:now},
-          });
-          if(result.count!==1) return false;
-        }
+        if(await tx.serviceAgentGrant.count({where:{tenantId,acceptedAt:{not:null},revokedAt:null}})>=w.seats) return false;
+        const result=await tx.serviceAgentGrant.updateMany({
+          where:{...matches(w,pair),tenantId,...(grantId?{id:grantId}:{}),invitedBy:{not:jwt.sub},revokedAt:null,acceptedAt:null,expiresAt:{gt:now}},
+          data:{acceptedAt:now},
+        });
+        if(result.count!==1) return false;
       }
       await tx.auditLog.create({data:{tenantId,userId:jwt.sub,resource:'ServiceAgentGrant',
         resourceId:pair.userId,action:'desk.agent.'+action,newValue:{deskTenantId:w.deskTenantId,deskUserId:pair.deskUserId}}});

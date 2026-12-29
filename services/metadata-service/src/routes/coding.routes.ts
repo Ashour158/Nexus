@@ -23,6 +23,32 @@ export async function registerCodingRoutes(
     async (r) => {
       const entity = z.string().regex(/^[A-Z][A-Z0-9_]{0,39}$/);
       const key = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/);
+      r.post('/internal/codes/:entityType/reconcile', async (request, reply) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) return reply.code(401).send({success:false});
+        const params = z.object({entityType:entity}).safeParse(request.params);
+        const body = z.object({
+          tenantId:key,
+          records:z.array(z.object({entityId:key, sourceCode:z.string().max(200).nullish()}).strict()).min(1).max(50),
+        }).strict().safeParse(request.body);
+        if (!params.success || !body.success || body.data.tenantId !== request.headers['x-tenant-id']) {
+          return reply.code(400).send({success:false});
+        }
+        const { tenantId, records } = body.data;
+        const { entityType } = params.data;
+        const ids = new Set(records.map(row => row.entityId));
+        if (ids.size !== records.length) return reply.code(400).send({success:false});
+        await runInTenantScope({ tenantId }, async () => {
+          const registered = await prisma.codingAllocationLog.findMany({
+            where:{tenantId, entityType, registrationKey:{in:[...ids]}}, select:{registrationKey:true},
+          });
+          // Include archived allocations. A recovery pass must never restore them.
+          for (const row of registered) if (row.registrationKey) ids.delete(row.registrationKey);
+          for (const row of records) if (ids.has(row.entityId)) {
+            await service.registerRecord(tenantId, entityType, row.entityId, 'system-reconciliation', row.sourceCode ?? undefined);
+          }
+        });
+        return reply.send({ success:true, data:{checked:records.length} });
+      });
       r.post('/internal/codes/:entityType/register', async (request, reply) => {
         if (!verifyInternalServiceToken(request.headers['x-service-token'])) {
           return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Service token required' } });

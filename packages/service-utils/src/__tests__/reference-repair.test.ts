@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import {it,expect,vi,afterEach} from 'vitest';
-import {registerReferenceRepair} from '../reference-repair.js';
+import { currentTenantScope } from '../tenant-scope.js';
+import {registerReferenceRepair,referenceScanner} from '../reference-repair.js';
 import {callInternalService} from '../internal-client.js';
 import {PERMISSIONS} from '../rbac.js';
 vi.mock('../internal-client.js',()=>({callInternalService:vi.fn()}));
@@ -55,4 +56,31 @@ it('reads RFQ numbers from the generated Finance delegate within the signed tena
     body:expect.objectContaining({entityId:'q1',sourceCode:'REQ-1'}),
   }));
   await app.close();
+});
+
+it('resumes the same page after lost acknowledgements and rotates workspaces under tenant scope', async () => {
+  const findMany=vi.fn(async ({where})=>{
+    expect(currentTenantScope()?.tenantId).toBe(where.tenantId);
+    return where.id?[{id:'end'}]:Array.from({length:51},(_,i)=>({id:'id-'+i}));
+  });
+  const scanner=referenceScanner('workflow-service',{workflowTemplate:{findMany}},'http://metadata');
+  scanner.observe('a',100);
+  scanner.observe('b',100);
+  const send=vi.mocked(callInternalService);
+  send.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({success:true,data:{checked:50}})
+    .mockResolvedValueOnce({success:true,data:{checked:49}}).mockResolvedValueOnce({success:true,data:{checked:50}})
+    .mockResolvedValueOnce({success:true,data:{checked:1}});
+  await Promise.all([scanner.tick(100),scanner.tick(100)]);
+  expect(findMany).toHaveBeenCalledTimes(1);
+  await scanner.tick(101);
+  expect(scanner.status('a','WORKFLOW').retrying).toBe(true);
+  expect(scanner.status('b','WORKFLOW').scanning).toBe(true);
+  await scanner.tick(102);
+  expect(scanner.status('b','WORKFLOW').retrying).toBe(true);
+  await scanner.tick(5100);
+  expect(findMany.mock.calls[3]?.[0].where).toEqual({tenantId:'a'});
+  await scanner.tick(5102);
+  expect(findMany.mock.calls[4]?.[0].where).toEqual({tenantId:'b',id:{gt:'id-49'}});
+  expect(scanner.status('b','WORKFLOW').completed).toBe(5102);
+  expect(send.mock.calls[0]?.[0]).toMatchObject({tenantId:'a',path:'/api/v1/internal/codes/WORKFLOW/reconcile'});
 });

@@ -132,6 +132,16 @@ function Register({entity}:{entity:string}) {
   const path = '/coding-rules/register/records';
   const [cursor,setCursor]=useState<string>();
   const [total,setTotal]=useState(0);
+  const recovery=useQuery({
+    queryKey:['reference-recovery',tenant,entity],
+    enabled:Boolean(tenant && filingClients[entity]),
+    refetchInterval:60000,
+    queryFn:async()=>{
+      const client=apiClients[filingClients[entity]!] as typeof apiClients.crm;
+      return client.get<{enabled:boolean; completed?:number|null; retrying?:boolean; scanning?:boolean}>(
+        '/settings/reference-repair',{params:{entityType:entity}});
+    },
+  });
   const repair=useMutation({
     mutationFn:async()=>{
       const key=filingClients[entity];
@@ -159,6 +169,15 @@ function Register({entity}:{entity:string}) {
       <div className="flex-1">
         <strong>Check imported and existing records</strong>
         <p>Assign missing references in groups of ten. Existing numbers and archived entries stay unchanged.</p>
+        {filingClients[entity] && <p className="mt-1 text-on-surface-variant" role="status">
+          {recovery.isError ? 'Automatic check status unavailable. You can still check manually.'
+            : !recovery.data ? 'Loading automatic check status…'
+            : !recovery.data.enabled ? 'Automatic checks are unavailable for this service.'
+            : recovery.data.retrying ? 'Automatic check interrupted. The same group will be retried.'
+            : recovery.data.scanning ? 'Automatic check in progress.'
+            : recovery.data.completed ? 'Last automatic check finished '+new Date(recovery.data.completed).toLocaleString()
+            : 'Waiting for the first automatic check.'}
+        </p>}
         {repair.isSuccess && <p role="status">{total} checked · {cursor?'More records available':'Check complete'}</p>}
         {repair.isError && <p role="alert">Check paused. Some references may have been saved. Retry this group safely.</p>}
       </div>

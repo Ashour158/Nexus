@@ -60,3 +60,24 @@ it('refuses rule changes by a settings administrator even with wildcard access',
     }
   } finally { await app.close(); }
 });
+
+it('checks signed scope, preserves archived filings and rejects duplicate recovery inputs', async()=>{
+  const app=Fastify();
+  const findMany=vi.fn().mockResolvedValue([{registrationKey:'archived'}]);
+  const findFirst=vi.fn().mockResolvedValue({id:'existing',code:'CONTACT-1'});
+  await registerCodingRoutes(app,{codingAllocationLog:{findMany,findFirst}} as unknown as MetadataPrisma);
+  const token='test-register-token';
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN',token);
+  const post=(ids:string[],tenant='t',credential=token)=>app.inject({method:'POST',url:'/api/v1/internal/codes/CONTACT/reconcile',
+    headers:{'x-service-token':credential,'x-tenant-id':tenant},payload:{tenantId:'t',records:ids.map(entityId=>({entityId}))}});
+  try {
+    expect((await post(['a'],'t','wrong')).statusCode).toBe(401);
+    expect((await post(['a'],'other')).statusCode).toBe(400);
+    expect((await post(['a','a'])).statusCode).toBe(400);
+    expect(findMany).not.toHaveBeenCalled();
+    expect((await post(['archived','new'])).json().data.checked).toBe(2);
+    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(findFirst).toHaveBeenCalledWith({where:{tenantId:'t',entityType:'CONTACT',registrationKey:'new'}});
+    expect(findMany.mock.calls[0][0].where).toEqual({tenantId:'t',entityType:'CONTACT',registrationKey:{in:['archived','new']}});
+  } finally {await app.close();}
+});

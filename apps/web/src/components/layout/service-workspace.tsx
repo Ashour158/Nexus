@@ -5,8 +5,8 @@ import { Headphones } from 'lucide-react';
 import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { useAuthStore } from '@/stores/auth.store';
 
-type Member = { id:string; firstName:string; lastName:string; email:string; status:'none'|'pending'|'accepted'|'expired' };
-type Result = { configured?:boolean; members?:Member[]; seats?:number; status?:string; url?:string };
+type Member = { id:string; firstName:string; lastName:string; email:string; grantId?:string; status:'none'|'pending'|'accepted'|'expired'|'disconnected'|'suspended' };
+type Result = { configured?:boolean; members?:Member[]; seats?:number; occupied?:number; status?:string; url?:string };
 const endpoint='/api/service-workspace';
 
 export function ServiceWorkspace({manage=false}:{manage?:boolean}) {
@@ -45,12 +45,12 @@ function Workspace({manage,token}:{manage:boolean;token:string|null}) {
     const timer=setInterval(refreshOnFocus,60000);
     return ()=>{current=false;controller.abort();clearInterval(timer);window.removeEventListener('focus',refreshOnFocus);};
   },[manage,token,refresh]);
-  async function act(action:'invite'|'accept'|'revoke',userId?:string){
+  async function act(action:'invite'|'accept'|'revoke',userId?:string,grantId?:string){
     if(busy)return;
     setBusy(true);setFailed(false);
     try{
       const result=await fetch(endpoint,{method:'POST',headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},
-        body:JSON.stringify({action,userId})});
+        body:JSON.stringify({action,userId,grantId})});
       if(!result.ok || !(await result.json()).success)throw Error();
     }catch{setFailed(true);}
     finally{setBusy(false);reload(n=>n+1);}
@@ -66,19 +66,23 @@ function Workspace({manage,token}:{manage:boolean;token:string|null}) {
   if(readError)return <p role="alert">{ar?'تعذر تحميل فريق الخدمة.':'Could not load Service staff.'} <button onClick={()=>reload(n=>n+1)}>{ar?'إعادة المحاولة':'Retry'}</button></p>;
   if(!data?.configured)return null;
   const members=data.members??[];
-  const labels=ar?{none:'غير مدعو',pending:'بانتظار القبول',accepted:'مقبول',expired:'منتهي'}:
-    {none:'Not invited',pending:'Pending',accepted:'Accepted',expired:'Expired'};
+  const occupied=data.occupied??members.filter(m=>['accepted','pending','disconnected','suspended'].includes(m.status)).length;
+  const full=data.seats!==undefined && occupied>=data.seats;
+  const labels=ar?{none:'غير مدعو',pending:'بانتظار القبول',accepted:'مقبول',expired:'منتهي',disconnected:'انقطع الربط',suspended:'تجاوز حد المقاعد'}:
+    {none:'Not invited',pending:'Pending',accepted:'Accepted',expired:'Expired',disconnected:'No longer linked',suspended:'Over seat limit'};
   return <section className="rounded-lg border border-outline-variant p-4 space-y-3">
-    <h2 className="font-semibold">{ar?'وكلاء الخدمة':'Service Desk agents'} · {members.filter(m=>['accepted','pending'].includes(m.status)).length} / {data.seats}</h2>
+    <h2 className="font-semibold">{ar?'وكلاء الخدمة':'Service Desk agents'} · {occupied} / {data.seats}</h2>
     <p className="text-sm">{ar?'تظهر الدعوة للموظف في القائمة الجانبية لمدة سبعة أيام.':'Only linked, verified Service staff are eligible. Invitations appear in their sidebar for seven days.'}</p>
+    {full && <p role="status" className="text-sm">{ar?'لا توجد مقاعد شاغرة. ألغِ دعوة أو صلاحية قبل دعوة موظف آخر.':'All seats are reserved. Revoke an invitation or access to free a seat.'}</p>}
+    {members.some(m=>m.status==='disconnected') && <p className="text-sm">{ar?'الحسابات غير المرتبطة لا يمكنها الدخول. ألغِ صلاحياتها لتحرير المقاعد.':'Unlinked staff cannot sign in. Revoke their grants to release reserved seats.'}</p>}
     <input className="border rounded p-2" aria-label={ar?'بحث':'Search Service staff'} placeholder={ar?'بحث':'Search Service staff'} value={filter} onChange={e=>setFilter(e.target.value)}/>
     {error}
     <ul className="max-h-72 overflow-auto divide-y">
       {members.filter(m=>[m.firstName,m.lastName,m.email].join(' ').toLowerCase().includes(filter.trim().toLowerCase())).map(m=>{
-        const revoke=m.status==='accepted'||m.status==='pending';
+        const revoke=m.status!=='none' && m.status!=='expired';
         return <li className="flex items-center gap-3 py-2 flex-wrap" key={m.id}>
           <span className="grow">{m.firstName} {m.lastName} · {m.email}</span><span>{labels[m.status]}</span>
-          <button type="button" className="text-primary underline" disabled={busy} onClick={()=>void act(revoke?'revoke':'invite',m.id)}>
+          <button type="button" className="text-primary underline" disabled={busy||(!revoke && full)} onClick={()=>void act(revoke?'revoke':'invite',m.id,revoke?m.grantId:undefined)}>
             {revoke?(ar?'إلغاء الوصول':'Revoke access'):(ar?'دعوة':'Invite agent')}</button></li>;
       })}
     </ul>

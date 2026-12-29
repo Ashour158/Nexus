@@ -3067,6 +3067,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         source: meta.source ?? ctx.audit.source, sourceEventId: meta.sourceEventId,
         approvalRequestId: meta.approvalRequestId,
       };
+      let subscriptionFailure = false;
       try {
         const quote = await transitionCpqEntity({
           tenantId,
@@ -3160,7 +3161,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           // capped promo throws here and rolls the whole conversion back.
           await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
           await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
-          await createSubscriptionsForOrder(tx, ctx, quote, created);
+          try {
+            await createSubscriptionsForOrder(tx, ctx, quote, created);
+          } catch (error) {
+            subscriptionFailure = true;
+            throw error;
+          }
           await emitCommercialEvent(ctx, {
             type: 'quote.converted_to_order',
             aggregateType: 'quote',
@@ -3190,6 +3196,16 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
         return order;
       } catch (error) {
+        // Record the failed attempt only after the conversion transaction rolls back.
+        // No order exists to reference and the event must not leak provider errors.
+        if (subscriptionFailure) {
+          await emitCommercialEvent(ctx, {
+            topic: TOPICS.CONTRACTS, type: 'subscription.creation_failed',
+            aggregateType: 'quote', aggregateId: quoteId,
+            payload: { quoteId, correlationId: audit.correlationId, conversionRolledBack: true,
+              error: error instanceof BusinessRuleError ? 'Subscription validation failed' : 'Subscription creation unavailable' },
+          });
+        }
         // Only deterministic business denials survive a rolled-back conversion.
         // Transport failures and credit holds must leave the original key retryable.
         if (!(error instanceof BusinessRuleError)) throw error;

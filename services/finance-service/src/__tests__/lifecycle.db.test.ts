@@ -79,8 +79,13 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
   const tenantId = randomUUID();
   const actor = { userId: randomUUID(), tenantId, roles: ['admin'], permissions: ['*'] };
   let interrupt = true;
+  let rejectSubscription=true;
   const failing = raw.$extends({ query: { outboxMessage: {
     async create({ args, query }) {
+      if (rejectSubscription && args.data.eventType === 'subscription.created') {
+        rejectSubscription=false;
+        throw new Error('Simulated subscription interruption');
+      }
       if (interrupt && args.data.eventType === 'quote.converted_to_order') {
         interrupt = false;
         throw new Error('Simulated outbox interruption');
@@ -143,6 +148,11 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         createTestEngineContext({ audit: { actor, source: 'api', requestId: key } }),
         quote.id, { idempotencyKey: key },
       );
+      await expect(convert('one')).rejects.toThrow('Simulated subscription interruption');
+      const failure = await db.outboxMessage.findFirstOrThrow({where:{tenantId,eventType:'subscription.creation_failed'}});
+      expect(failure.payload).toMatchObject({quoteId:quote.id,conversionRolledBack:true});
+      expect(JSON.stringify(failure.payload)).not.toContain('Simulated');
+      expect(await db.salesOrder.count({where:{tenantId}})).toBe(0);
       await expect(convert('one')).rejects.toThrow('Simulated outbox interruption');
       expect(await db.subscription.count({where:{tenantId}})).toBe(0);
       expect(await db.outboxMessage.count({where:{tenantId,eventType:'subscription.created'}})).toBe(0);

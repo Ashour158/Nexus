@@ -194,7 +194,12 @@ export async function registerAccountsRoutes(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateAccountSchema.safeParse(request.body);
+          // Preserve the existing owner contract for third parties. Accept a
+          // legacy key only when it matches the authenticated caller exactly.
+          const caller = (request.user as JwtPayload).sub;
+          const parsed = CreateAccountSchema.extend({
+            ownerId: z.union([CreateAccountSchema.shape.ownerId, z.literal(caller)]),
+          }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

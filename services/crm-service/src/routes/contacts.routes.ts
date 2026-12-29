@@ -35,9 +35,10 @@ import { fileRecycleItem } from '../lib/internal-services.js';
 
 // Imported staff may predate CUIDs. The identifier alone never authorizes assignment.
 const staffId = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
-const createBody = CreateContactSchema.extend({ ownerId: staffId });
-const changeBody = RecordContactPatch.extend({ ownerId: staffId.optional() });
-const contactFilters = ContactListQuerySchema.extend({ ownerId: staffId.optional() });
+const linkedAccount = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const createBody = CreateContactSchema.extend({ ownerId: staffId, accountId: linkedAccount });
+const changeBody = RecordContactPatch.extend({ ownerId: staffId.optional(), accountId: linkedAccount.optional() });
+const contactFilters = ContactListQuerySchema.extend({ ownerId: staffId.optional(), accountId: linkedAccount.optional() });
 const ContactDealsPaginationQuery = PaginationSchema.pick({ page: true, limit: true });
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
 const ContactMassUpdateSchema = z.object({
@@ -516,6 +517,10 @@ export async function registerContactsRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'contact', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.accountId) {
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', parsed.data.accountId]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
           }
           if (parsed.data.ownerId && parsed.data.ownerId !== jwt.sub) {
             const current = await prisma.contact.findFirst({ where: { id, tenantId: jwt.tenantId }, select: { ownerId: true } });

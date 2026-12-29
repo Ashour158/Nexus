@@ -54,13 +54,16 @@ it('opens individual setup without reusing the business account',async()=>{
 
 it('accepts a signed-in staff identifier from an imported directory', async () => {
   const previous = mocks.owner;
+  const business = mocks.business;
   try {
     mocks.owner = 'legacy_rep-1';
+    mocks.business = 'imported-account-39';
     start();
     fireEvent.change(screen.getByLabelText('Matching customer accounts'), { target: { value: mocks.business } });
     fireEvent.click(screen.getByText('Save contact'));
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ ownerId: mocks.owner })));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ ownerId: mocks.owner, accountId: mocks.business })));
   } finally {
     mocks.owner = previous;
+    mocks.business = business;
   }
 });

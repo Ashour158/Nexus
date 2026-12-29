@@ -1,11 +1,10 @@
 'use client';
 
-import { z } from 'zod';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
 import type { Account } from '@nexus/shared-types';
-import { CreateContactSchema } from '@nexus/validation';
+import { ContactFormSchema } from '@/lib/customer-input';
 import { CustomerAccountPicker, type CustomerKind } from '@/components/crm/CustomerAccountPicker';
 import { RecordFields } from '@/components/crm/record-fields';
 import { useCreateContact } from '@/hooks/use-contacts';
@@ -13,11 +12,6 @@ import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { memberLabel } from '@/lib/member-label';
 import { countries } from '@/lib/profile-options';
-
-// Same staff identifier contract as CRM. The API verifies workspace membership.
-const ContactFormSchema = CreateContactSchema.extend({
-  ownerId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/, 'Select a contact owner'),
-});
 
 const input = 'mt-1 block w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface';
 const grid = 'grid gap-4 border-t border-outline-variant py-5 text-sm md:grid-cols-2 xl:grid-cols-3';

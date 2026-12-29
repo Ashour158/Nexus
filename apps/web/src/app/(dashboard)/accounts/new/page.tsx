@@ -11,7 +11,7 @@ import { useCreateAccount } from '@/hooks/use-accounts';
 import { useAuthStore } from '@/stores/auth.store';
 import { countries, currencies, industries } from '@/lib/profile-options';
 import { Button } from '@/components/ui/button';
-import { CreateAccountSchema } from '@nexus/validation';
+import { AccountFormSchema } from '@/lib/customer-input';
 
 const control = 'mt-1 block h-10 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm text-on-surface';
 function Options({ items }: { items: { value: string; label: string }[] }) {
@@ -46,7 +46,7 @@ export default function NewAccountPage() {
     if (create.isPending || checking) return;
     const entries = Array.from(new FormData(event.currentTarget), ([key, value]) => [key, String(value).trim()]);
     const values = Object.fromEntries(entries.filter(([, value]) => value));
-    const result = CreateAccountSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
+    const result = AccountFormSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
     if (!result.success) {
       const issue = result.error.issues[0];
       setError([issue?.path.join('.'), issue?.message].filter(Boolean).join(' — '));

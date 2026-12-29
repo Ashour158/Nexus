@@ -211,6 +211,7 @@ export async function registerLeadsRoutes(
           await requireEditableInput(prisma, jwt.tenantId, 'lead', jwt.roles ?? [], request.body);
           const input = request.body as Record<string,unknown> | undefined;
           const parsed = CreateLeadSchema.extend({
+            ownerId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/),
             assignmentMode: z.enum(['auto','manual']).optional(),
           }).safeParse(input?.assignmentMode === 'auto' ? { ...input, ownerId: jwt.sub } : input);
           if (!parsed.success) {

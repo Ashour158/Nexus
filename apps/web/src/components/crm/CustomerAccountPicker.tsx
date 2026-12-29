@@ -5,7 +5,7 @@ import type { Account } from '@nexus/shared-types';
 import { useAccounts, useCreateAccount } from '@/hooks/use-accounts';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
-import { CreateAccountSchema } from '@nexus/validation';
+import { AccountFormSchema } from '@/lib/customer-input';
 
 export type CustomerKind = 'INDIVIDUAL' | 'ORGANIZATION';
 type Props = {
@@ -39,7 +39,7 @@ function Choices({ kind, selected, onPick, suggestedName, write }: Props & {writ
   const person = kind === 'INDIVIDUAL';
   async function add() {
     if (!ownerId || !write || lock.current) return;
-    const input = CreateAccountSchema.safeParse({name:name.trim(),ownerId,accountKind:kind});
+    const input = AccountFormSchema.safeParse({name:name.trim(),ownerId,accountKind:kind});
     if (!input.success) { setError('Enter a valid name and check your signed-in account.'); return; }
     lock.current = true;
     setBusy(true);

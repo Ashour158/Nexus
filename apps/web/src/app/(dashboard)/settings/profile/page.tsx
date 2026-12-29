@@ -189,7 +189,7 @@ function ChangePasswordForm() {
     try {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token?{ Authorization: `Bearer ${token}` }:{}), 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       const json = (await res.json().catch(() => ({}))) as { success?: boolean; error?: { message?: string } };
@@ -271,16 +271,16 @@ export default function ProfileSettingsPage() {
 
   const tenant = useAuthStore(s=>s.tenantId);
   const { data, isLoading, isError, refetch } = useQuery({
-    enabled:!!token,
+    enabled:!!tenant && !!memberId,
     queryKey: ['profile', 'me',tenant,memberId],
-    queryFn: () => fetch('/api/auth/profile/me', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
+    queryFn: () => fetch('/api/auth/profile/me', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then((r) => r.json()),
   });
 
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       fetch('/api/auth/profile/me', {
         method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token?{ Authorization: `Bearer ${token}` }:{}), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }).then((r) => r.json()),
     onSuccess: (res) => {

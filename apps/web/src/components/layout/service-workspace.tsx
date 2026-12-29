@@ -14,11 +14,11 @@ export function ServiceWorkspace({manage=false}:{manage?:boolean}) {
   const user = useAuthStore(s=>s.userId);
   const token = useAuthStore(s=>s.accessToken);
   const admin = useAuthStore(s=>s.roles?.includes('SUPER_ADMIN'));
-  if(!tenant || !user || !token || (manage && !admin)) return null;
+  if(!tenant || !user || (manage && !admin)) return null;
   return <Workspace key={JSON.stringify([tenant,user])} manage={manage} token={token} />;
 }
 
-function Workspace({manage,token}:{manage:boolean;token:string}) {
+function Workspace({manage,token}:{manage:boolean;token:string|null}) {
   const [data,setData]=useState<Result>();
   const [refresh,reload]=useState(0);
   const [busy,setBusy]=useState(false);
@@ -32,7 +32,7 @@ function Workspace({manage,token}:{manage:boolean;token:string}) {
     const load=async()=>{
       try {
         const r=await fetch(endpoint+(manage?'?agents=1':''),{
-          headers:{Authorization:'Bearer '+token},cache:'no-store',signal:controller.signal,
+          headers:token?{Authorization:'Bearer '+token}:{},cache:'no-store',signal:controller.signal,
         });
         if(!r.ok)throw Error();
         const result=await r.json();
@@ -49,7 +49,7 @@ function Workspace({manage,token}:{manage:boolean;token:string}) {
     if(busy)return;
     setBusy(true);setFailed(false);
     try{
-      const result=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      const result=await fetch(endpoint,{method:'POST',headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},
         body:JSON.stringify({action,userId})});
       if(!result.ok || !(await result.json()).success)throw Error();
     }catch{setFailed(true);}

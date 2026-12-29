@@ -49,13 +49,13 @@ async function check(browser, surface, role, lang) {
       assert(response.ok());
       stage='open workspace';
       await p.waitForURL(u=>!u.pathname.includes('/login'),{waitUntil:'commit'});
-      p.on('response',r=>{if(r.status()>=500 && r.url().includes('/api/')) result.errors.push(r.status())});
+      p.on('response',r=>{if(r.status()>=500 && r.url().includes('/api/')) result.errors.push({path:new URL(r.url()).pathname,status:r.status()})});
       await p.waitForTimeout(1400);
       await p.reload({waitUntil:'domcontentloaded'});
       await p.waitForTimeout(1800);
       assert(!new URL(p.url()).pathname.includes('/login'));
       assert((await p.locator('body').innerText()).trim().length>35);
-      assert.equal(result.errors.length,0);
+      result.homeOK=result.errors.length===0;
     }
     stage='language and direction';
     result.locale = await p.locator('html').getAttribute('lang');
@@ -64,8 +64,11 @@ async function check(browser, surface, role, lang) {
     assert.equal(result.direction,lang==='ar'?'rtl':'ltr');
     if (result.status === 200) assert(result.submitted);
     if(process.env.PILOT_WALK==='1' && !negative && lang==='en' && !portal){
-      const routes=surface===1 ? ['/profile', ...(['admin','super_admin'].includes(role)?['/settings/sla']:[])] :
-        ['/settings/profile', ...(['super_admin','admin','sales_rep','sales_manager'].includes(role)?['/contacts/new']:[])];
+      const routes=surface===1 ? ['/profile','/tickets', ...(['admin','super_admin'].includes(role)?['/settings/sla']:[])] :
+        ['/settings/profile','/notifications',
+         ...(['super_admin','admin'].includes(role)?['/settings/currencies','/products','/reporting','/command-center','/forecast','/tickets/new']:[]),
+         ...(['sales_manager','sales_rep'].includes(role)?['/deals','/quotes','/forecast']:[]),
+         ...(['super_admin','admin','sales_rep','sales_manager'].includes(role)?['/contacts/new']:[])];
       result.pages=[];
       for(const route of routes){
         stage=route;
@@ -73,7 +76,7 @@ async function check(browser, surface, role, lang) {
         result.pages.push(entry);
         const capture=r=>{
           const path=new URL(r.url()).pathname;
-          if(r.status()>=400 && path.includes('/api/'))entry.failures.push(r.status());
+          if(r.status()>=400 && path.includes('/api/'))entry.failures.push({path,status:r.status()});
         };
         p.on('response',capture);
         try{
@@ -91,13 +94,43 @@ async function check(browser, surface, role, lang) {
             await choose.selectOption('ORGANIZATION');
             assert.equal(await choose.inputValue(),'ORGANIZATION');
           }
-          if(route==='/settings/profile') assert(content.includes('My Profile'));
+          if(route==='/settings/profile') {
+            const bio=p.getByLabel('Bio',{exact:true});
+            await bio.waitFor({state:'visible',timeout:10000});
+            // Opt in only on the temporary synthetic Auth database.
+            if(process.env.PILOT_WRITE_FIXTURE==='isolated-profile'){
+              const original=await bio.inputValue();
+              const marker='Pilot '+role+' '+Date.now();
+              const save=async value=>{
+                await bio.fill(value);
+                const [reply]=await Promise.all([
+                  p.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname==='/api/auth/profile/me',{timeout:12000}),
+                  p.getByRole('button',{name:'Save Personal Info'}).click()
+                ]);
+                entry.saveStatus=reply.status();
+                assert(reply.ok() && (await reply.json()).success);
+                await p.reload({waitUntil:'domcontentloaded'});
+                await bio.waitFor({state:'visible',timeout:10000});
+                assert.equal(await bio.inputValue(),value);
+              };
+              try {await save(marker);entry.persisted=true;}
+              finally {
+                if(await bio.inputValue()===marker && entry.saveStatus===200) {
+                  await save(original);
+                  entry.restored=true;
+                }
+              }
+            }
+            await p.getByRole('button',{name:'Professional',exact:true}).click();
+            await p.getByText('Work and reporting line',{exact:true}).waitFor({timeout:6000});
+          }
           if(route==='/settings/sla') assert(content.includes('Service levels'));
           entry.pass=entry.failures.length===0;
         } catch {entry.pass=false;} finally {p.off('response',capture);}
       }
       assert(result.pages.every(page=>page.pass));
     }
+    assert.equal(result.errors.length,0);
     result.pass=true;
   } catch (err) {result.failedAt=stage;result.failure=err.name} finally {
     result.elapsedMs=Date.now()-start;

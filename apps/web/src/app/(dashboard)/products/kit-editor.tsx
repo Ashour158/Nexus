@@ -26,16 +26,16 @@ interface Kit {
 
 const endpoint='/api/finance/product-kits';
 const input='rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm';
-const headers=(token:string)=>({Authorization:'Bearer '+token});
+const headers=(token:string|null):Record<string,string>=>token?{Authorization:'Bearer '+token}:{};
 
 export function useKits(enabled=true) {
   const token=useAuthStore(s=>s.accessToken);
   const tenant=useAuthStore(s=>s.tenantId);
   const actor=useAuthStore(s=>s.userId);
   return useQuery({
-    queryKey:['product-kits',tenant,actor],enabled:!!token && enabled,
+    queryKey:['product-kits',tenant,actor],enabled:!!actor && !!tenant && enabled,
     queryFn:async():Promise<Kit[]>=>{
-      const res=await fetch(endpoint,{headers:headers(token!),cache:'no-store'});
+      const res=await fetch(endpoint,{headers:headers(token),cache:'no-store'});
       if (!res.ok) throw new Error('Kits unavailable');
       const result=await res.json();
       if (!result.success || !Array.isArray(result.data)) throw new Error('Kits unavailable');
@@ -57,7 +57,7 @@ function KitEditor({kit,done}:{kit?:Kit;done:()=>void}) {
   const valid=!!currency && parts.every(i=>i.product?.currency===currency && Number.isInteger(i.quantity) && i.quantity>0);
   return <form className="space-y-3 rounded border border-outline-variant p-4 text-sm" onSubmit={async e=>{
     e.preventDefault();
-    if (!token || !valid || busy) return;
+    if (!valid || busy) return;
     const form=new FormData(e.currentTarget);
     wait(true);fail('');
     try {

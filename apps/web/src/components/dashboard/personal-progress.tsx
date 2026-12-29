@@ -15,10 +15,10 @@ export function PersonalProgress(){
   const tenant=useAuthStore(s=>s.tenantId);
   const user=useAuthStore(s=>s.userId);
   const permissions=useAuthStore(s=>s.permissions);
-  return token && user && tenant ? <Summary key={JSON.stringify([tenant,user,permissions])} token={token}/> : null;
+  return user && tenant ? <Summary key={JSON.stringify([tenant,user,permissions])} token={token}/> : null;
 }
 
-function Summary({token}:{token:string}) {
+function Summary({token}:{token:string|null}) {
   const ar=useContext(NavigationLocale)==='ar';
   const [index,select]=useState(0);
   const [revision,retry]=useState(0);
@@ -27,7 +27,7 @@ function Summary({token}:{token:string}) {
   useEffect(()=>{
     const ctrl=new AbortController();
     show(undefined);
-    void fetch('/api/planning/personal-progress?periodKey='+period,{signal:ctrl.signal,cache:'no-store',headers:{Authorization:'Bearer '+token}})
+    void fetch('/api/planning/personal-progress?periodKey='+period,{signal:ctrl.signal,cache:'no-store',headers:token?{Authorization:'Bearer '+token}:{}})
       .then(async r=>{
         if(!r.ok)throw Error();
         const {data}=await r.json();

@@ -1,0 +1,62 @@
+# CRM and Desk acceptance review 39
+
+**Hold for integrated acceptance.** This is the engineering delta from [review 38](acceptance-38.md). An entry in the evidence column does not close the corresponding business requirement. The last column defines what still blocks sign-off.
+
+## What was exercised
+
+The isolated pilot used synthetic tenants, a temporary PostgreSQL instance, Redis, a dedicated Kafka cluster, CRM and Desk web builds, and a private TLS proxy for the linked session checks. Several services used a copy of the earlier synthetic pilot. Planning, Reporting, Incentives and Email Sync started without production business data. The buyer portal used the existing web client and a rebuilt API with the credential-version migration. No vendor credentials, tax submissions, email deliveries or live payments were used.
+
+- The account register started empty. The Super Admin browser checked the existing accounts, repeated the check, archived a reference, reloaded, restored it and verified the same number after reload. The database finished with 175 distinct references, one restored and none left archived.
+- A private deal report grouped by status returned 34 open deals, matching the active records in the CRM database. The CSV showed 34, the XLSX downloaded and the saved report reopened. This verifies one grouped dataset. It does not establish spreadsheet cell fidelity for all data types.
+- In the linked fixture, the same employee received HTTP 403 before invitation and while pending, signed in to Desk after accepting, opened and reloaded Tickets, then lost access on reload and received 403 on a new login after revocation. The CRM link used a reserved HTTPS domain. The test opened the local Desk origin directly. No public SSO handoff was tested.
+- The first linked test exposed an authentication failure after login. Desk now awaits the database query inside the tenant scope. Independent regressions cover five additional lazy reads in Portal, Community and Knowledge Base.
+- Missing Kafka topics in the isolated cluster caused four synthetic login events to fail. After provisioning the topics and manually requeuing those four rows, the relay published all four. Production topic bootstrap and alerting must be verified separately.
+- The first browser sweep found an incorrect SLA port, mixed authentication versions for notifications, a stale buyer portal Prisma client, unavailable services and a legacy staff ID rejected by the activity list. The candidate uses matching services and a regenerated portal client. Legacy staff may filter by their own signed identity. Assignments retain the existing ID restrictions.
+
+## Findings and acceptance gates
+
+| ID | Evidence or change | Remaining acceptance |
+|---|---|---|
+|1|Register repair in six services for 15 collections, a bounded cursor, role checks, and safe retries. Verified accounts 4, contacts 6, leads 2, deals 34, activities 78, quotes 12, orders 26, products 3, contracts 1 and invoices 9.|Populate tasks and remaining services. Prove automatic recovery during an outage, import parity and full record retention. Archiving a reference leaves the source record unchanged.|
+|2|Report fields use names, and business rule inputs use structured controls.|Review every editor and remaining technical fields as a non-developer.|
+|3|Personal quota coverage, missing rates and forecast navigation improved.|Reconcile every dashboard with role-specific populated data and obtain design approval.|
+|4|Existing template and mapping controls, plus repair of imported records.|Exercise sample files, invalid rows, corrections and replays for every entity.|
+|5|The individual and organization modes are covered by browser selectors.|Save, reload, convert and check account inheritance for each mode.|
+|6|Prior authenticated documents and linked quotes remain in place.|Exercise real storage upload, access changes and revisions.|
+|7|Monotonic numbering controls and preserved source numbers.|Prove quote numbering under concurrent conversion, import and reset attempts.|
+|8|Separate discount request screens remain available.|Demonstrate rejection, revision, approval and propagation into final price.|
+|9|Word table editing and rendering checks.|Compare complete customer templates and generated documents.|
+|10|RFQ conversion and valid price book checks improve quoting.|Verify taxes, margin, discounts and output across currencies in the browser.|
+|11|Period alignment, coverage and missing exchange-rate feedback.|Reconcile the forecast to accounting data by currency and owner.|
+|12|Quarterly and annual quotas and read-only past periods.|Publish, reassign and verify actual progress for a team.|
+|13|RFQ owner scope on both paths, send permissions and transactional conversion with version checks.|Exercise buyer submission, award and downstream order in one run.|
+|14|Editable DOCX table round trip.|PDF import, embedded images and complex Word layouts are outstanding.|
+|15|Existing owner checks and bulk access controls.|Confirm transfer with old and new owner sessions.|
+|16|Full-page contact mode and account controls.|Persist custom fields and test duplicate resolution and keyboard access.|
+|17|Meeting attendees, location, reminders and scoped access tested with provider fixtures.|Confirm actual deliveries, time zones and field-device consent.|
+|18|Visit arrival, duration, checkout and private outcome handling tested.|Verify real GPS, denial and offline recovery.|
+|19|Provider acknowledgement required and blind retries removed.|Verify invitation deduplication with a real group and calendar.|
+|20|Price books now reject expired, future and mismatched selections. Changes and events commit together.|Add independent per-currency SKU pricing and complete goods and service lifecycle acceptance.|
+|21|Kit and import capabilities from review 38 remain.|Import a kit, quote it and verify optional components and inventory.|
+|22|Existing subscription rollback tests and nine invoice references.|Verify issuance, settlement, cancellation and recurring reconciliation.|
+|23|Contract value and register checks.|Execute an agreement through renewal, expiry reminders and ownership changes.|
+|24|Created, ran, exported and reopened a saved deal report.|Verify other sources, schedules and sharing scopes.|
+|25|Dataset grouping and protected fields tested with 503 records.|Prove large-data freshness, scheduled delivery and permissions in a populated deployment.|
+|26|Workflow event handling and tenant-scoped rule previews, including signed roles.|Verify real triggers, retries and exactly one downstream effect.|
+|27|Stage matching, replay suppression, timed waits, branching, pause and resume tested using an in-memory store and event transport.|Verify live Kafka, restart recovery and actual delivery.|
+|28|Linked employee access tested against real CRM and Desk Auth APIs.|Prove CRM ticket creation through Kafka, assignment, reassignment and customer notification.|
+|29|SLA editor event names and warning race corrected. Both administrator screens opened against the rebuilt service.|Demonstrate escalation and working-hour deadlines on a real ticket.|
+|30|Profile save and restore checks and activity visibility enforcement.|Verify reporting-line and restricted-field changes between employees.|
+|31|Currency screens and currency-aware price validation.|Reconcile a newly created currency across transactions, forecasts and reports.|
+|32|Prior company or business-line registration controls.|Prove provisioning and removal across independent tenants.|
+|33|Company and territory editors and existing assignment logic.|Validate geographic conflicts, staff movements and sharing changes.|
+|34|Linked agent eligibility, acceptance, active access and withdrawal verified.|Verify department transfers and re-invitation across real sessions and a complete permissions matrix.|
+
+## Repeatable checks
+
+Use a disposable synthetic pilot only. The browser scripts read their fixture password from standard input and use loopback ports 57500 through 57502. Never point these scripts at a customer environment. Use a different standalone Desk tenant or isolated configuration before switching to invitation-only mode.
+
+- Run `scripts/qa/pilot-role-check.cjs` with `PILOT_LANGUAGE=en` and `PILOT_WALK=1`. Profile writes and register repair require explicit isolated fixture flags.
+- Run `scripts/qa/pilot-linked-desk.cjs` with `PILOT_FIXTURE=isolated-service-fixture` and a single mapped Service employee. It changes and then revokes the grant.
+- Run `scripts/qa/pilot-register.cjs` and `scripts/qa/pilot-report.cjs` with `PILOT_FIXTURE=isolated-sales-fixture`. They change the filing register and create a private report.
+- The same sales fixture runs `scripts/qa/pilot-modules.cjs` with role names as arguments. This samples route loads and API responses. An access-denied screen needs comparison with the approved permissions matrix. A rendered page does not prove business completion.

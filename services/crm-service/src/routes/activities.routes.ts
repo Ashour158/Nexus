@@ -163,13 +163,18 @@ export async function registerActivitiesRoutes(
         '/activities',
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.READ) },
         async (request, reply) => {
-          const parsed = ListQuery.extend({ accountId: renewalAccountId.optional() }).refine(input => !input.dealId || !input.dealIds, {
+          const jwt = request.user as JwtPayload;
+          // Older imported staff IDs may not be UUIDs or CUIDs. Accept only the
+          // signed-in user's own legacy key, without changing assignment rules.
+          const parsed = ListQuery.extend({
+            accountId: renewalAccountId.optional(),
+            ownerId: activityOwner.or(z.literal(jwt.sub)).optional(),
+          }).refine(input => !input.dealId || !input.dealIds, {
             message: 'Choose either dealId or dealIds.',
           }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const q = parsed.data;
           if (q.accountId) await checkLegacyRenewal(prisma, request, q.accountId);
           // Record-level sharing: a list filtered by a parent record the caller

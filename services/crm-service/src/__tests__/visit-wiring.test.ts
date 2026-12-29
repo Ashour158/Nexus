@@ -93,3 +93,19 @@ it('forwards only deduplicated attendees and public meeting details and requires
     expect(body).not.toHaveProperty('customFields');
   } finally { await app.close(); }
 });
+
+it('filters activities for the signed-in legacy staff key without accepting arbitrary staff identifiers',async()=>{
+  const {app,db,peer}=fixture();
+  peer();
+  const findMany=vi.fn().mockResolvedValue([]);
+  Object.assign(db.activity,{findMany});
+  try {
+    await registerActivitiesRoutes(app,db as never,{} as never);
+    const own=await app.inject({method:'GET',url:'/api/v1/activities?type=TASK&ownerId=someone'});
+    expect(own.statusCode).toBe(200);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({tenantId:'tenant',ownerId:'someone'})}));
+    const foreign=await app.inject({method:'GET',url:'/api/v1/activities?type=TASK&ownerId=someone-else'});
+    expect(foreign.statusCode).toBeGreaterThanOrEqual(400);
+    expect(findMany).toHaveBeenCalledTimes(1);
+  } finally {await app.close();}
+});

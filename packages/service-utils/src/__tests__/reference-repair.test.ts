@@ -5,14 +5,14 @@ import {callInternalService} from '../internal-client.js';
 import {PERMISSIONS} from '../rbac.js';
 vi.mock('../internal-client.js',()=>({callInternalService:vi.fn()}));
 afterEach(()=>{vi.unstubAllEnvs();vi.resetAllMocks();});
-async function setup(){
+async function setup(service='crm-service'){
   vi.stubEnv('METADATA_SERVICE_URL','http://metadata');
   const app=Fastify();
   const findMany=vi.fn();
   app.addHook('onRequest',async req=>{
     Object.assign(req,{user:{tenantId:'t',sub:'u',roles:[req.headers.role],permissions:[PERMISSIONS.SETTINGS.UPDATE]}});
   });
-  registerReferenceRepair(app,'crm-service',{activity:{findMany}});
+  registerReferenceRepair(app,service,{activity:{findMany},rFQ:{findMany}});
   const post=(body:Record<string,string>,role='SUPER_ADMIN')=>app.inject({method:'POST',url:'/api/v1/settings/reference-repair',headers:{role},payload:body});
   return {app,findMany,post};
 }
@@ -39,5 +39,20 @@ it('does not acknowledge incomplete metadata replies',async()=>{
   findMany.mockResolvedValue([{id:'r1'}]);
   vi.mocked(callInternalService).mockResolvedValue({success:false});
   expect((await post({entityType:'ACTIVITY'})).statusCode).toBe(503);
+  await app.close();
+});
+
+it('reads RFQ numbers from the generated Finance delegate within the signed tenant',async()=>{
+  const {app,findMany,post}=await setup('finance-service');
+  findMany.mockResolvedValue([{id:'q1',rfqNumber:'REQ-1'}]);
+  vi.mocked(callInternalService).mockResolvedValue({success:true,data:{code:'C'}});
+  expect((await post({entityType:'RFQ'})).json().data).toEqual({checked:1,after:null});
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where:{tenantId:'t'},select:{id:true,rfqNumber:true},
+  }));
+  expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({
+    path:'/api/v1/internal/codes/RFQ/register',
+    body:expect.objectContaining({entityId:'q1',sourceCode:'REQ-1'}),
+  }));
   await app.close();
 });

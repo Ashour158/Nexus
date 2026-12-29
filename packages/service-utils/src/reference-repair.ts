@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, requirePermission } from './rbac.js';
 import { recordSources, registerReference } from './record-reference.js';
 
-const overrides = new Map([['TASK','activity'],['ORDER','salesOrder'],['WORKFLOW','workflowTemplate']]);
+const overrides = new Map([['TASK','activity'],['ORDER','salesOrder'],['RFQ','rFQ'],['WORKFLOW','workflowTemplate']]);
 type Reader = {findMany(query: unknown): Promise<Array<Record<string,string>>>};
 const key = /^[a-zA-Z0-9_-]{1,160}$/;
 

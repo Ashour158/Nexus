@@ -18,7 +18,7 @@ await p.getByText(ref,{exact:true}).first().waitFor({state:'hidden'});
 await p.reload({waitUntil:'domcontentloaded'});
 await p.getByText(ref,{exact:true}).first().waitFor();
 console.log('PASS archive and restore preserved reference');
-for(const kind of ['CONTACT','LEAD','DEAL','ACTIVITY','TASK','QUOTE','ORDER','PRODUCT','CONTRACT','INVOICE']){
+for(const kind of ['CONTACT','LEAD','DEAL','ACTIVITY','TASK','RFQ','QUOTE','ORDER','PRODUCT','CONTRACT','INVOICE']){
  await p.locator('select').first().selectOption(kind);
  let total=0;
  for(let group=0;group<20;group++){

@@ -12,6 +12,7 @@ CREATE POLICY tenant_isolation ON "ServiceAgentGrant"
   WITH CHECK ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), ''));
 DO $$ BEGIN
   IF EXISTS (SELECT FROM pg_roles WHERE rolname='nexus_app') THEN
+    ALTER POLICY tenant_isolation ON "ServiceAgentGrant" TO nexus_app;
     GRANT SELECT, INSERT, UPDATE ON "ServiceAgentGrant" TO nexus_app;
   END IF;
 END $$;

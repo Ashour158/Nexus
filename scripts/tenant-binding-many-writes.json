@@ -202,16 +202,6 @@
       "added_in": "bc7d128f"
     },
     {
-      "file": "services/workflow-service/src/services/journey-engine.ts",
-      "site": "commandJourneyEnrollment.updateMany",
-      "occurrence": 1,
-      "line": 199,
-      "reason": "The gate cannot follow this receiver yet (could not be resolved: cycle resolving `prisma`). Carried here as the gate's own debt: the next fix is to make the resolver follow this client, and the site is then judged on what it finds.",
-      "owner": "tenant-binding campaign (Instinct agent)",
-      "added": "2026-12-16",
-      "added_in": "bc7d128f"
-    },
-    {
       "file": "services/workflow-service/src/services/rule-scheduler.ts",
       "site": "automationRule.updateMany",
       "occurrence": 1,

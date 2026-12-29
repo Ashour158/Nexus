@@ -1,5 +1,6 @@
 'use client';
 
+import { z } from 'zod';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
@@ -12,6 +13,11 @@ import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { memberLabel } from '@/lib/member-label';
 import { countries } from '@/lib/profile-options';
+
+// Same staff identifier contract as CRM. The API verifies workspace membership.
+const ContactFormSchema = CreateContactSchema.extend({
+  ownerId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/, 'Select a contact owner'),
+});
 
 const input = 'mt-1 block w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface';
 const grid = 'grid gap-4 border-t border-outline-variant py-5 text-sm md:grid-cols-2 xl:grid-cols-3';
@@ -41,7 +47,7 @@ function ContactForm({owner}:{owner:string}) {
     if (!account) { setError('Select or create a customer account first.');return; }
     const form = new FormData(e.currentTarget);
     const values = Object.fromEntries(Array.from(form, ([key,value])=>[key,String(value).trim()]).filter(([,value])=>value));
-    const data = CreateContactSchema.safeParse({...values,accountId:account.id,customFields,
+    const data = ContactFormSchema.safeParse({...values,accountId:account.id,customFields,
       tags:String(form.get('tags') ?? '').split(',').map(v=>v.trim()).filter(Boolean),
       gdprConsent:form.has('gdprConsent'),doNotEmail:form.has('doNotEmail'),doNotCall:form.has('doNotCall')});
     if (!data.success) {

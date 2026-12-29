@@ -7,47 +7,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import { readCausationDepth, readRootEventId, TICKET_TOPIC } from './automation.consumer.js';
 import { onWithTenant } from './tenant.js';
 
-interface TriggerCondition {
-  field?: string;
-  operator?: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in';
-  value?: unknown;
-}
-
-function evaluateCondition(
-  condition: TriggerCondition,
-  payload: Record<string, unknown>
-): boolean {
-  if (!condition.field || !condition.operator) return true;
-  const actual = payload[condition.field];
-  const expected = condition.value;
-
-  switch (condition.operator) {
-    case 'eq':
-      return actual === expected;
-    case 'neq':
-      return actual !== expected;
-    case 'gt':
-      return typeof actual === 'number' && typeof expected === 'number' && actual > expected;
-    case 'gte':
-      return typeof actual === 'number' && typeof expected === 'number' && actual >= expected;
-    case 'lt':
-      return typeof actual === 'number' && typeof expected === 'number' && actual < expected;
-    case 'lte':
-      return typeof actual === 'number' && typeof expected === 'number' && actual <= expected;
-    case 'contains':
-      return (
-        typeof actual === 'string' &&
-        typeof expected === 'string' &&
-        actual.includes(expected)
-      );
-    case 'in':
-      return (
-        Array.isArray(expected) && expected.includes(actual as never)
-      );
-    default:
-      return true;
-  }
-}
+import { evaluateCondition, type JourneyCondition as TriggerCondition } from '../engine/journey-steps.js';
 
 export function evaluateConditions(
   conditionsJson: unknown,

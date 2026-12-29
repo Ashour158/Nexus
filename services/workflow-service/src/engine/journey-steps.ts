@@ -70,7 +70,7 @@ export interface JourneyStepResult {
 
 function readField(payload: Record<string, unknown>, path: string): unknown {
   return path.split('.').reduce<unknown>((acc, k) => {
-    if (!acc || typeof acc !== 'object') return undefined;
+    if (!acc || typeof acc !== 'object' || !Object.hasOwn(acc,k)) return undefined;
     return (acc as Record<string, unknown>)[k];
   }, payload);
 }

@@ -103,6 +103,20 @@ export async function mayReassignActivity(
   return inTeam(from) && inTeam(to);
 }
 
+export async function activityReader(prisma: CrmPrisma, jwt: JwtPayload, token?: string, ownerId?: string) {
+  const team = await resolveSubordinateIds(jwt, token);
+  const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
+  // An unavailable subtree must not look like zero activity on an appraisal.
+  if (ownerId && ownerId !== jwt.sub && scope !== 'all' && (scope !== 'team' || !team.has(ownerId))) {
+    throw Object.assign(new Error('Activity owner unavailable'), { statusCode: 403 });
+  }
+  return (rows: Awaited<ReturnType<ReturnType<typeof createActivitiesService>['getActivityById']>>[]) => filterReadableRecords(
+    prisma, jwt.tenantId, jwt, 'activity',
+    rows.filter(row => scope === 'all' || (scope === 'team' && team.has(row.ownerId)) ||
+      (scope !== null && row.ownerId === jwt.sub)), team
+  );
+}
+
 export async function registerActivitiesRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
@@ -116,19 +130,8 @@ export async function registerActivitiesRoutes(
    */
   const mayReassign = (jwt: JwtPayload, from: string, to: string, token?: string) =>
     mayReassignActivity(jwt, from, to, () => resolveSubordinateIds(jwt, token));
-  async function visibleTo(jwt: JwtPayload, token?: string, ownerId?: string) {
-    const team = await resolveSubordinateIds(jwt, token);
-    const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
-    // An unavailable subtree must not look like zero activity on an appraisal.
-    if (ownerId && ownerId !== jwt.sub && scope !== 'all' && (scope !== 'team' || !team.has(ownerId))) {
-      throw Object.assign(new Error('Activity owner unavailable'), { statusCode: 403 });
-    }
-    return (rows: Awaited<ReturnType<typeof activities.getActivityById>>[]) => filterReadableRecords(
-      prisma, jwt.tenantId, jwt, 'activity',
-      rows.filter(row => scope === 'all' || (scope === 'team' && team.has(row.ownerId)) ||
-        (scope !== null && row.ownerId === jwt.sub)), team
-    );
-  }
+  const visibleTo = (jwt: JwtPayload, token?: string, ownerId?: string) =>
+    activityReader(prisma, jwt, token, ownerId);
 
   /**
    * Activities inherit their parent's access. An activity on a deal the caller
@@ -356,6 +359,10 @@ export async function registerActivitiesRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
+          const { accountId, contactId, dealId, leadId } = parsed.data;
+          const denied = await parentSharingRefusal(prisma, jwt, request.id,
+            [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
           let version = request.headers['if-match'];
           if (target !== undefined) {
             if (!snapshot) return reply.code(404).send({ success: false, error: {

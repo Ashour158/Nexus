@@ -1,7 +1,7 @@
 'use client';
 
 import { useAuthStore } from '@/stores/auth.store';
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { CrmBuilder, ExportReport, heading } from './crm-builder';
 import { BarChart3 } from 'lucide-react';
 import {
@@ -50,6 +50,29 @@ function AuthorizedReportingPage() {
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
 
+  const handleSelectReport = useCallback(async (report: ReportData,start=0) => {
+    const seq=++request.current;
+    busy(true); page(start);groupBy('');select(null);
+    // Show the list row immediately so the panel reflects the click even if the
+    // run below is slow or fails — previously a failed drill-in left the
+    // previous report on screen with no indication anything had happened.
+    setRunError('');
+    setActiveReport({...report,data:[]});
+    try {
+      const res = await fetch(`/api/reporting/reports/${encodeURIComponent(report.id)}?offset=${start}&limit=500`,{cache:'no-store',headers:token?{Authorization:'Bearer '+token}:{}});
+      if (!res.ok) throw new Error();
+      const full = await res.json();
+      // Unwrap the envelope. Storing `full` put { success, data } into state, so
+      // every field read (`activeReport.rows`, `.name`) was undefined and the
+      // table always fell through to its "no data" branch.
+      if (!full?.data) throw new Error();
+      if(request.current!==seq)return;
+      setActiveReport(previous=>previous?.id===report.id?full.data:previous);
+    } catch {
+      if(request.current===seq)setRunError('Could not run the selected report. Select it again to retry.');
+    } finally {if(request.current===seq)busy(false);}
+  }, [token]);
+
   useEffect(() => {
     const ctrl = new AbortController();
     setLoading(true);
@@ -79,32 +102,9 @@ function AuthorizedReportingPage() {
         setLoading(false);
       });
     return ()=>ctrl.abort();
-  }, [token,attempt]);
+  }, [token,attempt,handleSelectReport]);
 
   if (loadError) return <p className="p-6" role="alert">{loadError} <button className="underline" onClick={()=>retry(n=>n+1)}>Retry</button></p>;
-
-  const handleSelectReport = async (report: ReportData,start=0) => {
-    const seq=++request.current;
-    busy(true); page(start);groupBy('');select(null);
-    // Show the list row immediately so the panel reflects the click even if the
-    // run below is slow or fails — previously a failed drill-in left the
-    // previous report on screen with no indication anything had happened.
-    setRunError('');
-    setActiveReport({...report,data:[]});
-    try {
-      const res = await fetch(`/api/reporting/reports/${encodeURIComponent(report.id)}?offset=${start}&limit=500`,{cache:'no-store',headers:token?{Authorization:'Bearer '+token}:{}});
-      if (!res.ok) throw new Error();
-      const full = await res.json();
-      // Unwrap the envelope. Storing `full` put { success, data } into state, so
-      // every field read (`activeReport.rows`, `.name`) was undefined and the
-      // table always fell through to its "no data" branch.
-      if (!full?.data) throw new Error();
-      if(request.current!==seq)return;
-      setActiveReport(previous=>previous?.id===report.id?full.data:previous);
-    } catch {
-      if(request.current===seq)setRunError('Could not run the selected report. Select it again to retry.');
-    } finally {if(request.current===seq)busy(false);}
-  };
 
   const data=activeReport?.data??[];
   const columns=Array.from(new Set(data.flatMap(row=>Object.keys(row))));

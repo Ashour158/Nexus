@@ -18,7 +18,7 @@ vi.mock('@nexus/service-utils', () => ({
       if (name === 'onClose') probe.hooks.push(hook);
     },
   }),
-  registerSetupAudit: vi.fn(), createTenantScopedClient: vi.fn(),
+  registerReferenceRepair: vi.fn(), registerSetupAudit: vi.fn(), createTenantScopedClient: vi.fn(),
   globalErrorHandler: vi.fn(), registerHealthRoutes: vi.fn(),
 }));
 vi.mock('@nexus/service-utils/db', () => ({ buildDatabaseUrl: () => 'postgresql://localhost/test' }));

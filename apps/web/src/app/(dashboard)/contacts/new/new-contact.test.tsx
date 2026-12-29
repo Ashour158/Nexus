@@ -1,0 +1,53 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import NewContactPage from './page';
+
+const mocks = vi.hoisted(() => ({
+  owner:'c000000000000000000000001',
+  business:'c000000000000000000000002',
+  person:'c000000000000000000000003',
+  push:vi.fn(), create:vi.fn().mockResolvedValue({id:'saved'}),
+  createAccount:vi.fn(), matches:vi.fn().mockResolvedValue([]),
+}));
+vi.mock('next/navigation',()=>({useRouter:()=>({push:mocks.push})}));
+vi.mock('@/hooks/use-users',()=>({useUsers:()=>({})}));
+vi.mock('@/hooks/use-accounts',()=>({
+  useAccounts:()=>({data:{data:[{id:mocks.business,name:'Oasis',city:'Cairo',accountKind:'ORGANIZATION'}]}}),
+  useCreateAccount:()=>({mutateAsync:mocks.createAccount}),
+}));
+vi.mock('@/lib/api-client',()=>({apiClients:{accounts:{post:mocks.matches}}}));
+vi.mock('@/hooks/use-contacts',()=>({useCreateContact:()=>({mutateAsync:mocks.create})}));
+vi.mock('@/components/crm/record-fields',()=>({RecordFields:()=>null}));
+vi.mock('@/stores/auth.store',()=>({
+  useAuthStore:(select:(user:unknown)=>unknown)=>select({userId:mocks.owner,tenantId:'tenant',hasPermission:()=>true}),
+}));
+
+afterEach(()=>{cleanup();vi.clearAllMocks()});
+function start(){
+  render(<NewContactPage/>);
+  fireEvent.change(screen.getByLabelText(/First name/),{target:{value:'Maya'}});
+  fireEvent.change(screen.getByLabelText(/Last name/),{target:{value:'Lee'}});
+}
+
+it('loads company details and saves the selected account using the real contact validator', async()=>{
+  start();
+  fireEvent.change(screen.getByLabelText('Matching customer accounts'),{target:{value:mocks.business}});
+  expect((screen.getByLabelText('City') as HTMLInputElement).value).toBe('Cairo');
+  fireEvent.click(screen.getByText('Save contact'));
+  await waitFor(()=>expect(mocks.push).toHaveBeenCalledWith('/contacts/saved'));
+  expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({accountId:mocks.business,ownerId:mocks.owner,city:'Cairo'}));
+});
+
+it('opens individual setup without reusing the business account',async()=>{
+  start();
+  fireEvent.change(screen.getByLabelText('Matching customer accounts'),{target:{value:mocks.business}});
+  fireEvent.change(screen.getByLabelText(/Customer type/),{target:{value:'INDIVIDUAL'}});
+  expect(screen.queryByText('Oasis')).toBeNull();
+  mocks.createAccount.mockResolvedValue({id:mocks.person,name:'Maya Lee'});
+  fireEvent.click(screen.getByText('Create individual account'));
+  fireEvent.click(screen.getByText('Save and select'));
+  await screen.findByText('Maya Lee');
+  expect(mocks.createAccount).toHaveBeenCalledWith(expect.objectContaining({name:'Maya Lee',accountKind:'INDIVIDUAL'}));
+  fireEvent.click(screen.getByText('Save contact'));
+  await waitFor(()=>expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({accountId:mocks.person})));
+});

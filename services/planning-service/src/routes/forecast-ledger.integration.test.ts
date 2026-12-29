@@ -1,5 +1,5 @@
 import type { JwtPayload } from '@nexus/shared-types';
-import { readLedger, freezeLedger } from '../services/forecast-ledger.js';
+import { personalProgress, readLedger, freezeLedger } from '../services/forecast-ledger.js';
 import { buildHierarchy } from '../services/forecast-hierarchy.service.js';
 import { ratesService } from '../lib/currency.js';
 import { normalizeDealEvent, createForecastRollupService } from '../services/forecast-rollup.service.js';
@@ -55,6 +55,11 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     expect(initial.reps.find((r: { repId: string }) => r.repId === 'a')).toMatchObject({ attainment: 145 });
     const zero = initial.reps.find((r: { repId: string }) => r.repId === 'b');
     expect(zero).toMatchObject({ quota: 100, actual: 0, attainment: 0 });
+    const rep = {tenantId, sub:'a', roles:['SALES_REP'], permissions:['deals:read']} as unknown as JwtPayload;
+    const personal = await personalProgress(db,rep,period,'Bearer synthetic');
+    expect(personal).toMatchObject({actual:145,quota:100,attainment:145,weighted:75000});
+    for (const field of ['reps','chart','overrideNote','repId','exceptions']) expect(personal).not.toHaveProperty(field);
+    await expect(personalProgress(db,{...rep,permissions:[]},period,'')).rejects.toThrow('Deal access required');
     const quota = '/api/v1/quotas/' + zero.quotaId;
     const patch = () => app.inject({ method: 'PATCH', url: quota, payload: { targetAmount: '120.03' } });
     expect((await patch()).statusCode).toBe(200);

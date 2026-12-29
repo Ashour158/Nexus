@@ -45,6 +45,7 @@ import {
   useUpdateContact,
   type ContactListFilters,
 } from '@/hooks/use-contacts';
+import { useRouter } from 'next/navigation';
 import { useUsers } from '@/hooks/use-users';
 import { useAccounts } from '@/hooks/use-accounts';
 import { ExportButton } from '@/components/export/ExportButton';
@@ -138,7 +139,6 @@ export default function ContactsPage(): ReactElement {
   const uiLabel = useWorkspaceLabel();
   const pluralName = useTerm('termContacts', 'Contacts');
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const currentUserId = useAuthStore((s) => s.userId);
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [search, setSearch] = useState('');
@@ -258,13 +258,9 @@ export default function ContactsPage(): ReactElement {
   }
   const canDelete = hasPermission('contacts:delete');
 
+  const router = useRouter();
   function openCreate() {
-    // Default the owner to the signed-in user so creation isn't blocked by an
-    // empty required Owner field (mirrors the lead-intake form).
-    setDraft({ ...EMPTY_DRAFT, ownerId: currentUserId ?? '' });
-    setActive(null);
-    setFieldErrors({});
-    setDrawerMode('new');
+    router.push('/contacts/new');
   }
 
   function openEdit(contact: Contact) {
@@ -753,7 +749,7 @@ export default function ContactsPage(): ReactElement {
         selectedIds={selectedIds}
         onClear={() => setSelectedIds([])}
         queryKey={[...contactKeys.lists()]}
-        ownerOptions={users.map((u) => ({ id: u.id, name: memberLabel(u) }))}
+        ownerOptions={users.filter(u=>u.isActive).map((u) => ({ id: u.id, name: memberLabel(u) }))}
       />
       {ConfirmDialog}
     </CRMModuleShell>

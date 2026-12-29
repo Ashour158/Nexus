@@ -92,6 +92,9 @@ export async function registerCodingRoutes(
         '/coding-rules',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
+          if (!(request.user as JwtPayload).roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can change numbering rules.' } });
+          }
           const parsed = CreateCodingRuleSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
@@ -116,6 +119,9 @@ export async function registerCodingRoutes(
         '/coding-rules/:id',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
+          if (!(request.user as JwtPayload).roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can change numbering rules.' } });
+          }
           const { id } = IdParamSchema.parse(request.params);
           const parsed = UpdateCodingRuleSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -147,6 +153,9 @@ export async function registerCodingRoutes(
         '/coding-rules/:id/activate',
         { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) },
         async (request, reply) => {
+          if (!(request.user as JwtPayload).roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can change numbering rules.' } });
+          }
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const row = await service.activateCodingRule(jwt.tenantId, id);

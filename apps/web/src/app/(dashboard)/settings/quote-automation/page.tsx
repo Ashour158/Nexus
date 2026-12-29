@@ -2,7 +2,7 @@
 
 import { CommercialMilestones } from './commercial-milestones';
 import { LayoutDesigner } from './layout-designer';
-import { importWord } from './quote-layout';
+import { importWord, layoutError } from './quote-layout';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -41,6 +41,8 @@ const triggerOptions = [
 ];
 
 export default function QuoteAutomationPage(): JSX.Element {
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
   const [ruleForm, setRuleForm] = useState({
@@ -65,7 +67,7 @@ export default function QuoteAutomationPage(): JSX.Element {
   });
 
   const rules = useQuery({
-    queryKey: ['quote-automation-rules'],
+    queryKey: ['quote-automation-rules', tenant, actor],
     queryFn: async () => {
       const res = await fetch('/api/finance/quote-automation-rules', {
         headers: { Authorization: `Bearer ${token}` },
@@ -76,7 +78,7 @@ export default function QuoteAutomationPage(): JSX.Element {
   });
 
   const templates = useQuery({
-    queryKey: ['quote-templates-admin'],
+    queryKey: ['quote-templates-admin', tenant, actor],
     queryFn: async () => {
       const res = await fetch('/api/finance/quote-templates', {
         headers: { Authorization: `Bearer ${token}` },
@@ -189,9 +191,10 @@ export default function QuoteAutomationPage(): JSX.Element {
     createRule.mutate();
   }
 
+  const layoutIssue = layoutError(templateForm.body);
   function submitTemplate(event: FormEvent) {
     event.preventDefault();
-    createTemplate.mutate();
+    if (!layoutIssue && !createTemplate.isPending) createTemplate.mutate();
   }
 
   return (
@@ -290,8 +293,9 @@ export default function QuoteAutomationPage(): JSX.Element {
               </Field>
               <p className="text-xs">Keep {'{{quoteNumber}}'}. Use {'{{lineItems}}'} for the product list and {'{{terms}}'} for the reviewed conditions.</p>
             </details>
+            {layoutIssue && <p role="alert" className="text-sm text-error">{layoutIssue}</p>}
             {createTemplate.isError && <p role="alert" className="text-sm text-error">{createTemplate.error.message}</p>}
-            <Button type="submit" variant="secondary" isLoading={createTemplate.isPending}>Validate & save template</Button>
+            <Button type="submit" variant="secondary" disabled={Boolean(layoutIssue)} isLoading={createTemplate.isPending}>Validate & save template</Button>
           </div>
         </form>
       </section>
@@ -318,9 +322,9 @@ export default function QuoteAutomationPage(): JSX.Element {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-on-surface">{template.name} v{template.version}</p>
-                  <p className="text-xs text-on-surface-variant">{template.contentType} · {template.status}</p>
+                  <p className="text-xs text-on-surface-variant">{template.contentType === 'text/html' ? 'Editable layout' : 'Legacy document'} · {template.status}</p>
                 </div>
-                {template.body && <button type="button" className="text-primary underline" onClick={() => {
+                {template.body && template.contentType === 'text/html' && <button type="button" className="text-primary underline" onClick={() => {
                   const field = (key: string) => Array.isArray(template.variables)
                     ? template.variables.find(v => v?.key === key)?.value : undefined;
                   const latest = (templates.data ?? []).reduce((version, item) =>

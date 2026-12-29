@@ -26,6 +26,8 @@ function makePrisma() {
         if (where.id === 'cancelled') return { id: 'cancelled', status: 'CANCELLED' };
         return {
           id: where.id,
+          customFields: where.id === 'visit' ? {siteVisit:true, visitStart:'2026-02-01T10:00:00Z'} :
+            where.id === 'planned-visit' ? {siteVisit:true} : {},
           tenantId: TENANT,
           ownerId: 'u1',
           type: 'TASK',
@@ -128,6 +130,18 @@ describe('completeActivity', () => {
     prisma = makePrisma();
     producer = makeProducer();
     svc = createActivitiesService(prisma as never, producer as never);
+  });
+
+  it('requires arrival and departure for fulfilled visits and preserves the arrival alongside the brief', async () => {
+    await expect(svc.completeActivity(TENANT, 'planned-visit', 'FULFILLED', undefined,
+      { departure: 'Reception' })).rejects.toBeInstanceOf(BusinessRuleError);
+    await expect(svc.completeActivity(TENANT, 'visit', 'FULFILLED')).rejects.toBeInstanceOf(BusinessRuleError);
+    expect(prisma.activity.update).not.toHaveBeenCalled();
+    await svc.completeActivity(TENANT, 'visit', 'FULFILLED', undefined, {departure:'Reception', brief:'Demo given'});
+    expect(prisma.activity.update.mock.calls[0]![0].data.customFields).toMatchObject({
+      siteVisit: true, visitStart:'2026-02-01T10:00:00Z', visitDeparture:'Reception',
+      visitEnd:expect.any(String), completionBrief:'Demo given',
+    });
   });
 
   it('throws BusinessRuleError when already DONE', async () => {

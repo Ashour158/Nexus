@@ -1,5 +1,6 @@
 'use client';
 
+import { PersonalProgress } from './personal-progress';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import Link from 'next/link';
 import { useState, useEffect } from 'react';
@@ -163,6 +164,7 @@ export default function RoleWorkspace() {
         <Link className="rounded-md border border-outline-variant px-3 py-2 text-sm font-medium text-primary hover:underline" href={href} key={href}>{uiLabel(label)}</Link>)}
       <Link href="/notifications" className="px-3 py-2 text-sm text-primary hover:underline">{uiLabel("Notifications")}</Link>
     </nav>
+    {can('deals:read') && <PersonalProgress key={user} />}
     {role === 'SUPER_ADMIN' && <OnboardingChecklist />}
     {source !== 'none' && can(source + ':read') && (
       source === 'campaigns' ? <Marketing now={now} /> : source === 'tickets' ? <Customers now={now} /> :

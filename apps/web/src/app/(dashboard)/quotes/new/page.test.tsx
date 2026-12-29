@@ -22,7 +22,10 @@ vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({
   data: { policy: { policyVersion: 1 }, totals: { subtotal: 10 }, total: 10 },
 }), useCreateQuote: () => ({ mutateAsync: save }) }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
-  finance: { get: async (url: string, opts: unknown) => url.startsWith('/service-estimates/') ? nav.lookup(url, opts) : [{ id: 'template', name: 'Annual terms', variables: [{ key: 'terms', value: 'Annual renewal' }, { key: 'paymentTerms', value: 'NET_60' }] }] },
+  finance: { get: async (url: string, opts: unknown) => url.startsWith('/service-estimates/') ? nav.lookup(url, opts) : [
+    { id: 'archived', name: 'Archived pricing', status: 'ARCHIVED' },
+    { id: 'legacy', name: 'Legacy document', contentType: 'application/pdf' },
+    { id: 'template', name: 'Annual terms', variables: [{ key: 'terms', value: 'Annual renewal' }, { key: 'paymentTerms', value: 'NET_60' }] }] },
   crm: { get: async (path: string, { params }: { params: { search?: string; accountId?: string } }) => {
     if (path === '/contacts/buyer') return { id: 'buyer', firstName: 'Mona', accountId: 'account' };
     if (path === '/deals') return { data: [{ id: 'deal', name: 'Renewal', currency: 'USD', accountId: 'account' }] };
@@ -35,6 +38,8 @@ it('uses unwrapped template rows and searches buyers within the deal account', a
   await screen.findByText('Renewal');
   fireEvent.change(screen.getByLabelText('Select deal'), { target: { value: 'deal' } });
   expect(await screen.findByText('Annual terms')).toBeInTheDocument();
+  expect(screen.queryByText('Archived pricing')).toBeNull();
+  expect(screen.queryByText('Legacy document')).toBeNull();
   expect(await screen.findByText(/No buyers available/)).toBeInTheDocument();
   expect(screen.getByText('Next step').closest('button')).toBeDisabled();
   fireEvent.change(screen.getByLabelText('Search account contacts'), { target: { value: 'Mona' } });

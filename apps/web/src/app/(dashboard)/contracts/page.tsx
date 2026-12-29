@@ -39,7 +39,11 @@ import SendForSignature from '@/components/esign/SendForSignature';
 import { ContractSettlementDialog, type RenewalContract } from '@/components/finance/ContractSettlementDialog';
 import { ExportButton } from '@/components/export/ExportButton';
 
+const contractCurrencies = ['USD','EUR','GBP','EGP','AED','SAR','QAR'];
 interface Contract extends RenewalContract {
+  terms?: string | null;
+  lineItems?: {description?: string; quantity?: number}[];
+  customFields?: {importantClauses?: string};
   ownerId: string;
   version: number;
   status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'RENEWED';
@@ -116,6 +120,16 @@ function ContractsRegister(): JSX.Element {
     endDate: '',
     renewalDays: '',
   });
+  const [terms,setTerms]=useState('');
+  const [important,setImportant]=useState('');
+  const [productId,setProductId]=useState('');
+  const canSeeProducts=useAuthStore(s=>s.hasPermission('products:read'));
+  const product=useQuery({
+    queryKey:['contract-product',tenantId,userId,productId],
+    enabled:Boolean(productId && canSeeProducts && tenantId && userId),
+    queryFn:({signal})=>apiClients.finance.get<{id:string;name:string;currency:string;listPrice:string;isActive:boolean}>('/products/'+encodeURIComponent(productId),{signal}),
+  });
+  const linked=canSeeProducts && !product.isError && product.data?.isActive && product.data.id===productId ? product.data : null;
   const [mine, setMine] = useState(false);
   const canCreate = useAuthStore(s => s.hasPermission('contracts:create'));
   const canSign = useAuthStore(s => s.hasPermission('contracts:sign'));
@@ -165,7 +179,9 @@ function ContractsRegister(): JSX.Element {
         endDate: form.endDate ? new Date(form.endDate).toISOString() : undefined,
         autoRenew: false,
         renewalTermDays: termDays,
-        lineItems: [],
+        terms: terms.trim() || undefined,
+        customFields: important.trim() ? {importantClauses:important.trim()} : {},
+        lineItems: linked ? [{productId:linked.id,description:linked.name,quantity:1,unitPrice:Number(form.totalValue)}] : [],
       }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['contracts'] });
@@ -179,6 +195,7 @@ function ContractsRegister(): JSX.Element {
         endDate: '',
         renewalDays: '',
       });
+      setTerms(''); setImportant(''); setProductId('');
       toast({ variant: 'success', title: 'Contract created' });
     },
     onError: (err) => toast({ variant: 'error', title: 'Failed to create contract', description: err instanceof Error ? err.message : 'Unknown error' }),
@@ -236,7 +253,24 @@ function ContractsRegister(): JSX.Element {
           <RecordPicker field="accountId" value={form.accountId} onChange={(accountId) => setForm((p) => ({ ...p, accountId }))} />
           <RecordPicker field="ownerId" value={ownerId} onChange={(id) => setForm((p) => ({ ...p, ownerId: id }))} />
           <Input placeholder="Value" type="number" value={form.totalValue} onChange={(e) => setForm((p) => ({ ...p, totalValue: e.target.value }))} />
-          <Input placeholder="Currency" value={form.currency} onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value.toUpperCase() }))} />
+          <label className="text-sm">Contract currency
+            <select className="block h-10 w-full rounded border bg-surface p-2" value={form.currency}
+              onChange={e=>setForm(p=>({...p,currency:e.target.value,totalValue:''}))}>
+              {contractCurrencies.map(code=><option key={code}>{code}</option>)}
+            </select>
+          </label>
+          {canSeeProducts && <RecordPicker field="productId" label="Covered product or service" value={productId} onChange={id=>{setProductId(id);setForm(p=>({...p,totalValue:''}));}}/>}
+          {productId && <div className="text-sm">
+            {linked ? <>
+              <p>{linked.name} · List price {linked.currency} {linked.listPrice}</p>
+              {contractCurrencies.includes(linked.currency) && <button type="button" className="text-primary underline"
+                onClick={()=>setForm(p=>({...p,currency:linked.currency,totalValue:String(linked.listPrice)}))}>Use catalog price</button>}
+              {linked.currency!==form.currency && <p>Enter the agreed contract value in {form.currency}. No currency conversion is applied.</p>}
+            </> : <p role="status">{product.isLoading ? 'Checking catalog…' : 'Select an active product or remove the link.'}</p>}
+            <button type="button" className="ms-2 underline" onClick={()=>setProductId('')}>Remove link</button>
+          </div>}
+          <label>Contract terms<textarea maxLength={10000} rows={4} className="block w-full rounded border bg-surface p-2" value={terms} onChange={e=>setTerms(e.target.value)}/></label>
+          <label>Important clauses and notice obligations<textarea maxLength={2000} rows={4} className="block w-full rounded border bg-surface p-2" value={important} onChange={e=>setImportant(e.target.value)}/></label>
           <Input type="date" value={form.startDate} onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))} />
            {reversedDates && <p role="alert" className="text-sm text-error">End date cannot be before start date.</p>}
           <Input type="date" min={form.startDate} value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} />
@@ -246,7 +280,7 @@ function ContractsRegister(): JSX.Element {
             <Input type="number" min={1} max={36500} value={form.renewalDays} placeholder={String(termDays)}
               onChange={e => setForm(p => ({ ...p, renewalDays: e.target.value }))} />
           </label>
-          <Button onClick={() => create.mutate()} disabled={!Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
+          <Button onClick={() => create.mutate()} disabled={(!!productId && !linked) || !/^\d{1,13}(?:\.\d{1,2}0?)?$/.test(form.totalValue) || !Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
       </CRMCard>}
 
@@ -286,7 +320,15 @@ function ContractsRegister(): JSX.Element {
             <tbody className="divide-y divide-outline-variant">
               {contracts.map((contract) => (
                 <tr key={contract.id}>
-                  <td className="px-3 py-2 font-medium">{contract.name}</td>
+                  <td className="px-3 py-2 font-medium">{contract.name}
+                    {Array.isArray(contract.lineItems) && contract.lineItems.map((item,i)=>typeof item?.description==='string' &&
+                      <p className="text-xs font-normal" key={i}>{item.description}</p>)}
+                    {typeof contract.customFields?.importantClauses==='string' && contract.customFields.importantClauses &&
+                      <details className="max-w-sm text-sm text-warning"><summary>Important clauses</summary>
+                        <p className="whitespace-pre-wrap break-words">{contract.customFields.importantClauses}</p></details>}
+                    {contract.terms && <details className="max-w-sm text-sm"><summary>Contract terms</summary>
+                      <p className="whitespace-pre-wrap break-words font-normal">{contract.terms}</p></details>}
+                  </td>
                   <td><CustomerLabel collection="accounts" labels={names.accounts} id={contract.accountId} /></td>
                   <td>{names.owner(contract.ownerId)}
                     {canAssign && contract.status === 'ACTIVE' && (handoff?.id === contract.id ?

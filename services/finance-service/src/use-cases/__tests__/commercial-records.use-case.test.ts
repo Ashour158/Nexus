@@ -310,6 +310,15 @@ describe('commercial records use case', () => {
     })).rejects.toBeInstanceOf(ValidationError);
   });
 
+  it('keeps related RFQs scoped to deal, buyer, account and tenant', async () => {
+    const { useCase, prisma } = makeUseCase();
+    const links = { accountId: 'acct_1', dealId: 'deal_1', contactId: 'contact_1' };
+    await useCase.listRfqs(ctx, links);
+    expect(prisma.rFQ.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ...links, tenantId: 'tenant_1', deletedAt: null },
+    }));
+  });
+
   it('rejects RFQ creation without a dealId', async () => {
     const { useCase } = makeUseCase();
 

@@ -112,6 +112,8 @@ function DealDetailPageContent() {
   const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const canRequestDiscount = useAuthStore(s => s.hasPermission('quotes:read') && s.hasPermission('quotes:update'));
+  const canCreateQuote = useAuthStore(s => s.hasPermission('quotes:create'));
   const canAudit=useAuthStore(s=>s.hasPermission('settings:read'));
   const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
   const removeDeal = useDeleteDeal();
@@ -393,13 +395,14 @@ function DealDetailPageContent() {
           {tab === 'dealroom' && <DealRoomPanel dealId={dealId} />}
           {tab === 'cpq' && (
             <div className="space-y-3">
-              <div className="flex justify-end">
-                <Link
-                  href={`/quotes/new?dealId=${dealId}`}
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {canRequestDiscount && <Link className="text-sm text-primary underline" href={'/discount-requests?dealId=' + encodeURIComponent(dealId)}>Request discount</Link>}
+                {canCreateQuote && <Link
+                  href={`/quotes/new?dealId=${encodeURIComponent(dealId)}`}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-600 px-3 text-sm font-medium text-white transition hover:bg-brand-700"
                 >
                   + New Quote
-                </Link>
+                </Link>}
               </div>
               <CommercialTab kind="quotes" dealId={dealId} />
             </div>

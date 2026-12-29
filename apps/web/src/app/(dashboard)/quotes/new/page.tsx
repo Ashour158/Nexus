@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { FinanceAccess } from '@/components/finance/finance-access';
 
 import { accessDenied } from '@/lib/access-denied';
@@ -84,6 +85,9 @@ export default function NewQuotePage(): JSX.Element {
 function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: string } }): JSX.Element {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
+  const manageTemplates = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('quotes:update'));
   const serviceTicketId = searchParams.get('serviceTicketId');
   const preDealId = searchParams.get('dealId') ?? '';
 
@@ -118,7 +122,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   }, []);
 
   const dealsQuery = useQuery<DealListResponse>({
-    queryKey: ['quote-builder-deals', dealSearch, desk?.accountId],
+    queryKey: ['quote-builder-deals', tenant, actor, dealSearch, desk?.accountId],
     queryFn: () =>
       apiClients.crm.get<DealListResponse>('/deals', {
         params: { search: dealSearch || undefined, limit: 25, status: 'OPEN', ...(desk && { accountId: desk.accountId }) },
@@ -127,12 +131,14 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   });
 
   const productsQuery = useProducts({ search: productSearch, limit: 100, isActive: true });
-  const templatesQuery = useQuery<Array<{ id: string; name: string; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
-    queryKey: ['quote-templates-picker'],
+  const templatesQuery = useQuery<Array<{ id: string; name: string; version?: number; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
+    queryKey: ['quote-templates-picker', tenant, actor],
     queryFn: () => apiClients.finance.get('/quote-templates', { params: { limit: 50 } }),
     staleTime: 60_000,
   });
   const activeTemplates = (templatesQuery.data ?? []).filter(t => t.isActive !== false && (!t.contentType || t.contentType === 'text/html') && (!t.status || t.status === 'ACTIVE'));
+  const chosenTemplate = activeTemplates.find(t => t.id === selectedTemplateId);
+  const missingTemplate = Boolean(selectedTemplateId && !chosenTemplate);
   function applyTemplate(id: string) {
     const variables = activeTemplates.find(t => t.id === id)?.variables;
     const read = (key: string) => {
@@ -196,7 +202,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   const results = (dealsQuery.data?.data ?? []).filter(d => !desk || d.accountId === desk.accountId);
   const listed = results.find(d => d.id === selectedDealId);
   const linked = useQuery({
-    queryKey: ['quote-builder-deal', selectedDealId],
+    queryKey: ['quote-builder-deal', tenant, actor, selectedDealId],
     queryFn: () => apiClients.crm.get<DealRef>('/deals/' + encodeURIComponent(selectedDealId)),
     enabled: Boolean(selectedDealId && !listed),
     staleTime: 30_000,
@@ -230,7 +236,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   const [buyerSearch, setBuyerSearch] = useState('');
   type Buyer = { id: string; accountId?: string; firstName?: string; lastName?: string; email?: string };
   const contactsForAccountQuery = useQuery<{ data: Buyer[] }>({
-    queryKey: ['quote-builder-contacts', selectedDeal?.accountId, buyerSearch, desk?.source.contactId],
+    queryKey: ['quote-builder-contacts', tenant, actor, selectedDeal?.accountId, buyerSearch, desk?.source.contactId],
     queryFn: async ({ signal }) => {
       if (desk?.source.contactId) {
         const buyer = await apiClients.crm.get<Buyer>('/contacts/' + encodeURIComponent(desk.source.contactId), { signal });
@@ -315,8 +321,9 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean((!desk?.source.contactId || desk.source.contactId === selectedContactId) && selectedDeal && supported && products.isSuccess &&
-    contactsForAccountQuery.data?.data.some(contact => contact.id === selectedContactId));
+  const buyer = contactsForAccountQuery.data?.data.find(contact => contact.id === selectedContactId);
+  const canNextFrom0 = Boolean(!missingTemplate && (!desk?.source.contactId || desk.source.contactId === selectedContactId) && selectedDeal && supported && products.isSuccess &&
+    buyer);
   const canNextFrom1 = lineItems.length > 0;
 
   function primaryNext() {
@@ -463,7 +470,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                     <option value="">Choose the buyer</option>
                     {(contactsForAccountQuery.data?.data ?? []).filter(c => !desk?.source.contactId || c.id === desk.source.contactId).map((c) => (
                       <option key={c.id} value={c.id}>
-                        {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || c.id.slice(0, 8)}
+                        {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || 'Unnamed buyer'}
                       </option>
                     ))}
                   </select>
@@ -477,10 +484,11 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                     onChange={(e) => applyTemplate(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
-                    <option value="">— No template —</option>
+                    <option value="">Workspace default</option>
+                    {missingTemplate && <option value={selectedTemplateId} disabled>Unavailable template</option>}
                     {activeTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}{t.isDefault ? ' (default)' : ''}
+                        {t.name}{t.version ? ' · v' + t.version : ''}{t.isDefault ? ' (default)' : ''}
                       </option>
                     ))}
                   </select>
@@ -488,6 +496,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
               </FormField>
             </div>
           ) : null}
+          {manageTemplates && <Link target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm text-primary underline" href="/settings/quote-automation#templates">Import a Word layout or edit templates in a new tab</Link>}
           <div className="mt-3 max-w-xs">
             <FormField label="Quote currency">
               {() => (
@@ -848,9 +857,17 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
             </FormField>
           </div>
           <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4 text-sm text-on-surface">
-            <p>
-              <strong>Deal:</strong> {selectedDeal?.name ?? '—'}
-            </p>
+            <h3 className="font-semibold">Check the quote before saving</h3>
+            <dl className="my-3 grid gap-3 sm:grid-cols-3">
+              <div><dt className="text-on-surface-variant">Linked deal</dt><dd>{selectedDeal?.name ?? 'Choose a deal'}</dd></div>
+              <div><dt className="text-on-surface-variant">Buyer</dt><dd>{[buyer?.firstName, buyer?.lastName].filter(Boolean).join(' ') || buyer?.email || 'Review buyer'}</dd></div>
+              <div><dt className="text-on-surface-variant">Template</dt><dd>{chosenTemplate?.name || (missingTemplate ? 'Unavailable' : 'Workspace default')}</dd></div>
+            </dl>
+            <ul className="mb-3 divide-y border-y">
+              {lineItems.map(line => <li key={line.key} className="flex justify-between gap-4 py-2">
+                <span>{line.productName}</span><span>{line.quantity} × {formatCurrency(line.unitPrice, currency)} requested</span>
+              </li>)}
+            </ul>
             <p className="mt-1">
               <strong>Lines:</strong> {lineItems.length} ·{' '}
               <strong>Total including tax:</strong>{' '}
@@ -860,6 +877,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
         </section>
       ) : null}
 
+      {missingTemplate && <p role="alert">The selected template is unavailable. Return to the first step and choose an active template or the workspace default.</p>}
       {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
       {selectedDealId && products.isError && (accessDenied(products.error)
         ? <p role="alert">Quote creation requires access to this deal’s products and pricing. Ask your manager for access or choose another deal.</p>
@@ -921,7 +939,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
               type="button"
               onClick={() => submitQuote.mutate()}
               isLoading={submitQuote?.isPending}
-              disabled={omissionsPending || !supported || !pricingResult || Boolean(pricingResult.priceReview && pricingResult.priceReview !== acceptedPrice) || !selectedDeal || !selectedContactId || lineItems.length === 0}
+              disabled={!canNextFrom0 || omissionsPending || !supported || !pricingResult || Boolean(pricingResult.priceReview && pricingResult.priceReview !== acceptedPrice) || !selectedDeal || !selectedContactId || lineItems.length === 0}
             >
               Create quote
             </Button>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
-import { parseLayout, serialize, type Section } from './quote-layout';
+import { exportWord, parseLayout, serialize, type Section } from './quote-layout';
 
 const sample: Record<string, string> = {
   quoteNumber: 'Q-1024', name: 'Annual support', currency: 'USD', subtotal: '1,000', total: '1,050',
@@ -9,6 +9,18 @@ const sample: Record<string, string> = {
 };
 
 export function LayoutDesigner({ body, language, change }: { body: string; language: string; change: (body: string) => void }) {
+  const [error, setError] = useState('');
+  function download() {
+    try {
+      const data = exportWord(body, language);
+      const link = document.createElement('a');
+      link.download = 'quote-layout.docx';
+      link.href = URL.createObjectURL(new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      setError('');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not export this layout.'); }
+  }
   const [preview, setPreview] = useState(false);
   const sections = parseLayout(body);
   if (!sections) return <p>Use the HTML editor below for this custom layout.</p>;
@@ -56,6 +68,8 @@ export function LayoutDesigner({ body, language, change }: { body: string; langu
       <button type="button" className={control} onClick={() => change(serialize([...sections, { kind: 'p', text: '' }]))}>+ Add section</button>
       <button type="button" className={control} disabled={body.includes('{{lineItems}}')} onClick={() => change(body + '{{lineItems}}')}>+ Product list</button>
     </div>}
-    {!body.includes('{{quoteNumber}}') && <p role="alert">Add the quote number before saving.</p>}
+    <button type="button" className={control} onClick={download}>Download editable Word layout</button>
+    <p className="text-xs text-on-surface-variant">Edit the headings and text in Word, then import the DOCX above. Keep the field markers intact. Preview uses sample values.</p>
+    {error && <p role="alert">{error}</p>}
   </section>;
 }

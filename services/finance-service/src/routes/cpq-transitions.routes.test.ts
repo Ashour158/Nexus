@@ -40,7 +40,7 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       update: vi.fn(async ({ where, data }) => makeQuote({ id: where.id, ...data })),
     },
     quoteNumberConfig: {
-      findUnique: vi.fn(async () => ({
+      upsert: vi.fn(async () => ({
         tenantId: 'ten_test',
         prefix: 'QUO',
         separator: '-',

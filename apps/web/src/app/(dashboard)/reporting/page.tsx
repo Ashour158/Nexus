@@ -33,46 +33,58 @@ export default function ReportingPage() {
 }
 
 function AuthorizedReportingPage() {
+  const token=useAuthStore(s=>s.accessToken);
+  const [attempt,retry]=useState(0);
+  const [runError,setRunError]=useState('');
   const [reports, setReports] = useState<ReportData[]>([]);
   const [activeReport, setActiveReport] = useState<ReportData | null>(null);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/reporting/reports')
+    const ctrl = new AbortController();
+    setLoading(true);
+    setLoadError('');
+    fetch('/api/reporting/reports',{signal:ctrl.signal,cache:'no-store',headers:token?{Authorization:'Bearer '+token}:{}})
       .then((r) => {
         if (!r.ok) throw new Error(r.status === 403 ? 'Your role cannot view reports.' : 'Reports are temporarily unavailable.');
         return r.json();
       })
       .then((d) => {
-        const list = d.data?.data ?? d.data ?? [];
+        if(ctrl.signal.aborted)return;
+        const list = d.data?.data ?? d.data;
+        if(!Array.isArray(list))throw new Error('Saved reports are unavailable.');
         setReports(list);
         if (list.length > 0) setActiveReport(list[0]);
         setLoading(false);
       })
       .catch((error: Error) => {
+        if(ctrl.signal.aborted)return;
         setLoadError(error.message);
         setLoading(false);
       });
-  }, []);
+    return ()=>ctrl.abort();
+  }, [token,attempt]);
 
-  if (loadError) return <p className="p-6" role="alert">{loadError}</p>;
+  if (loadError) return <p className="p-6" role="alert">{loadError} <button className="underline" onClick={()=>retry(n=>n+1)}>Retry</button></p>;
 
   const handleSelectReport = async (report: ReportData) => {
     // Show the list row immediately so the panel reflects the click even if the
     // run below is slow or fails — previously a failed drill-in left the
     // previous report on screen with no indication anything had happened.
+    setRunError('');
     setActiveReport(report);
     try {
-      const res = await fetch(`/api/reporting/reports/${report.id}`);
-      if (!res.ok) return;
+      const res = await fetch(`/api/reporting/reports/${encodeURIComponent(report.id)}`,{cache:'no-store',headers:token?{Authorization:'Bearer '+token}:{}});
+      if (!res.ok) throw new Error();
       const full = await res.json();
       // Unwrap the envelope. Storing `full` put { success, data } into state, so
       // every field read (`activeReport.rows`, `.name`) was undefined and the
       // table always fell through to its "no data" branch.
-      if (full?.data) setActiveReport(full.data);
+      if (!full?.data) throw new Error();
+      setActiveReport(previous=>previous?.id===report.id?full.data:previous);
     } catch {
-      /* keep the list row on screen; the panel's empty state covers it */
+      setRunError('Could not run the selected report. Select it again to retry.');
     }
   };
 
@@ -80,6 +92,7 @@ function AuthorizedReportingPage() {
     <CRMModuleShell
       sidebar={
       <CRMSidePanel title="Reports">
+        {runError && <p role="alert">{runError}</p>}
         <div className="space-y-1">
           {loading
             ? [1, 2, 3].map((i) => <div key={i} className="h-10 animate-pulse rounded-lg bg-surface-container-high" />)

@@ -84,7 +84,8 @@ export async function registerRFQRoutes(
     async (r) => {
       r.get('/rfqs', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt));
+        const filters = RFQSchema.pick({ accountId: true, dealId: true, contactId: true }).partial().parse(request.query);
+        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt), filters);
         return reply.send({ success: true, data: rows });
       });
 

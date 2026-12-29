@@ -465,3 +465,19 @@ model CrmAdminJob {
   @@index([tenantId, createdAt])
   @@index([tenantId, status, updatedAt])
 }
+
+model ServiceAgentGrant {
+  id           String @id @default(cuid())
+  tenantId     String
+  userId       String
+  departmentId String
+  deskTenantId String
+  deskUserId   String
+  invitedBy    String
+  invitedAt    DateTime @default(now())
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  @@unique([tenantId, userId])
+  @@unique([tenantId, deskTenantId, deskUserId])
+}

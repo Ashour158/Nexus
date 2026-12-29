@@ -3,13 +3,14 @@
 import { useCallback, useContext, useRef, useState } from 'react';
 import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { TaskOutcome, completionPayload, type CompletionDraft } from './TaskOutcome';
+import { VisitLocation } from './VisitLocation';
 import { useCompleteActivity } from '@/hooks/use-activities';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toDateInput } from '@/app/(dashboard)/tasks/task-time';
 
 export function CompleteActivityDialog({ activity, canCreate, onClose }: {
-  activity: { id: string; type: string; subject: string };
+  activity: { id: string; type: string; subject: string; customFields?: Record<string, unknown> };
   canCreate: boolean;
   onClose: (outcome?: string) => void;
 }) {
@@ -17,6 +18,9 @@ export function CompleteActivityDialog({ activity, canCreate, onClose }: {
   const [result, setResult] = useState<CompletionDraft>({});
   const [error, setError] = useState('');
   const complete = useCompleteActivity();
+  const [brief,setBrief]=useState('');
+  const [departure,setDeparture]=useState('');
+  const visit = activity.customFields?.siteVisit === true;
   const submitting = useRef(false);
   const close = useRef(onClose);
   close.current = onClose;
@@ -34,9 +38,13 @@ export function CompleteActivityDialog({ activity, canCreate, onClose }: {
         'Choose an outcome and check the follow-up subject and future callback time.');
       return;
     }
+    if (visit && payload.outcome==='FULFILLED' && (!activity.customFields?.visitStart || !departure.trim())) {
+      setError('Check in first and provide a check-out location to finish a visit.'); return;
+    }
     submitting.current = true;
     try {
-      await complete.mutateAsync(payload);
+      await complete.mutateAsync({...payload,...(brief.trim() && {brief:brief.trim()}),
+        ...(visit && departure.trim() && {departure:departure.trim()})});
       onClose(payload.outcome);
     } catch {
       setError(ar ? 'تعذر تأكيد الحفظ. أعد المحاولة بنفس التفاصيل.' :
@@ -54,6 +62,9 @@ export function CompleteActivityDialog({ activity, canCreate, onClose }: {
         <TaskOutcome draft={result} disabled={complete.isPending} canCreate={canCreate}
           edit={patch => { setResult(prev => ({ ...prev, ...patch })); setError(''); }}
           tomorrow={toDateInput(tomorrow.toISOString()).slice(0, 10)} subject={activity.subject} />
+        <label>{ar ? 'ملخص النتيجة' : 'Result brief'}<textarea className="block w-full rounded border bg-surface p-2" maxLength={2000}
+          disabled={complete.isPending} value={brief} onChange={e=>setBrief(e.target.value)} /></label>
+        {visit && <VisitLocation label="Check-out location" value={departure} change={setDeparture} disabled={complete.isPending}/>}
         {error && <p role="alert" className="text-sm text-error">{error}</p>}
         <DialogFooter>
           <Button type="button" variant="secondary" disabled={complete.isPending}

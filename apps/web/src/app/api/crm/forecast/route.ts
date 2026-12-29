@@ -1,17 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-
-const CRM_SERVICE = process.env.CRM_SERVICE_URL || 'http://localhost:3001';
+import { serviceApiBase } from '@/lib/server/service-url';
 
 export async function GET(req: NextRequest) {
-  const tenantId = req.headers.get('x-tenant-id') || 'default';
-  const auth = req.headers.get('authorization');
-  const { searchParams } = new URL(req.url);
-  const period = searchParams.get('period') || 'this_quarter';
-  const h: Record<string, string> = { 'x-tenant-id': tenantId };
-  if (auth) h.Authorization = auth;
-  const res = await fetch(`${CRM_SERVICE}/api/v1/forecast?period=${period}`, {
-    headers: h,
-    cache: 'no-store',
-  });
-  return NextResponse.json(await res.json(), { status: res.status });
+  const authorization=req.headers.get('authorization');
+  if(!authorization || !/^Bearer \S+$/i.test(authorization))return NextResponse.json({success:false,error:'Please sign in again.'},{status:401});
+  const base=serviceApiBase(process.env.CRM_SERVICE_URL,'http://localhost:3001');
+  const url=new URL(base+'/forecast');
+  for(const key of ["period"]) {
+    const value=req.nextUrl.searchParams.get(key);
+    if(value!==null)url.searchParams.set(key,value);
+  }
+  try {
+    const response=await fetch(url.toString(),{headers:{Authorization:authorization},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(14000)});
+    const data=await response.json();
+    if(response.status>=500)throw new Error();
+    return NextResponse.json(data,{status:response.status,headers:{'Cache-Control':'private, no-store'}});
+  } catch {
+    return NextResponse.json({success:false,error:'Crm data unavailable. Retry shortly.'},{status:503});
+  }
 }

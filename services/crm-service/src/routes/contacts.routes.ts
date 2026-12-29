@@ -185,6 +185,10 @@ export async function registerContactsRoutes(
           }
           const jwt = request.user as JwtPayload;
           await requireEditableInput(prisma, jwt.tenantId, 'contact', jwt.roles ?? [], request.body);
+          if (parsed.data.accountId) {
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', parsed.data.accountId]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
+          }
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const contact = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
               entityType: 'contact',

@@ -4,7 +4,7 @@ const modulePermission: Record<string, string> = {
   leads: 'leads:read', contacts: 'contacts:read', accounts: 'accounts:read',
   activities: 'activities:read', tasks: 'activities:read', calendar: 'activities:read',
   deals: 'deals:read', pipeline: 'deals:read', forecast: 'deals:read',
-  quotes: 'quotes:read', rfqs: 'quotes:read', orders: 'quotes:read',
+  quotes: 'quotes:read', rfqs: 'quotes:read', 'discount-requests': 'quotes:read', orders: 'quotes:read',
   notes: 'notes:read', approvals: 'approvals:read', products: 'products:read',
   invoices: 'invoices:read', contracts: 'contracts:read', billing: 'billing:read',
   analytics: 'analytics:read', reporting: 'settings:read', commission: 'commission:read',

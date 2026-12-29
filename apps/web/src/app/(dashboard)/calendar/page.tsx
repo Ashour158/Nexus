@@ -1,4 +1,6 @@
 'use client';
+
+import { ParticipantPicker, participantList, validParticipants } from '@/components/crm/ParticipantPicker';
 import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
 import { RecordPicker } from '@/components/crm/record-picker';
@@ -75,11 +77,9 @@ export default function CalendarPage() {
       // discarded on submit, so a user filled in six fields that went nowhere.
       // The API already accepts description/location/videoLink/attendees; they
       // just were not being passed.
-      const attendees = form.attendees
-        .split(/[,;]/)
-        .map((email) => email.trim())
-        .filter(Boolean)
-        .map((email) => ({ email }));
+      const addresses = participantList(form.attendees);
+      if (!validParticipants(addresses)) throw new Error('Check the attendee email addresses.');
+      const attendees = addresses.map(email => ({ email }));
 
       return apiClients.integration.post('/integrations/calendar/events', {
         activityId: crypto.randomUUID(),
@@ -94,6 +94,7 @@ export default function CalendarPage() {
     },
     onSuccess: async () => {
       setShowCreate(false);
+      setForm(prev=>({...prev, attendees:'',title:'',notes:'',deal:'',joinLink:''}));
       await qc.invalidateQueries({ queryKey: ['calendar-events'] });
     },
   });
@@ -226,7 +227,7 @@ export default function CalendarPage() {
               <input type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input type="time" value={form.time} onChange={(e) => setForm((p) => ({ ...p, time: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input type="number" value={form.duration} onChange={(e) => setForm((p) => ({ ...p, duration: Number(e.target.value || 30) }))} placeholder="Duration" className="rounded border border-outline-variant px-3 py-2 text-sm" />
-              <input value={form.attendees} onChange={(e) => setForm((p) => ({ ...p, attendees: e.target.value }))} placeholder="Attendees" className="rounded border border-outline-variant px-3 py-2 text-sm" />
+              <ParticipantPicker value={form.attendees} change={attendees=>setForm(prev=>({...prev,attendees}))}/>
               <RecordPicker field="dealId" value={form.deal} onChange={deal => setForm(p => ({ ...p, deal }))} />
               <input value={form.joinLink} onChange={(e) => setForm((p) => ({ ...p, joinLink: e.target.value }))} placeholder="Video link" className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <select value={form.reminder} onChange={(e) => setForm((p) => ({ ...p, reminder: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm"><option>15 min</option><option>1 hour</option><option>1 day</option></select>
@@ -235,7 +236,7 @@ export default function CalendarPage() {
         {create.error && <p role="alert">{create.error.message}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={() => setShowCreate(false)} className="rounded border border-outline-variant px-4 py-2 text-sm text-on-surface">Cancel</button>
-          <button type="button" onClick={() => create.mutate()} disabled={!form.title || !form.date || !form.time || form.duration <= 0 || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
+          <button type="button" onClick={() => create.mutate()} disabled={!form.title || !form.date || !form.time || form.duration <= 0 || !validParticipants(participantList(form.attendees)) || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
         </div>
       </Modal>
     </CRMModuleShell>

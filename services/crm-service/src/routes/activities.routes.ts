@@ -424,6 +424,8 @@ export async function registerActivitiesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const parsed = CompleteActivitySchema.extend({
+            brief: z.string().trim().min(1).max(2000).optional(),
+            departure: z.string().trim().min(1).max(350).optional(),
             followUp: z.object({
               requestId: z.string().uuid(),
               subject: z.string().trim().min(1).max(200),
@@ -449,7 +451,8 @@ export async function registerActivitiesRoutes(
             jwt.tenantId,
             id,
             parsed.data.outcome,
-            parsed.data.followUp
+            parsed.data.followUp,
+            parsed.data.brief || parsed.data.departure ? { brief:parsed.data.brief,departure:parsed.data.departure } : undefined
           );
           return reply.send({ success: true, data: row });
         }

@@ -237,6 +237,8 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     environment:
+      NEXUS_DESK_WORKSPACES: ${NEXUS_DESK_WORKSPACES:-[]}
+      DESK_AGENT_ACCESS_TOKEN: ${DESK_AGENT_ACCESS_TOKEN:-}
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       CRM_SERVICE_URL: http://crm-service:3001
       <<: *proxy-trust

@@ -412,15 +412,21 @@ export function createActivitiesService(
       tenantId: string,
       id: string,
       outcome: string,
-      followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string }
+      followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string },
+      result?: {brief?:string;departure?:string}
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       if (outcome === 'CALLBACK_REQUESTED' && !followUp) {
         throw new BusinessRuleError('Schedule the requested callback when completing the task.');
       }
+      const details = (existing.customFields ?? {}) as Record<string,unknown>;
+      if (result?.departure && details.siteVisit !== true) throw new BusinessRuleError('Only a visit has a check-out location.');
+      if (details.siteVisit === true && outcome === 'FULFILLED' && (!details.visitStart || !result?.departure)) {
+        throw new BusinessRuleError('A fulfilled visit needs check-in and check-out details.');
+      }
       const key = 'task-completion/' + id + '/' + followUp?.requestId;
       const fingerprint = followUp ? createHash('sha256').update(JSON.stringify([
-        followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome,
+        followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome, ...(result ? [result.brief ?? null,result.departure ?? null] : []),
       ])).digest('hex') : '';
       function replay(saved: { response: Prisma.JsonValue } | null) {
         if (!saved) return false;
@@ -445,7 +451,12 @@ export function createActivitiesService(
       }
 
       const completedAt = new Date();
-      const patch = { status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt };
+      const patch = { status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt,
+        ...(result && {customFields:{...details,
+          ...(result.brief && {completionBrief:result.brief}),
+          ...(result.departure && {visitDeparture:result.departure,visitEnd:completedAt.toISOString()})
+        } as Prisma.InputJsonValue}),
+      };
       if (followUp) {
         // A follow-up and its source task must advance together. Check the
         // stored request identifier after a lost response or concurrent retry.

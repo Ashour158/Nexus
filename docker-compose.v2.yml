@@ -166,6 +166,8 @@ services:
     container_name: nexus-v2-auth
     restart: always
     environment:
+      NEXUS_DESK_WORKSPACES: ${NEXUS_DESK_WORKSPACES:-[]}
+      DESK_AGENT_ACCESS_TOKEN: ${DESK_AGENT_ACCESS_TOKEN:-}
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       <<: *common-env
       PORT: '3000'

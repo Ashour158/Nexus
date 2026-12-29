@@ -3,11 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Page from './page';
 
-const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), write: false }));
+const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), write: false, roles: ['SUPER_ADMIN'] }));
 vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture } }));
 vi.mock('@/stores/auth.store', () => ({
   useAuthStore: (select: (state: object) => unknown) => select({
-    tenantId: 'tenant', hasPermission: (grant: string) => grant === 'settings:read' || fixture.write,
+    roles: fixture.roles, tenantId: 'tenant', hasPermission: (grant: string) => grant === 'settings:read' || fixture.write,
   }),
 }));
 
@@ -15,7 +15,7 @@ function page() {
   render(<QueryClientProvider client={new QueryClient()}><Page /></QueryClientProvider>);
 }
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); fixture.write = false; });
+afterEach(() => { cleanup(); vi.resetAllMocks(); fixture.write = false; fixture.roles = ['SUPER_ADMIN']; });
 
 it('previews legacy account patterns without granting write controls', async () => {
   fixture.get.mockResolvedValue([{ id: 'rule', name: 'Legacy', pattern: 'X{SEQ:3}', prefix: 'X',
@@ -55,4 +55,13 @@ it('shows source links and archives a filing without mutating its source', async
   expect(await screen.findByText('DEAL-012')).toHaveAttribute('href','/deals/deal-1');
   fireEvent.click(screen.getByText('Archive'));
   await waitFor(()=>expect(fixture.patch).toHaveBeenCalledWith('/coding-rules/register/records/record',{archive:true}));
+});
+
+it('does not give ordinary settings administrators a numbering editor', async () => {
+  fixture.roles = ['ADMIN'];
+  fixture.write = true;
+  fixture.get.mockResolvedValue([]);
+  page();
+  expect(await screen.findByText('No numbering rule configured.')).toBeTruthy();
+  expect(screen.queryByText('Create rule')).toBeNull();
 });

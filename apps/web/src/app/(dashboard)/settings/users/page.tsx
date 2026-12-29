@@ -1,4 +1,5 @@
 'use client';
+import { ServiceWorkspace } from '@/components/layout/service-workspace';
 
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -195,6 +196,7 @@ export default function SettingsUsersPage(): JSX.Element {
           + Invite User
         </Button>
       </header>
+      <ServiceWorkspace manage />
 
       <section className="rounded-lg border border-outline-variant bg-surface p-4">
         <div className="flex items-center gap-4 pb-3">

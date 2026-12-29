@@ -114,6 +114,7 @@ export default function ForecastPage() {
 
 function AuthorizedForecastPage() {
   // The HttpOnly session survives reloads even when the in-memory token is empty.
+  const accessToken = useAuthStore(s=>s.accessToken);
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
@@ -144,9 +145,10 @@ function AuthorizedForecastPage() {
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
+    if (accessToken) h.Authorization = 'Bearer ' + accessToken;
     if (tenantId) h['x-tenant-id'] = tenantId;
     return h;
-  }, [tenantId]);
+  }, [tenantId, accessToken]);
 
   useEffect(() => {
     let cancelled = false;

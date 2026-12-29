@@ -597,10 +597,17 @@ function ConversionTab({
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const customer = lead.customFields as Record<string, unknown> | undefined;
+  const person = customer?.customerKind === 'INDIVIDUAL';
+  const linked = typeof customer?.linkedAccountId === 'string' ? customer.linkedAccountId : '';
   const [chosen, setAccountId] = useState<string>();
   const accounts = useAccounts({ search: accountName.trim() || undefined, limit: 10 });
   const matches = accounts.isPlaceholderData ? [] : accounts.data?.data.filter(a=>a.name.trim().toLowerCase()===accountName.trim().toLowerCase()) ?? [];
-  const accountId = chosen ?? (matches.length===1 ? matches[0]!.id : '');
+  const eligible = (accounts.isPlaceholderData ? [] : accounts.data?.data ?? []).filter(a=>
+    (a.accountKind==='INDIVIDUAL') === person);
+  const linkedVisible = eligible.some(row=>row.id===linked);
+  const accountId = chosen ?? (linked ? (linkedVisible ? linked : '') :
+    matches.length===1 && eligible.includes(matches[0]!) && !person ? matches[0]!.id : '');
   const [stageId, setStageId] = useState('');
   const pipeline = pipelines.find(p => p.id === pipelineId) ?? pipelines.find(p => p.isDefault) ?? pipelines[0];
   const stagesQuery = useStages(createDeal && !converted ? pipeline?.id : null);
@@ -644,6 +651,10 @@ function ConversionTab({
     setError(null);
     if (convert.isPending || !isReady || !canUpdate) return;
     if (createDeal && (!stage || !pipeline)) { setError('Choose an active pipeline with an open stage.'); return; }
+    if (linked && !linkedVisible && chosen === undefined) {
+      setError('The original account is not in the results. Find it or explicitly choose another account before converting.');
+      return;
+    }
     if (!accountId && (accounts.isFetching || matches.length > 1 && chosen === undefined)) {
       setError('Wait for company lookup and select the matching company before converting.');
       return;
@@ -710,10 +721,11 @@ function ConversionTab({
         </label>
 
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-on-surface-variant">Link company</span>
-          <select className={inputClass} value={accountId} disabled={accounts.isPlaceholderData} onChange={e => setAccountId(e.target.value)}>
-            <option value="">Create a new company</option>
-            {accounts.data?.data.map(account => <option value={account.id} key={account.id}>{account.name}{account.website ? ' · ' + account.website : ''}</option>)}
+          <span className="mb-1 block text-xs font-medium text-on-surface-variant">{person ? 'Link individual' : 'Link company'}</span>
+          <select className={inputClass} value={accountId} disabled={accounts.isPlaceholderData} onChange={e => setAccountId(e.target.value === '__new' ? '' : e.target.value)}>
+            {linked && !linkedVisible && chosen===undefined && <option disabled value="">Check the original account</option>}
+            <option value={linked && !linkedVisible && chosen===undefined ? '__new' : ''}>{person ? 'Create a new individual' : 'Create a new company'}</option>
+            {eligible.map(account => <option value={account.id} key={account.id}>{account.name}{account.website ? ' · ' + account.website : ''}</option>)}
           </select>
           {accounts.isError && <span className="text-xs text-warning">Existing companies couldn’t be loaded.</span>}
         </label>

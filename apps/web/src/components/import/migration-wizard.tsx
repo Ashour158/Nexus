@@ -29,7 +29,7 @@ function downloadCsv(content: string, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function workbookFile(selected: File) {
+export async function workbookFile(selected: File) {
   const data = await selected.arrayBuffer();
   const worker = new Worker(new URL('./workbook.worker.ts', import.meta.url), { type: 'module' });
   let timer: ReturnType<typeof setTimeout> | undefined;

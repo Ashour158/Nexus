@@ -2486,9 +2486,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       return created;
     },
 
-    async listRfqs(ctx: EngineContext) {
+    async listRfqs(ctx: EngineContext, filters: { accountId?: string; contactId?: string; dealId?: string } = {}) {
       return prisma.rFQ.findMany({
-        where: { tenantId: actor(ctx).tenantId, deletedAt: null },
+        where: {
+          tenantId: actor(ctx).tenantId, deletedAt: null,
+          accountId: filters.accountId, contactId: filters.contactId, dealId: filters.dealId,
+        },
         orderBy: { createdAt: 'desc' },
       });
     },

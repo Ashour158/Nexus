@@ -19,6 +19,7 @@ import {
 interface CreateTicketModalProps {
   handoff?: { memberId: string; campaignId: string; contactId: string; email: string };
   open: boolean;
+  fullPage?: boolean;
   onClose: () => void;
   /** When set, navigate to the created ticket's detail page on success. */
   navigateOnCreate?: boolean;
@@ -33,38 +34,60 @@ const labelStyle = { color: 'var(--text-muted)' } as const;
 export function AccountChoice({search,setSearch,accountId,setAccountId}:{
   search:string; setSearch:(value:string)=>void; accountId:string; setAccountId:(value:string)=>void;
 }){
-  const accounts=useAccounts({search:search.trim()||undefined,limit:50});
+  const [page,setPage] = useState(1);
+  const accounts=useAccounts({page,search:search.trim()||undefined,limit:50});
   return <>
-    <input id="ticket-account" className={fieldClass} placeholder="Search accounts" value={search} onChange={e=>{setSearch(e.target.value);setAccountId('')}}/>
+    <input id="ticket-account" className={fieldClass} placeholder="Search accounts" value={search} onChange={e=>{setSearch(e.target.value);setPage(1);setAccountId('')}}/>
     <select aria-label="Matching accounts" className={fieldClass} disabled={accounts.isFetching || accounts.isError} value={accountId} onChange={e=>setAccountId(e.target.value)}>
       <option value="">{accounts.isError?'Accounts unavailable':'No linked account'}</option>
       {accountId && !accounts.data?.data?.some(a=>a.id===accountId) && <option value={accountId}>Current account</option>}
       {accounts.data?.data?.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
     </select>
+    <PickerPages page={page} pages={accounts.data?.totalPages} set={value=>{setPage(value);setAccountId('')}} busy={accounts.isFetching}/>
   </>;
 }
 
-export function ContactChoice({accountId, contactId, setContactId}: {accountId?: string; contactId: string; setContactId: (value: string)=>void}) {
+function PickerPages({page,pages,set,busy}:{page:number;pages?:number;set:(page:number)=>void;busy:boolean}) {
+  if (page===1 && (pages ?? 1)<=1) return null;
+  return <div className="flex gap-3 py-1 text-xs">
+    <button type="button" disabled={busy || page<=1} onClick={()=>set(page-1)}>Previous</button>
+    <span>Page {page}</span>
+    <button type="button" disabled={busy || page>=(pages??1)} onClick={()=>set(page+1)}>Next</button>
+  </div>;
+}
+
+export function ContactChoice({accountId, contactId, setContactId, onEmail}: {onEmail?:(value:string)=>void; accountId?: string; contactId: string; setContactId: (value: string)=>void}) {
   const [search, setSearch] = useState('');
-  const contacts = useContacts({accountId: accountId || undefined, search: search.trim() || undefined, limit: 50});
+  const [page,setPage] = useState(1);
+  const contacts = useContacts({page, accountId: accountId || undefined, search: search.trim() || undefined, limit: 50});
   return <div>
     <label className={labelClass} htmlFor="ticket-contact">Contact</label>
-    <input id="ticket-contact" className={fieldClass} placeholder="Search contacts" value={search} onChange={e=>setSearch(e.target.value)}/>
-    <select aria-label="Matching contacts" className={fieldClass} value={contactId} onChange={e=>setContactId(e.target.value)}>
+    <input id="ticket-contact" className={fieldClass} placeholder="Search contacts" value={search} onChange={e=>{setPage(1);setSearch(e.target.value);if(contactId){setContactId('');onEmail?.('')}}}/>
+    <select aria-label="Matching contacts" className={fieldClass} disabled={contacts.isFetching || contacts.isError} value={contactId} onChange={e=>{
+      setContactId(e.target.value);
+      onEmail?.(contacts.data?.data.find(row=>row.id===e.target.value)?.email ?? '');
+    }}>
       <option value="">No linked contact</option>
       {contactId && !contacts.data?.data?.some(c=>c.id===contactId) && <option value={contactId}>Current contact</option>}
-      {contacts.data?.data?.map(c=><option key={c.id} value={c.id}>{c.firstName} {c.lastName} {c.email}</option>)}
+      {contacts.data?.data?.filter(c=>c.isActive!==false).map(c=><option key={c.id} value={c.id}>{c.firstName} {c.lastName} {c.email}</option>)}
     </select>
+    <PickerPages page={page} pages={contacts.data?.totalPages} busy={contacts.isFetching}
+      set={value=>{setPage(value);if(contactId){setContactId('');onEmail?.('')}}}/>
     {contacts.isError && <p role="alert">Contacts unavailable. Ask your administrator for access.</p>}
   </div>;
 }
 
-export function CreateTicketModal({ open, onClose, navigateOnCreate = true, handoff }: CreateTicketModalProps) {
+export function CreateTicketModal({ open, onClose, navigateOnCreate = true, handoff, fullPage=false }: CreateTicketModalProps) {
   const router = useRouter();
   const submitting = useRef(false);
   useEffect(() => { if (open) submitting.current = false; }, [open]);
   const createTicket = useCreateTicket();
   const canCreate = useAuthStore(s => s.hasPermission('tickets:create'));
+  const accountsAllowed = useAuthStore(s => s.hasPermission('accounts:read'));
+  const contactsAllowed = useAuthStore(s => s.hasPermission('contacts:read'));
+  const [category,setCategory] = useState('');
+  const [impact,setImpact] = useState('');
+  const [tags,setTags] = useState('');
   const limited = Boolean(handoff && !canCreate);
   const canAssign = useAuthStore(s => s.hasPermission('tickets:assign'));
 
@@ -91,6 +114,7 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
   const [assigneeId, setAssigneeId] = useState('');
 
   const reset = () => {
+    setCategory('');setImpact('');setTags('');
     setContactId('');
     setSearch('');
     setSubject('');
@@ -111,7 +135,9 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
     createTicket.mutate(
       {
         subject: subject.trim(),
-        description: description.trim() || undefined,
+        description: [description.trim(),impact.trim() && 'Business impact: '+impact.trim()].filter(Boolean).join('\n\n') || undefined,
+        ...(category && {type:category}),
+        ...(tags.trim() && {tags:[...new Set(tags.split(',').map(tag=>tag.trim()).filter(Boolean))]}),
         priority,
         channel,
         requesterContactId: contactId || undefined,
@@ -125,15 +151,14 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
         onError: () => { submitting.current = false; },
         onSuccess: (ticket) => {
           reset();
-          onClose();
-          if (navigateOnCreate && ticket?.id) router.push(`/tickets/${ticket.id}`);
+          if (!fullPage || !navigateOnCreate || !ticket?.id) onClose();
+          if (navigateOnCreate && ticket?.id) router.push(`/tickets/${encodeURIComponent(ticket.id)}`);
         },
       }
     );
   };
 
-  return (
-    <Modal open={open} onClose={onClose} title="New ticket" size="xl">
+  const form = (
       <form onSubmit={handleSubmit} className="space-y-4">
         {offline && <p role="alert">You are offline. Your ticket has not been sent. Reconnect and try again.</p>}
         <div>
@@ -166,6 +191,22 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
           />
         </div>
 
+        {fullPage && <div className="grid gap-4 sm:grid-cols-2">
+          <label className={labelClass}>Request type
+            <select className={fieldClass} value={category} onChange={e=>setCategory(e.target.value)}>
+              <option value="">Select type</option>
+              {['Incident','Service request','Question','Complaint','Return','Billing'].map(type=><option key={type}>{type}</option>)}
+            </select>
+          </label>
+          <label className={labelClass}>Tags, separated by commas
+            <input className={fieldClass} value={tags} maxLength={350} onChange={e=>setTags(e.target.value)}/>
+          </label>
+          <label className={labelClass+' sm:col-span-2'}>Business impact
+            <input className={fieldClass} value={impact} maxLength={400} onChange={e=>setImpact(e.target.value)}
+              placeholder="Who is affected, which service is blocked, and is there a workaround?"/>
+          </label>
+          <h2 className="border-t border-outline-variant pt-4 font-semibold sm:col-span-2">Requester and routing</h2>
+        </div>}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className={labelClass} style={labelStyle} htmlFor="ticket-priority">
@@ -220,14 +261,15 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
             />
           </div>
           {!limited && <div>
-            <label className={labelClass} style={labelStyle} htmlFor="ticket-account">
+            {(!fullPage || accountsAllowed) && <><label className={labelClass} style={labelStyle} htmlFor="ticket-account">
               Account
             </label>
             {open && <AccountChoice {...{search,setSearch,accountId}} setAccountId={id => {
-              if (id !== accountId) setContactId('');
+              if (id !== accountId) {if (contactId) setRequesterEmail('');setContactId('');}
               setAccountId(id);
             }} />}
-            {open && !handoff && <ContactChoice key={accountId} {...{accountId,contactId,setContactId}} />}
+            </>}
+            {open && !handoff && (!fullPage || contactsAllowed) && <ContactChoice key={accountId} onEmail={setRequesterEmail} {...{accountId,contactId,setContactId}} />}
             <p className="text-xs">Only shared records appear here. Ask the account owner or administrator to share missing customers.</p>
           </div>}
           {!limited && open && canAssign && <div className="sm:col-span-2">
@@ -236,6 +278,10 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
           </div>}
         </div>
 
+        {fullPage && <p className="text-sm text-on-surface-variant">{assigneeId
+          ? 'The selected owner overrides automatic assignment. Queue rules still apply.'
+          : 'The channel and priority determine the queue. Without a matching assignment rule or available agent, this ticket may remain unassigned.'}</p>}
+        {createTicket.isError && <p role="alert">Ticket creation was not confirmed. Check the ticket register before retrying.</p>}
         <div className="flex justify-end gap-2 pt-2">
           <Button
             type="button"
@@ -252,6 +298,6 @@ export function CreateTicketModal({ open, onClose, navigateOnCreate = true, hand
           </Button>
         </div>
       </form>
-    </Modal>
   );
+  return fullPage ? form : <Modal open={open} onClose={onClose} title="New ticket" size="xl">{form}</Modal>;
 }

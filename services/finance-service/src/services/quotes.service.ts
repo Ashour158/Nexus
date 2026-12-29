@@ -65,19 +65,22 @@ export type QuoteWithLineItems = Quote;
  * sequence is incremented inside a transaction so concurrent quote creation can
  * never mint the same number (the old count()-based scheme was race-prone).
  */
-async function generateQuoteNumber(
+export async function generateQuoteNumber(
   prisma: FinancePrisma,
   tenantId: string
 ): Promise<string> {
   const year = new Date().getUTCFullYear();
   return prisma.$transaction(async (tx) => {
-    let cfg = await tx.quoteNumberConfig.findUnique({ where: { tenantId } });
-    if (!cfg) cfg = await tx.quoteNumberConfig.create({ data: { tenantId } });
+    // A non-empty upsert serializes first use and concurrent allocations
+    // on this tenant's row before reading the counter.
+    const cfg = await tx.quoteNumberConfig.upsert({
+      where: { tenantId }, create: { tenantId }, update: { nextSequence: { increment: 0 } },
+    });
 
     let seq = cfg.nextSequence;
     let lastYear = cfg.lastYear;
-    if (cfg.resetYearly && cfg.lastYear !== year) {
-      seq = 1;
+    if (cfg.resetYearly && cfg.includeYear && cfg.lastYear !== year) {
+      if (cfg.lastYear != null) seq = 1;
       lastYear = year;
     }
     await tx.quoteNumberConfig.update({

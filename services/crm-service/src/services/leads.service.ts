@@ -964,6 +964,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                   tenantId,
                   ownerId: lead.ownerId,
                   code: await accountCode(tx, tenantId, lead),
+                  accountKind: (lead.customFields as Record<string, unknown> | null)?.customerKind === 'INDIVIDUAL'
+                    ? 'INDIVIDUAL' : 'ORGANIZATION',
                   customFields:(input.accountFields??{}) as Prisma.InputJsonValue,
                   name: input.accountName ?? lead.company ?? `${lead.firstName} ${lead.lastName}`,
                   industry: lead.industry,

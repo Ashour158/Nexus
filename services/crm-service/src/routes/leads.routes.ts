@@ -1,3 +1,4 @@
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { RecordLeadPatch } from '../lib/record-patch.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
@@ -216,6 +217,18 @@ export async function registerLeadsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const force = (request.query as Record<string, string>)?.force === 'true';
+          const linked = parsed.data.customFields?.linkedAccountId;
+          if (linked !== undefined) {
+            if (typeof linked !== 'string' || !linked.trim() || linked.length > 160 ||
+              parsed.data.customFields.customerKind !== 'ORGANIZATION') throw new ValidationError('Choose a valid business account.');
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', linked]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
+            const parent = await prisma.account.findFirst({
+              where:{id:linked,tenantId:jwt.tenantId,deletedAt:null,accountKind:'ORGANIZATION'},select:{name:true},
+            });
+            if (!parent) throw new ValidationError('Choose a current business account.');
+            parsed.data.company = parent.name;
+          }
           const createData: Record<string, unknown> = { ...parsed.data, assignedBy: jwt.sub };
           if (parsed.data.assignmentMode !== 'auto' && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
             throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
@@ -477,6 +490,10 @@ export async function registerLeadsRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.accountId) {
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', parsed.data.accountId]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
           }
           if (parsed.data.createDeal && parsed.data.dealAmount !== undefined) {
             await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], { amount: parsed.data.dealAmount });

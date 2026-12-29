@@ -30,7 +30,7 @@ export default function CodingRulesPage() {
   const [entity, setEntity] = useState('ACCOUNT');
   const tenant = useAuthStore(s => s.tenantId);
   const read = useAuthStore(s => s.hasPermission('settings:read'));
-  const write = useAuthStore(s => s.hasPermission('settings:update'));
+  const write = useAuthStore(s => s.roles?.includes('SUPER_ADMIN') && s.hasPermission('settings:update'));
   const query = useQuery({
     queryKey: ['account-coding-rules', tenant, entity],
     enabled: read && Boolean(tenant),
@@ -44,7 +44,8 @@ export default function CodingRulesPage() {
         <h1 className="text-xl font-semibold">Record numbering and archive</h1>
         <p className="mt-2 text-sm text-on-surface-variant">
           Use a separate filing sequence for each module. Existing codes and legal document numbers stay unchanged.
-          Account rules also supply missing account codes on creation.
+          Account rules also supply missing account codes on creation. Only a Super Admin can edit numbering rules.
+          {entity === 'QUOTE' && write && <Link className="ms-2 underline" href="/settings/quotes">Configure the printed quote number</Link>}
         </p>
       </header>
       <label className="block max-w-xs text-sm">Module<select className={field} value={entity} onChange={e=>setEntity(e.target.value)}>

@@ -28,7 +28,12 @@ export async function GET(req: NextRequest) {
     if (accountId) rows = rows.filter((rfq) => rfq.accountId === accountId);
     return NextResponse.json(apiSuccess(paginated(rows, req.nextUrl.searchParams)));
   }
-  const res = await fetch(`${FINANCE_URL}/rfqs`, {
+  const url = new URL(`${FINANCE_URL}/rfqs`);
+  for (const key of ['accountId', 'contactId', 'dealId']) {
+    const value = req.nextUrl.searchParams.get(key);
+    if (value !== null) url.searchParams.set(key, value);
+  }
+  const res = await fetch(url.toString(), {
     headers: { Authorization: auth ?? '' },
   });
   const data = await res.json().catch(() => ({}));
@@ -66,6 +71,8 @@ export async function POST(req: NextRequest) {
       status: String(body.status ?? 'DRAFT'),
       currency: String(body.currency ?? 'USD'),
       lineItems: Array.isArray(body.items) ? body.items : Array.isArray(body.lineItems) ? body.lineItems : [],
+      internalNotes: body.internalNotes,
+      requiredByDate: body.requiredByDate,
       convertedQuoteId: null,
       createdAt: now,
       updatedAt: now,

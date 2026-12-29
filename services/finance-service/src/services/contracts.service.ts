@@ -61,6 +61,12 @@ function buildWhere(
 }
 
 export function createContractsService(prisma: FinancePrisma) {
+  async function validateProducts(tenantId:string, lines:CreateContractInput['lineItems']) {
+    const ids=[...new Set(lines.flatMap(line=>line.productId ? [line.productId] : []))];
+    if (ids.length && await prisma.product.count({where:{tenantId,id:{in:ids},isActive:true}})!==ids.length) {
+      throw new BusinessRuleError('Choose active products in this workspace.');
+    }
+  }
   async function loadOrThrow(tenantId: string, id: string): Promise<Contract> {
     const row = await prisma.contract.findFirst({ where: { id, tenantId, deletedAt: null } });
     if (!row) throw new NotFoundError('Contract', id);
@@ -96,6 +102,7 @@ export function createContractsService(prisma: FinancePrisma) {
     ): Promise<Contract> {
       validateDates(data.startDate, data.endDate);
       checkBillingCurrency(data.currency);
+      await validateProducts(tenantId,data.lineItems);
       const contractNumber = await generateContractNumber(prisma, tenantId);
       const created = await prisma.contract.create({
         data: {
@@ -138,9 +145,11 @@ export function createContractsService(prisma: FinancePrisma) {
         data.endDate === undefined ? existing.endDate : data.endDate);
       assertStatusUpdate('contract', existing.status, data.status);
       checkBillingCurrency(data.currency ?? existing.currency);
-      if (existing.status === 'ACTIVE' && data.currency !== undefined && data.currency !== existing.currency) {
-        throw new BusinessRuleError('Currency is fixed on an active contract.');
+      if (existing.status !== 'DRAFT' && (data.terms !== undefined || data.lineItems !== undefined ||
+          (data.currency !== undefined && data.currency !== existing.currency) || data.customFields?.importantClauses !== undefined)) {
+        throw new BusinessRuleError('Changes to contract terms and products require a draft.');
       }
+      if(data.lineItems) await validateProducts(tenantId,data.lineItems);
       if (existing.status === 'ACTIVE' && data.totalValue !== undefined) {
         throw new BusinessRuleError('Cannot change value of an active contract');
       }
@@ -186,7 +195,7 @@ export function createContractsService(prisma: FinancePrisma) {
         update.lineItems = data.lineItems as unknown as Prisma.InputJsonValue;
       }
       if (data.customFields !== undefined) {
-        update.customFields = { ...data.customFields, preparedBy: (existing.customFields as Record<string, unknown> | null)?.preparedBy ?? existing.ownerId } as Prisma.InputJsonValue;
+        update.customFields = { ...(existing.customFields as Record<string, unknown> | null), ...data.customFields, preparedBy: (existing.customFields as Record<string, unknown> | null)?.preparedBy ?? existing.ownerId } as Prisma.InputJsonValue;
       }
       try {
         return await prisma.contract.update({

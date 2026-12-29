@@ -177,7 +177,7 @@ export const CRM_MODULE_GROUPS: CrmModuleGroup[] = [
       {
         id: 'drq-workspace',
         label: 'Discount Requests',
-        href: '/approvals',
+        href: '/discount-requests',
         icon: ShieldCheck,
         status: 'wired',
         service: 'finance-service, approval-service',

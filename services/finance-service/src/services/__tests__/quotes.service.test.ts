@@ -61,7 +61,7 @@ function makePrisma() {
     quoteRevision: { create: vi.fn(), createMany: vi.fn() },
     quoteESignEnvelope: { findFirst: vi.fn(async () => null) },
     quoteNumberConfig: {
-      findUnique: vi.fn(async () => ({
+      upsert: vi.fn(async () => ({
         tenantId: TENANT,
         prefix: 'QUO',
         separator: '-',

@@ -71,6 +71,9 @@ const STATUS_FILTERS = ['ALL', 'DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'U
 
 export default function InvoicesPage(): JSX.Element {
   const canRead = useAuthStore(s => s.hasPermission('invoices:read'));
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const canInvoiceOrder = useAuthStore(s => s.hasPermission('quotes:read') && s.hasPermission('invoices:create'));
   const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const canUpdate = useAuthStore(s => s.hasPermission('invoices:update'));
   const { confirm, ConfirmDialog } = useConfirm();
@@ -84,7 +87,7 @@ export default function InvoicesPage(): JSX.Element {
   };
   const invoicesQuery = useQuery({
     enabled: canRead,
-    queryKey: ['invoices', 'list', 'balances', statusFilter, page],
+    queryKey: ['invoices', 'list', 'balances', tenant, user, statusFilter, page],
     queryFn: () =>
       apiClients.finance.get<{ data: Invoice[]; total: number; balances?: CurrencyBalance[] }>('/invoices', {
         params: { status: statusFilter === 'ALL' ? undefined : statusFilter, page, limit: PAGE_SIZE },
@@ -143,6 +146,7 @@ export default function InvoicesPage(): JSX.Element {
         description="Track billing documents from draft through collection, and act on what is outstanding."
         actions={
           <>
+            {canInvoiceOrder && <Link className="rounded bg-primary px-3 py-2 text-sm text-on-primary" href="/orders">Invoice an order</Link>}
             <Link className="text-sm font-semibold text-primary" href="/invoices/settlement">Credit &amp; settlement</Link>
              {!invoicesQuery.isError && canExport && <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
             <SavedViewsControl
@@ -202,7 +206,7 @@ export default function InvoicesPage(): JSX.Element {
             title="No invoices found"
             description={
               statusFilter === 'ALL'
-                ? 'Invoices generated from accepted quotes and orders will appear here.'
+                ? 'Open a confirmed order to create its invoice. Check the draft before issuing it.'
                 : `No invoices with status ${statusFilter}. Try a different filter.`
             }
           />

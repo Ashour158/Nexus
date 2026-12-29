@@ -1,5 +1,6 @@
 'use client';
 
+import { CustomerAccountPicker, type CustomerKind } from '@/components/crm/CustomerAccountPicker';
 import { useUnsavedForm } from '@/hooks/use-unsaved-form';
 import { useI18n } from '@/i18n/provider';
 import { useExpiryDraft } from '@/hooks/use-expiry-draft';
@@ -43,6 +44,8 @@ type LeadSource =
 type LeadRating = 'HOT' | 'WARM' | 'COLD';
 
 type LeadDraft = {
+  customerKind: CustomerKind;
+  linkedAccountId: string;
   firstName: string;
   lastName: string;
   email: string;
@@ -86,6 +89,8 @@ const RATING_OPTIONS: Array<{ value: LeadRating; label: string }> = [
 ];
 
 const initialDraft: LeadDraft = {
+  customerKind: 'ORGANIZATION',
+  linkedAccountId: '',
   firstName: '',
   lastName: '',
   email: '',
@@ -187,7 +192,8 @@ export default function NewLeadPage() {
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean),
-      customFields: draft.notes.trim() ? { ...custom,notes: draft.notes.trim() } : custom,
+      customFields: { ...custom, ...(draft.notes.trim() && {notes:draft.notes.trim()}),
+        customerKind: draft.customerKind, linkedAccountId:draft.linkedAccountId || undefined },
       gdprConsent: draft.gdprConsent,
       doNotContact: draft.doNotContact,
     };
@@ -264,7 +270,19 @@ export default function NewLeadPage() {
             description={t('dailySales.Usefirmographicandsourcedetailstodriveassi', undefined, 'Use firmographic and source details to drive assignment, scoring, reports, and follow-up.')}
           >
             <CRMFieldGrid>
-              <TextField label={t('dailySales.Company', undefined, 'Company')} value={draft.company} onChange={(value) => update('company', value)} />
+              <label className="text-sm font-medium">Customer type
+                <select className="mt-1 block w-full rounded-md border border-outline-variant bg-surface p-2" value={draft.customerKind}
+                  onChange={e=>setDraft({...draft,customerKind:e.target.value as CustomerKind,company:'',linkedAccountId:'',industry:'',website:'',city:'',country:''})}>
+                  <option value="ORGANIZATION">Business (B2B)</option>
+                  <option value="INDIVIDUAL">Individual (B2C)</option>
+                </select>
+              </label>
+              {draft.customerKind==='ORGANIZATION' && <CustomerAccountPicker kind="ORGANIZATION"
+                selected={draft.linkedAccountId ? draft.company : ''} suggestedName={draft.company}
+                onPick={row=>setDraft(prev=>({...prev,linkedAccountId:row?.id ?? '',company:row?.name ?? '',
+                  industry:row?.industry ?? '',website:row?.website ?? '',country:row?.country ?? '',city:row?.city ?? ''}))}/>}
+              {draft.customerKind==='ORGANIZATION' && !draft.linkedAccountId &&
+                <TextField label={t('dailySales.Company', undefined, 'Company')} hint="For an unlinked prospect only" value={draft.company} onChange={(value) => update('company', value)} />}
               <TextField label={t('dailySales.Jobtitle', undefined, 'Job title')} value={draft.jobTitle} onChange={(value) => update('jobTitle', value)} />
               <SelectField label={t('dailySales.Source', undefined, 'Source')} value={draft.source} options={SOURCE_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('source', value as LeadSource)} />
               <SelectField label={t('dailySales.Rating', undefined, 'Rating')} value={draft.rating} options={RATING_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('rating', value as LeadRating)} />

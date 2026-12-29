@@ -46,3 +46,17 @@ it('scopes archive and restore to the admin tenant and requires the expected pri
     expect((await move(false)).statusCode).toBe(409);
   } finally {await app.close();}
 });
+
+it('refuses rule changes by a settings administrator even with wildcard access', async () => {
+  const app = Fastify();
+  app.addHook('preHandler', async req => {
+    Object.assign(req, {user:{tenantId:'tenant',sub:'admin',roles:['ADMIN'],permissions:['*']}});
+  });
+  await registerCodingRoutes(app, {} as MetadataPrisma);
+  const base = '/api/v1/coding-rules';
+  try {
+    for (const [method, suffix] of [['POST',''],['PATCH','/rule'],['POST','/rule/activate']] as const) {
+      expect((await app.inject({method, url:base+suffix, payload:{}})).statusCode).toBe(403);
+    }
+  } finally { await app.close(); }
+});

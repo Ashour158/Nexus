@@ -43,3 +43,89 @@ export async function importWord(buffer: ArrayBuffer) {
   if (new TextEncoder().encode(layout).length > 131072) throw new Error('Shorten the document to 128 KiB of text.');
   return layout;
 }
+
+// A small stored ZIP for the three fixed OpenXML parts. No user-controlled
+// paths, embedded assets, macros or external relationships.
+function wordPackage(document: string) {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const parts = [
+    { name: '[Content_Types].xml', xml: '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' },
+    { name: '_rels/.rels', xml: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>' },
+    { name: 'word/document.xml', xml: document },
+  ].map(({ name, xml }) => ({ name: encode(name), data: encode(xml) }));
+  const start = parts.reduce((n, p) => n + 30 + p.name.length + p.data.length, 0);
+  const end = parts.reduce((n, p) => n + 46 + p.name.length, start);
+  const bytes = new Uint8Array(end + 22);
+  const view = new DataView(bytes.buffer);
+  const put = (pos: number, value: number) => view.setUint32(pos, value, true);
+  const short = (pos: number, value: number) => view.setUint16(pos, value, true);
+  let offset = 0;
+  let central = start;
+  for (const { name, data } of parts) {
+    let crc = 0xffffffff;
+    for (const byte of data) {
+      crc ^= byte;
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    put(offset, 0x04034b50);
+    short(offset + 4, 20);
+    short(offset + 12, 33);
+    put(offset + 14, crc ^ 0xffffffff);
+    put(offset + 18, data.length);
+    put(offset + 22, data.length);
+    short(offset + 26, name.length);
+    bytes.set(name, offset + 30);
+    bytes.set(data, offset + 30 + name.length);
+    put(central, 0x02014b50);
+    short(central + 4, 20);
+    bytes.set(bytes.subarray(offset + 4, offset + 30), central + 6);
+    put(central + 42, offset);
+    bytes.set(name, central + 46);
+    central += 46 + name.length;
+    offset += 30 + name.length + data.length;
+  }
+  put(end, 0x06054b50);
+  short(end + 8, parts.length);
+  short(end + 10, parts.length);
+  put(end + 12, end - start);
+  put(end + 16, start);
+  return bytes.buffer;
+}
+
+export function exportWord(body: string, language: string) {
+  const sections = parseLayout(body);
+  if (!sections || !sections.length || sections.length > 100 || !body.includes('{{quoteNumber}}') ||
+      new TextEncoder().encode(body).length > 131072) {
+    throw new Error('Include a quote number and 1 to 100 visual sections within 128 KiB.');
+  }
+  const paragraphs = sections.map(({ kind, text }) => {
+    const style = kind === 'h1' ? 'Heading1' : kind === 'h2' ? 'Heading2' : 'Normal';
+    const content = kind === 'products' ? '{{lineItems}}' : escape(text);
+    const formatting = kind === 'h1' ? '<w:b/><w:sz w:val="36"/>' : kind === 'h2' ? '<w:b/><w:sz w:val="28"/>' : '';
+    return '<w:p><w:pPr><w:pStyle w:val="' + style + '"/>' + (language === 'ar' ? '<w:bidi/>' : '') +
+      '</w:pPr><w:r><w:rPr>' + formatting + '</w:rPr><w:t xml:space="preserve">' + content + '</w:t></w:r></w:p>';
+  });
+  return wordPackage('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    paragraphs.join('') + '<w:sectPr/></w:body></w:document>');
+}
+
+const fields = new Set(['quoteNumber', 'name', 'currency', 'subtotal', 'discountAmount', 'taxAmount', 'total',
+  'expiresAt', 'validUntil', 'version', 'terms', 'paymentTerms', 'notes', 'lineItems']);
+
+export function layoutError(body: string) {
+  if (new TextEncoder().encode(body).length > 131072) return 'Reduce the layout to 128 KiB before saving.';
+  if (!body.includes('{{quoteNumber}}')) return 'Add the quote number before saving.';
+  const text = body.replace(/<\/?(?:h[1-4]|p|div|span|b|i|em|strong|small|table|thead|tbody|tr|th|td|ul|ol|li|hr|br)\s*\/?>/gi, '');
+  if (text.includes('<') || body.includes('\0')) return 'Remove unsupported formatting, links or attributes from the layout.';
+  let count = 0;
+  const unsupported = new Set<string>();
+  const rest = body.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_, key: string) => {
+    count++;
+    if (!fields.has(key)) unsupported.add(key);
+    return '';
+  });
+  if (count > 64) return 'Use up to 64 quote fields.';
+  if (unsupported.size) return 'Replace unsupported fields before saving. ' + Array.from(unsupported).join(', ');
+  if (rest.includes('{{') || rest.includes('}}')) return 'Check the opening and closing braces around fields.';
+  return '';
+}

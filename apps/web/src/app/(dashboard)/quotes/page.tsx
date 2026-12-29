@@ -170,6 +170,7 @@ function AuthorizedQuotesPage(): JSX.Element {
                 setPage(1);
               }}
             />
+            <Link className="self-center text-sm text-primary underline" href="/discount-requests">{uiLabel("Discount Requests")}</Link>
             {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">{uiLabel("Quote templates")}</Link>}
             {canUseStandaloneQuoteBuilder && <Link className="self-center text-sm text-primary underline" href="/rfqs">{uiLabel("Start from RFQ")}</Link>}
             {canUseStandaloneQuoteBuilder ? (

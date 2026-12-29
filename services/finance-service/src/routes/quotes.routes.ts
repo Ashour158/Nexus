@@ -97,19 +97,37 @@ export async function registerQuotesRoutes(
       });
       r.put('/quotes/config/numbering', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const b = (request.body ?? {}) as Record<string, unknown>;
-        const data: Record<string, unknown> = {};
-        if (typeof b.prefix === 'string') data.prefix = b.prefix.trim().slice(0, 12) || 'QUO';
-        if (typeof b.separator === 'string') data.separator = b.separator.slice(0, 3);
-        if (typeof b.includeYear === 'boolean') data.includeYear = b.includeYear;
-        if (typeof b.padding === 'number') data.padding = Math.min(10, Math.max(1, Math.floor(b.padding)));
-        if (typeof b.resetYearly === 'boolean') data.resetYearly = b.resetYearly;
-        if (typeof b.nextSequence === 'number' && b.nextSequence >= 1) data.nextSequence = Math.floor(b.nextSequence);
-        const cfg = await prisma.quoteNumberConfig.upsert({
-          where: { tenantId: jwt.tenantId },
-          update: data,
-          create: { tenantId: jwt.tenantId, ...data },
+        if (!jwt.roles?.includes('SUPER_ADMIN')) {
+          return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can change quote numbering.' } });
+        }
+        const input = z.object({
+          prefix: z.string().trim().min(1).max(12),
+          separator: z.string().max(3),
+          includeYear: z.boolean(),
+          resetYearly: z.boolean(),
+          padding: z.number().int().min(1).max(10),
+          nextSequence: z.number().int().min(1).max(2147483646),
+        }).partial().safeParse(request.body);
+        if (!input.success || !Object.keys(input.data).length) throw new ValidationError('Invalid numbering settings');
+        const year = new Date().getUTCFullYear();
+        const cfg = await prisma.$transaction(async tx => {
+          const tenantId = jwt.tenantId;
+          const current = await tx.quoteNumberConfig.upsert({
+            where: { tenantId }, create: { tenantId }, update: { nextSequence: { increment: 0 } },
+          });
+          const next = { ...current, ...input.data };
+          if (next.resetYearly && !next.includeYear) throw new ValidationError('Include the year or disable annual reset.');
+          const minimum = current.resetYearly && current.includeYear && current.lastYear != null && current.lastYear !== year
+            ? 1 : current.nextSequence;
+          const nextSequence = input.data.nextSequence ?? minimum;
+          if (nextSequence < minimum) return null;
+          const quoteNumber = [next.prefix, ...(next.includeYear ? [year] : []), String(nextSequence).padStart(next.padding, '0')].join(next.separator);
+          if (await tx.quote.findFirst({ where: { tenantId, quoteNumber }, select: { id: true } })) return null;
+          return tx.quoteNumberConfig.update({
+            where: { tenantId }, data: { ...input.data, nextSequence, lastYear: year },
+          });
         });
+        if (!cfg) return reply.code(409).send({ success: false, error: { code: 'NUMBER_CONFLICT', message: 'Number already used or sequence advanced. Refresh and choose a higher number.' } });
         return reply.send({ success: true, data: cfg });
       });
 

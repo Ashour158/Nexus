@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { buildPreviewDocxBuffer } from '@/lib/server/quote-document-preview';
 import { LayoutDesigner } from './layout-designer';
-import { importWord, parseLayout, serialize } from './quote-layout';
+import { exportWord, importWord, layoutError, parseLayout, serialize } from './quote-layout';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -48,4 +48,20 @@ it('supports inserting fields, reordering sections and previewing a document', (
   fireEvent.click(screen.getByText('Preview'));
   expect(screen.getByText('1,050')).toBeTruthy();
   expect(screen.getByText('Q-1024')).toBeTruthy();
+});
+
+it('round trips editable Word headings, escaped text and product markers', async () => {
+  vi.stubGlobal('Blob', NodeBlob);
+  const body = '<h1>{{quoteNumber}}</h1><h2>A &amp; B</h2>{{lineItems}}<p>{{terms}}</p>';
+  expect(await importWord(exportWord(body, 'en'))).toEqual(body);
+  expect(() => exportWord('<div>custom HTML</div>', 'en')).toThrow();
+});
+
+it('flags unsupported template fields and markup before saving', () => {
+  const base = '<h1>{{quoteNumber}}</h1>';
+  expect(layoutError(base + '{{lineItems}}<p>{{paymentTerms}}</p>')).toBe('');
+  expect(layoutError(base + '{{clientEmail}}')).toContain('clientEmail');
+  expect(layoutError(base + '{{name}')).toContain('braces');
+  expect(layoutError(base + '<img>')).toContain('formatting');
+  expect(layoutError(base + '{{name}}'.repeat(64))).toContain('64');
 });

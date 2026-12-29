@@ -9,6 +9,7 @@ import { Boxes, CheckCircle2, Factory, Layers, Package, Pencil, Plus, Trash2 } f
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
+import { ProductImport } from '@/components/import/ProductImport';
 import { ExportButton } from '@/components/export/ExportButton';
 import {
   CRMCard,
@@ -104,6 +105,7 @@ function ProductCatalog() {
         description="Priced products, bundled kits, and supplying vendors that quotes and orders draw from."
         actions={
           <>
+            {tab === 'products' && canCreate && <ProductImport />}
             {tab === 'products' ? <ExportButton module="products" visible={products} /> : null}
             {tab === 'products' && canCreate ? (
               <Button onClick={() => router.push('/products/new')}>

@@ -118,6 +118,11 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
 }
 
 type Entry = { id:string; entityId:string; code:string; sourceCode?:string; allocatedAt:string; archivedAt?:string; restoredAt?:string };
+const filingClients: Record<string, keyof typeof apiClients> = {
+  ACCOUNT:'crm',CONTACT:'crm',LEAD:'crm',DEAL:'crm',ACTIVITY:'crm',TASK:'crm',
+  QUOTE:'finance',INVOICE:'finance',PRODUCT:'finance',ORDER:'finance',CONTRACT:'finance',
+  TICKET:'tickets',SUBSCRIPTION:'billingRegister',WORKFLOW:'workflow',CAMPAIGN:'campaigns',
+};
 function Register({entity}:{entity:string}) {
   const tenant = useAuthStore(s=>s.tenantId);
   const qc = useQueryClient();
@@ -125,6 +130,21 @@ function Register({entity}:{entity:string}) {
   const [page,setPage] = useState(1);
   const [search,setSearch] = useState('');
   const path = '/coding-rules/register/records';
+  const [cursor,setCursor]=useState<string>();
+  const [total,setTotal]=useState(0);
+  const repair=useMutation({
+    mutationFn:async()=>{
+      const key=filingClients[entity];
+      if(!key || useAuthStore.getState().tenantId!==tenant) throw new Error('Workspace changed');
+      const client=apiClients[key] as typeof apiClients.crm;
+      return client.post<{checked:number;after:string|null}>('/settings/reference-repair',{entityType:entity,after:cursor});
+    },
+    onSuccess:async result=>{
+      setTotal(last=>(cursor?last:0)+result.checked);
+      setCursor(result.after??undefined);
+      await qc.invalidateQueries({queryKey:['register',tenant,entity]});
+    },
+  });
   const records = useQuery({
     queryKey:['register',tenant,entity,archived,page,search],
     queryFn:()=>api.get<{rows:Entry[]; more:boolean}>(path,{params:{entityType:entity, archived, page, search}}),
@@ -135,6 +155,17 @@ function Register({entity}:{entity:string}) {
   });
   return <section className="space-y-3 border-t border-outline-variant pt-5 text-sm">
     <h2 className="text-lg font-semibold">Filing register</h2>
+    <div className="flex flex-wrap items-center gap-3 rounded border border-outline-variant p-3">
+      <div className="flex-1">
+        <strong>Check imported and existing records</strong>
+        <p>Assign missing references in groups of ten. Existing numbers and archived entries stay unchanged.</p>
+        {repair.isSuccess && <p role="status">{total} checked · {cursor?'More records available':'Check complete'}</p>}
+        {repair.isError && <p role="alert">Check paused. Some references may have been saved. Retry this group safely.</p>}
+      </div>
+      <Button type="button" variant="secondary" disabled={repair.isPending || move.isPending} onClick={()=>repair.mutate()}>
+        {repair.isPending?'Checking…':repair.isError?'Retry group':cursor?'Check next group':'Check references'}
+      </Button>
+    </div>
     <p>Archive a filing reference to take it out of the active register. The original record and its business status stay unchanged.</p>
     <div className="flex flex-wrap items-center gap-2">
       {[false,true].map(state=><Button key={String(state)} variant={state===archived?'primary':'secondary'} disabled={move.isPending} aria-pressed={state===archived} onClick={()=>{setArchived(state);setPage(1);}}>{state?'Archived':'Active'}</Button>)}

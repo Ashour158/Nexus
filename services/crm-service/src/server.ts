@@ -1,3 +1,4 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import { registerSetupAudit } from '@nexus/service-utils';
 import { weeklySampler } from './lib/weekly-pipeline.js';
 import { createService, globalErrorHandler, registerHealthRoutes, requireEnv, optionalEnv, checkDatabase } from '@nexus/service-utils';
@@ -46,6 +47,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   });
 
   registerSetupAudit(app, scopedPrisma);
+  registerReferenceRepair(app, 'crm-service', scopedPrisma);
   registerHealthRoutes(app, 'crm-service', [() => checkDatabase(prismaHealth)]);
   app.setErrorHandler(globalErrorHandler);
   // Rate limiting is provided once by createService() (shared, JWT-keyed per

@@ -68,6 +68,7 @@ const nextConfig = {
         source: '/api/accounts/:id/desk/:path*',
         destination: `${process.env.CRM_SERVICE_URL || 'http://localhost:3001'}/api/v1/accounts/:id/desk/:path*`,
       }] : []),
+      { source: '/bff/billing/settings/reference-repair', destination: 'http://billing-service:3011/api/v1/settings/reference-repair' },
       { source: '/bff/crm/:path*', destination: 'http://crm-service:3001/api/v1/:path*' },
       { source: '/bff/finance/:path*', destination: 'http://finance-service:3002/api/v1/:path*' },
       // Setup pages (Global Picklist Sets, Page Layouts, Blueprint Transitions) call these.

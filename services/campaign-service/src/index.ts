@@ -1,3 +1,4 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import 'dotenv/config';
 import { approvedAddress, checkAudience } from './services/eligibility.js';
 import { caller } from './caller.js';
@@ -94,6 +95,7 @@ app.addHook('preHandler', async (request) => {
   }
 });
 
+registerReferenceRepair(app, 'campaign-service', prisma);
 registerHealthRoutes(app, 'campaign-service', [() => checkDatabase(getPingClient() as any)]);
 app.setErrorHandler(globalErrorHandler);
 

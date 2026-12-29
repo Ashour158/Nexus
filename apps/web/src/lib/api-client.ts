@@ -309,6 +309,7 @@ function makeTypedClient(instance: AxiosInstance) {
 // has no data property, instead of unwrapping it as an empty saved account.
 const accountClient = createApiClient(BASE_URLS.accounts);
 export const apiClients = {
+  billingRegister: makeTypedClient(createApiClient(bff('billing','http://localhost:3011/api/v1'))),
   crm: makeTypedClient(createApiClient(BASE_URLS.crm)),
   finance: makeTypedClient(createApiClient(BASE_URLS.finance)),
   comms: makeTypedClient(createApiClient(BASE_URLS.comms)),

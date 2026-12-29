@@ -24,7 +24,7 @@ export const recordSources = new Map<string, Mapping>([
     },
   ],
   ['billing-service', { subscriptions: ['SUBSCRIPTION'] }],
-  ['ticket-service', { tickets: ['TICKET', 'ticketNumber'] }],
+  ['ticket-service', { tickets: ['TICKET', 'number'] }],
   ['campaign-service', { campaigns: ['CAMPAIGN'] }],
   ['workflow-service', { workflows: ['WORKFLOW'] }],
 ]);
@@ -39,8 +39,9 @@ export function createdReference(
   const route = collection.exec(path)?.[1];
   const map = recordSources.get(service);
   if (!user?.tenantId || !user.sub || !route || !map || !Object.hasOwn(map, route)) return;
-  const [entityType, field] = map[route]!;
+  const [kind, field] = map[route]!;
   const result = payload as { success?: boolean; data?: Record<string, unknown> } | undefined;
+  const entityType = kind === 'ACTIVITY' && result?.data?.type === 'TASK' ? 'TASK' : kind;
   // CPQ returns { quote, pricing }. Pricing is never a source of record identity.
   const nested = entityType === 'QUOTE' ? result?.data?.quote : undefined;
   const row = nested === undefined ? result?.data : (nested as Record<string, unknown> | null);
@@ -72,5 +73,6 @@ export async function registerReference(
       timeoutMs: 1200,
     });
   // Registration is idempotent on (tenant, type, id), including after a lost response.
-  await send().catch(send);
+  const reply = await send().catch(send) as {success?:boolean;data?:{code?:string}};
+  if (reply?.success !== true || !reply.data?.code) throw new Error('Missing filing confirmation');
 }

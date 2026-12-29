@@ -1,3 +1,4 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
@@ -106,6 +107,7 @@ await app.register(rateLimit, {
  */
 app.addHook('preHandler', requestTenantScopeHook());
 
+registerReferenceRepair(app, 'workflow-service', scopedPrisma);
 registerHealthRoutes(app, 'workflow-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
 

@@ -4,11 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Page from './page';
 
 const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), write: false, roles: ['SUPER_ADMIN'] }));
-vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture } }));
+vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture, crm:fixture } }));
 vi.mock('@/stores/auth.store', () => ({
-  useAuthStore: (select: (state: object) => unknown) => select({
+  useAuthStore: Object.assign((select: (state: object) => unknown) => select({
     roles: fixture.roles, tenantId: 'tenant', hasPermission: (grant: string) => grant === 'settings:read' || fixture.write,
-  }),
+  }),{getState:()=>({tenantId:'tenant'})}),
 }));
 
 function page() {
@@ -64,4 +64,17 @@ it('does not give ordinary settings administrators a numbering editor', async ()
   page();
   expect(await screen.findByText('No numbering rule configured.')).toBeTruthy();
   expect(screen.queryByText('Create rule')).toBeNull();
+});
+
+it('resumes a failed group without moving past the cursor', async()=>{
+  fixture.write=true;
+  fixture.get.mockImplementation(async (url:string)=>url.endsWith('/records')?{rows:[],more:false}:[]);
+  fixture.post.mockResolvedValueOnce({checked:10,after:'a10'}).mockRejectedValueOnce(new Error('paused'))
+    .mockResolvedValueOnce({checked:2,after:null});
+  page();
+  fireEvent.click(await screen.findByText('Check references'));
+  fireEvent.click(await screen.findByText('Check next group'));
+  fireEvent.click(await screen.findByText('Retry group'));
+  expect(await screen.findByText(/12 checked/)).toBeInTheDocument();
+  expect(fixture.post).toHaveBeenLastCalledWith('/settings/reference-repair',{entityType:'ACCOUNT',after:'a10'});
 });

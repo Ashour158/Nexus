@@ -97,6 +97,7 @@ export async function registerCodingRoutes(
           }
           const parsed = CreateCodingRuleSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          if ((parsed.data.nextSequence ?? 1) > 999999999) throw new ValidationError('Choose a starting number up to 999999999');
           const jwt = request.user as JwtPayload;
           const row = await service.createCodingRule(jwt.tenantId, parsed.data);
           return reply.code(201).send({ success: true, data: row });
@@ -125,6 +126,7 @@ export async function registerCodingRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const parsed = UpdateCodingRuleSchema.safeParse(request.body);
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
+          if ((parsed.data.nextSequence ?? 1) > 999999999) throw new ValidationError('Choose a starting number up to 999999999');
           const jwt = request.user as JwtPayload;
           const row = await service.updateCodingRule(jwt.tenantId, id, parsed.data);
           return reply.send({ success: true, data: row });

@@ -63,6 +63,41 @@ async function check(browser, surface, role, lang) {
     assert(result.locale?.startsWith(lang));
     assert.equal(result.direction,lang==='ar'?'rtl':'ltr');
     if (result.status === 200) assert(result.submitted);
+    if(process.env.PILOT_WALK==='1' && !negative && lang==='en' && !portal){
+      const routes=surface===1 ? ['/profile', ...(['admin','super_admin'].includes(role)?['/settings/sla']:[])] :
+        ['/settings/profile', ...(['super_admin','admin','sales_rep','sales_manager'].includes(role)?['/contacts/new']:[])];
+      result.pages=[];
+      for(const route of routes){
+        stage=route;
+        const entry={route,failures:[]};
+        result.pages.push(entry);
+        const capture=r=>{
+          const path=new URL(r.url()).pathname;
+          if(r.status()>=400 && path.includes('/api/'))entry.failures.push(r.status());
+        };
+        p.on('response',capture);
+        try{
+          const res=await p.goto(route,{waitUntil:'domcontentloaded'});
+          entry.http=res?.status();
+          assert(res?.ok());
+          await p.waitForTimeout(1800);
+          assert.equal(new URL(p.url()).pathname,route);
+          const content=await p.locator('body').innerText();
+          assert(content.trim().length>35 && !/Application error|Internal Server Error|This page could not be found/i.test(content));
+          if(route==='/contacts/new') {
+            const choose=p.locator('select').filter({has:p.locator('option[value="INDIVIDUAL"]')}).first();
+            await choose.selectOption('INDIVIDUAL',{timeout:8000});
+            assert.equal(await choose.inputValue(),'INDIVIDUAL');
+            await choose.selectOption('ORGANIZATION');
+            assert.equal(await choose.inputValue(),'ORGANIZATION');
+          }
+          if(route==='/settings/profile') assert(content.includes('My Profile'));
+          if(route==='/settings/sla') assert(content.includes('Service levels'));
+          entry.pass=entry.failures.length===0;
+        } catch {entry.pass=false;} finally {p.off('response',capture);}
+      }
+      assert(result.pages.every(page=>page.pass));
+    }
     result.pass=true;
   } catch (err) {result.failedAt=stage;result.failure=err.name} finally {
     result.elapsedMs=Date.now()-start;
@@ -76,7 +111,9 @@ async function check(browser, surface, role, lang) {
  try{
    const filter=process.argv.slice(2);
    for (const v of filter) assert(groups.some((g,s)=>g.some(role=>v===s+'-'+role)), 'Invalid pilot role');
-   for (const lang of ['en','ar']) for(let i=0;i<10;i++)for(const [s,roles] of groups.entries()){
+   const langs = process.env.PILOT_LANGUAGE ? [process.env.PILOT_LANGUAGE] : ['en','ar'];
+   assert(langs.every(lang=>['en','ar'].includes(lang)));
+   for (const lang of langs) for(let i=0;i<10;i++)for(const [s,roles] of groups.entries()){
      if(roles[i] && (!filter.length||filter.includes(s+'-'+roles[i]))) await check(browser,s,roles[i],lang);
    }
  }finally{await browser.close()}

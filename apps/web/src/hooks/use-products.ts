@@ -21,6 +21,7 @@ export interface Product {
   unitAr?: string | null;
   sku: string;
   listPrice: string;
+  customFields?:Record<string,unknown> | null;
   currency: string;
   billingType?: string;
   billingPeriod?: string | null;

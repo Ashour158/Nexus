@@ -145,6 +145,10 @@ export function useInviteUser() {
 }
 
 export interface SendInvitationInput {
+  departmentId?: string;
+  levelId?: string;
+  managerId?: string;
+  jobTitle?: string;
   email: string;
   firstName?: string;
   lastName?: string;

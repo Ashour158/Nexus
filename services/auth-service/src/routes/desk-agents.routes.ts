@@ -124,7 +124,7 @@ export async function registerDeskAgentRoutes(app:FastifyInstance, db:AuthPrisma
       const where={tenantId,userId:pair.userId};
       const now=new Date();
       if(action==='revoke') {
-        if(!(await tx.serviceAgentGrant.updateMany({where:{...where,revokedAt:null},data:{revokedAt:now}})).count) return false;
+        if(!(await tx.serviceAgentGrant.updateMany({where:{tenantId,userId:pair.userId,revokedAt:null},data:{revokedAt:now}})).count) return false;
       } else {
         if(!await tx.user.findFirst({where:{...eligibility(w),id:pair.userId},select:{id:true}})) return false;
         if(action==='invite') {
@@ -137,7 +137,7 @@ export async function registerDeskAgentRoutes(app:FastifyInstance, db:AuthPrisma
         } else {
           if(await tx.serviceAgentGrant.count({where:{tenantId,acceptedAt:{not:null},revokedAt:null}})>=w.seats) return false;
           const result=await tx.serviceAgentGrant.updateMany({
-            where:{...matches(w,pair),invitedBy:{not:jwt.sub},revokedAt:null,acceptedAt:null,expiresAt:{gt:now}},
+            where:{...matches(w,pair),tenantId,invitedBy:{not:jwt.sub},revokedAt:null,acceptedAt:null,expiresAt:{gt:now}},
             data:{acceptedAt:now},
           });
           if(result.count!==1) return false;

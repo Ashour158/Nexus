@@ -31,6 +31,7 @@ import { registerWorkspace } from './session-auth.js';
 
 function createPrisma() {
   const prisma: any = {
+    company:{create:vi.fn(async()=>({}))},
     tenantEntitlement: { create: vi.fn(async () => ({})) },
     tenant: {
       findUnique: vi.fn(async () => null),
@@ -81,6 +82,16 @@ const INPUT = {
 describe('registerWorkspace provisioning', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('seeds an isolated business line with matching company and owner clock',async()=>{
+    const prisma=createPrisma();
+    const org={kind:'business_line' as const,timezone:'Africa/Cairo',country:'Egypt',legalName:'Example Holdings',industry:'Manufacturing'};
+    await registerWorkspace(keyStore,prisma,request,{...INPUT,organization:org},{});
+    const tenant=prisma.tenant.create.mock.calls[0][0].data;
+    expect(tenant.settings).toMatchObject({workspaceKind:org.kind,workspace:{businessTimezone:org.timezone}});
+    expect(prisma.company.create.mock.calls[0][0].data).toMatchObject({tenantId:tenant.id,name:INPUT.companyName,legalName:org.legalName,timezone:org.timezone});
+    expect(prisma.user.create.mock.calls[0][0].data).toMatchObject({tenantId:tenant.id,timezone:org.timezone});
   });
 
   it('provisions the configured six-metric plan in the signup transaction', async () => {

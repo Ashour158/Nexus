@@ -79,14 +79,17 @@ export function evaluateCondition(
   cond: JourneyCondition,
   context: Record<string, unknown>
 ): boolean {
-  if (!cond.field || !cond.operator) return true;
+  if (!cond?.field || !cond.operator) return false;
   const actual = readField(context, cond.field);
+  if (actual === undefined || actual === null) return false;
   const expected = cond.value;
+  const same = (v:unknown)=>actual === v || (typeof v==='string' &&
+    (typeof actual==='boolean' || typeof actual==='number') && String(actual)===v);
   switch (cond.operator) {
     case 'eq':
-      return actual === expected;
+      return same(expected);
     case 'neq':
-      return actual !== expected;
+      return !same(expected);
     case 'gt':
       return Number(actual) > Number(expected);
     case 'gte':
@@ -98,9 +101,9 @@ export function evaluateCondition(
     case 'contains':
       return String(actual).includes(String(expected));
     case 'in':
-      return Array.isArray(expected) && (expected as unknown[]).includes(actual);
+      return Array.isArray(expected) && (expected as unknown[]).some(same);
     default:
-      return true;
+      return false;
   }
 }
 

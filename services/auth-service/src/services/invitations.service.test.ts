@@ -62,6 +62,8 @@ function createMockPrisma() {
       findFirst: vi.fn(async () => null),
       create: vi.fn(async () => ({ id: 'usr_new', tenantId: TENANT, email: 'new.person@example.com' })),
     },
+    department: { findFirst:vi.fn(async()=>({id:'dept'})) },
+    level: { findFirst:vi.fn(async()=>({id:'level'})) },
     invitation: {
       count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null),
@@ -115,6 +117,15 @@ describe('createInvitation', () => {
   beforeEach(() => {
     prisma = createMockPrisma();
     service = createService(prisma);
+  });
+
+  it('separates invitation and organization permissions and scopes the placement to this tenant', async()=>{
+    const draft={email:'new@example.com',departmentId:'dept',levelId:'level',jobTitle:'Specialist'};
+    await expect(service.createInvitation(TENANT,ACTOR,draft,['users:invite'])).rejects.toThrow(/user management/i);
+    await service.createInvitation(TENANT,ACTOR,draft,['*']);
+    expect(prisma.department.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{id:'dept',tenantId:TENANT}}));
+    expect(prisma.invitation.create.mock.calls[0][0].data).toMatchObject(draft);
+    expect(prisma.outboxMessage.create.mock.calls[0][0].data.payload).not.toHaveProperty('departmentId');
   });
 
   it('creates a pending invitation, audits it, and queues the email', async () => {
@@ -216,6 +227,23 @@ describe('acceptInvitation', () => {
       ...invitationRow({ tokenHash: hash(token) }),
       tenant: { id: TENANT, slug: 'acme-gulf', name: 'Acme Gulf' },
     });
+  });
+
+  it('creates the approved profile atomically and checks the current manager',async()=>{
+    const placement={departmentId:'dept',levelId:'level',managerId:'boss',jobTitle:'Specialist'};
+    prisma.invitation.findUnique.mockResolvedValueOnce(invitationRow(placement));
+    prisma.user.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({id:'boss'});
+    await service.acceptInvitation(request,validInput,{});
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{id:'boss',tenantId:TENANT,isActive:true}}));
+    expect(prisma.user.create.mock.calls[0][0].data.profile.create).toEqual({...placement,tenantId:TENANT});
+  });
+
+  it('rejects a removed manager and a partially revoked role set', async()=>{
+    prisma.invitation.findUnique.mockResolvedValueOnce(invitationRow({managerId:'removed'}));
+    await expect(service.acceptInvitation(request,validInput,{})).rejects.toThrow(/active manager/i);
+    prisma.invitation.findUnique.mockResolvedValueOnce(invitationRow({roleIds:['role_rep','removed']}));
+    await expect(service.acceptInvitation(request,validInput,{})).rejects.toThrow(/no longer exist/i);
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('creates the membership, consumes the link, and signs the person in', async () => {

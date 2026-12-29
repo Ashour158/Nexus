@@ -183,15 +183,28 @@ export function createCodingService(prisma: MetadataPrisma) {
   async function allocateNextSequence(
     tenantId: string,
     entityType: string,
-    scopeKey: string
+    scopeKey: string,
+    minimum = 1
   ): Promise<number> {
     // Atomic upsert includes the very first two concurrent allocations.
     const result = await prisma.codingSequence.upsert({
       where: { tenantId_entityType_scopeKey: { tenantId, entityType, scopeKey } },
-      create: { tenantId, entityType, scopeKey, nextValue: 2 },
+      create: { tenantId, entityType, scopeKey, nextValue: minimum + 1 },
       update: { nextValue: { increment: 1 } },
     });
-    return result.nextValue - 1;
+    if (result.nextValue > minimum) return result.nextValue - 1;
+    // A raised starting number must also apply to a scope already in use.
+    // A conditional write reserves the floor once, even with competing writers.
+    const reserved = await prisma.codingSequence.updateMany({
+      where:{tenantId,entityType,scopeKey,nextValue:{lte:minimum}},
+      data:{nextValue:minimum+1},
+    });
+    if (reserved.count===1) return minimum;
+    const after = await prisma.codingSequence.update({
+      where: {tenantId_entityType_scopeKey:{tenantId,entityType,scopeKey}},
+      data:{nextValue:{increment:1}},
+    });
+    return after.nextValue-1;
   }
 
   async function registerRecord(tenantId: string, entityType: string, entityId: string,
@@ -278,7 +291,7 @@ export function createCodingService(prisma: MetadataPrisma) {
 
     const tokens = parsePattern(rule.pattern);
     const scopeKey = resolveScopeKey(rule, ctx);
-    const seq = await allocateNextSequence(tenantId, entityType, scopeKey);
+    const seq = await allocateNextSequence(tenantId, entityType, scopeKey, rule.nextSequence);
     const code = renderCode(tokens, rule, seq, ctx);
 
     // Verify uniqueness (race-condition guard)
@@ -287,7 +300,7 @@ export function createCodingService(prisma: MetadataPrisma) {
     });
     if (existing) {
       // Retry once with next sequence
-      const seq2 = await allocateNextSequence(tenantId, entityType, scopeKey);
+      const seq2 = await allocateNextSequence(tenantId, entityType, scopeKey, rule.nextSequence);
       const code2 = renderCode(tokens, rule, seq2, ctx);
       const existing2 = await prisma.codingAllocationLog.findFirst({
         where: { tenantId, entityType, code: code2 },

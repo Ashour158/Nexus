@@ -312,7 +312,8 @@ function recurringPeriodOf(value: unknown): string {
   if (raw === 'MONTHLY' || raw === 'QUARTERLY' || raw === 'ANNUAL' || raw === 'ANNUALLY' || raw === 'YEARLY' || raw === 'WEEKLY') {
     return raw === 'ANNUALLY' || raw === 'YEARLY' ? 'ANNUAL' : raw;
   }
-  return 'MONTHLY';
+  if (!raw) return 'MONTHLY';
+  throw new BusinessRuleError('Choose a supported recurrence before converting this order.');
 }
 
 // Normalizes a billing period into a monthly MRR multiplier.
@@ -362,18 +363,27 @@ async function resolveRecurringLines(
     const lineIsRecurring = String(line.billingType ?? '').toUpperCase() === 'RECURRING';
     if (!isRecurringProduct(product) && !lineIsRecurring) continue;
 
-    const quantity = Number(line.quantity ?? 1) || 1;
-    const unitPrice = Number(
-      line.unitPrice ?? line.listPrice ?? (product ? Number(product.listPrice) : 0) ?? 0
-    );
+    const quantity = Number(line.quantity ?? 1);
+    const unitPrice = Number(line.unitPrice ?? line.listPrice ?? product?.listPrice);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice < 0) {
+      throw new BusinessRuleError('Recurring items require a positive whole quantity and valid price.');
+    }
     const billingPeriod = recurringPeriodOf(
       line.billingPeriod ?? (product ? product.billingPeriod : undefined)
     );
+    const previous = recurring.find(r=>r.productId===productId);
+    if (previous) {
+      if (previous.billingPeriod !== billingPeriod || previous.unitPrice !== unitPrice) {
+        throw new BusinessRuleError('Combine recurring items at the same price and billing period before conversion.');
+      }
+      previous.quantity += quantity;
+      continue;
+    }
     recurring.push({
       productId,
       productName: String(line.productName ?? line.name ?? product?.name ?? productId),
       quantity,
-      unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
+      unitPrice,
       billingPeriod,
     });
   }
@@ -705,7 +715,7 @@ function compactPayload(payload: Record<string, unknown>) {
 }
 
 export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDeps) {
-  const { prisma, producer, quotes, discountRequests, pricingEngine } = deps;
+  const { prisma, quotes, discountRequests, pricingEngine } = deps;
 
   async function emitCommercialEvent(
     ctx: EngineContext,
@@ -766,12 +776,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     // Verified on prod: relay drains this table (150/150 SENT, 0 PENDING).
   }
 
-  // ─── Quote-to-cash: create finance Subscription rows from a converted order ──
-  // finance-service is the system-of-record for subscriptions. For every
-  // recurring product on a converted order we create (idempotently) a
-  // Subscription and emit `subscription.created` on TOPICS.CONTRACTS. All data
-  // is guarded so missing/partial inputs never throw.
+  // An order, its subscription lines and all related events must commit together.
   async function createSubscriptionsForOrder(
+    tx: Prisma.TransactionClient,
     ctx: EngineContext,
     quote: {
       id: string;
@@ -783,7 +790,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     order: { id: string; orderNumber?: string | null; accountId: string; currency?: string | null }
   ): Promise<void> {
     const tenantId = actor(ctx).tenantId;
-    const recurringLines = await resolveRecurringLines(prisma, tenantId, quote.lineItems);
+    const recurringLines = await resolveRecurringLines(tx as FinancePrisma, tenantId, quote.lineItems);
     if (recurringLines.length === 0) return;
 
     const currency = String(order.currency ?? quote.currency ?? 'USD');
@@ -797,20 +804,17 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
       // Idempotency: skip if a subscription for this account+product already
       // exists (the schema enforces @@unique([tenantId, accountId, productId])).
-      const existing = await prisma.subscription.findFirst({
+      const existing = await tx.subscription.findFirst({
         where: { tenantId, accountId: order.accountId, productId: line.productId },
       });
       if (existing) {
         const existingFields = customFieldsOf(existing.customFields);
         // Already linked to this order → nothing to do (idempotent replay).
         if (String(existingFields.sourceOrderId ?? '') === order.id) continue;
-        // Belongs to another order → do not clobber; skip to stay additive.
-        continue;
+        throw new BusinessRuleError('This account already has a subscription for this product. Review it before creating another order.');
       }
 
-      let subscription: Awaited<ReturnType<typeof prisma.subscription.create>>;
-      try {
-        subscription = await prisma.subscription.create({
+      const subscription = await tx.subscription.create({
           data: {
             tenantId,
             accountId: order.accountId,
@@ -834,12 +838,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             } as Prisma.InputJsonValue,
           },
         });
-      } catch (err) {
-        // Unique-constraint race (concurrent conversion) → treat as created.
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
-        throw err;
-      }
-
       await emitCommercialEvent(ctx, {
         topic: TOPICS.CONTRACTS,
         type: 'subscription.created',
@@ -864,7 +862,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           sourceQuoteId: quote.id,
           sourceQuoteNumber: quote.quoteNumber ?? null,
         },
-      });
+      }, tx);
     }
   }
 
@@ -3011,6 +3009,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'CANCELLED' } } })) {
           throw new BusinessRuleError('Reconcile active invoices and deliveries before cancelling this order.');
         }
+        if (await tx.subscription.findFirst({ where: {
+          tenantId, accountId: order.accountId, customFields: { path: ['sourceOrderId'], equals: order.id },
+          status: { notIn: ['CANCELLED','EXPIRED'] },
+        } })) throw new BusinessRuleError('Cancel the linked subscription before cancelling this order.');
         const updated = await tx.salesOrder.update({
           where: { id: order.id, tenantId, status: current, updatedAt: order.updatedAt },
           data: {
@@ -3158,6 +3160,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           // capped promo throws here and rolls the whole conversion back.
           await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
           await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
+          await createSubscriptionsForOrder(tx, ctx, quote, created);
           await emitCommercialEvent(ctx, {
             type: 'quote.converted_to_order',
             aggregateType: 'quote',
@@ -3184,22 +3187,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           });
           return result;
         }, replay);
-
-        // ─── Quote-to-cash handoff (finance = system-of-record) ─────────────
-        // For orders carrying recurring products, materialize finance
-        // Subscription rows and publish `subscription.created` so downstream
-        // satellites (billing/Stripe) can mirror the SoR. Fully guarded: a
-        // failure here must never roll back an otherwise-successful conversion.
-        try {
-          await createSubscriptionsForOrder(ctx, quote, order);
-        } catch (err) {
-          // Best-effort: log-and-continue. The order + quote conversion stand.
-          producer.publish(TOPICS.CONTRACTS, {
-            type: 'subscription.creation_failed',
-            tenantId: actor(ctx).tenantId,
-            payload: { orderId: order.id, quoteId: quote.id, error: err instanceof Error ? err.message : String(err) },
-          }).catch(() => undefined);
-        }
 
         return order;
       } catch (error) {

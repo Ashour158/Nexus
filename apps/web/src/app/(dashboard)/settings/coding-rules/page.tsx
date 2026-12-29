@@ -10,7 +10,7 @@ import { PermissionDenied } from '@/components/ui/permission-denied';
 
 type Rule = {
   id: string; name: string; prefix: string; pattern: string; separator: string;
-  isActive: boolean; resetPolicy: string; sequenceScope: string;
+  nextSequence?:number; isActive: boolean; resetPolicy: string; sequenceScope: string;
 };
 
 const modules: Record<string, string> = {
@@ -68,13 +68,14 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
   const [prefix, setPrefix] = useState(saved?.prefix ?? entity.slice(0,3));
   const [separator, setSeparator] = useState(saved?.separator ?? '-');
   const [pattern, setPattern] = useState(saved?.pattern ?? formats[0].pattern);
+  const [minimum,setMinimum]=useState(saved?.nextSequence ?? 1);
   const [active, setActive] = useState(saved?.isActive ?? true);
   const preview = useMutation({
     mutationFn: () => api.post<{ previewCode: string }>('/coding-rules/' + saved!.id + '/preview', { sampleInputs: {} }),
   });
   const save = useMutation({
     mutationFn: async () => {
-      const body = { name: name.trim(), prefix: prefix.trim(), separator, pattern, isActive: active };
+      const body = { name: name.trim(), prefix: prefix.trim(), separator, pattern, nextSequence:minimum, isActive: active };
       if (saved) return api.patch('/coding-rules/' + saved.id, body);
       return api.post('/coding-rules', { ...body, entityType: entity, sequenceScope: 'TENANT',
         resetPolicy: 'NEVER', isRequired: false, isManualOverrideAllowed: true });
@@ -82,10 +83,10 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
     onSuccess: () => qc.invalidateQueries({ queryKey: ['account-coding-rules'] }),
   });
   const known = formats.find(f => f.pattern === pattern);
-  const sample = [prefix.trim(), pattern.includes('{YYYY}') && String(new Date().getUTCFullYear()), pattern.includes('{MM}') && '01', '000001']
+  const sample = [prefix.trim(), pattern.includes('{YYYY}') && String(new Date().getUTCFullYear()), pattern.includes('{MM}') && String(new Date().getUTCMonth()+1).padStart(2,'0'), String(minimum).padStart(6,'0')]
     .filter(Boolean).join(separator);
   const conflict = Boolean(active && anotherActive && !saved?.isActive);
-  const valid = Boolean(name.trim() && (known || pattern === saved?.pattern) && !conflict);
+  const valid = Boolean(Number.isInteger(minimum) && minimum>0 && minimum<=999999999 && name.trim() && (known || pattern === saved?.pattern) && !conflict);
   return (
     <form className="space-y-4 rounded-lg border border-outline-variant bg-surface p-5"
       onSubmit={e => { e.preventDefault(); if (write && valid && !save.isPending) save.mutate(); }}>
@@ -96,6 +97,9 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
           {saved && !formats.some(f => f.pattern === saved.pattern) && <option value={saved.pattern}>{saved.pattern}</option>}
           {formats.map(f => <option key={f.pattern} value={f.pattern}>{f.label}</option>)}
         </select></label>
+        <label>Starting number<input className={field} type="number" min={1} max={999999999} step={1} required
+          value={minimum || ''} onChange={e=>setMinimum(Number(e.target.value))} />
+          <span className="text-xs text-on-surface-variant">Existing sequences can advance but never move backwards.</span></label>
         <label>Separator<input className={field} maxLength={5} value={separator} onChange={e => setSeparator(e.target.value)} /></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} />Active</label>
       </fieldset>

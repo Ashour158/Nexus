@@ -1,4 +1,5 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
 
 import { useContext } from 'react';
 import { NavigationLocale } from '@/components/layout/navigation-locale';
@@ -113,6 +114,7 @@ function DealDetailPageContent() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const canRequestDiscount = useAuthStore(s => s.hasPermission('quotes:read') && s.hasPermission('quotes:update'));
+  const canReadQuotes = useAuthStore(s => s.hasPermission('quotes:read'));
   const canCreateQuote = useAuthStore(s => s.hasPermission('quotes:create'));
   const canAudit=useAuthStore(s=>s.hasPermission('settings:read'));
   const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
@@ -409,6 +411,9 @@ function DealDetailPageContent() {
           )}
           {tab === 'orders' && <CommercialTab kind="orders" dealId={dealId} />}
           {tab === 'documents' && (
+            <div className="space-y-4">
+            {canReadQuotes && <CommercialTab kind="quotes" dealId={dealId} />}
+            {(library.isError || documentsQuery.isError) && <p role="alert">Some linked files are unavailable. <button className="underline" onClick={()=>{void library.refetch();void documentsQuery.refetch();}}>Retry</button></p>}
             <DocumentsTab
               rows={[...storedFiles, ...unwrapRows<AnyRecord>(documentsQuery.data)]}
               isLoading={library.isLoading || documentsQuery.isLoading}
@@ -416,6 +421,7 @@ function DealDetailPageContent() {
               isUploading={uploadDocument.isPending}
               onPick={() => fileInputRef.current?.click()}
             />
+            </div>
           )}
           {tab === 'stakeholders' && <StakeholdersTab key={dealId} dealId={dealId} canUpdate={canUpdate} />}
           {tab === 'governance' && (
@@ -814,7 +820,7 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           {rows.map((doc, index) => (
             <div key={String(doc.id ?? index)} className="flex items-center justify-between p-4 text-sm">
               <div>
-                <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
+                <p className="font-medium text-on-surface">{doc.storageFile === true ? <DownloadDocument id={String(doc.id)} filename={String(doc.fileName)}/> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
               {doc.storageFile === true && <DeleteDocument file={{

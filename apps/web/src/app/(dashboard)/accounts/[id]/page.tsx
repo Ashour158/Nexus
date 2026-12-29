@@ -1,4 +1,5 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
 
 import type { AccountChange } from '@/hooks/account-save';
 import { AccountSaveFeedback } from '../account-save-feedback';
@@ -808,7 +809,7 @@ function DocumentsTab({
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(row.id))+'/content'}>{String(row.fileName)}</a> : String(row.fileName ?? row.name ?? 'Document')}</p>
+                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <DownloadDocument id={String(row.id)} filename={String(row.fileName)}/> : String(row.fileName ?? row.name ?? 'Document')}</p>
                   <p className="mt-1 text-xs text-on-surface-variant">
                     {String(row.mimeType ?? row.type ?? 'file')} · {formatFileSize(row.fileSize ?? row.size)}
                   </p>

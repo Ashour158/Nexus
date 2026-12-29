@@ -1,4 +1,6 @@
 import Fastify from 'fastify';
+import { registerKitsRoutes } from '../routes/kits.routes.js';
+import { registerSubscriptionsRoutes } from '../routes/subscriptions.routes.js';
 import { approvalPolicy } from '../services/quote-pricing.js';
 import { registerInternalRatesRoutes } from '../routes/internal-rates.routes.js';
 import { createTestEngineContext } from '@nexus/domain-core';
@@ -97,7 +99,36 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       // Exercise the local credit check regardless of the host's CRM_SERVICE_URL.
       await db.accountCreditProfile.create({ data: { tenantId, accountId: 'buyer', currency: 'USD', creditLimit: '500' } });
       const policy = await approvalPolicy(db, tenantId, { currency: 'USD', subtotal: 100, total: 100, discountAmount: 0 });
+      const recurring = await db.product.create({ data: {
+        tenantId, name:'Support', sku:'RECURRING', currency:'USD', listPrice:50,
+        billingPeriod:'QUARTERLY', billingType:'RECURRING',
+      } });
+      const catalog=Fastify();
+      catalog.addHook('onRequest',async request=>{request.user={tenantId,sub:actor.userId,
+        permissions:['products:read','products:create','products:update','products:delete']} as never;});
+      await registerKitsRoutes(catalog,db);
+      try {
+        const payload={name:'Premier',currency:'USD',listPrice:100,items:[{productId:recurring.id,quantity:2}]};
+        const url='/api/v1/product-kits';
+        const create=await catalog.inject({method:'POST',url,payload});
+        expect(create.statusCode,create.body).toBe(201);
+        const itemUrl=url+'/'+create.json().data.id;
+        const rows=(await catalog.inject(url)).json().data;
+        expect(rows[0].items[0].product.name).toBe('Support');
+        for (const invalid of [{currency:'EUR'}, {items:[{productId:randomUUID()}]}, {items:[...payload.items,...payload.items]}]) {
+          const result=await catalog.inject({method:'PATCH',url:itemUrl,payload:invalid});
+          expect(result.statusCode).toBeGreaterThanOrEqual(400);
+        }
+        expect(await db.productKitItem.count({where:{tenantId}})).toBe(1);
+        const update=await catalog.inject({method:'PATCH',url:itemUrl,payload:{...payload,name:'Updated'}});
+        expect(update.statusCode,update.body).toBe(200);
+        const removed=await catalog.inject({method:'DELETE',url:itemUrl});
+        expect(removed.statusCode,removed.body).toBe(200);
+        expect((await catalog.inject(url)).json().data).toEqual([]);
+        expect(await db.outboxMessage.count({where:{tenantId,aggregateType:'product_kit'}})).toBe(3);
+      } finally {await catalog.close();}
       const quote = await db.quote.create({ data: {
+        lineItems: [1,2].map(() => ({ productId:recurring.id, quantity:1, unitPrice:50 })),
         approvalLevel: 1, requiredApprovalLevel: 1, version: 4,
         pricingBreakdown: { ...policy, approvalRequestId: 'request', approvalVersion: 1,
           approvedDecision: { requestId: 'request', version: 1, approvedById: 'manager' } },
@@ -113,6 +144,8 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         quote.id, { idempotencyKey: key },
       );
       await expect(convert('one')).rejects.toThrow('Simulated outbox interruption');
+      expect(await db.subscription.count({where:{tenantId}})).toBe(0);
+      expect(await db.outboxMessage.count({where:{tenantId,eventType:'subscription.created'}})).toBe(0);
       expect(await db.salesOrder.count({ where: { tenantId } })).toBe(0);
       expect(await db.cpqTransitionLedger.count({ where: { tenantId } })).toBe(0);
       expect(await db.quote.findFirst({ where: { tenantId, id: quote.id } })).toMatchObject({ status: 'ACCEPTED', version: 4 });
@@ -130,6 +163,19 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       });
       expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'quote.converted_to_order' } })).toBe(1);
       const ctx = createTestEngineContext({ audit: { actor, source: 'api', requestId: 'cancel' } });
+      expect(await db.outboxMessage.count({where:{tenantId,eventType:'subscription.created'}})).toBe(1);
+      const sub = await db.subscription.findFirstOrThrow({where:{tenantId}});
+      expect(sub.quantity).toBe(2);
+      expect(sub.arr.toString()).toBe('400');
+      await expect(commercial.cancelOrder(ctx, order.id, 'Premature')).rejects.toThrow('linked subscription');
+      const billing = Fastify();
+      billing.addHook('onRequest',async request=>{request.user={tenantId,sub:actor.userId,permissions:['invoices:update']} as never;});
+      await registerSubscriptionsRoutes(billing,db);
+      try {
+        const cancel=()=>billing.inject({method:'POST',url:'/api/v1/subscriptions/'+sub.id+'/cancel',payload:{reason:'Reissue'}});
+        for (const response of await Promise.all([cancel(),cancel()])) expect(response.statusCode,response.body).toBe(200);
+        expect(await db.outboxMessage.count({where:{tenantId,eventType:'subscription.cancelled'}})).toBe(1);
+      } finally { await billing.close(); }
       await Promise.all(['Reissue with a new accepted revision', 'Retry'].map(reason =>
         commercial.cancelOrder(ctx, order.id, reason)));
       expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'order.cancelled' } })).toBe(1);
@@ -139,7 +185,7 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
       })).toMatchObject({ status: 'FAILED', error: { message: expect.stringMatching(/accepted/) } });
       await expect(convert('premature')).rejects.toThrow(/previously failed/);
       // A cancellation alone cannot authorize a replacement. Seed a fresh acceptance.
-      await db.quote.update({ where: { id: quote.id, tenantId }, data: { version: 6, status: 'ACCEPTED' } });
+      await db.quote.update({ where: { id: quote.id, tenantId }, data: { version: 6, status: 'ACCEPTED',lineItems:[{productId:'replacement-item',quantity:1,unitPrice:100}] } });
       await db.quoteRevision.create({ data: {
         tenantId, quoteId: quote.id, version: 6, status: 'ACCEPTED', reason: 'new acceptance', snapshot: {},
       } });

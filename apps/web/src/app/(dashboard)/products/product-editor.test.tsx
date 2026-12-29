@@ -34,3 +34,14 @@ it('updates without resetting pricing rules, custom fields or price tiers', () =
   expect(change).toMatchObject({ id: 'p', data: { currency: 'EGP', listPrice: 450, cost: 0, taxable: false } });
   for (const key of ['pricingRules', 'customFields', 'priceTiers']) expect(change.data).not.toHaveProperty(key);
 });
+
+it('preserves existing metadata when changing sales dates',()=>{
+  render(<ProductEditor product={{ id:'abc',name:'Plan',sku:'S',currency:'USD',listPrice:'5',customFields:{support:'priority'} }}/>);
+  fireEvent.change(screen.getByLabelText('Sales start'),{target:{value:'2030-02-01'}});
+  fireEvent.change(screen.getByLabelText('Sales end'),{target:{value:'2030-01-01'}});
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(screen.getByRole('alert').textContent).toContain('end on or after');
+  fireEvent.change(screen.getByLabelText('Sales end'),{target:{value:'2031-01-01'}});
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(update.mock.calls.at(-1)?.[0].data.customFields).toEqual({support:'priority',salesStart:'2030-02-01',salesEnd:'2031-01-01'});
+});

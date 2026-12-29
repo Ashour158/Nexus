@@ -264,6 +264,7 @@ function slugifyWorkspace(name: string): string {
 }
 
 export interface RegisterWorkspaceInput {
+  organization?:{ kind:'company'|'business_line'; legalName?:string;industry?:string;country?:string;timezone:string };
   companyName: string;
   email: string;
   password: string;
@@ -328,8 +329,19 @@ export async function registerWorkspace(
     async (tx) => {
       const client = tx as unknown as AuthPrisma;
       const tenant = await client.tenant.create({
-        data: { id: newTenantId, slug, name: companyName },
+        data: { id: newTenantId, slug, name: companyName,
+          ...(input.organization && {settings:{
+            workspaceKind:input.organization.kind,
+            workspace:{businessTimezone:input.organization.timezone},
+          }}),
+        },
       });
+      if (input.organization) {
+        const { legalName,industry,country,timezone } = input.organization;
+        await client.company.create({data:{
+          tenantId:tenant.id,name:companyName,legalName:legalName ?? companyName,industry,country,timezone,
+        }});
+      }
       if (entitlement) {
         await client.tenantEntitlement.create({ data: { tenantId: tenant.id, ...entitlement } });
       }
@@ -354,6 +366,7 @@ export async function registerWorkspace(
           firstName,
           lastName,
           keycloakId: `local:${tenant.id}:${email}`,
+          ...(input.organization && {timezone:input.organization.timezone}),
           passwordHash,
           emailVerified: true,
           isActive: true,

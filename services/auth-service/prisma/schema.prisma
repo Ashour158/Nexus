@@ -82,6 +82,11 @@ model Invitation {
   email         String
   firstName     String?
   lastName      String?
+  // Validated at issue and again at acceptance, independently of the invited roles.
+  departmentId  String?
+  levelId       String?
+  managerId     String?
+  jobTitle      String?
   /// Roles the invitee receives on acceptance. Resolved against this tenant's
   /// Role rows when the invitation is created, so a deleted role cannot grant
   /// anything later.

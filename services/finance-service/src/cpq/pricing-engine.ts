@@ -1,3 +1,4 @@
+import { productAvailability } from '../services/product-window.js';
 import { resolveAccountTax } from '../lib/account-tax.js';
 import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
@@ -299,6 +300,8 @@ export class CpqPricingEngine {
       include: { priceTiers: true },
     });
     for (const row of rawProducts) {
+      const unavailable = productAvailability(row.customFields);
+      if (unavailable) throw new BusinessRuleError(row.name+' — '+unavailable);
       if (row.currency && row.currency !== req.currency) {
         throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
       }

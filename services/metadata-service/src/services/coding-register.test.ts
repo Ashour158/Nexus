@@ -19,3 +19,18 @@ it('adopts a previously allocated account number without consuming a second sequ
   const svc=createCodingService(db as unknown as Parameters<typeof createCodingService>[0]);
   expect((await svc.registerRecord('t','ACCOUNT','id','user','ACC-3')).code).toBe('ACC-3');
 });
+
+it('applies the starting number on new and running scopes without reusing a number',async()=>{
+  const rule={id:'r',nextSequence:205,pattern:'{PREFIX}{SEQ:4}',prefix:'Q',separator:'-',sequenceScope:'TENANT',resetPolicy:'NEVER'};
+  const seq={upsert:vi.fn().mockResolvedValueOnce({nextValue:3}).mockResolvedValueOnce({nextValue:4}).mockResolvedValueOnce({nextValue:208}),
+    updateMany:vi.fn().mockResolvedValueOnce({count:1}).mockResolvedValueOnce({count:0}),
+    update:vi.fn().mockResolvedValue({nextValue:207})};
+  const db={codingRule:{findFirst:vi.fn().mockResolvedValue(rule)},codingSequence:seq,codingAllocationLog:{findFirst:vi.fn().mockResolvedValue(null)}};
+  const svc=createCodingService(db as unknown as Parameters<typeof createCodingService>[0]);
+  const issue=()=>svc.allocateCode('t','QUOTE',{tenantId:'t'});
+  expect((await issue()).code).toBe('Q-0205');
+  expect(seq.upsert.mock.calls[0][0].create.nextValue).toBe(206);
+  expect((await issue()).code).toBe('Q-0206');
+  expect((await issue()).code).toBe('Q-0207');
+  expect(seq.updateMany).toHaveBeenCalledTimes(2);
+});

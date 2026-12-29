@@ -1,6 +1,7 @@
 'use client';
 
 import { passwordHint, registrationError } from './feedback';
+import { industries, countries } from '@/lib/profile-options';
 import { NexusMark } from '@/components/ui/nexus-mark';
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -21,6 +22,7 @@ import { establishSession } from '@/lib/auth-session';
 export default function RegisterPage() {
   const router = useRouter();
   const setSession = useAuthStore((s) => s.setSession);
+  const [org,organization]=useState({kind:'company',legalName:'',industry:'',country:'',timezone:'UTC'});
   const [companyName, setCompanyName] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -50,6 +52,8 @@ export default function RegisterPage() {
         error?: unknown;
       }>(`${authUrl}/auth/register`, {
         companyName,
+        organization:{kind:org.kind,legalName:org.legalName.trim()||undefined,
+          industry:org.industry||undefined,country:org.country||undefined,timezone:org.timezone},
         email,
         password,
         firstName,
@@ -102,6 +106,26 @@ export default function RegisterPage() {
               />
             )}
           </FormField>
+          <label className="block text-sm font-medium">Workspace type
+            <select className="mt-1 w-full rounded-md border bg-surface p-2" value={org.kind} onChange={e=>organization({...org,kind:e.target.value})}>
+              <option value="company">Independent company</option>
+              <option value="business_line">Separate business line</option>
+            </select>
+          </label>
+          <p className="text-xs text-on-surface-variant">Every workspace has separate users, permissions and records. A parent name does not share data.</p>
+          <details open={org.kind==='business_line'}>
+            <summary className="cursor-pointer font-medium">Company details and time zone</summary>
+            <label className="mt-3 block text-sm">{org.kind==='business_line'?'Parent legal company name':'Registered company name'}
+              <Input maxLength={120} minLength={2} required={org.kind==='business_line'} value={org.legalName} onChange={e=>organization({...org,legalName:e.target.value})}/>
+            </label>
+            {([['country','Country',countries],['industry','Industry',industries],['timezone','Time zone',
+              [...new Set(['UTC',...Intl.supportedValuesOf('timeZone')])].map(value=>({value,label:value}))]] as const)
+              .map(([key,label,choices])=><label key={key} className="mt-3 block text-sm">{label}
+              <select className="mt-1 block w-full rounded border bg-surface p-2" value={org[key]} onChange={e=>organization({...org,[key]:e.target.value})}>
+                {key!=='timezone' && <option value="">Choose later</option>}
+                {choices.map(({value,label})=><option value={value} key={value}>{label}</option>)}
+              </select></label>)}
+          </details>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormField label="First name" required>
               {({ id }) => (

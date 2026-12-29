@@ -37,7 +37,7 @@ export interface JourneyStep {
   type: JourneyStepType;
   config: Record<string, unknown>;
   nextStepId?: string | null;
-  branches?: { label: string; nextStepId?: string | null }[];
+  branches?: { label?: string; condition?: 'default' | 'else' | {field?:string;operator?:string;value?:unknown}; nextStepId?: string | null }[];
 }
 
 export interface JourneyEntryTrigger {

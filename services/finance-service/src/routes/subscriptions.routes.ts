@@ -3,7 +3,6 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   NotFoundError,
-  BusinessRuleError,
   PERMISSIONS,
   requirePermission,
   ValidationError,
@@ -123,48 +122,49 @@ export async function registerSubscriptionsRoutes(
           const jwt = request.user as JwtPayload;
           const { id } = IdParam.parse(request.params);
           const body = CancelBody.parse(request.body ?? {});
-          const existing = await prisma.subscription.findFirst({
-            where: { id, tenantId: jwt.tenantId },
-          });
-          if (!existing) throw new NotFoundError('Subscription', id);
-          if (existing.status === 'CANCELLED') {
-            throw new BusinessRuleError('Subscription is already cancelled');
-          }
-          const row = await prisma.subscription.update({
-            where: { id },
-            data: {
-              status: 'CANCELLED',
-              cancelledAt: new Date(),
-              cancelReason: body.reason ?? null,
-              nextBillingDate: null,
-            },
-          });
-          // Durable event via the transactional outbox (same channel the
-          // pipeline used for subscription.created).
-          await prisma.outboxMessage
-            .create({
+          const row = await prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Subscription" WHERE "tenantId"=${jwt.tenantId} AND id=${id} FOR UPDATE`;
+            const existing = await tx.subscription.findFirst({
+              where: { id, tenantId: jwt.tenantId },
+            });
+            if (!existing) throw new NotFoundError('Subscription', id);
+            if (existing.status === 'CANCELLED') {
+              return existing;
+            }
+            const row = await tx.subscription.update({
+              where: { id, tenantId:jwt.tenantId, status: existing.status, updatedAt: existing.updatedAt },
               data: {
-                topic: TOPICS.CONTRACTS,
-                key: row.id,
-                payload: {
-                  type: 'subscription.cancelled',
-                  tenantId: jwt.tenantId,
-                  subscriptionId: row.id,
-                  accountId: row.accountId,
-                  reason: body.reason ?? null,
-                  occurredAt: new Date().toISOString(),
-                } as never,
-                tenantId: jwt.tenantId,
-                aggregateType: 'subscription',
-                aggregateId: row.id,
-                eventType: 'subscription.cancelled',
-                status: 'PENDING',
-                retryCount: 0,
+                status: 'CANCELLED',
+                cancelledAt: new Date(),
+                cancelReason: body.reason ?? null,
+                nextBillingDate: null,
               },
-            })
-            .catch((err: unknown) =>
-              console.error('[subscriptions.routes] outbox write failed', err)
-            );
+            });
+            // Durable event via the transactional outbox (same channel the
+            // pipeline used for subscription.created).
+            await tx.outboxMessage
+              .create({
+                data: {
+                  topic: TOPICS.CONTRACTS,
+                  key: row.id,
+                  payload: {
+                    type: 'subscription.cancelled',
+                    tenantId: jwt.tenantId,
+                    subscriptionId: row.id,
+                    accountId: row.accountId,
+                    reason: body.reason ?? null,
+                    occurredAt: new Date().toISOString(),
+                  } as never,
+                  tenantId: jwt.tenantId,
+                  aggregateType: 'subscription',
+                  aggregateId: row.id,
+                  eventType: 'subscription.cancelled',
+                  status: 'PENDING',
+                  retryCount: 0,
+                },
+              });
+            return row;
+          });
           return reply.send({ success: true, data: row });
         }
       );

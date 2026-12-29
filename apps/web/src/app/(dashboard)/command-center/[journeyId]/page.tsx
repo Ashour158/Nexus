@@ -36,7 +36,7 @@ const STEP_HINTS: Record<JourneyStepType, string> = {
   ACTION: 'Run an internal action / webhook',
   EMAIL: 'Send an email',
   CONDITION: 'Branch on a field condition',
-  BRANCH: 'Split into labelled branches',
+  BRANCH: 'First matching rule wins. Use Exit to end each path.',
   GOAL: 'Mark a conversion goal',
   EXIT: 'End the journey',
 };
@@ -171,6 +171,7 @@ function JourneyEditorPageContent() {
         </div>}
       </div>
 
+      <datalist id="journey-fields">{['amount','status','industry','country','source','priority','currency','stageId'].map(field=><option key={field} value={field}/>)}</datalist>
       {/* Entry trigger */}
       <section className="mb-6 rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-on-surface-variant">Entry trigger</h2>
@@ -205,7 +206,7 @@ function JourneyEditorPageContent() {
                   </div>
                   <div className="flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Select value={step.type} onChange={(e) => updateStep(step.id, { type: e.target.value as JourneyStepType })} className="w-40">
+                      <Select value={step.type} onChange={(e) => updateStep(step.id, { type: e.target.value as JourneyStepType, config:{}, branches:[], nextStepId:null })} className="w-40">
                         {JOURNEY_STEP_TYPES.map((t) => (
                           <option key={t} value={t}>{t}</option>
                         ))}
@@ -213,7 +214,9 @@ function JourneyEditorPageContent() {
                       <span className="text-xs text-on-surface-variant">{STEP_HINTS[step.type]}</span>
                       <button type="button" onClick={() => removeStep(step.id)} className="ml-auto rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-error" aria-label="Remove step"><Trash2 className="h-4 w-4" /></button>
                     </div>
-                    <StepConfig canEmail={['contact','lead'].includes(draft.entityType)} step={step} onChange={(config) => updateStep(step.id, { config })} />
+                    {step.type==='BRANCH' || (step.type==='CONDITION' && !!step.branches?.length)
+                      ? <BranchEditor step={step} steps={draft.steps} change={branches=>updateStep(step.id,{branches,nextStepId:null})}/>
+                      : <StepConfig canEmail={['contact','lead'].includes(draft.entityType)} step={step} onChange={(config) => updateStep(step.id, { config })} />}
                   </div>
                 </div>
               </li>
@@ -332,18 +335,47 @@ function StepConfig({ step, onChange, canEmail }: { canEmail: boolean; step: Jou
           {step.config.action === 'http' && <Input placeholder="https://" value={String(step.config.url ?? '')} onChange={e => set('url', e.target.value)} />}
         </div>
       );
-    case 'BRANCH':
-      return (
-        <div className="mt-3">
-          <label className="mb-1 block text-xs font-medium text-on-surface-variant">Branch labels (comma separated)</label>
-          <Input
-            value={Array.isArray(step.config.labels) ? (step.config.labels as string[]).join(', ') : ''}
-            onChange={(e) => set('labels', e.target.value.split(',').map((s) => s.trim()).filter(Boolean))}
-          />
-        </div>
-      );
     case 'EXIT':
     default:
       return null;
   }
+}
+
+type Paths = NonNullable<JourneyStep['branches']>;
+function BranchEditor({step,steps,change}:{step:JourneyStep;steps:JourneyStep[];change:(branches:Paths)=>void}) {
+  const start=steps.findIndex(s=>s.id===step.id)+1;
+  const destinations=steps.slice(start);
+  const paths:Paths=[...(step.branches??[])];
+  if(step.nextStepId && !paths.some(p=>typeof p.condition==='string'))paths.push({condition:'default',nextStepId:step.nextStepId});
+  const replace=(i:number,patch:Partial<Paths[number]>)=>change(paths.map((p,j)=>i===j?{...p,...patch}:p));
+  return <div className="mt-3 space-y-3">
+    {!destinations.length && <p>Add later steps to choose where each path leads.</p>}
+    {paths.map((path,i)=>{
+      const condition=path.condition;
+      const update=(patch:Record<string,unknown>)=>replace(i,{condition:{...(typeof condition==='object'?condition:{}),...patch}});
+      return <fieldset key={i} className="grid gap-2 rounded border p-3 sm:grid-cols-2">
+        <legend>{typeof condition==='string'?'Otherwise':path.label || 'Rule '+(i+1)}</legend>
+        {typeof condition!=='string' && <>
+          <label>Record field<Input list="journey-fields" value={condition?.field??''} onChange={e=>update({field:e.target.value})}/></label>
+          <label>Comparison<Select value={condition?.operator??''} onChange={e=>update({operator:e.target.value,value:''})}>
+            <option value="">Choose comparison</option>
+            {Object.entries({eq:'Equals',neq:'Does not equal',gt:'Above',gte:'At least',lt:'Below',lte:'At most',contains:'Contains',in:'One of'}).map(([key,title])=><option value={key} key={key}>{title}</option>)}
+          </Select></label>
+          <label>Value {condition?.operator==='in'?'(comma separated)':''}
+            <Input value={Array.isArray(condition?.value)?condition.value.join(', '):String(condition?.value??'')}
+              onChange={e=>update({value:condition?.operator==='in'?e.target.value.split(',').map(v=>v.trim()):e.target.value})}/></label>
+        </>}
+        <label>Continue at<Select value={path.nextStepId??''} onChange={e=>replace(i,{nextStepId:e.target.value})}>
+          <option value="">Choose destination</option>
+          {destinations.map((s,j)=><option key={s.id} value={s.id}>{start+j+1}. {s.type} {String(s.config.subject??s.config.action??'')}</option>)}
+        </Select></label>
+        <button type="button" className="text-start text-error" onClick={()=>change(paths.filter((_,j)=>j!==i))}>Remove path</button>
+      </fieldset>;
+    })}
+    <div className="flex gap-4 text-primary">
+      <button type="button" onClick={()=>change([...paths,{condition:{field:'',operator:'eq',value:''}}])}>Add rule</button>
+      {!paths.some(p=>typeof p.condition==='string') && <button type="button" onClick={()=>change([...paths,{condition:'default'}])}>Add fallback</button>}
+    </div>
+    <p className="text-xs">If no rule matches and no fallback is set, the journey ends.</p>
+  </div>;
 }

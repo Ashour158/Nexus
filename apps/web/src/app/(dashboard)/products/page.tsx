@@ -25,15 +25,7 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 
-type ProductKit = {
-  id: string;
-  name: string;
-  sku?: string;
-  currency: string;
-  listPrice: string | number;
-  items?: unknown[];
-};
-
+import { Kits, useKits } from './kit-editor';
 type Vendor = {
   id: string;
   name: string;
@@ -69,16 +61,7 @@ function ProductCatalog() {
     token ? { Authorization: `Bearer ${token}` } : {};
 
   const productsQuery = useProducts({ page, search, limit: 25 });
-  const kitsQuery = useQuery({
-    queryKey: ['product-kits'],
-    queryFn: async () => {
-      const res = await fetch('/api/finance/product-kits', { headers: authHeaders() });
-      if (!res.ok) throw new Error(`Failed to load product kits (${res.status})`);
-      const json = await res.json();
-      return (json.data ?? []) as ProductKit[];
-    },
-  });
-
+  const kitsQuery = useKits();
   const vendorsQuery = useQuery({
     queryKey: ['vendors'],
     queryFn: async () => {
@@ -253,27 +236,8 @@ function ProductCatalog() {
       )}
 
       {tab === 'kits' ? (
-        <CRMCard title="Product kits" description="Bundled offers priced as a single catalog item." padded={false}>
-          {kits.length === 0 ? (
-            <CRMEmptyState
-              icon={Layers}
-              title="No product kits found"
-              description="Kits group several products into one priced bundle."
-            />
-          ) : (
-            <ul className="divide-y divide-outline-variant">
-              {kits.map((k) => (
-                <li key={k.id} className="px-5 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-on-surface">{k.name}</span>
-                    <span className="text-xs text-on-surface-variant">
-                      {k.currency} {Number(k.listPrice ?? 0).toFixed(2)} · {(k.items as unknown[])?.length ?? 0} items
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+        <CRMCard title="Product kits" description="Group compatible components for faster quoting.">
+          <Kits query={kitsQuery}/>
         </CRMCard>
       ) : null}
 

@@ -1,3 +1,4 @@
+import { productAvailability } from './product-window.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -95,6 +96,7 @@ export function createProductsService(prisma: FinancePrisma) {
       tenantId: string,
       data: CreateProductInput
     ): Promise<ProductWithTiers> {
+      productAvailability(data.customFields);
       const existing = await prisma.product.findFirst({
         where: { tenantId, sku: data.sku },
       });
@@ -140,6 +142,7 @@ export function createProductsService(prisma: FinancePrisma) {
       id: string,
       data: UpdateProductInput
     ): Promise<ProductWithTiers> {
+      productAvailability(data.customFields);
       await loadOrThrow(tenantId, id);
       if (data.sku) {
         const dup = await prisma.product.findFirst({
@@ -175,8 +178,6 @@ export function createProductsService(prisma: FinancePrisma) {
         update.customFields = data.customFields as Prisma.InputJsonValue;
       }
 
-      await prisma.product.update({ where: { id }, data: update });
-
       const priceTiers = data.priceTiers;
       if (priceTiers !== undefined) {
         // Callback form: on the tenant-scoped client an array of delegate calls
@@ -184,6 +185,7 @@ export function createProductsService(prisma: FinancePrisma) {
         // transaction at all (A10). The rows are created one by one rather than
         // with createMany so the statements are the same statements as before.
         await prisma.$transaction(async (tx) => {
+          await tx.product.update({ where: { id, tenantId }, data: update });
           await tx.priceTier.deleteMany({ where: { productId: id } });
           for (const t of priceTiers) {
             await tx.priceTier.create({
@@ -198,6 +200,8 @@ export function createProductsService(prisma: FinancePrisma) {
             });
           }
         });
+      } else {
+        await prisma.product.update({ where: { id, tenantId }, data: update });
       }
 
       return loadOrThrow(tenantId, id);

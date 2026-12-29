@@ -19,6 +19,7 @@ import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCar
 import { currencyDigits } from '@/lib/currency';
 import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
+import { KitPicker } from '../../products/kit-editor';
 import { useProducts } from '@/hooks/use-products';
 import { useCpqPrice, useCreateQuote, type DeskEstimateSource } from '@/hooks/use-quotes';
 import { cn } from '@/lib/cn';
@@ -274,13 +275,13 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
     name: string;
     nameAr?: string | null;
     listPrice: string;
-  }) {
+  }, quantity=1) {
     const displayName = uiArabic ? (product.nameAr?.trim() ? product.nameAr : product.name) : product.name;
     setLineItems((prev) => {
       const existing = prev.find((l) => !l.fromDeal && l.productId === product.id);
       if (existing) {
         return prev.map((l) =>
-          l === existing ? { ...l, quantity: l.quantity + 1 } : l
+          l === existing ? { ...l, quantity: l.quantity + quantity } : l
         );
       }
       const list = parseDecimal(product.listPrice);
@@ -289,7 +290,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
         {
           productId: product.id,
           productName: displayName,
-          quantity: 1,
+          quantity,
           listPrice: list,
           unitPrice: list,
           key: 'catalog:' + product.id,
@@ -531,6 +532,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
       {step === 1 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
           <h2 className="text-sm font-semibold text-on-surface">Line items</h2>
+          <KitPicker currency={currency} add={addProduct}/>
           <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-center">
             <Input
               placeholder="Search product..."

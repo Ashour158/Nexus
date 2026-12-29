@@ -20,6 +20,8 @@ export function ProductEditor({ product }: { product?: Product }) {
   const update = useUpdateProduct();
   const canSave = useAuthStore(s => s.hasPermission(product ? 'products:update' : 'products:create'));
   const [error, setError] = useState('');
+  const salesStart=String(product?.customFields?.salesStart??'');
+  const salesEnd=String(product?.customFields?.salesEnd??'');
   const pending = create.isPending || update.isPending;
   if (!product && !canSave) return <p role="alert">You do not have permission to create products.</p>;
 
@@ -30,6 +32,9 @@ export function ProductEditor({ product }: { product?: Product }) {
     const text = (key: string) => String(form.get(key) ?? '').trim();
     if (!text('name') || !text('sku')) return setError('Enter a product name and SKU.');
     if (product?.cost != null && !text('cost')) return setError('Enter a cost or keep the previous amount.');
+    if (text('salesEnd') && text('salesStart')>text('salesEnd')) return setError('Sales must end on or after their start date.');
+    const changed=text('salesStart')!==salesStart || text('salesEnd')!==salesEnd;
+    const customFields={...product?.customFields,salesStart:text('salesStart'),salesEnd:text('salesEnd')};
     setError('');
     const fields = {
       name: text('name'), sku: text('sku'), category: text('category'),
@@ -40,12 +45,13 @@ export function ProductEditor({ product }: { product?: Product }) {
       billingType: text('billingType') as CreateProductInput['billingType'],
       billingPeriod: text('billingPeriod'), taxable: form.has('taxable'), taxCode: text('taxCode'),
       isActive: form.has('isActive'),
+      ...(changed ? {customFields} : {}),
     };
     if (product) {
       // Never replace tiers, rules or custom fields with creation defaults on edit.
       update.mutate({ id: product.id, data: fields }, { onSuccess: () => router.push('/products') });
     } else {
-      create.mutate({ ...fields, pricingRules: [], customFields: {}, priceTiers: [] },
+      create.mutate({ ...fields, pricingRules: [], customFields, priceTiers: [] },
         { onSuccess: () => router.push('/products') });
     }
   }
@@ -69,7 +75,10 @@ export function ProductEditor({ product }: { product?: Product }) {
             <label>Description (AR)<textarea className={field} dir="rtl" name="descriptionAr" maxLength={2000} defaultValue={product?.descriptionAr ?? ''} /></label>
             <label>Name (AR)<input className={field} dir="rtl" name="nameAr" maxLength={200} defaultValue={product?.nameAr ?? ''} /></label>
             <label>Unit (AR)<input className={field} dir="rtl" name="unitAr" maxLength={50} defaultValue={product?.unitAr ?? ''} /></label>
-            <label><input type="checkbox" name="isActive" defaultChecked={product?.isActive ?? true} /> Active in catalog</label>
+            <label>Sales start<input className={field} type="date" name="salesStart" defaultValue={salesStart} /></label>
+            <label>Sales end<input className={field} type="date" name="salesEnd" defaultValue={salesEnd} /></label>
+            <p className="text-xs text-on-surface-variant md:col-span-2">Dates include the full UTC day. Leave either boundary blank for no limit. Existing quotes retain their agreed prices.</p>
+            <label><input type="checkbox" name="isActive"  defaultChecked={product?.isActive ?? true} /> Active in catalog</label>
           </section>
           <section className={section}>
             <h2 className="text-base font-semibold md:col-span-2">Pricing and billing</h2>
@@ -81,7 +90,10 @@ export function ProductEditor({ product }: { product?: Product }) {
             </select></label>
             <label>List price<input className={field} required name="listPrice" type="number" min="0" step="0.001" defaultValue={product?.listPrice} /></label>
             <label>Unit cost<input className={field} name="cost" type="number" min="0" step="0.001" defaultValue={product?.cost ?? ''} /></label>
-            <label>Billing period<input className={field} name="billingPeriod" placeholder="Monthly, quarterly or yearly" maxLength={50} defaultValue={product?.billingPeriod ?? ''} /></label>
+            <label>Billing period<select className={field} name="billingPeriod" defaultValue={product?.billingPeriod ?? ''}>
+              <option value="">Default (monthly if recurring)</option>
+              {Array.from(new Set(['WEEKLY','MONTHLY','QUARTERLY','ANNUAL',...(product?.billingPeriod?[product.billingPeriod]:[])])).map(period=><option key={period} value={period}>{period.toLowerCase()}</option>)}
+            </select></label>
             <label>Tax code<input className={field} name="taxCode" maxLength={50} defaultValue={product?.taxCode ?? ''} /></label>
             <label><input type="checkbox" name="taxable" defaultChecked={product?.taxable ?? true} /> Taxable</label>
           </section>

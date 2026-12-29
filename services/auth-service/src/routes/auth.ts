@@ -1,3 +1,4 @@
+import {validTimeZone} from '../lib/time-zone.js';
 import { publishedDocuments } from '@nexus/shared-types';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -32,7 +33,14 @@ const PasswordLoginSchema = z.object({
 });
 
 const RegisterSchema = z.object({
-  companyName: z.string().min(2).max(120),
+  companyName: z.string().trim().min(2).max(120),
+  organization:z.object({
+    kind:z.enum(['company','business_line']),
+    legalName:z.string().trim().min(2).max(120).optional(),
+    industry:z.string().trim().min(1).max(100).optional(),
+    country:z.string().trim().min(1).max(120).optional(),
+    timezone:z.string().max(50).refine(validTimeZone),
+  }).strict().refine(input=>input.kind==='company' || !!input.legalName,'A business line needs its parent company name.').optional(),
   email: z.string().email(),
   password: z.string().min(1),
   firstName: z.string().min(1).max(100),

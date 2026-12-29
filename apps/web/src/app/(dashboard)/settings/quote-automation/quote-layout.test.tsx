@@ -65,3 +65,29 @@ it('flags unsupported template fields and markup before saving', () => {
   expect(layoutError(base + '<img>')).toContain('formatting');
   expect(layoutError(base + '{{name}}'.repeat(64))).toContain('64');
 });
+
+it('keeps editable grid cells, empty amounts and escaped labels across Word imports', async () => {
+  vi.stubGlobal('Blob', NodeBlob);
+  const body = '<table><tr><td>{{quoteNumber}}</td><td>A &amp; B</td></tr><tr><td></td><td>{{total}}</td></tr></table>';
+  expect(layoutError(body)).toBe('');
+  expect(await importWord(exportWord(body, 'en'))).toBe(body);
+  expect(parseLayout('<table><tr><td>A</td></tr><tr><td>B</td><td>C</td></tr></table>')).toBeNull();
+});
+
+it('edits, previews and removes financial table rows', () => {
+  function Test() {
+    const [body, change] = useState('<h1>{{quoteNumber}}</h1>');
+    return <LayoutDesigner body={body} language="en" change={change} />;
+  }
+  render(<Test />);
+  fireEvent.click(screen.getByText('+ Table'));
+  fireEvent.change(screen.getByLabelText('Row 1 column 1'), { target: { value: 'Base price' } });
+  fireEvent.click(screen.getByText('Add column'));
+  fireEvent.click(screen.getByText('Add row'));
+  expect(screen.getByLabelText('Row 4 column 3')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Remove row 2'));
+  fireEvent.click(screen.getByText('Preview'));
+  expect(screen.getByText('Base price')).toBeTruthy();
+  expect(screen.getByText('USD 1,050')).toBeTruthy();
+  expect(screen.queryByText('Tax')).toBeNull();
+});

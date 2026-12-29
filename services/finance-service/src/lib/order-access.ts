@@ -73,7 +73,7 @@ export async function guardOrderRecord(
   const ownerId = { in: owners };
   const select = { id: true };
   if (kind === 'rfq') {
-    if (!await db.rFQ.findFirst({ where: { ...key, ownerId }, select })) throw new NotFoundError('RFQ', id);
+    if (!await db.rFQ.findFirst({ where: { ...key, ownerId, deletedAt: null }, select })) throw new NotFoundError('RFQ', id);
     return;
   }
   const found = kind === 'fulfillment'

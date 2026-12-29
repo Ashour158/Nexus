@@ -44,7 +44,7 @@ function RfqList() {
     retry: false,
     queryFn: async () => {
       const res = await fetch('/api/finance/rfqs', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error(String(res.status));
       const json = await res.json();
@@ -154,7 +154,7 @@ function RfqForm() {
       if (!deal?.accountId || !valid) throw new Error('Select a deal and product first.');
       const res = await fetch('/api/finance/rfqs', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token && { Authorization: `Bearer ${token}` }), 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: title.trim(), dealId, accountId: deal.accountId, contactId, currency: deal.currency,
           lineItems, internalNotes: internalNotes.trim() || undefined, requiredByDate: requiredByDate || undefined }),
       });

@@ -1,20 +1,37 @@
 import { checkArchive } from '@/components/import/office-archive';
 
-export type Section = { kind: 'h1' | 'h2' | 'p' | 'products'; text: string };
+export type Section = { kind: 'h1' | 'h2' | 'p' | 'products' | 'table'; text: string; rows?: string[][] };
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-export function serialize(sections: Section[]): string {
-  return sections.map(({ kind, text }) => kind === 'products' ? '{{lineItems}}' :
-    '<' + kind + '>' + escape(text) + '</' + kind + '>').join('');
+function tableMarkup(rows: string[][]) {
+  return '<table>' + rows.map(row => '<tr>' + row.map(cell => '<td>' + escape(cell) + '</td>').join('') + '</tr>').join('') + '</table>';
 }
+
+function regularGrid(rows: string[][]) {
+  return rows.length > 0 && rows.length <= 30 && rows.every(row =>
+    row.length > 0 && row.length <= 8 && row.length === rows[0]?.length);
+}
+
+export function serialize(sections: Section[]): string {
+  return sections.map(({ kind, text, rows }) => kind === 'products' ? '{{lineItems}}' :
+    kind === 'table' ? tableMarkup(rows ?? []) : '<' + kind + '>' + escape(text) + '</' + kind + '>').join('');
+}
+
+const decode = (text: string) => text.replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
 
 // Only enable visual editing when switching modes is lossless.
 export function parseLayout(body: string): Section[] | null {
   const sections: Section[] = [];
-  for (const match of body.matchAll(/<(h1|h2|p)>([^<]*)<\/\1>|\{\{lineItems\}\}/g)) {
-    sections.push(match[1] ? { kind: match[1] as Section['kind'],
-      text: match[2]!.replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&') }
-      : { kind: 'products', text: '' });
+  for (const match of body.matchAll(/<(h1|h2|p)>([^<]*)<\/\1>|\{\{lineItems\}\}|<table>((?:<tr>(?:<td>[^<]*<\/td>)+<\/tr>)+)<\/table>/g)) {
+    if (match[3]) {
+      const rows = Array.from(match[3].matchAll(/<tr>(.*?)<\/tr>/gs), row =>
+        Array.from(row[1]!.matchAll(/<td>([^<]*)<\/td>/g), cell => decode(cell[1]!)));
+      if (!regularGrid(rows)) return null;
+      sections.push({ kind: 'table', text: '', rows });
+    } else {
+      sections.push(match[1] ? { kind: match[1] as Section['kind'], text: decode(match[2]!) }
+        : { kind: 'products', text: '' });
+    }
   }
   return serialize(sections) === body ? sections : null;
 }
@@ -28,7 +45,22 @@ export async function importWord(buffer: ArrayBuffer) {
     throw new Error('Invalid Word document.');
   }
   const sections: Section[] = [];
-  for (const paragraph of Array.from(body.getElementsByTagNameNS(word, 'p'))) {
+  const textOf = (node: Element) => Array.from(node.getElementsByTagNameNS(word, 't'), t => t.textContent).join('');
+  for (const paragraph of Array.from(body.children)) {
+    if (paragraph.localName === 'sectPr') continue;
+    if (sections.length >= 100) throw new Error('Use up to 100 sections.');
+    if (paragraph.localName === 'tbl') {
+      if (['tbl', 'gridSpan', 'vMerge', 'hMerge'].some(name => paragraph.getElementsByTagNameNS(word, name).length)) {
+        throw new Error('Split merged cells and remove nested tables before importing.');
+      }
+      const rows = Array.from(paragraph.getElementsByTagNameNS(word, 'tr'), row =>
+        Array.from(row.getElementsByTagNameNS(word, 'tc'), cell =>
+          Array.from(cell.getElementsByTagNameNS(word, 'p'), textOf).join(' ')));
+      if (!regularGrid(rows)) throw new Error('Use rectangular tables of up to 30 rows by 8 columns.');
+      sections.push({ kind: 'table', text: '', rows });
+      continue;
+    }
+    if (paragraph.localName !== 'p') throw new Error('Use paragraphs and tables in the document body.');
     if (paragraph.getElementsByTagNameNS(word, 'p').length) throw new Error('Remove nested text boxes.');
     const text = Array.from(paragraph.getElementsByTagNameNS(word, 't'), node => node.textContent).join('').trim();
     if (!text) continue;
@@ -38,7 +70,7 @@ export async function importWord(buffer: ArrayBuffer) {
     else sections.push({ kind: style === 'Heading1' || style === 'Title' ? 'h1' : style === 'Heading2' ? 'h2' : 'p', text });
   }
   if (!sections.length) throw new Error('Add text to the main body of your document.');
-  if (!sections.some(s => s.text.includes('{{quoteNumber}}'))) sections.unshift({ kind: 'h1', text: 'Quote {{quoteNumber}}' });
+  if (!serialize(sections).includes('{{quoteNumber}}')) sections.unshift({ kind: 'h1', text: 'Quote {{quoteNumber}}' });
   const layout = serialize(sections);
   if (new TextEncoder().encode(layout).length > 131072) throw new Error('Shorten the document to 128 KiB of text.');
   return layout;
@@ -98,7 +130,13 @@ export function exportWord(body: string, language: string) {
       new TextEncoder().encode(body).length > 131072) {
     throw new Error('Include a quote number and 1 to 100 visual sections within 128 KiB.');
   }
-  const paragraphs = sections.map(({ kind, text }) => {
+  const paragraphs = sections.map(({ kind, text, rows }) => {
+    if (kind === 'table' && rows) {
+      const grid = rows[0]!.map(() => '<w:gridCol/>').join('');
+      return '<w:tbl><w:tblGrid>' + grid + '</w:tblGrid>' + rows.map(row =>
+        '<w:tr>' + row.map(cell => '<w:tc><w:p><w:r><w:t xml:space="preserve">' + escape(cell) +
+          '</w:t></w:r></w:p></w:tc>').join('') + '</w:tr>').join('') + '</w:tbl>';
+    }
     const style = kind === 'h1' ? 'Heading1' : kind === 'h2' ? 'Heading2' : 'Normal';
     const content = kind === 'products' ? '{{lineItems}}' : escape(text);
     const formatting = kind === 'h1' ? '<w:b/><w:sz w:val="36"/>' : kind === 'h2' ? '<w:b/><w:sz w:val="28"/>' : '';

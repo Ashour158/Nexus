@@ -429,7 +429,8 @@ describe('commercial records use case', () => {
       rfqId: 'rfq_1',
       customFields: expect.objectContaining({ rfqId: 'rfq_1', approvalPolicyId: expect.any(String) }),
     }), expect.any(Object));
-    expect(prisma.rFQ.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'CONVERTED' }) }));
+    // Source ownership now moves with the quote insert, never as a second write.
+    expect(prisma.rFQ.update).not.toHaveBeenCalled();
     expect(prisma.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ aggregateId: expect.stringMatching(/rfq_1|quote_created/) }),
     }));
@@ -735,7 +736,7 @@ describe('commercial records use case', () => {
 
   it('uses the selected layout in Word and escapes customer text as XML', async () => {
     const { useCase, prisma } = makeUseCase({ prisma: {
-      quoteTemplate: { findFirst: async () => ({ id: 'tpl', body: '<h1>Offer {{quoteNumber}}</h1><p>{{terms}}</p>' }) },
+      quoteTemplate: { findFirst: async () => ({ id: 'tpl', body: '<h1>Offer {{quoteNumber}}</h1><table><tr><td>Terms</td><td>{{terms}}</td></tr></table>' }) },
       quote: { findFirst: async () => ({ ...makeQuote(), terms: '<w:object> & friends' }) },
     } });
     await useCase.renderQuoteDocument(ctx, 'quote_1', { format: 'DOCX', templateId: 'tpl' });
@@ -743,6 +744,8 @@ describe('commercial records use case', () => {
     const { data } = create.mock.calls[0]![0];
     const file = Buffer.from(String(data.contentBase64), 'base64').toString('utf8');
     expect(file).toContain('Offer ');
+    expect(file).toContain('<w:tbl>');
+    expect(file.match(/<w:tc>/g)).toHaveLength(2);
     expect(file).toContain('&lt;w:object&gt; &amp; friends');
     expect(file).not.toContain('<w:object>');
   });

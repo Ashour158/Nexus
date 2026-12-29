@@ -266,6 +266,7 @@ export async function registerQuotesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
+          if (parsed.data.rfqId) await guardOrderRecord(prisma, jwt, parsed.data.rfqId, PERMISSIONS.QUOTES.CREATE, 'rfq');
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
           const { serviceTicketId, deskSource: source } = z.object({
             serviceTicketId: serviceTicket.optional(), deskSource: deskSource.optional(),

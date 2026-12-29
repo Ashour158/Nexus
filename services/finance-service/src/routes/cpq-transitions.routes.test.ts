@@ -61,8 +61,9 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       createMany: vi.fn(async () => ({ count: 1 })),
     },
   };
-  return {
+  const db = {
     rFQ: {
+      updateMany: vi.fn(async () => ({ count: 1 })),
       count: vi.fn(async () => 0),
       findFirst: vi.fn(async () => ({
         id: 'rfq_1',
@@ -182,9 +183,13 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'ledger_1', ...data })),
       update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
     },
-    $transaction: vi.fn(async (fn) => fn(tx)),
+    $transaction: vi.fn(),
     ...overrides,
   };
+  db.$transaction.mockImplementation(async fn => fn({
+    ...tx, quote: { ...tx.quote, create: db.quote.create }, rFQ: db.rFQ,
+  }));
+  return db;
 }
 
 function makeProducer() {
@@ -193,10 +198,10 @@ function makeProducer() {
   };
 }
 
-function createTestApp(prisma: ReturnType<typeof createMockPrisma>) {
+function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions: string[] = ['*']) {
   const app = Fastify();
   app.addHook('preHandler', async (request) => {
-    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions: ['*'] };
+    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: permissions.includes('*') ? ['ADMIN'] : ['REP'], permissions };
   });
   registerCpqTransitionRoutes(app, prisma as never, makeProducer() as never);
   return app;
@@ -255,6 +260,20 @@ describe('CPQ transition route', () => {
       idempotencyKey: 'idem_1',
     }));
     expect(body.data.entitySnapshot).toEqual(expect.objectContaining({ rfqId: 'rfq_1', quoteId: 'quote_created' }));
+  });
+
+  it('refuses a stale RFQ claim before publishing the conversion', async () => {
+    prisma.rFQ.updateMany.mockResolvedValueOnce({ count: 0 });
+    const app = createTestApp(prisma);
+    const res = await app.inject({ method: 'POST', url: '/api/v1/cpq/transitions',
+      payload: { entity: 'rfq', entityId: 'rfq_1', action: 'CONVERT_TO_QUOTE', idempotencyKey: 'concurrent' } });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(prisma.rFQ.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'rfq_1', tenantId: 'ten_test', convertedQuoteId: null, deletedAt: null }),
+      data: { status: 'CONVERTED', convertedQuoteId: 'quote_created' },
+    });
+    expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
+    await app.close();
   });
 
   it('submits RFQs for review through the transition contract', async () => {
@@ -485,11 +504,50 @@ describe('Seller handoff', () => {
     await app.close();
   });
 
+  it('applies seller coverage to RFQ reads, edits, review and alternate CPQ commands', async () => {
+    const findFirst = vi.fn(async () => null);
+    const findMany = vi.fn(async () => []);
+    const db = createMockPrisma({ rFQ: { findFirst, findMany } });
+    const app = createTestApp(db, ['quotes:read', 'quotes:update', 'quotes:send', 'quotes:create', 'deals:read:own']);
+    await registerRFQRoutes(app, db as never, makeProducer() as never);
+    const id = 'c' + 'a'.repeat(24);
+    const base = '/api/v1/rfqs/' + id;
+    const list = await app.inject({ method: 'GET', url: '/api/v1/rfqs' });
+    expect(list.statusCode, list.body).toBe(200);
+    const where = { tenantId: 'ten_test', deletedAt: null, ownerId: { in: ['usr_test'] } };
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(where) }));
+    for (const method of ['GET', 'PATCH', 'DELETE'] as const) {
+      const res = await app.inject({ method, url: base, ...(method === 'PATCH' && { payload: { title: 'New' } }) });
+      expect(res.statusCode, res.body).toBe(404);
+    }
+    for (const action of ['send','review','return','respond','ready','cancel','convert']) {
+      const res = await app.inject({ method: 'POST', url: base + '/' + action, payload: { reason: 'Review' } });
+      expect(res.statusCode, res.body).toBe(404);
+    }
+    const res = await app.inject({ method: 'POST', url: '/api/v1/cpq/transitions',
+      payload: { entity: 'rfq', entityId: id, action: 'START_REVIEW', idempotencyKey: 'one' } });
+    expect(res.statusCode, res.body).toBe(404);
+    expect(findFirst).toHaveBeenCalledTimes(11);
+    expect(findFirst).toHaveBeenCalledWith({ where: { ...where, id }, select: { id: true } });
+    await app.close();
+  });
+
+  it('does not let quote update substitute for RFQ submission permission', async () => {
+    const prisma = createMockPrisma();
+    const app = createTestApp(prisma, ['quotes:update']);
+    const res = await app.inject({ method: 'POST', url: '/api/v1/cpq/transitions',
+      payload: { entity: 'rfq', entityId: 'rfq_1', action: 'SUBMIT_FOR_REVIEW', idempotencyKey: 'one' } });
+    expect(res.statusCode).toBe(403);
+    expect(prisma.rFQ.findFirst).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('returns the RFQ with the reason, allows revision and converts the response', async () => {
     const base = createMockPrisma();
     const id = 'c' + 'a'.repeat(24);
     const row = { ...await base.rFQ.findFirst(), status: 'DRAFT', id };
     const db = createMockPrisma({ rFQ: {
+      updateMany: base.rFQ.updateMany,
       findFirst: async () => ({ ...row }),
       update: async ({ data }: any) => {
         for (const [key, value] of Object.entries(data)) if (value !== undefined) Object.assign(row, { [key]: value });

@@ -40,6 +40,8 @@ type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   priceBookId?: string | null;
   requestedById?: string;
   serviceTicketId?: string;
+  /** Loaded by the commercial use case, never from a client request. */
+  sourceRfqUpdatedAt?: Date;
   coverageRevision?: string;
   deskSource?: import('./service-estimates.js').DeskSource;
 };
@@ -368,13 +370,14 @@ async function persistQuoteArtifacts(
   quote: Quote,
   reason: string,
   createdById?: string,
-  pricingResult?: CpqPricingResult
+  pricingResult?: CpqPricingResult,
+  transaction?: Prisma.TransactionClient,
 ) {
   // DI-01: the quote line-items and the initial revision must be persisted
   // atomically. Previously these ran as separate awaits — a failed revision
   // write left a quote with no revision, which makes CONVERT_TO_ORDER / EXPIRE
   // throw "revision stale/missing" forever. Wrap all writes in one transaction.
-  await prisma.$transaction(async (tx) => {
+  const persist = async (tx: Prisma.TransactionClient) => {
     const db = tx as unknown as {
       quoteLine?: { deleteMany: Function; createMany: Function };
       quoteRevision?: { createMany: Function };
@@ -406,7 +409,9 @@ async function persistQuoteArtifacts(
         skipDuplicates: true,
       });
     }
-  });
+  };
+  if (transaction) await persist(transaction);
+  else await prisma.$transaction(persist);
 }
 
 // ─── Service Factory ────────────────────────────────────────────────────────
@@ -513,7 +518,7 @@ export function createQuotesService(
       });
 
       try {
-        const created = await prisma.quote.create({
+        const insert = (db: Pick<FinancePrisma, 'quote'>) => db.quote.create({
           data: {
               tenantId,
               ...(data.serviceTicketId && { serviceEstimate: { create: {
@@ -591,14 +596,24 @@ export function createQuotesService(
           },
         });
 
-        await persistQuoteArtifacts(
-          prisma,
-          tenantId,
-          created,
-          'quote.created',
-          data.ownerId,
-          pricingResult
-        );
+        // Guard the RFQ version in the same transaction as quote, lines and
+        // revision. A concurrent conversion or cancellation rolls it all back.
+        const sourceId = data.rfqId;
+        const created = sourceId ? await prisma.$transaction(async tx => {
+          const quote = await insert(tx);
+          const claim = await tx.rFQ.updateMany({
+            where: { tenantId, id: sourceId, dealId: data.dealId, accountId: data.accountId, currency: data.currency,
+              deletedAt: null, convertedQuoteId: null, status: { in: ['REVIEWING', 'RESPONDED'] },
+              updatedAt: data.sourceRfqUpdatedAt },
+            data: { status: 'CONVERTED', convertedQuoteId: quote.id },
+          });
+          if (claim.count !== 1) throw new ConflictError('RFQ', 'source changed or was already converted');
+          await persistQuoteArtifacts(prisma, tenantId, quote, 'quote.created', data.ownerId, pricingResult, tx);
+          return quote;
+        }) : await insert(prisma);
+        if (!data.rfqId) {
+          await persistQuoteArtifacts(prisma, tenantId, created, 'quote.created', data.ownerId, pricingResult);
+        }
 
         // A proposed deeper discount gets its own request first. Only the
         // resulting repriced revision may enter final quote approval.

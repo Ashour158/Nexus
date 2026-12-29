@@ -280,14 +280,14 @@ export default function QuoteAutomationPage(): JSX.Element {
             <label className="block text-sm font-semibold">Import Word or HTML layout
               <input type="file" accept=".docx,.html,.htm" onChange={onTemplateFile} className="mt-2 block max-w-full text-xs" />
             </label>
-            <p className="text-xs text-on-surface-variant">Import DOCX up to 5 MB or HTML up to 128 KiB. Word imports headings and text from the body.
-              Tables become paragraphs. Images, headers and footers are omitted. Use {'{{lineItems}}'} on its own line for products.
+            <p className="text-xs text-on-surface-variant">Import DOCX up to 5 MB or HTML up to 128 KiB. Word imports body text, headings and simple tables up to 30 rows by 8 columns.
+              Images, headers and footers are omitted. Use {'{{lineItems}}'} on its own line for products.
               Review the layout before saving.</p>
             {templateForm.fileName && <p role="status" className="text-sm">Imported for review: {templateForm.fileName}</p>}
             <LayoutDesigner body={templateForm.body} language={templateForm.language} change={body => setTemplateForm(s => ({ ...s, body }))} />
             <details className="rounded-lg border border-outline-variant p-3 text-sm">
               <summary className="cursor-pointer font-semibold">Advanced HTML layout</summary>
-              <p className="my-3">Use simple headings, paragraphs, tables or lists without attributes. Word exports simplify lists and tables into paragraphs.</p>
+              <p className="my-3">Use simple headings, paragraphs, tables or lists without attributes. Word exports keep simple table rows and cells and convert lists to paragraphs.</p>
               <Field label="HTML body">
                 <textarea rows={7} maxLength={131072} value={templateForm.body} onChange={(e) => setTemplateForm((s) => ({ ...s, body: e.target.value }))} className="input min-h-28 font-mono" />
               </Field>

@@ -118,6 +118,7 @@ export function useCreateRFQ() {
     mutationFn: (data) => postRfqRelative<RFQ>('/rfqs', data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['rfqs', 'register'] });
       notify.success('RFQ created');
     },
     onError: (err) => {
@@ -133,6 +134,7 @@ export function useUpdateRFQ() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['rfqs', 'register'] });
       notify.success('RFQ updated');
     },
     onError: (err) => {
@@ -148,6 +150,7 @@ export function useDeleteRFQ() {
     onSuccess: (_d, id) => {
       qc.removeQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['rfqs', 'register'] });
       notify.success('RFQ deleted');
     },
     onError: (err) => {
@@ -163,6 +166,7 @@ export function useSendRFQ() {
     onSuccess: (_d, id) => {
       qc.invalidateQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['rfqs', 'register'] });
       notify.success('RFQ submitted for review');
     },
     onError: (err) => {
@@ -183,6 +187,8 @@ export function useConvertRFQToQuote() {
     onSuccess: (_, id) => {
       qc.invalidateQueries({ queryKey: rfqKeys.detail(id) });
       qc.invalidateQueries({ queryKey: rfqKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['rfqs', 'register'] });
+      qc.invalidateQueries({ queryKey: ['quotes'] });
       notify.success('RFQ converted to quote');
     },
     onError: (err) => {

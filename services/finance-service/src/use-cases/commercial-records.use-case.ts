@@ -1834,8 +1834,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!Array.isArray(data.items) || data.items.length === 0) {
         throw new BusinessRuleError('Quote creation requires at least one line item');
       }
+      let sourceRfqUpdatedAt: Date | undefined;
       if (data.rfqId) {
-        const rfq = await prisma.rFQ.findFirst({ where: { id: data.rfqId, tenantId } });
+        const rfq = await prisma.rFQ.findFirst({ where: { id: data.rfqId, tenantId, deletedAt: null } });
+        sourceRfqUpdatedAt = rfq?.updatedAt;
         if (!rfq) throw new NotFoundError('RFQ', data.rfqId);
         if (!RFQ_CONVERTIBLE_STATUSES.has(String(rfq.status))) {
           throw new BusinessRuleError(`RFQ must be reviewed/responded before quote creation (current: ${rfq.status})`);
@@ -1874,7 +1876,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
       const quote = await quotes.createQuote(
         tenantId,
-        { ...data, priceBookId, customFields, requestedById: actor(ctx).userId },
+        { ...data, priceBookId, customFields, requestedById: actor(ctx).userId, sourceRfqUpdatedAt },
         pricing
       );
       const discountRequest =
@@ -2484,10 +2486,11 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       return created;
     },
 
-    async listRfqs(ctx: EngineContext, filters: { accountId?: string; contactId?: string; dealId?: string } = {}) {
+    async listRfqs(ctx: EngineContext, filters: { accountId?: string; contactId?: string; dealId?: string } = {}, owners?: string[]) {
       return prisma.rFQ.findMany({
         where: {
           tenantId: actor(ctx).tenantId, deletedAt: null,
+          ...(owners && { ownerId: { in: owners } }),
           accountId: filters.accountId, contactId: filters.contactId, dealId: filters.dealId,
         },
         orderBy: { createdAt: 'desc' },
@@ -2597,7 +2600,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         throw new BusinessRuleError('Converted RFQs cannot be deleted');
       }
       const updated = await prisma.rFQ.update({
-        where: { id: existing.id },
+        where: { id: existing.id, tenantId, deletedAt: null, status: existing.status, updatedAt: existing.updatedAt },
         data: { deletedAt: ctx.now },
       });
       await emitCommercialEvent(ctx, {
@@ -2682,6 +2685,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           tenantId,
           {
             rfqId: rfq.id,
+            sourceRfqUpdatedAt: rfq.updatedAt,
             dealId,
             accountId,
             contactId: rfq.contactId ?? undefined,
@@ -2695,14 +2699,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           pricing
         );
 
-        await prisma.quote.update({
-          where: { id: quote.id },
-          data: { rfqId: rfq.id },
-        });
-        await prisma.rFQ.update({
-          where: { id: rfq.id },
-          data: { status: 'CONVERTED', convertedQuoteId: quote.id },
-        });
         await emitCommercialEvent(ctx, {
           type: 'rfq.converted_to_quote',
           aggregateType: 'rfq',

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { PrismaClient as Crm } from '../../../node_modules/.prisma/crm-client/index.js';
 import { PrismaClient as Metadata } from '../../../node_modules/.prisma/metadata-client/index.js';
-import { referenceScanner } from '@nexus/service-utils';
+import { currentInternalServiceToken, referenceScanner } from '@nexus/service-utils';
 import { registerCodingRoutes } from '../src/routes/coding.routes.js';
 
 // Local fixture databases only. Simulate a committed bulk import while Metadata is unavailable.
@@ -12,7 +12,7 @@ for (const name of ['CRM','METADATA']) {
   assert.equal(url.hostname,'127.0.0.1');
   assert.equal(url.pathname,'/qa40_' + name.toLowerCase());
 }
-process.env.INTERNAL_SERVICE_TOKEN = randomUUID();
+assert.ok(currentInternalServiceToken(), 'Set a temporary internal service token for this drill');
 const crm = new Crm();
 const metadata = new Metadata();
 const app = Fastify();

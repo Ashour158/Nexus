@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { runInTenantScope } from './tenant-scope.js';
+import { activeTenants } from './prisma-tenant.js';
+import { rawClientOf, runInTenantScope } from './tenant-scope.js';
 import { callInternalService } from './internal-client.js';
 import { PERMISSIONS, requirePermission } from './rbac.js';
 import { recordSources, registerReference } from './record-reference.js';
@@ -30,16 +31,38 @@ type Progress = { after?: string; next: number; failures: number; completed?: nu
 type Workspace = { seen: number; jobs: Map<string, Progress> };
 
 // The source database is the recovery log. Losing a cursor just replays an
-// idempotent page. Never enumerate other tenants or use an unscoped connection.
+// idempotent page. Read each source page under its own tenant binding.
 export function referenceScanner(service: string, scoped: object, baseUrl: string) {
   const sources = Object.values(recordSources.get(service) ?? {});
   const workspaces = new Map<string, Workspace>();
   let busy = false;
-  function observe(tenantId: string, now = Date.now()) {
+  let discovering = false;
+  let discoveryAvailable: boolean | undefined;
+  async function discover() {
+    if (discovering) return;
+    discovering = true;
+    try {
+      // Use the platform's tenant-ID-only function. Never use a raw client for record reads.
+      const tables = new Set(sources.map(([kind]) => {
+        const model = overrides.get(kind) ?? kind.toLowerCase();
+        return model.charAt(0).toUpperCase()+model.slice(1);
+      }));
+      const raw = rawClientOf(scoped);
+      for (const table of tables) {
+        const tenants = await activeTenants(raw, table);
+        for (const id of tenants) observe(id, Date.now(), true);
+      }
+      discoveryAvailable = true;
+    } catch {
+      discoveryAvailable = false;
+    } finally { discovering = false; }
+    return discoveryAvailable;
+  }
+  function observe(tenantId: string, now = Date.now(), discovered = false) {
     if (!key.test(tenantId)) return;
     const existing = workspaces.get(tenantId);
     if (existing) { existing.seen = now; return; }
-    if (workspaces.size >= 2048) {
+    if (!discovered && workspaces.size >= 2048) {
       for (const [id, w] of workspaces) if (now - w.seen > activeMs) workspaces.delete(id);
       if (workspaces.size >= 2048) return;
     }
@@ -90,9 +113,9 @@ export function referenceScanner(service: string, scoped: object, baseUrl: strin
       }
     } finally { busy = false; }
   }
-  return { observe, tick, status(tenantId: string, kind: string) {
+  return { observe, tick, discover, status(tenantId: string, kind: string) {
     const job = workspaces.get(tenantId)?.jobs.get(kind);
-    return { completed: job?.completed ?? null, retrying: Boolean(job?.failures), scanning: Boolean(job?.after) };
+    return { discoveryAvailable, completed: job?.completed ?? null, retrying: Boolean(job?.failures), scanning: Boolean(job?.after) };
   }};
 }
 
@@ -108,7 +131,16 @@ export function registerReferenceRepair(app: FastifyInstance, service: string, s
       if (user?.tenantId && user.sub && reply.statusCode < 400) scanner.observe(user.tenantId);
     });
     let timer: ReturnType<typeof setInterval> | undefined;
+    let discovery: ReturnType<typeof setInterval> | undefined;
+    const refresh = () => {
+      void scanner.discover().then(available => {
+        if (available === false) app.log.warn('Filing tenant discovery unavailable. Active sessions will still trigger recovery.');
+      });
+    };
     app.addHook('onReady', async () => {
+      refresh();
+      discovery = setInterval(refresh, cycleMs / 2);
+      discovery.unref();
       timer = setInterval(() => {
         void scanner.tick().then(failed => {
           if (failed) app.log.warn(failed, 'Reference recovery will retry the same page');
@@ -116,7 +148,7 @@ export function registerReferenceRepair(app: FastifyInstance, service: string, s
       }, 3000);
       timer.unref();
     });
-    app.addHook('onClose', async () => { clearInterval(timer); });
+    app.addHook('onClose', async () => { clearInterval(timer); clearInterval(discovery); });
   }
   app.get('/api/v1/settings/reference-repair', {
     preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE),

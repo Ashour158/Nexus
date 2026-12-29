@@ -452,6 +452,7 @@ jobs:
           pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
           pnpm --filter @nexus/metadata-service exec prisma db push --skip-generate
           pnpm --filter @nexus/auth-service exec prisma migrate deploy
+          psql -v ON_ERROR_STOP=1 -d qa40_crm -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql
           timeout --kill-after=10s 120s pnpm exec tsx services/auth-service/scripts/desk-agent-acceptance.ts
           timeout --kill-after=10s 120s pnpm exec tsx services/metadata-service/scripts/reference-recovery.ts
       - name: Apply the auth schema and its policies

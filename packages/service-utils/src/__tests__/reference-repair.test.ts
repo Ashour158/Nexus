@@ -84,3 +84,15 @@ it('resumes the same page after lost acknowledgements and rotates workspaces und
   expect(scanner.status('b','WORKFLOW').completed).toBe(5102);
   expect(send.mock.calls[0]?.[0]).toMatchObject({tenantId:'a',path:'/api/v1/internal/codes/WORKFLOW/reconcile'});
 });
+
+it('discovers inactive workspaces using only database tenant IDs and reports unavailable discovery',async()=>{
+  const query=vi.fn().mockRejectedValueOnce(new Error('missing function')).mockResolvedValue([{tenant_id:'quiet'}]);
+  const findMany=vi.fn().mockResolvedValue([]);
+  const scanner=referenceScanner('finance-service',{$queryRaw:query,product:{findMany}},'http://metadata');
+  expect(await scanner.discover()).toBe(false);
+  expect(scanner.status('quiet','RFQ').discoveryAvailable).toBe(false);
+  expect(await scanner.discover()).toBe(true);
+  expect(query.mock.calls.slice(1).map(args=>args[1])).toEqual(['Product','RFQ','Quote','SalesOrder','Invoice','Contract']);
+  await scanner.tick();
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{tenantId:'quiet'}}));
+});

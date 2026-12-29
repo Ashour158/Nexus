@@ -48,6 +48,11 @@ try {
   }));
   assert.equal(await metadata.codingAllocationLog.count({where:{tenantId}}),52);
   assert.equal(await metadata.codingAllocationLog.count({where:{tenantId,id:first.id,code:first.code,archivedAt:{not:null}}}),1);
+  const restarted=referenceScanner('crm-service',crm,url);
+  assert.equal(await restarted.discover(),true);
+  for(let i=0;i<14;i++) await restarted.tick();
+  assert.equal(await metadata.codingAllocationLog.count({where:{tenantId:other}}),52);
+  console.log('PASS unattended tenant discovery after restart');
   console.log('PASS 52 task references after outage, tenant isolation, competing replays and archive preservation');
 } finally {
   await app.close();

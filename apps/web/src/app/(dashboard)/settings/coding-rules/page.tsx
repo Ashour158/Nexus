@@ -138,7 +138,7 @@ function Register({entity}:{entity:string}) {
     refetchInterval:60000,
     queryFn:async()=>{
       const client=apiClients[filingClients[entity]!] as typeof apiClients.crm;
-      return client.get<{enabled:boolean; completed?:number|null; retrying?:boolean; scanning?:boolean}>(
+      return client.get<{enabled:boolean; discoveryAvailable?:boolean; completed?:number|null; retrying?:boolean; scanning?:boolean}>(
         '/settings/reference-repair',{params:{entityType:entity}});
     },
   });
@@ -178,6 +178,7 @@ function Register({entity}:{entity:string}) {
             : recovery.data.completed ? 'Last automatic check finished '+new Date(recovery.data.completed).toLocaleString()
             : 'Waiting for the first automatic check.'}
         </p>}
+        {recovery.data?.discoveryAvailable===false && <p role="alert">Background workspace discovery is unavailable. Recovery currently requires an active workspace session.</p>}
         {repair.isSuccess && <p role="status">{total} checked · {cursor?'More records available':'Check complete'}</p>}
         {repair.isError && <p role="alert">Check paused. Some references may have been saved. Retry this group safely.</p>}
       </div>

@@ -62,7 +62,7 @@ async function readCrm(jwt: JwtPayload, period: string, authorization: string, w
     });
     if (response.status === 403 || response.status === 401) throw new LedgerError(response.status, 'No access to team forecast');
     const body = await response.json() as CrmSummary;
-    if (response.ok && Array.isArray(body?.data)) return body;
+    if (response.ok && Array.isArray(body?.data) && (body as {success?:boolean}).success !== false) return body;
   } catch (error) {
     if (error instanceof LedgerError) throw error;
   }
@@ -381,5 +381,6 @@ export async function personalProgress(prisma: PlanningPrisma, jwt: JwtPayload, 
   if (!valid) throw new LedgerError(503,'Current deal figures unavailable');
   return { period, asOf:ledger.asOf, baseCurrency:ledger.baseCurrency, quota:row?.quota??null,
     quotaCurrency:row?.quotaCurrency??null, actual:row?.actual??null, attainment:row?.attainment??null,
-    openPipeline:row?.openPipeline??null, weighted:row?.weighted??null, reason:row?.reason??null };
+    openPipeline:row?.openPipeline??null, weighted:row?.weighted??null, reason:row?.reason??null,
+    excludedFx:row?.excludedFx??{open:0,won:0}, fxAsOf:ledger.fxAsOf, targetUpdatedAt:row?.quotaUpdatedAt??null };
 }

@@ -6,6 +6,7 @@ import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { useAuthStore } from '@/stores/auth.store';
 
 type Progress = {
+  excludedFx?:{open:number;won:number};fxAsOf?:string|null;targetUpdatedAt?:string|null;
   period:string; asOf:string; baseCurrency:string|null; quotaCurrency:string|null;
   actual:number|null; quota:number|null; attainment:number|null; weighted:number|null; openPipeline:number|null;
 };
@@ -41,6 +42,8 @@ function Summary({token}:{token:string|null}) {
     ? new Intl.NumberFormat(ar?'ar-EG':'en',{style:'currency',currency}).format(amount) : '—';
   const remaining=data?.actual!=null && data.quota!=null && data.attainment!=null && data.baseCurrency===data.quotaCurrency
     ? Math.max(0,data.quota-data.actual) : null;
+  const projectedGap=remaining!=null && data?.weighted!=null ? Math.max(0,remaining-data.weighted) : null;
+  const coverage=remaining!=null && remaining>0 && data?.openPipeline!=null ? data.openPipeline/remaining : null;
   return <section className="mt-5 rounded-lg border border-outline-variant bg-surface p-5" aria-label={ar?'هدفي':'My quota'}>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-lg font-semibold">{ar?'تقدمي في المبيعات':'My sales progress'}</h2>
@@ -61,9 +64,23 @@ function Summary({token}:{token:string|null}) {
         <progress className="h-2 w-full accent-primary" max={100} value={Math.max(0,Math.min(data.attainment,100))} aria-label={ar?'نسبة الإنجاز':'Quota attainment'}/>
         <strong>{data.attainment}%</strong></div>:
         <p>{data.quota==null?(ar?'لم يحدد هدف لهذه الفترة.':'No target assigned for this period.'):(ar?'تحقق من العملات وبيانات الصفقات.':'Check currencies and deal coverage before comparing totals.')}</p>}
+      {!!(data.excludedFx?.open || data.excludedFx?.won) && <p role="status" className="mt-3 rounded bg-amber-50 p-3 text-sm text-amber-950">
+        {ar?'صفقات بدون سعر صرف':'Deals without exchange rates'} · {ar?'مفتوحة':'Open'} {data.excludedFx?.open} · {ar?'رابحة':'Won'} {data.excludedFx?.won}
+      </p>}
+      <dl className="mt-4 grid gap-3 rounded-md bg-surface-container-low p-3 text-sm sm:grid-cols-3">
+        <div><dt>{ar?'الفرص المفتوحة':'Open pipeline'}</dt><dd className="font-semibold tabular-nums">{money(data.openPipeline)}</dd></div>
+        <div><dt>{ar?'تغطية المتبقي':'Coverage of remaining target'}</dt><dd className="font-semibold tabular-nums">{remaining===0?(ar?'تحقق الهدف':'Target reached'):coverage==null?'—':coverage.toFixed(2)+'×'}</dd></div>
+        <div><dt>{ar?'الفجوة بعد الترجيح':'Gap after weighted pipeline'}</dt><dd className="font-semibold tabular-nums">{money(projectedGap)}</dd></div>
+      </dl>
+      <details className="mt-3 text-sm text-on-surface-variant">
+        <summary className="cursor-pointer">{ar?'أساس الحساب':'How these figures reconcile'}</summary>
+        <p>{ar?'تشمل المبيعات الصفقات الرابحة بتاريخ الإغلاق الفعلي. تعتمد الفرص المفتوحة على تاريخ الإغلاق المتوقع. التغطية هي قيمة الفرص المفتوحة مقسومة على المتبقي من الهدف.':'Closed won uses the actual close date. Open pipeline uses the expected close date. Coverage divides open pipeline by the remaining target. The projected gap subtracts weighted pipeline from that remaining target.'}</p>
+        {data.targetUpdatedAt&&<p>{ar?'تحديث الهدف':'Target updated'} {data.targetUpdatedAt.slice(0,10)}</p>}
+        {data.fxAsOf&&<p>{ar?'سعر الصرف':'Rates as of'} {data.fxAsOf.slice(0,10)}</p>}
+      </details>
       <div className="mt-3 flex flex-wrap justify-between gap-2 text-sm">
         <span>{ar?'فعلي حتى':'Live through'} {data.asOf.slice(0,10)} · {data.period}</span>
-        <Link href="/forecast" className="text-primary underline">{ar?'عرض التوقعات':'View forecast'}</Link>
+        <Link href={'/forecast?period='+encodeURIComponent(data.period)} className="text-primary underline">{ar?'عرض التوقعات':'View forecast'}</Link>
       </div>
     </>}
   </section>;

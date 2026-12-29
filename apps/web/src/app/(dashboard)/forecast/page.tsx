@@ -132,6 +132,10 @@ function AuthorizedForecastPage() {
   const canManage = useAuthStore(s => s.hasPermission('deals:assign'));
   const [periods] = useState(() => periodOptions(new Date()));
   const [period, setPeriod] = useState(periods[0]);
+  useEffect(()=>{
+    const requested=new URLSearchParams(window.location.search).get('period');
+    if(requested && periods.includes(requested))setPeriod(requested);
+  },[periods]);
   const locked = periods.indexOf(period) >= 4 || Boolean(teamData?.frozenAt);
   const missing = Object.entries(data?.unresolved ?? {});
   const [revision, setRevision] = useState(0);

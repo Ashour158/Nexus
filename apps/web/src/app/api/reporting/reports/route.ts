@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   if(!authorization || !/^Bearer \S+$/i.test(authorization))return NextResponse.json({success:false,error:'Please sign in again.'},{status:401});
   const base=serviceApiBase(process.env.REPORTING_SERVICE_URL,'http://localhost:3021');
   const url=new URL(base+'/saved-reports');
-  for(const key of ["page", "limit"]) {
+  for(const key of ["page", "limit", "folderId", "isShared"]) {
     const value=req.nextUrl.searchParams.get(key);
     if(value!==null)url.searchParams.set(key,value);
   }

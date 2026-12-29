@@ -2,6 +2,7 @@
 
 import { useAuthStore } from '@/stores/auth.store';
 import { useEffect, useState, useRef } from 'react';
+import { CrmBuilder, ExportReport, heading } from './crm-builder';
 import { BarChart3 } from 'lucide-react';
 import {
   CRMEmptyState,
@@ -16,6 +17,7 @@ interface ReportData {
   name: string;
   description?: string;
   type: string;
+  groupBy?:string;
   total?:number;
   data: Record<string, unknown>[];
   updatedAt: string;
@@ -38,6 +40,7 @@ function AuthorizedReportingPage() {
   const [attempt,retry]=useState(0);
   const [runError,setRunError]=useState('');
   const request=useRef(0);
+  const pending=useRef<string|null>(null);
   const [running,busy]=useState(false);
   const [offset,page]=useState(0);
   const [group,groupBy]=useState('');
@@ -62,6 +65,12 @@ function AuthorizedReportingPage() {
         if(!Array.isArray(list))throw new Error('Saved reports are unavailable.');
         setReports(list);
         setActiveReport(null);
+        if(pending.current){
+          const saved=list.find((r:ReportData)=>r.id===pending.current);
+          if(!saved)throw Error('Report saved. Refresh to load it.');
+          pending.current=null;
+          void handleSelectReport(saved);
+        }
         setLoading(false);
       })
       .catch((error: Error) => {
@@ -110,7 +119,8 @@ function AuthorizedReportingPage() {
     <CRMModuleShell
       sidebar={
       <CRMSidePanel title="Reports">
-        <a className="block p-2 font-medium text-primary underline" href="/analytics/reports/builder">Open report builder</a>
+        <a className="block p-2 font-medium text-primary underline" href="/analytics/reports/builder">Open analytics builder</a>
+        <CrmBuilder key={attempt} onSaved={id=>{request.current++; pending.current=id; retry(n=>n+1)}}/>
         {runError && <p role="alert">{runError}</p>}
         <div className="space-y-1">
           {loading
@@ -151,6 +161,8 @@ function AuthorizedReportingPage() {
               badges={<span className="text-xs text-on-surface-variant">Updated {new Date(activeReport.updatedAt).toLocaleDateString()}</span>}
             />
             {running?<p role="status">Running report…</p>:runError?null:data.length>0 ? (<>
+              <ExportReport key={activeReport.id} id={activeReport.id}/>
+              {activeReport.groupBy && <p className="my-2 text-sm">Counts by {heading(activeReport.groupBy)} include every matching record, across all pages.</p>}
               <div className="my-4 flex flex-wrap items-center gap-4 text-sm">
                 <span>{offset+1}–{offset+data.length} of {activeReport.total??data.length}</span>
                 <button disabled={!offset} onClick={()=>handleSelectReport(activeReport,Math.max(0,offset-500))}>Previous</button>
@@ -176,7 +188,7 @@ function AuthorizedReportingPage() {
                     <tr>
                       {columns.map((col) => (
                         <th key={col} className="px-4 py-3 text-start font-medium capitalize text-on-surface-variant">
-                          {col.replace(/_/g, ' ')}
+                          {heading(col)}
                         </th>
                       ))}
                     </tr>

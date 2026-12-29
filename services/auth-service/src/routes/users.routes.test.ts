@@ -65,6 +65,22 @@ describe('users routes', () => {
     await app.close();
   });
 
+  it('only includes active local contact readers with update access in routing', async () => {
+    const app = await createTestApp(prisma, ['contacts:update']);
+    prisma.user.findMany.mockResolvedValue(['seller','reader','foreign'].map(id => ({
+      id, firstName: id, lastName: 'Tester', isActive: true,
+      userRoles: [{ role: { name: 'Custom', tenantId: id === 'foreign' ? 'other' : 'ten_test',
+        permissions: id === 'reader' ? ['contacts:read'] : ['contacts:read','contacts:update'] } }],
+    })));
+    const response = await app.inject('/api/v1/me/directory?forContact=true&userId=seller');
+    expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: 'ten_test', isActive: true, id: 'seller' }),
+    }));
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data.data).toEqual([{ id: 'seller', firstName: 'seller', lastName: 'Tester', isActive: true }]);
+    await app.close();
+  });
+
   it('only includes active local lead readers with update access in routing', async () => {
     const app = await createTestApp(prisma);
     prisma.user.findMany.mockResolvedValue(['seller','reader','foreign'].map(id => ({

@@ -27,7 +27,7 @@ export default function NewContactPage() {
 function ContactForm({owner}:{owner:string}) {
   const router = useRouter();
   const create = useCreateContact();
-  const users = useUsers({isActive:true});
+  const users = useUsers({isActive:true, forContact:true, limit:200});
   const [kind,setKind] = useState<CustomerKind>('ORGANIZATION');
   const [account,setAccount] = useState<Account|null>(null);
   const [customFields,setCustomFields] = useState<Record<string,unknown>>({});

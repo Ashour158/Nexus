@@ -160,6 +160,7 @@ export default function ContactsPage(): ReactElement {
     page,
     limit: 25,
   });
+  const eligibleOwners = useUsers({ limit: 200, forContact: true });
   const usersQuery = useUsers({ limit: 200 });
   const accountsQuery = useAccounts({ limit: 200 });
   const creating = useRef(false);
@@ -656,7 +657,7 @@ export default function ContactsPage(): ReactElement {
                         <div className="flex h-6 w-6 items-center justify-center rounded-full bg-inverse-surface text-[10px] font-bold text-inverse-on-surface">
                           {(ownerMap.get(contact.ownerId) ?? 'NX').slice(0, 2).toUpperCase()}
                         </div>
-                        <span className="text-sm text-on-surface-variant">{ownerMap.get(contact.ownerId) ?? contact.ownerId}</span>
+                        <span className="text-sm text-on-surface-variant">{ownerMap.get(contact.ownerId) ?? 'Assigned teammate'}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -732,7 +733,9 @@ export default function ContactsPage(): ReactElement {
         <ContactFormPanel
           mode={drawerMode}
           draft={draft}
-          users={users}
+          users={(eligibleOwners.data?.data ?? []).concat(users.filter(user =>
+            user.id === active?.ownerId && !eligibleOwners.data?.data?.some(candidate => candidate.id === user.id)
+          ))}
           accounts={accounts.map((account) => ({ id: account.id, name: account.name }))}
           requiredFields={requiredFields}
           fieldErrors={fieldErrors}

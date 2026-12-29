@@ -1,3 +1,4 @@
+import { verifyContactOwner } from '../lib/contact-owner.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { maskFieldPermissions } from '../lib/write-guards.js';
 import { RecordContactPatch } from '../lib/record-patch.js';
@@ -32,12 +33,17 @@ import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
 import { fileRecycleItem } from '../lib/internal-services.js';
 
+// Imported staff may predate CUIDs. The identifier alone never authorizes assignment.
+const staffId = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const createBody = CreateContactSchema.extend({ ownerId: staffId });
+const changeBody = RecordContactPatch.extend({ ownerId: staffId.optional() });
+const contactFilters = ContactListQuerySchema.extend({ ownerId: staffId.optional() });
 const ContactDealsPaginationQuery = PaginationSchema.pick({ page: true, limit: true });
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
 const ContactMassUpdateSchema = z.object({
   ids: z.array(z.string().cuid()).min(1).max(200),
   data: z.object({
-    ownerId: z.string().cuid().optional(),
+    ownerId: staffId.optional(),
     tags: z.array(z.string()).optional(),
     customFields: z.record(z.string(), z.unknown()).optional(),
   }),
@@ -127,7 +133,7 @@ export async function registerContactsRoutes(
         '/contacts',
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.READ) },
         async (request, reply) => {
-          const parsed = ContactListQuerySchema.safeParse(request.query);
+          const parsed = contactFilters.safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -179,12 +185,13 @@ export async function registerContactsRoutes(
         '/contacts',
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateContactSchema.safeParse(request.body);
+          const parsed = createBody.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
           await requireEditableInput(prisma, jwt.tenantId, 'contact', jwt.roles ?? [], request.body);
+          await verifyContactOwner(jwt, request.headers.authorization, parsed.data.ownerId);
           if (parsed.data.accountId) {
             const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', parsed.data.accountId]], request.headers.authorization);
             if (denied) return reply.code(denied.status).send(denied.body);
@@ -435,7 +442,7 @@ export async function registerContactsRoutes(
         async (request, reply) => {
           const body = ContactMassUpdateSchema.parse(request.body);
           const jwt = request.user as JwtPayload;
-          // Data-governance guard (opt-in): skip locked/sharing-restricted records.
+          await verifyContactOwner(jwt, request.headers.authorization, body.data.ownerId);
           const { allowed, skipped } = await partitionWritableRecords(prisma, jwt, 'contact', body.ids, request.headers.authorization);
           const data = allowed.length
             ? await customerRecords.massUpdate(engineContextFromJwt(request.id, jwt), {
@@ -454,7 +461,6 @@ export async function registerContactsRoutes(
         async (request, reply) => {
           const body = MassIdsSchema.parse(request.body);
           const jwt = request.user as JwtPayload;
-          // Data-governance guard (opt-in): skip locked/sharing-restricted records.
           const { allowed, skipped } = await partitionWritableRecords(prisma, jwt, 'contact', body.ids, request.headers.authorization);
           const data = allowed.length
             ? await customerRecords.massArchive(engineContextFromJwt(request.id, jwt), {
@@ -500,7 +506,7 @@ export async function registerContactsRoutes(
         { preHandler: requirePermission(PERMISSIONS.CONTACTS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = RecordContactPatch.safeParse(request.body);
+          const parsed = changeBody.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -510,6 +516,12 @@ export async function registerContactsRoutes(
           const guard = await guardRecordWrite(prisma, jwt, 'contact', id, request.headers.authorization);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+          }
+          if (parsed.data.ownerId && parsed.data.ownerId !== jwt.sub) {
+            const current = await prisma.contact.findFirst({ where: { id, tenantId: jwt.tenantId }, select: { ownerId: true } });
+            if (current?.ownerId !== parsed.data.ownerId) {
+              await verifyContactOwner(jwt, request.headers.authorization, parsed.data.ownerId);
+            }
           }
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.

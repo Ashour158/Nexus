@@ -34,12 +34,12 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forApproval, forLead, forTicket, forDeal, forTask } = UserListQuerySchema.extend({ forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
+        const { page, limit, search, userId, forContact, forApproval, forLead, forTicket, forDeal, forTask } = UserListQuerySchema.extend({ forContact:z.literal('true').optional(), forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/).optional() }).parse(request.query);
         const scope = { tenantId, isActive: true, ...(userId ? { id: userId } : {}) };
         const where = search?.trim()
           ? { ...scope, id: { in: await matchingUserIds(prisma, tenantId, scope, search) } }
           : scope;
-        if ([forApproval, forLead, forTicket, forDeal, forTask].filter(Boolean).length > 1) {
+        if ([forContact, forApproval, forLead, forTicket, forDeal, forTask].filter(Boolean).length > 1) {
           return reply.code(400).send({ success: false });
         }
         if (forTicket) {
@@ -81,9 +81,9 @@ export async function registerUsersRoutes(
           id: user.id, firstName: user.firstName, lastName: user.lastName, isActive: user.isActive,
           ...(user.profile?.tenantId === tenantId && { directoryLabel: [user.profile.department, user.profile.jobTitle].filter(Boolean).join(' / ') }),
         });
-        if (forApproval || forLead || forDeal || forTask) {
-          const resource = forDeal ? PERMISSIONS.DEALS : forTask ? PERMISSIONS.ACTIVITIES : PERMISSIONS.LEADS;
-          if ((forTask || forDeal) && ![resource.CREATE,resource.UPDATE,PERMISSIONS.SETTINGS.UPDATE].some(
+        if (forContact || forApproval || forLead || forDeal || forTask) {
+          const resource = forContact ? PERMISSIONS.CONTACTS : forDeal ? PERMISSIONS.DEALS : forTask ? PERMISSIONS.ACTIVITIES : PERMISSIONS.LEADS;
+          if ((forContact || forTask || forDeal) && ![resource.CREATE,resource.UPDATE,PERMISSIONS.SETTINGS.UPDATE].some(
             p => checkPermission(permissions ?? [],p))) return reply.code(403).send({success:false});
           if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.LEADS.UPDATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
             .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });

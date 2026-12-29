@@ -1,3 +1,4 @@
+import { verifyContactOwner } from '../lib/contact-owner.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { fileRecycleItem } from '../lib/internal-services.js';
 import type { FastifyInstance } from 'fastify';
@@ -209,6 +210,7 @@ export async function registerBulkRoutes(
       }
 
       try {
+        if (entities.includes('contact')) await verifyContactOwner(jwt, req.headers.authorization, toUserId);
         if (entities.includes('deal') && !await eligibleLeadOwner(toUserId,jwt.sub,req.headers.authorization,'forDeal')) {
           return reply.code(400).send({success:false,error:'Choose an active owner with deal access.'});
         }

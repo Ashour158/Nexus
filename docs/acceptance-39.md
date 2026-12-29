@@ -17,7 +17,7 @@ The isolated pilot used synthetic tenants, a temporary PostgreSQL instance, Redi
 
 ## English CRM route sweep
 
-Eight personas visited all 70 distinct static destinations in the CRM module registry. The first run required rechecks of 34 role and page combinations including slow first renders, access messages and backend failures. After rechecks, 543 observations showed page content and 17 showed access messaging. No observed API or BFF request remained at HTTP 400 or higher on the sampled navigations. This was a short browser probe. It did not check every hidden action, nested page, background job, field or permission. Confirm the intended access matrix before launch. The sweep preceded the final RFQ numbering selector change.
+Eight personas visited all 70 distinct static destinations in the CRM module registry. The first run required rechecks of 34 role and page combinations including slow first renders, access messages and backend failures. After rechecks, 543 observations showed page content and 17 showed access messaging. No observed API or BFF request remained at HTTP 400 or higher on the sampled navigations. This was a short browser probe. It did not check every hidden action, nested page, background job, field or permission. Confirm the intended access matrix before launch. The sweep preceded the final RFQ numbering and owner selector changes.
 
 See [role and destination matrix](acceptance-39-routes.csv). An access message may be the correct outcome for a particular role.
 
@@ -39,7 +39,7 @@ See [role and destination matrix](acceptance-39-routes.csv). An access message m
 |12|Quarterly and annual quotas and read-only past periods.|Publish, reassign and verify actual progress for a team.|
 |13|RFQ owner scope on both paths, send permissions, version checks and two successful browser conversions.|Exercise buyer submission, award and downstream order in one run.|
 |14|Editable DOCX table round trip.|PDF import, embedded images and complex Word layouts are outstanding.|
-|15|Existing owner checks and bulk access controls.|Confirm transfer with old and new owner sessions.|
+|15|Reproduced HTTP 422 on an imported owner. A Super Admin reassigned a contact, reloaded, restored the previous owner and reloaded again. The directory filters active staff by contact permissions. Direct and bulk reassignment check the target.|Confirm sharing changes with old and new owner sessions.|
 |16|Full-page contact mode and account controls.|Persist custom fields and test duplicate resolution and keyboard access.|
 |17|Meeting attendees, location, reminders and scoped access tested with provider fixtures.|Confirm actual deliveries, time zones and field-device consent.|
 |18|Visit arrival, duration, checkout and private outcome handling tested.|Verify real GPS, denial and offline recovery.|

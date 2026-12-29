@@ -220,7 +220,7 @@ export async function registerLeadsRoutes(
           const force = (request.query as Record<string, string>)?.force === 'true';
           const linked = parsed.data.customFields?.linkedAccountId;
           if (linked !== undefined) {
-            if (typeof linked !== 'string' || !linked.trim() || linked.length > 160 ||
+            if (typeof linked !== 'string' || !IdParamSchema.shape.id.safeParse(linked).success ||
               parsed.data.customFields.customerKind !== 'ORGANIZATION') throw new ValidationError('Choose a valid business account.');
             const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', linked]], request.headers.authorization);
             if (denied) return reply.code(denied.status).send(denied.body);

@@ -35,10 +35,9 @@ import { fileRecycleItem } from '../lib/internal-services.js';
 
 // Imported staff may predate CUIDs. The identifier alone never authorizes assignment.
 const staffId = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
-const linkedAccount = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
-const createBody = CreateContactSchema.extend({ ownerId: staffId, accountId: linkedAccount });
-const changeBody = RecordContactPatch.extend({ ownerId: staffId.optional(), accountId: linkedAccount.optional() });
-const contactFilters = ContactListQuerySchema.extend({ ownerId: staffId.optional(), accountId: linkedAccount.optional() });
+const createBody = CreateContactSchema.extend({ ownerId: staffId });
+const changeBody = RecordContactPatch.extend({ ownerId: staffId.optional() });
+const contactFilters = ContactListQuerySchema.extend({ ownerId: staffId.optional() });
 const ContactDealsPaginationQuery = PaginationSchema.pick({ page: true, limit: true });
 const MassIdsSchema = z.object({ ids: z.array(z.string().cuid()).min(1).max(200) });
 const ContactMassUpdateSchema = z.object({

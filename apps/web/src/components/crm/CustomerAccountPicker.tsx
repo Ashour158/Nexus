@@ -5,7 +5,7 @@ import type { Account } from '@nexus/shared-types';
 import { useAccounts, useCreateAccount } from '@/hooks/use-accounts';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
-import { AccountFormSchema } from '@/lib/customer-input';
+import { AccountFormSchema, ContactFormSchema } from '@/lib/customer-input';
 
 export type CustomerKind = 'INDIVIDUAL' | 'ORGANIZATION';
 type Props = {
@@ -35,6 +35,7 @@ function Choices({ kind, selected, onPick, suggestedName, write }: Props & {writ
   const rows = useAccounts({search, page, limit:50, sortBy:'name',sortDir:'asc'});
   const create = useCreateAccount();
   const available = rows.isPlaceholderData ? [] : (rows.data?.data ?? []).filter(a =>
+    ContactFormSchema.shape.accountId.safeParse(a.id).success &&
     (a.accountKind ?? 'ORGANIZATION') === kind && a.status !== 'INACTIVE');
   const person = kind === 'INDIVIDUAL';
   async function add() {

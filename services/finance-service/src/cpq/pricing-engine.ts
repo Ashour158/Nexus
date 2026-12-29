@@ -311,35 +311,37 @@ export class CpqPricingEngine {
     );
 
     // ── Price Books (feature 1) ────────────────────────────────────────────
-    // When a price book is supplied, load its entries so Rule-1 list price can
-    // be overridden per (product, qty tier). Absent/unresolved → falls back to
-    // Product.listPrice, i.e. exactly the previous behaviour.
+    // A selected book is a commercial commitment. Never silently use list
+    // pricing when the book is unavailable, expired or in another currency.
     const priceBookId = req.priceBookId ?? null;
     let resolvedPriceBookId: string | undefined;
     const priceBookEntries = new Map<string, PriceBookEntryRow[]>();
     if (priceBookId) {
       const book = await this.prisma.priceBook.findFirst({
         where: { id: priceBookId, tenantId: req.tenantId, isActive: true, deletedAt: null },
-        select: { id: true },
+        select: { id: true, currency: true, validFrom: true, validTo: true },
       });
-      if (book) {
-        resolvedPriceBookId = book.id;
-        const entries = await this.prisma.priceBookEntry.findMany({
-          where: {
-            tenantId: req.tenantId,
-            priceBookId: book.id,
-            productId: { in: productIds },
-          },
+      if (!book) throw new BusinessRuleError('Choose an active price book for this workspace.');
+      const now = new Date();
+      if (book.currency !== req.currency || (book.validFrom && book.validFrom > now) || (book.validTo && book.validTo < now)) {
+        throw new BusinessRuleError('Choose a current price book in the quote currency.');
+      }
+      resolvedPriceBookId = book.id;
+      const entries = await this.prisma.priceBookEntry.findMany({
+        where: {
+          tenantId: req.tenantId,
+          priceBookId: book.id,
+          productId: { in: productIds },
+        },
+      });
+      for (const entry of entries) {
+        const list = priceBookEntries.get(entry.productId) ?? [];
+        list.push({
+          minQty: entry.minQty,
+          unitPrice: new Decimal(entry.unitPrice.toString()),
+          discountPct: entry.discountPct,
         });
-        for (const entry of entries) {
-          const list = priceBookEntries.get(entry.productId) ?? [];
-          list.push({
-            minQty: entry.minQty,
-            unitPrice: new Decimal(entry.unitPrice.toString()),
-            discountPct: entry.discountPct,
-          });
-          priceBookEntries.set(entry.productId, list);
-        }
+        priceBookEntries.set(entry.productId, list);
       }
     }
 

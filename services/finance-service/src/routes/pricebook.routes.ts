@@ -4,19 +4,21 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { TOPICS } from '@nexus/kafka';
 import { NotFoundError, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { Decimal } from 'decimal.js';
+import { precision } from '../lib/settlement-engine.js';
 import type { FinancePrisma } from '../prisma.js';
 
 const PriceBookEntrySchema = z.object({
   productId: z.string().cuid(),
-  unitPrice: z.coerce.number().nonnegative(),
+  unitPrice: z.union([z.number(), z.string().trim().regex(/^\d+(?:\.\d+)?$/)]).transform(value => Number(value)).pipe(z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER)),
   minQty: z.number().int().positive().optional(),
   discountPct: z.number().min(0).max(100).optional(),
 });
 
 const PriceBookSchema = z.object({
-  name: z.string().min(1),
+  name: z.string().trim().min(1).max(200),
   code: z.string().optional(),
-  currency: z.string().optional(),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional(),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
   validFrom: z.coerce.date().optional(),
@@ -27,9 +29,9 @@ const PriceBookSchema = z.object({
 
 const UpdatePriceBookSchema = z
   .object({
-    name: z.string().min(1).optional(),
+    name: z.string().trim().min(1).max(200).optional(),
     code: z.string().nullable().optional(),
-    currency: z.string().optional(),
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional(),
     isDefault: z.boolean().optional(),
     isActive: z.boolean().optional(),
     validFrom: z.coerce.date().nullable().optional(),
@@ -49,7 +51,7 @@ const IdParam = z.object({ id: z.string().min(1) });
  * the catalog routes.
  */
 async function emitPriceBookEvent(
-  prisma: FinancePrisma,
+  prisma: Pick<FinancePrisma, 'outboxMessage'>,
   tenantId: string,
   type: string,
   priceBookId: string,
@@ -73,8 +75,29 @@ async function emitPriceBookEvent(
     if (isOutboxWriteRefusal(err)) {
       throw withOutboxContext(err, { service: 'finance-service', model: 'PriceBookEntry', eventType: type });
     }
-    console.error('[pricebook.routes] outbox write failed', err);
+    throw err;
   });
+}
+
+async function validateBook(
+  db: Pick<FinancePrisma,'product'>, tenantId: string, currency: string,
+  validFrom: Date | null | undefined, validTo: Date | null | undefined,
+  entries?: z.infer<typeof PriceBookEntrySchema>[],
+) {
+  if (validFrom && validTo && validTo <= validFrom) throw new ValidationError('End the price book after its start.');
+  if (!entries?.length) return;
+  const levels = new Set<string>();
+  for (const item of entries) {
+    const key = item.productId + '/' + (item.minQty ?? 1);
+    if (levels.has(key)) throw new ValidationError('Each quantity threshold must be unique for that product.');
+    levels.add(key);
+    if (new Decimal(item.unitPrice).dp() > precision(currency)) {
+      throw new ValidationError('Enter a unit price that can be stored in this currency.');
+    }
+  }
+  const ids = [...new Set(entries.map(row => row.productId))];
+  const count = await db.product.count({ where: { tenantId, id: { in: ids }, isActive: true } });
+  if (count !== ids.length) throw new ValidationError('Choose active products in this workspace.');
 }
 
 export async function registerPriceBookRoutes(
@@ -96,36 +119,41 @@ export async function registerPriceBookRoutes(
       r.post('/price-books', { preHandler: requirePermission(PERMISSIONS.PRODUCTS.CREATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const parsed = PriceBookSchema.parse(request.body);
-        if (parsed.isDefault) {
-          await prisma.priceBook.updateMany({
-            where: { tenantId: jwt.tenantId, isDefault: true, deletedAt: null },
-            data: { isDefault: false },
-          });
-        }
-        const row = await prisma.priceBook.create({
-          data: {
-            tenantId: jwt.tenantId,
-            name: parsed.name,
-            code: parsed.code,
-            currency: parsed.currency ?? 'USD',
-            isDefault: parsed.isDefault ?? false,
-            isActive: parsed.isActive ?? true,
-            validFrom: parsed.validFrom,
-            validTo: parsed.validTo,
-            tiers: parsed.tiers ?? [],
-            entries: {
-              create: parsed.entries.map((entry) => ({
-                tenantId: jwt.tenantId,
-                productId: entry.productId,
-                unitPrice: entry.unitPrice,
-                minQty: entry.minQty ?? 1,
-                discountPct: entry.discountPct ?? 0,
-              })),
+        const row = await prisma.$transaction(async tx => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('pricebook'), hashtext(${jwt.tenantId}))`;
+          await validateBook(tx, jwt.tenantId, parsed.currency ?? 'USD', parsed.validFrom, parsed.validTo, parsed.entries);
+          if (parsed.isDefault) {
+            await tx.priceBook.updateMany({
+              where: { tenantId: jwt.tenantId, isDefault: true, deletedAt: null },
+              data: { isDefault: false },
+            });
+          }
+          const row = await tx.priceBook.create({
+            data: {
+              tenantId: jwt.tenantId,
+              name: parsed.name,
+              code: parsed.code,
+              currency: parsed.currency ?? 'USD',
+              isDefault: parsed.isDefault ?? false,
+              isActive: parsed.isActive ?? true,
+              validFrom: parsed.validFrom,
+              validTo: parsed.validTo,
+              tiers: parsed.tiers ?? [],
+              entries: {
+                create: parsed.entries.map((entry) => ({
+                  tenantId: jwt.tenantId,
+                  productId: entry.productId,
+                  unitPrice: entry.unitPrice,
+                  minQty: entry.minQty ?? 1,
+                  discountPct: entry.discountPct ?? 0,
+                })),
+              },
             },
-          },
-          include: { entries: true },
+            include: { entries: true },
+          });
+          await emitPriceBookEvent(tx, jwt.tenantId, 'pricebook.created', row.id, { name: row.name });
+          return row;
         });
-        await emitPriceBookEvent(prisma, jwt.tenantId, 'pricebook.created', row.id, { name: row.name });
         return reply.code(201).send({ success: true, data: row });
       });
 
@@ -134,19 +162,23 @@ export async function registerPriceBookRoutes(
         const { id } = IdParam.parse(request.params);
         const parsed = UpdatePriceBookSchema.safeParse(request.body);
         if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
-        const existing = await prisma.priceBook.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
-        if (!existing) throw new NotFoundError('PriceBook', id);
         const data = parsed.data;
-
-        // Enforce the single-default invariant when promoting this book.
-        if (data.isDefault === true) {
-          await prisma.priceBook.updateMany({
-            where: { tenantId: jwt.tenantId, isDefault: true, id: { not: id } },
-            data: { isDefault: false },
-          });
-        }
-
         const row = await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('pricebook'), hashtext(${jwt.tenantId}))`;
+          const existing = await tx.priceBook.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
+          if (!existing) throw new NotFoundError('PriceBook', id);
+          if (data.currency && data.currency !== existing.currency && data.entries === undefined) {
+            throw new ValidationError('Provide updated prices when changing currency.');
+          }
+          await validateBook(tx, jwt.tenantId, data.currency ?? existing.currency,
+            data.validFrom === undefined ? existing.validFrom : data.validFrom,
+            data.validTo === undefined ? existing.validTo : data.validTo, data.entries);
+          if (data.isDefault === true) {
+            await tx.priceBook.updateMany({
+              where: { tenantId: jwt.tenantId, isDefault: true, id: { not: id } },
+              data: { isDefault: false },
+            });
+          }
           if (data.entries !== undefined) {
             await tx.priceBookEntry.deleteMany({ where: { tenantId: jwt.tenantId, priceBookId: id } });
             await tx.priceBookEntry.createMany({
@@ -160,11 +192,11 @@ export async function registerPriceBookRoutes(
               })),
             });
           }
-          return tx.priceBook.update({
-            where: { id },
+          const updated = await tx.priceBook.update({
+            where: { id, tenantId: jwt.tenantId, deletedAt: null },
             data: {
               name: data.name,
-              code: data.code ?? undefined,
+              code: data.code,
               currency: data.currency,
               isDefault: data.isDefault,
               isActive: data.isActive,
@@ -174,20 +206,22 @@ export async function registerPriceBookRoutes(
             },
             include: { entries: true },
           });
+          await emitPriceBookEvent(tx, jwt.tenantId, 'pricebook.updated', updated.id, { name: updated.name });
+          return updated;
         });
-        await emitPriceBookEvent(prisma, jwt.tenantId, 'pricebook.updated', row.id, { name: row.name });
         return reply.send({ success: true, data: row });
       });
 
       r.delete('/price-books/:id', { preHandler: requirePermission(PERMISSIONS.PRODUCTS.DELETE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const { id } = IdParam.parse(request.params);
-        const existing = await prisma.priceBook.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
-        if (!existing) throw new NotFoundError('PriceBook', id);
-        // Soft-delete: quotes priced from this book keep a resolvable
-        // reference; entries stay with the hidden book instead of cascading.
-        await prisma.priceBook.update({ where: { id }, data: { deletedAt: new Date(), isActive: false, isDefault: false } });
-        await emitPriceBookEvent(prisma, jwt.tenantId, 'pricebook.deleted', id, { name: existing.name });
+        await prisma.$transaction(async tx => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('pricebook'), hashtext(${jwt.tenantId}))`;
+          const existing = await tx.priceBook.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
+          if (!existing) throw new NotFoundError('PriceBook', id);
+          await tx.priceBook.update({ where: { id, tenantId: jwt.tenantId }, data: { deletedAt: new Date(), isActive: false, isDefault: false } });
+          await emitPriceBookEvent(tx, jwt.tenantId, 'pricebook.deleted', id, { name: existing.name });
+        });
         return reply.send({ success: true, data: { id, deleted: true } });
       });
     },

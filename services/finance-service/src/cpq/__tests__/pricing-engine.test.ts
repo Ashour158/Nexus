@@ -133,6 +133,28 @@ describe('CpqPricingEngine.calculate', () => {
     };
   });
 
+  it.each([
+    null,
+    { id: 'pb', currency: 'EUR' },
+    { id: 'pb', currency: 'USD', validFrom: new Date(Date.now()+86400000) },
+    { id: 'pb', currency: 'USD', validTo: new Date(Date.now()-86400000) },
+  ])('rejects invalid price books before reading their entries (%j)', async book => {
+    const {engine, prisma} = makeEngine({ products:[{id:'p1', listPrice:100}] });
+    const findMany = vi.fn();
+    Object.assign(prisma, {priceBook:{findFirst: async () => book}, priceBookEntry:{findMany}});
+    await expect(engine.calculate({...baseReq, priceBookId:'pb'} as never)).rejects.toThrow('price book');
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('uses a current same-currency book and quantity tier', async () => {
+    const {engine, prisma} = makeEngine({products:[{id:'p1',listPrice:100}]});
+    Object.assign(prisma, {priceBook:{findFirst:async()=>({id:'pb', currency:'USD'})},
+      priceBookEntry:{findMany:async()=>[{productId:'p1',minQty:1,unitPrice:87,discountPct:0}]}});
+    const result = await engine.calculate({...baseReq,priceBookId:'pb'} as never);
+    expect(result.priceBookId).toBe('pb');
+    expect(result.items[0]?.unitPrice).toBe(87);
+  });
+
   it('applies STRATEGIC tier 25% discount', async () => {
     const { engine } = makeEngine({
       products: [{ id: 'p1', listPrice: 1000 }],

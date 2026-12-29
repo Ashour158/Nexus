@@ -304,12 +304,15 @@ export class CpqPricingEngine {
     for (const row of rawProducts) {
       const unavailable = productAvailability(row.customFields);
       if (unavailable) throw new BusinessRuleError(row.name+' — '+unavailable);
+      const foreign = row.currency && row.currency !== req.currency;
+      const offer = foreign
+        ? catalogPrices(row.customFields, row.currency).find(price => price.currency === req.currency)
+        : undefined;
+      if (foreign && !offer) {
+        throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
+      }
       const product = toProductWithTiers(row);
-      if (row.currency && row.currency !== req.currency) {
-        const offer = catalogPrices(row.customFields, row.currency).find(price => price.currency === req.currency);
-        if (!offer) {
-          throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
-        }
+      if (offer) {
         const expired = productAvailability(offer);
         if (expired) throw new BusinessRuleError(row.name + ' · ' + req.currency + ' — ' + expired);
         product.listPrice = new Decimal(offer.listPrice);

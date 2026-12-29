@@ -1,3 +1,5 @@
+import { bindTapCharge, requireConfirmedLink } from '../lib/payment-gateways/confirmed-link.js';
+import { toMinorUnits } from '../lib/payment-gateways/types.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { externalProvidersEnabled, providerEnabled } from '../lib/external-providers.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -93,7 +95,7 @@ export async function registerRegionalPaymentsRoutes(
       });
     }
 
-    if (verified.status !== 'PAID') {
+    if (verified.status === 'PENDING') {
       return reply.send({
         success: true,
         data: { reconciled: false, status: verified.status, eventId: verified.eventId },
@@ -114,6 +116,13 @@ export async function registerRegionalPaymentsRoutes(
       });
     }
 
+    if (!verified.externalPaymentId?.trim() || !verified.currency || !Number.isSafeInteger(verified.amountMinor) ||
+        verified.amountMinor <= 0 || !Number.isFinite(verified.amount) ||
+        verified.amountMinor !== toMinorUnits(verified.amount, verified.currency) ||
+        !new Decimal(verified.amount).times(100).eq(verified.amountMinor)) {
+      return reply.code(400).send({ success: false, error: { code: 'INVALID_RECEIPT', message: 'Invalid payment identity, amount or currency.' } });
+    }
+    checkBillingCurrency(verified.currency);
     const tenantId = verified.tenantId;
     const invoiceId = verified.invoiceId;
     const gatewayRef = `${provider.toLowerCase()}:${verified.externalPaymentId}`;
@@ -125,7 +134,7 @@ export async function registerRegionalPaymentsRoutes(
       where: { tenantId, gatewayRef },
       select: { id: true, status: true, invoiceId: true, amount: true, currency: true },
     });
-    if (existing) {
+    if (existing && verified.status === 'PAID') {
       if (existing.invoiceId !== invoiceId || existing.status !== 'COMPLETED' ||
           !new Decimal(existing.amount.toString()).eq(verified.amount) ||
           (verified.currency && existing.currency !== verified.currency)) {
@@ -155,6 +164,33 @@ export async function registerRegionalPaymentsRoutes(
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invoice not found for webhook metadata' },
       });
+    }
+    if (invoice.currency !== verified.currency || (existing && existing.invoiceId !== invoiceId)) {
+      return reply.code(409).send({ success: false, error: { code: 'PAYMENT_MISMATCH', message: 'Receipt does not match the invoice.' } });
+    }
+    if (provider === 'TAP') {
+      const charge = await prisma.cpqTransitionLedger.findFirst({
+        where: { tenantId, entity: 'PAYMENT_CHARGE', entityId: verified.externalPaymentId,
+          action: 'BIND', idempotencyKey: provider, status: 'COMPLETED' },
+        select: { result: true },
+      });
+      const binding = charge?.result as { invoiceId: string; currency: string; amountMinor: number } | null;
+      if (binding?.invoiceId !== invoiceId || binding.currency !== verified.currency ||
+          (verified.status === 'PAID' && binding.amountMinor !== verified.amountMinor)) {
+        return reply.code(409).send({ success: false, error: { code: 'PAYMENT_MISMATCH', message: 'Reconcile this charge against its original checkout.' } });
+      }
+    }
+    if (verified.status !== 'PAID') {
+      // Never silently credit a refund or reverse a settled ledger entry. The
+      // provider may report a partial reversal, or an older event out of order.
+      const review = await prisma.cpqTransitionLedger.createMany({ skipDuplicates: true, data: [{
+        tenantId, entity: 'PAYMENT_EXCEPTION', entityId: invoiceId, action: verified.status,
+        source: provider, sourceEventId: verified.eventId, status: 'PAYMENT_REVIEW',
+        idempotencyKey: JSON.stringify([gatewayRef, verified.eventId, verified.amountMinor]),
+        result: { gatewayRef, amountMinor: verified.amountMinor, currency: verified.currency, paymentId: existing?.id ?? null },
+      }] });
+      return reply.send({ success: true, data: { reconciled: false, reviewRequired: true, duplicate: !review.count,
+        status: verified.status, eventId: verified.eventId } });
     }
     if (invoice.status === 'PAID') {
       // A different provider receipt after settlement is an exception, not a retry.
@@ -249,6 +285,7 @@ export async function registerRegionalPaymentsRoutes(
             expiresAt: parsed.data.expiresAt,
           });
 
+          requireConfirmedLink(link, parsed.data.provider, invoice.currency, requestedAmount);
           const cf = ((invoice.customFields as Record<string, unknown> | null) ?? {});
           const existingLinks = Array.isArray(cf.paymentLinks)
             ? (cf.paymentLinks as StoredPaymentLink[])
@@ -258,15 +295,18 @@ export async function registerRegionalPaymentsRoutes(
             createdAt: new Date().toISOString(),
           };
 
-          await prisma.invoice.update({
-            where: { id: invoice.id },
-            data: {
-              customFields: {
-                ...cf,
-                latestPaymentUrl: link.paymentUrl,
-                paymentLinks: [stored, ...existingLinks].slice(0, 20),
-              } as unknown as Prisma.InputJsonValue,
-            },
+          await prisma.$transaction(async tx => {
+            await bindTapCharge(tx, tenantId, invoice.id, link);
+            await tx.invoice.update({
+              where: { id: invoice.id, tenantId, updatedAt: invoice.updatedAt, status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] } },
+              data: {
+                customFields: {
+                  ...cf,
+                  latestPaymentUrl: link.paymentUrl,
+                  paymentLinks: [stored, ...existingLinks].slice(0, 20),
+                } as unknown as Prisma.InputJsonValue,
+              },
+            });
           });
 
           return reply.code(201).send({ success: true, data: stored });
@@ -286,7 +326,12 @@ export async function registerRegionalPaymentsRoutes(
           if (!invoice) throw new NotFoundError('Invoice', id);
           const cf = (invoice.customFields as Record<string, unknown> | null) ?? {};
           const links = Array.isArray(cf.paymentLinks) ? cf.paymentLinks : [];
-          return reply.send({ success: true, data: links });
+          const exceptions = await prisma.cpqTransitionLedger.findMany({
+            where: { tenantId: jwt.tenantId, entity: 'PAYMENT_EXCEPTION', entityId: id, status: 'PAYMENT_REVIEW' },
+            select: { id: true, createdAt: true, source: true, action: true, result: true },
+            orderBy: { createdAt: 'desc' },
+          });
+          return reply.send({ success: true, data: links, exceptions });
         }
       );
 

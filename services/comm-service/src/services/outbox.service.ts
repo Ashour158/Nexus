@@ -201,6 +201,12 @@ export function createOutboxService(
               data: { status: 'PROCESSING' },
             });
             if (claim.count !== 1) return 'skipped';
+            if (row.channel !== 'EMAIL' && row.channel !== 'SMS') {
+              throw new Error('Unsupported delivery channel');
+            }
+            if (row.channel === 'EMAIL' && row.mailAccountId && !resolveAccountChannel) {
+              throw new Error('Mailbox transport unavailable');
+            }
             // Resolve account credentials before the final authorization check.
             const channel = row.channel === 'EMAIL' && row.mailAccountId && resolveAccountChannel
               ? await resolveAccountChannel(tenantId, row.mailAccountId) : email;

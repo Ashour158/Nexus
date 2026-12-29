@@ -1,8 +1,10 @@
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { useQuery } from '@tanstack/react-query';
 import type { Activity, PaginatedResult } from '@nexus/shared-types';
 import { collectPages } from '@/lib/collect-pages';
 import type { DeskLead } from '@/hooks/use-leads';
-import { completeQueue, type ApprovalListResult } from '@/hooks/use-approvals';
+import { completeQueue, type ApprovalListResult, type ApprovalRequest } from '@/hooks/use-approvals';
 import { pending } from './sales-model';
 import { useActivities } from '@/hooks/use-activities';
 import { apiClients } from '@/lib/api-client';
@@ -27,7 +29,25 @@ const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', 
 export const localDay = (date: Date) => localDate.format(date);
 export const dueDay = (task: Activity) => !task.dueDate ? '' : task.dueDate.length === 10 ? task.dueDate : localDay(new Date(task.dueDate));
 
+// The service queue includes future steps. Only surface work the current
+// reviewer can act on now, including escalations and returned delegations.
+function actionable(request: ApprovalRequest, userId: string, now: Date) {
+  if (!['PENDING', 'ESCALATED'].includes(request.status) || request.requestedBy === userId) return false;
+  const steps = request.steps ?? [];
+  if (['quote', 'quote.discount_request'].includes(request.module) &&
+      (request.data?.ownerId === userId || steps.some(s => s.status === 'APPROVED' && s.approverId === userId))) return false;
+  const pendingSteps = steps.filter(s => s.status === 'PENDING');
+  const current = Math.min(...pendingSteps.map(s => s.order));
+  return pendingSteps.some(step => {
+    if (step.order !== current) return false;
+    if (!step.delegatedUntil) return step.approverId === userId;
+    const expiry = Date.parse(step.delegatedUntil);
+    return Number.isFinite(expiry) && (expiry <= now.getTime() ? step.delegatedFrom : step.approverId) === userId;
+  });
+}
+
 export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
+  const ar = useContext(NavigationLocale) === 'ar';
   const today = localDay(now);
   const start = new Date(today + 'T00:00:00').toISOString();
   const end = new Date(today + 'T23:59:59.999').toISOString();
@@ -114,10 +134,20 @@ export function useDayAgenda(userId: string, tasks: Activity[], now: Date) {
     .filter(l => l.ownerId === userId && !l.firstTouchComplete && !l.convertedAt && !['UNQUALIFIED','CONVERTED'].includes(l.status))
     .map(l => ({ kind: 'lead', id: 'lead-' + l.id, title: [l.firstName, l.lastName].filter(Boolean).join(' ') || l.company || l.id,
       detail: l.company || undefined, at: l.firstTouchDueAt || '', priority: 'HIGH', target: { leadId: l.id }, href: '/leads/' + l.id }));
-  const decisions: AgendaItem[] = (canReview && !approvals.isError ? approvals.data?.data ?? [] : [])
-    .filter(a => a.status === 'PENDING' && a.requestedBy !== userId && a.tenantId === tenant)
-    .map(a => ({ kind: 'approval', id: 'approval-' + a.id, title: a.policy?.name || a.module,
-      detail: a.recordId, at: a.createdAt, target: {}, href: '/approvals', approvalId: a.id }));
+  const decisions: AgendaItem[] = (canReview && !approvals.isError && !approvals.isPlaceholderData ? approvals.data?.data ?? [] : [])
+    .filter(a => tenant && a.tenantId === tenant && actionable(a, userId, now))
+    .map(a => {
+      const escalated = a.status === 'ESCALATED';
+      const subject = a.module === 'quote.discount_request' ? (ar ? 'طلب خصم' : 'Discount request')
+        : a.module === 'quote' ? (ar ? 'عرض سعر' : 'Quote') : a.module;
+      const labels = [a.data?.customerName, a.data?.quoteNumber || a.data?.quoteName]
+        .filter((label): label is string => typeof label === 'string' && !!label.trim() && label !== a.recordId);
+      return {
+        kind: 'approval', id: 'approval-' + a.id,
+        title: [escalated && (ar ? 'طلب مُصعّد' : 'Escalated'), a.policy?.name || subject, ...labels].filter(Boolean).join(' · '),
+        priority: escalated ? 'URGENT' : undefined, at: a.createdAt, target: {}, href: '/approvals', approvalId: a.id,
+      };
+    });
   return [
     { name: 'Calls', items: plannedCalls, retry: () => void calls.refetch(), loading: calls.isLoading, error: calls.isError },
     ...(canReadLeads ? [{ name: 'Leads', items: touches, retry: () => void leads.refetch(), loading: leads.isLoading, error: leads.isError }] : []),

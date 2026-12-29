@@ -31,7 +31,7 @@ beforeEach(() => {
     documentUuid, status: 'CLEARED', driver: 'ZATCA_SA_V2', invoiceHash: 'signed', errors: [], simulated: false,
   }));
   mocks.link.mockImplementation(({ amount, currency }) => ({
-    amount: amount.toString(), currency, provider: 'MOYASAR', status: 'INITIATED',
+    amount: amount.toNumber(), amountMinor: amount.times(100).toNumber(), currency, provider: 'MOYASAR', status: 'INITIATED',
     externalId: 'pay', simulated: false, paymentUrl: 'https://payment.example/pay',
   }));
 });

@@ -2,7 +2,7 @@
 
 import { useInvoiceLocale } from '@/components/finance/invoice-locale';
 import { useConfirm } from '@/hooks/use-confirm';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CreditCard, ExternalLink, FileCheck2, QrCode } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { notify } from '@/lib/toast';
@@ -15,6 +15,7 @@ export interface InvoiceRegionalActionsPanelProps {
   status: string;
   enabledProviders?: string[];
   submitted?: boolean;
+  outstanding?: number;
 }
 
 type PaymentLinkData = {
@@ -23,7 +24,9 @@ type PaymentLinkData = {
   paymentUrl: string;
   amount: number;
   currency: string;
-  simulated?: boolean;
+  simulated: boolean;
+  status: string;
+  amountMinor: number;
 };
 
 type ComplianceResultData = {
@@ -46,11 +49,12 @@ export function InvoiceRegionalActionsPanel({
   status,
   enabledProviders = [],
   submitted = false,
+  outstanding,
 }: InvoiceRegionalActionsPanelProps) {
   const { arabic, text } = useInvoiceLocale();
   const { confirm, ConfirmDialog } = useConfirm();
   const token = useAuthStore((s) => s.accessToken);
-  const [provider, setProvider] = useState<'MOYASAR' | 'TAP'>('MOYASAR');
+  const [provider, setProvider] = useState<'MOYASAR' | 'TAP'>(enabledProviders.includes('TAP') && !enabledProviders.includes('MOYASAR') ? 'TAP' : 'MOYASAR');
   const [driver, setDriver] = useState<'ZATCA_SA_V2' | 'ETA_EG_V1' | 'FTA_AE_PEPPOL'>('ZATCA_SA_V2');
   const [creatingLink, setCreatingLink] = useState(false);
   const [submittingTax, setSubmittingTax] = useState(false);
@@ -58,10 +62,23 @@ export function InvoiceRegionalActionsPanel({
   const [compliance, setCompliance] = useState<ComplianceResultData | null>(null);
 
   const canSubmit = enabledProviders.includes(driver) && !submitted && status !== 'VOID';
-  const canPay = enabledProviders.includes(provider) && ['SENT', 'OVERDUE', 'PARTIAL'].includes(status);
+  const canPay = (outstanding === undefined || outstanding > 0) && enabledProviders.includes(provider) && ['SENT', 'OVERDUE', 'PARTIAL'].includes(status);
+
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setPaymentLink(null);
+    setCreatingLink(false);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [token, invoiceId, currency, provider, canPay, outstanding]);
 
   async function generatePaymentLink() {
-    if (!canPay) return;
+    if (!canPay || !token || pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setPaymentLink(null);
     setCreatingLink(true);
     try {
       const res = await fetch(`/api/finance/invoices/${encodeURIComponent(invoiceId)}/payment-link`, {
@@ -71,17 +88,28 @@ export function InvoiceRegionalActionsPanel({
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({ provider }),
+        signal: request.signal,
       });
       const json = await res.json();
-      if (!res.ok || json.success === false) {
-        throw new Error(json.error?.message ?? json.error ?? text('Failed to create payment link'));
-      }
-      setPaymentLink(json.data as PaymentLinkData);
+      if (request.signal.aborted) return;
+      const link = json.data as PaymentLinkData;
+      if (!res.ok || json.success !== true || link?.simulated !== false || link.status !== 'INITIATED' ||
+          link.provider !== provider || link.currency !== currency || !link.externalId?.trim() ||
+          !Number.isSafeInteger(link.amountMinor) || link.amountMinor <= 0 || link.amountMinor / 100 !== link.amount ||
+          (outstanding !== undefined && outstanding !== link.amount)) throw new Error();
+      const url = new URL(link.paymentUrl);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
+      setPaymentLink({ ...link, paymentUrl: url.href });
       notify.success(arabic ? 'رابط الدفع جاهز للفاتورة ' + invoiceNumber : `${provider} payment link ready for ${invoiceNumber}`);
-    } catch (err) {
-      notify.error(text('Payment link failed'), err instanceof Error ? err.message : String(err));
+    } catch {
+      if (!request.signal.aborted) notify.error(text('Payment link failed'), arabic
+        ? 'تعذّر تأكيد رابط دفع فعلي. راجع العملية لدى المزوّد قبل إعادة المحاولة.'
+        : 'No live payment link was confirmed. Check the provider before retrying.');
     } finally {
-      setCreatingLink(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setCreatingLink(false);
+      }
     }
   }
 
@@ -150,7 +178,6 @@ export function InvoiceRegionalActionsPanel({
           <div className="mt-3 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs">
             <p className="font-semibold text-on-surface">
               {paymentLink.provider} · {paymentLink.amount} {paymentLink.currency || currency}
-              {paymentLink.simulated ? (arabic ? ' (تجريبي)' : ' (Sandbox)') : ''}
             </p>
             <a
               href={paymentLink.paymentUrl}
@@ -158,7 +185,7 @@ export function InvoiceRegionalActionsPanel({
               rel="noopener noreferrer"
               className="mt-1 inline-flex items-center gap-1 break-all text-primary hover:underline"
             >
-              {paymentLink.paymentUrl}
+              {arabic ? 'فتح صفحة الدفع الآمنة' : 'Open secure checkout'}
               <ExternalLink className="h-3 w-3 shrink-0" />
             </a>
           </div>

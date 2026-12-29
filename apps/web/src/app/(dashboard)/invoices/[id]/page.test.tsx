@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
 vi.mock('@/components/ui/DualDateDisplay', () => ({ DualDateDisplay: () => null }));
+vi.mock('@/components/finance/InvoicePaymentReview', () => ({ InvoicePaymentReview: () => null }));
 vi.mock('@/components/finance/InvoiceRegionalActionsPanel', () => ({ InvoiceRegionalActionsPanel: () => null }));
 vi.mock('@/hooks/use-confirm', () => ({ useConfirm: () => ({ ConfirmDialog: null, confirm: async () => true }) }));
 vi.mock('@/stores/auth.store', () => ({

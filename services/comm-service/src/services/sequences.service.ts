@@ -130,6 +130,7 @@ export function createSequencesService(
         where: {
           tenantId,
           status: 'ACTIVE',
+          sequence: { isActive: true },
           nextSendAt: { lte: now },
         },
         take: 25,
@@ -139,11 +140,17 @@ export function createSequencesService(
       });
       let sent = 0;
       for (const en of enrollments) {
+        // Compare the exact scheduled step. A parallel poller, manual unsubscribe
+        // or paused sequence must invalidate this worker's snapshot.
+        const due = {
+          tenantId, id: en.id, status: 'ACTIVE', currentStep: en.currentStep,
+          nextSendAt: en.nextSendAt, sequence: { isActive: true },
+        };
         const steps = en.sequence.steps;
         const step = steps[en.currentStep];
         if (!step) {
-          await prisma.sequenceEnrollment.update({
-            where: { id: en.id },
+          await prisma.sequenceEnrollment.updateMany({
+            where: due,
             data: { status: 'COMPLETED', nextSendAt: null },
           });
           continue;
@@ -152,8 +159,8 @@ export function createSequencesService(
           where: { id: step.templateId, tenantId },
         });
         if (!tpl || !tpl.isActive) {
-          await prisma.sequenceEnrollment.update({
-            where: { id: en.id },
+          await prisma.sequenceEnrollment.updateMany({
+            where: due,
             data: { status: 'COMPLETED', nextSendAt: null },
           });
           continue;
@@ -161,8 +168,8 @@ export function createSequencesService(
         const contact = await fetchContactEmail(tenantId, en.contactId);
         const emailTo = contact?.email?.trim();
         if (!emailTo) {
-          await prisma.sequenceEnrollment.update({
-            where: { id: en.id },
+          await prisma.sequenceEnrollment.updateMany({
+            where: due,
             data: { nextSendAt: addDays(now, 1) },
           });
           continue;
@@ -182,43 +189,52 @@ export function createSequencesService(
         });
         const allowed = await outreachAllowed(tenantId, 'CONTACT', en.contactId, 'EMAIL', emailTo).catch(() => null);
         if (allowed !== true) {
-          const suppressed = await prisma.sequenceEnrollment.updateMany({
-            where: { tenantId, id: en.id, status: 'ACTIVE', currentStep: en.currentStep },
-            data: allowed === false ? { status: 'UNSUBSCRIBED', nextSendAt: null } : { nextSendAt: addDays(now, 1) },
+          await prisma.$transaction(async tx => {
+            const suppressed = await tx.sequenceEnrollment.updateMany({
+              where: due,
+              data: allowed === false ? { status: 'UNSUBSCRIBED' } : { status: 'ACTIVE', nextSendAt: addDays(now, 1) },
+            });
+            if (allowed === false && suppressed.count) await tx.commOutbox.create({ data: {
+              tenantId, channel: 'EMAIL', entityType: 'CONTACT', entityId: en.contactId, to: emailTo, body: '',
+              status: 'SUPPRESSED', errorMessage: 'Sequence recipient ineligible',
+              decisions: [JSON.stringify({ status: 'SUPPRESSED', actor: 'comm-service', occurredAt: now.toISOString(),
+                reason: 'Recipient or consent changed', sequenceId: en.sequenceId })],
+            } });
           });
-          if (allowed === false && suppressed.count) await prisma.commOutbox.create({ data: {
-            tenantId, channel: 'EMAIL', entityType: 'CONTACT', entityId: en.contactId, to: emailTo, body: '',
-            status: 'SUPPRESSED', errorMessage: 'Sequence recipient ineligible',
-            decisions: [JSON.stringify({ status: 'SUPPRESSED', actor: 'comm-service', occurredAt: now.toISOString(),
-              reason: 'Recipient or consent changed', sequenceId: en.sequenceId })],
-          } });
           continue;
         }
-        await smtp.send({
-          to: emailTo,
-          subject: rendered.subject,
-          html: rendered.htmlBody,
-          text: rendered.textBody,
-          messageId: thread.messageId,
-          references: thread.references,
+        // Re-check local changes made while CRM authorization was in flight.
+        const claim = await prisma.sequenceEnrollment.updateMany({
+          where: due, data: { status: 'SENDING', nextSendAt: null },
         });
+        if (claim.count !== 1) continue;
+        const sending = { tenantId, id: en.id, currentStep: en.currentStep, status: 'SENDING' };
+        try {
+          await smtp.send({
+            to: emailTo, subject: rendered.subject, html: rendered.htmlBody, text: rendered.textBody,
+            messageId: thread.messageId, references: thread.references,
+          });
+        } catch {
+          // A timeout may mean the provider accepted this step. Never auto-replay.
+          await prisma.$transaction(async tx => {
+            await tx.sequenceEnrollment.updateMany({ where: sending, data: { status: 'REVIEW' } });
+            await tx.commOutbox.create({ data: {
+              tenantId, channel: 'EMAIL', entityType: 'CONTACT', entityId: en.contactId, to: emailTo, body: '',
+              status: 'FAILED', errorMessage: 'Sequence delivery unconfirmed. Reconcile before replay.',
+              decisions: [JSON.stringify({ status: 'FAILED', actor: 'comm-service', occurredAt: now.toISOString(),
+                enrollmentId: en.id, sequenceId: en.sequenceId, step: en.currentStep, messageId: thread.messageId })],
+            } });
+          });
+          continue;
+        }
         sent += 1;
         const nextIdx = en.currentStep + 1;
         const nextStep = steps[nextIdx];
-        if (!nextStep) {
-          await prisma.sequenceEnrollment.update({
-            where: { id: en.id },
-            data: { status: 'COMPLETED', currentStep: nextIdx, nextSendAt: null },
-          });
-        } else {
-          await prisma.sequenceEnrollment.update({
-            where: { id: en.id },
-            data: {
-              currentStep: nextIdx,
-              nextSendAt: addDays(now, nextStep.delayDays),
-            },
-          });
-        }
+        await prisma.sequenceEnrollment.updateMany({
+          where: sending,
+          data: { status: nextStep ? 'ACTIVE' : 'COMPLETED', currentStep: nextIdx,
+            nextSendAt: nextStep ? addDays(now, nextStep.delayDays) : null },
+        });
       }
       return sent;
     },

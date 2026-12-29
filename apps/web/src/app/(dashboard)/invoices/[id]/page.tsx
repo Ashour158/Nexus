@@ -26,6 +26,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { currencyDigits } from '@/lib/currency';
 import { ServiceAdvances } from '@/components/finance/ServiceAdvances';
 import { InvoiceCredits } from '@/components/finance/InvoiceCredits';
+import { InvoicePaymentReview } from '@/components/finance/InvoicePaymentReview';
 import { InvoiceRegionalActionsPanel } from '@/components/finance/InvoiceRegionalActionsPanel';
 
 type ReceiptIntent = { amount: string; method: string; reference: string; currency: string };
@@ -545,10 +546,12 @@ function InvoiceScreen({storageKey}: {storageKey: string}) {
           </div>
         </aside>
       </section>
+      {inv.status !== 'DRAFT' && <InvoicePaymentReview invoiceId={inv.id} currency={inv.currency} />}
       {inv.status !== 'DRAFT' && <InvoiceCredits invoice={inv} canCorrect={hasPermission('invoices:void')} />}
       {hasPermission('invoices:update') && !inv.serviceBillingHold && <InvoiceRegionalActionsPanel
         key={inv.id + '-' + balance}
         invoiceId={inv.id}
+        outstanding={balance.toNumber()}
         enabledProviders={inv.enabledProviders}
         submitted={Boolean(inv.clearedAt || inv.submissionState)}
         invoiceNumber={inv.invoiceNumber}

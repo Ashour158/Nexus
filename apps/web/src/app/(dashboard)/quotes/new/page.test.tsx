@@ -75,6 +75,23 @@ it('prices using template terms and sends the reviewed terms on creation', async
   })));
 });
 
+it('offers the active deal-currency price and disables expired local prices',async()=>{
+  catalog.mockReturnValue({isSuccess:true,data:{data:[{id:'sku',name:'Care',currency:'EUR',listPrice:'25',
+    customFields:{currencyPrices:[{currency:'USD',listPrice:42}]}},
+  {id:'other',name:'Expired',currency:'EUR',listPrice:'30',
+    customFields:{currencyPrices:[{currency:'USD',listPrice:40,salesEnd:'2000-02-01'}]}}]}});
+  render(<QueryClientProvider client={new QueryClient()}><NewQuotePage /></QueryClientProvider>);
+  await screen.findByText('Renewal');
+  fireEvent.change(screen.getByLabelText('Select deal'),{target:{value:'deal'}});
+  fireEvent.change(screen.getByLabelText('Search account contacts'),{target:{value:'Mona'}});
+  await screen.findByText('Mona');
+  fireEvent.change(screen.getByLabelText(/Buyer receiving/),{target:{value:'buyer'}});
+  fireEvent.click(screen.getByText('Next step'));
+  expect(screen.getByRole('button',{name:/Expired/})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:/Care.*42/}));
+  expect(screen.getByRole('table').textContent).toContain('42');
+});
+
 it('explains a pricing restriction without offering a futile retry', async () => {
   dealProducts.mockReturnValue({ isError: true, error: { response: { status: 403 } } });
   try {

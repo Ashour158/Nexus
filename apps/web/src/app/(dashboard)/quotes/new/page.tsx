@@ -16,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatCurrency, parseDecimal } from '@/lib/format';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
+import { priceIn } from '../../products/currency-prices';
 import { currencyDigits } from '@/lib/currency';
 import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
@@ -549,18 +550,19 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                 <>No active products. <Link href="/products" className="underline">Open the product catalog</Link></>
               )}</p>
             )}
-            {(productsQuery.data?.data ?? []).slice(0, 12).map((p) => (
-              <button
+            {(productsQuery.data?.data ?? []).slice(0, 12).map((p) => {
+              const amount = priceIn(p, currency);
+              return <button
                 key={p.id}
                 type="button"
-                disabled={!!p.currency && p.currency !== currency}
-                onClick={() => addProduct(p)}
-                className="rounded-md border border-outline-variant px-2 py-1 text-xs hover:bg-surface-container-low"
+                disabled={amount === undefined}
+                onClick={() => amount !== undefined && addProduct({...p, listPrice:amount})}
+                className="rounded-md border border-outline-variant px-2 py-1 text-xs hover:bg-surface-container-low disabled:opacity-60"
               >
-                {(uiArabic && p.nameAr ? p.nameAr : p.name)} (
-                {formatCurrency(p.listPrice, p.currency)}){p.currency && p.currency !== currency ? " · Different currency" : ""}
-              </button>
-            ))}
+                {(uiArabic && p.nameAr ? p.nameAr : p.name)} · {amount === undefined
+                  ? 'No current ' + currency + ' price' : formatCurrency(amount, currency)}
+              </button>;
+            })}
           </div>
           <div className="mt-4 overflow-x-auto rounded-md border border-outline-variant">
             <table className="min-w-full text-sm">

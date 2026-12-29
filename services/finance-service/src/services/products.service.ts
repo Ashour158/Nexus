@@ -1,4 +1,4 @@
-import { productAvailability } from './product-window.js';
+import { catalogPrices, productAvailability } from './product-window.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -97,6 +97,7 @@ export function createProductsService(prisma: FinancePrisma) {
       data: CreateProductInput
     ): Promise<ProductWithTiers> {
       productAvailability(data.customFields);
+      catalogPrices(data.customFields, data.currency);
       const existing = await prisma.product.findFirst({
         where: { tenantId, sku: data.sku },
       });
@@ -143,7 +144,13 @@ export function createProductsService(prisma: FinancePrisma) {
       data: UpdateProductInput
     ): Promise<ProductWithTiers> {
       productAvailability(data.customFields);
-      await loadOrThrow(tenantId, id);
+      const existing = await loadOrThrow(tenantId, id);
+      const stored = existing.customFields && typeof existing.customFields === 'object' && !Array.isArray(existing.customFields)
+        ? existing.customFields : {};
+      // A metadata-only import must not remove currency prices. An explicit
+      // empty list is how the product editor retires all secondary prices.
+      const fields = data.customFields === undefined ? undefined : { ...stored, ...data.customFields };
+      catalogPrices(fields ?? stored, data.currency ?? existing.currency);
       if (data.sku) {
         const dup = await prisma.product.findFirst({
           where: { tenantId, sku: data.sku, NOT: { id } },
@@ -174,8 +181,9 @@ export function createProductsService(prisma: FinancePrisma) {
       if (data.pricingRules !== undefined) {
         update.pricingRules = data.pricingRules as unknown as Prisma.InputJsonValue;
       }
-      if (data.customFields !== undefined) {
-        update.customFields = data.customFields as Prisma.InputJsonValue;
+      if (fields !== undefined) {
+        productAvailability(fields);
+        update.customFields = fields as Prisma.InputJsonValue;
       }
 
       const priceTiers = data.priceTiers;

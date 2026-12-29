@@ -25,6 +25,7 @@ import {
   CRMToolbar,
 } from '@/components/ui/crm';
 
+import { currencyPrices } from './currency-prices';
 import { Kits, useKits } from './kit-editor';
 type Vendor = {
   id: string;
@@ -171,6 +172,10 @@ function ProductCatalog() {
                     <td className="px-3 py-2">{p.sku}</td>
                     <td className="px-3 py-2">
                       {p.currency} {Number(p.listPrice ?? 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 3})}
+                      {currencyPrices(p).map(price => <span key={price.currency} className="block text-xs text-on-surface-variant">
+                        {price.currency} {price.listPrice.toLocaleString(undefined,{maximumFractionDigits:3})}
+                        {price.salesStart && ' · from ' + price.salesStart}{price.salesEnd && ' · through ' + price.salesEnd}
+                      </span>)}
                     </td>
                     <td className="px-3 py-2">
                       <CRMStatusBadge tone={(p.isActive ?? true) ? 'emerald' : 'slate'}>

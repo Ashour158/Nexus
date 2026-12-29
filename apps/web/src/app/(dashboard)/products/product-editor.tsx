@@ -8,7 +8,8 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useCreateProduct, useUpdateProduct, type Product } from '@/hooks/use-products';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { Button } from '@/components/ui/button';
-import { SUPPORTED_CURRENCIES } from '@/lib/currency';
+import { currencyPrices, documentCurrencies } from './currency-prices';
+import { currencyDigits, SUPPORTED_CURRENCIES } from '@/lib/currency';
 
 const field = 'mt-1 block w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm font-normal text-on-surface focus:border-primary disabled:bg-surface-container-low';
 const section = 'grid gap-4 rounded-xl border border-outline-variant bg-surface p-5 text-sm font-medium md:grid-cols-2';
@@ -22,6 +23,14 @@ export function ProductEditor({ product }: { product?: Product }) {
   const [error, setError] = useState('');
   const salesStart=String(product?.customFields?.salesStart??'');
   const salesEnd=String(product?.customFields?.salesEnd??'');
+  const [base, setBase] = useState(product?.currency ?? 'USD');
+  const [offers, setOffers] = useState(() => currencyPrices(product).map(price => ({
+    currency: price.currency, listPrice: String(price.listPrice), cost: String(price.cost ?? ''), floor: String(price.floor ?? ''),
+    salesStart: price.salesStart ?? '', salesEnd: price.salesEnd ?? '',
+  })));
+  const [pricesChanged, setPricesChanged] = useState(false);
+  const next = documentCurrencies.find(code => code !== base && !offers.some(offer => offer.currency === code));
+  function edit(prices: typeof offers) { setOffers(prices); setPricesChanged(true); }
   const pending = create.isPending || update.isPending;
   if (!product && !canSave) return <p role="alert">You do not have permission to create products.</p>;
 
@@ -33,8 +42,17 @@ export function ProductEditor({ product }: { product?: Product }) {
     if (!text('name') || !text('sku')) return setError('Enter a product name and SKU.');
     if (product?.cost != null && !text('cost')) return setError('Enter a cost or keep the previous amount.');
     if (text('salesEnd') && text('salesStart')>text('salesEnd')) return setError('Sales must end on or after their start date.');
-    const changed=text('salesStart')!==salesStart || text('salesEnd')!==salesEnd;
-    const customFields={...product?.customFields,salesStart:text('salesStart'),salesEnd:text('salesEnd')};
+    if (offers.some(row => row.currency === base)) return setError('Remove the additional price in the main currency first.');
+    for (const row of offers) {
+      if (!(Number(row.listPrice) > 0) || !row.floor || !row.cost || Number(row.floor) > Number(row.listPrice)) {
+        return setError('Enter a positive price, cost and minimum for ' + row.currency + '. The minimum cannot exceed the price.');
+      }
+      if (row.salesEnd && row.salesStart > row.salesEnd) return setError('Check the sales dates for ' + row.currency + '.');
+    }
+    const changed=pricesChanged || text('salesStart')!==salesStart || text('salesEnd')!==salesEnd;
+    const customFields={...product?.customFields,salesStart:text('salesStart'),salesEnd:text('salesEnd'),
+      ...(pricesChanged && { currencyPrices: offers.map(price => ({...price, listPrice: Number(price.listPrice),
+        cost: Number(price.cost), floor: Number(price.floor)})) })};
     setError('');
     const fields = {
       name: text('name'), sku: text('sku'), category: text('category'),
@@ -82,7 +100,7 @@ export function ProductEditor({ product }: { product?: Product }) {
           </section>
           <section className={section}>
             <h2 className="text-base font-semibold md:col-span-2">Pricing and billing</h2>
-            <label>Currency<select className={field} name="currency" defaultValue={product?.currency ?? 'USD'}>
+            <label>Currency<select className={field} name="currency" value={base} onChange={event => setBase(event.target.value)}>
               {Array.from(new Set([...currencies, product?.currency ?? 'USD'])).map(code => <option key={code}>{code}</option>)}
             </select></label>
             <label>Billing type<select className={field} name="billingType" defaultValue={product?.billingType ?? 'ONE_TIME'}>
@@ -96,6 +114,41 @@ export function ProductEditor({ product }: { product?: Product }) {
             </select></label>
             <label>Tax code<input className={field} name="taxCode" maxLength={50} defaultValue={product?.taxCode ?? ''} /></label>
             <label><input type="checkbox" name="taxable" defaultChecked={product?.taxable ?? true} /> Taxable</label>
+          </section>
+          <section className={section}>
+            <h2 className="text-base font-semibold">Additional currency prices</h2>
+            {canSave && next && <button type="button" className="justify-self-start text-primary underline md:justify-self-end"
+              onClick={() => edit([...offers, {currency: next, listPrice:'',cost:'',floor:'',salesStart:'',salesEnd:''}])}>
+              Add currency price
+            </button>}
+            <p className="text-xs font-normal text-on-surface-variant md:col-span-2">
+              Each price is fixed in its own currency. Quotes use it during the selected UTC dates and the product sales window.
+              Quantity tiers in {base} apply only to {base} quotes.
+            </p>
+            {offers.map((row, i) => {
+              const set = (key: keyof typeof row, value: string) => edit(offers.map((old, index) =>
+                i === index ? {...old, [key]: value} : old));
+              const step = 10 ** -currencyDigits(row.currency);
+              return <fieldset key={i} className="grid gap-3 border-t border-outline-variant pt-3 sm:grid-cols-2 md:col-span-2 md:grid-cols-4">
+                <legend className="sr-only">Additional price {i+1}</legend>
+                <label>Price currency<select className={field} value={row.currency} onChange={e=>set('currency',e.target.value)}>
+                  {[...new Set([row.currency, ...documentCurrencies])].map(code => <option key={code}
+                    disabled={code === base || offers.some((p,j) => j !== i && p.currency === code)}>{code}</option>)}
+                </select></label>
+                <label>Selling price<input className={field} type="number" step={step} min={step} required
+                  value={row.listPrice} onChange={e=>set('listPrice',e.target.value)} /></label>
+                {canSave && <>
+                  <label>Minimum price<input className={field} type="number" step={step} min={0} required
+                    value={row.floor} onChange={e=>set('floor',e.target.value)} /></label>
+                  <label>Local unit cost<input className={field} type="number" step={step} min={0} required
+                    value={row.cost} onChange={e=>set('cost',e.target.value)} /></label>
+                </>}
+                <label>Effective from<input className={field} type="date" value={row.salesStart} onChange={e=>set('salesStart',e.target.value)} /></label>
+                <label>Effective through<input className={field} type="date" value={row.salesEnd} onChange={e=>set('salesEnd',e.target.value)} /></label>
+                {canSave && <button type="button" className="self-end justify-self-start pb-2 text-error underline"
+                  onClick={()=>edit(offers.filter((_, index)=>i!==index))}>Remove {row.currency} price</button>}
+              </fieldset>;
+            })}
           </section>
         </fieldset>
         {(error || create.error || update.error) && <p role="alert" className="text-error">{error || create.error?.message || update.error?.message}</p>}

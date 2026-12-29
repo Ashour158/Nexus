@@ -38,10 +38,10 @@ function createMockPrisma() {
   };
 }
 
-function createTestApp(prisma: ReturnType<typeof createMockPrisma>) {
+function createTestApp(prisma: ReturnType<typeof createMockPrisma>, permissions = ['*']) {
   const app = Fastify();
   app.addHook('preHandler', async (request) => {
-    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: ['ADMIN'], permissions: ['*'] };
+    (request as any).user = { tenantId: 'ten_test', sub: 'usr_test', email: 'test@example.com', roles: permissions.includes('*') ? ['ADMIN'] : ['REP'], permissions };
   });
   registerProductsRoutes(app, prisma as any);
   return app;
@@ -99,5 +99,37 @@ describe('products routes', () => {
     const body = JSON.parse(res.payload);
     expect(body.success).toBe(true);
     expect(body.data.id).toBeDefined();
+  });
+
+  it('stores local offers, protects costs and rejects an unauthorized or duplicate price', async () => {
+    const editor = createTestApp(prisma);
+    const rep = createTestApp(prisma,['products:read']);
+    const price = {currency:'KWD', listPrice:35.125, floor:30, cost:20, salesStart:'2026-01-01'};
+    const product = {id:PRODUCT_ID,sku:'SKU', name:'Care',currency:'USD',listPrice:100,cost:62,
+      customFields:{currencyPrices:[price],category:'Service'}};
+    const path = '/api/v1/products';
+    prisma.product.create.mockImplementation(async ({data})=>data);
+    const saved = await editor.inject({method:'POST',url:path,payload:product});
+    expect(saved.statusCode,saved.body).toBe(201);
+    expect(saved.json().data.customFields.currencyPrices).toEqual([price]);
+    prisma.product.findFirst.mockResolvedValue(product);
+    prisma.product.findMany.mockResolvedValue([product]);
+    prisma.product.count.mockResolvedValue(1);
+    const url = path + '/' + PRODUCT_ID;
+    for (const row of [(await rep.inject(path)).json().data.data[0],(await rep.inject(url)).json().data]) {
+      expect(row.cost).toBeNull();
+      expect(row.customFields.currencyPrices).toEqual([{currency:'KWD', listPrice:35.125, salesStart:'2026-01-01'}]);
+    }
+    expect((await editor.inject(url)).json().data.customFields.currencyPrices).toEqual([price]);
+    const payload = {customFields:{currencyPrices:[price,price]}};
+    expect((await rep.inject({method:'PATCH',url,payload})).statusCode).toBe(403);
+    expect((await editor.inject({method:'PATCH',url,payload})).statusCode).toBe(422);
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    await editor.inject({method:'PATCH',url,payload:{customFields:{category:'New'}}});
+    expect(prisma.product.update).toHaveBeenCalledWith(expect.objectContaining({
+      data:expect.objectContaining({ customFields:{category:'New',currencyPrices:[price]} }),
+    }));
+    await editor.close();
+    await rep.close();
   });
 });

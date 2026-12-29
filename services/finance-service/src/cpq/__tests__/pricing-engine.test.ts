@@ -12,6 +12,8 @@ import { CpqPricingEngine } from '../pricing-engine.js';
 const TENANT = 'tenant_1';
 
 interface ProductSeed {
+  currency?: string;
+  customFields?: Record<string, unknown>;
   id: string;
   sku?: string;
   name?: string;
@@ -28,6 +30,7 @@ function toPrismaProduct(p: ProductSeed) {
   return {
     id: p.id,
     tenantId: TENANT,
+    currency: p.currency, customFields:p.customFields,
     sku: p.sku ?? `sku_${p.id}`,
     name: p.name ?? `Product ${p.id}`,
     listPrice: new Prisma.Decimal(p.listPrice),
@@ -153,6 +156,28 @@ describe('CpqPricingEngine.calculate', () => {
     const result = await engine.calculate({...baseReq,priceBookId:'pb'} as never);
     expect(result.priceBookId).toBe('pb');
     expect(result.items[0]?.unitPrice).toBe(87);
+  });
+
+  it('quotes a local offer using its own minimum and margin instead of primary tiers, costs or floors',async()=>{
+    const {engine,prisma} = makeEngine({
+      products:[{id:'p1',currency:'EUR',listPrice:200,priceTiers:[{minQty:1,maxQty:null,unitPrice:11}],
+        pricingRules:[{type:'FLOOR',floors:{DEFAULT:190}}],
+        customFields:{currencyPrices:[{currency:'USD',listPrice:100,floor:85,cost:45}]}}],
+      account:{tier:'STRATEGIC'},
+    });
+    const result = await engine.calculate(baseReq as never);
+    expect(result.items[0]).toMatchObject({listPrice:100,unitPrice:85});
+    expect(result.marginTotal).toBe(40);
+    expect(prisma.vendorProduct.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {salesStart:'2099-02-01'}, {salesEnd:'2000-02-01'}, {salesStart:'2026-02-31'},
+    {floor:180}, {cost:12.111}, {currency:'EUR'}, {currency:'GBP'},
+  ])('rejects invalid or unavailable prices (%j)',async overrides=>{
+    const {engine} = makeEngine({products:[{id:'p1',currency:'EUR',listPrice:200,
+      customFields:{currencyPrices:[{currency:'USD',listPrice:100,floor:70,cost:45,...overrides}]}}]});
+    await expect(engine.calculate(baseReq as never)).rejects.toThrow();
   });
 
   it('applies STRATEGIC tier 25% discount', async () => {

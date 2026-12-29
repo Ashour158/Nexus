@@ -2,6 +2,7 @@
 
 import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
 import { useContact } from '@/hooks/use-contacts';
+import { priceIn } from '../products/currency-prices';
 import { useProduct } from '@/hooks/use-products';
 import { useDeal } from '@/hooks/use-deals';
 import { RecordPicker } from '@/components/crm/record-picker';
@@ -141,9 +142,10 @@ function RfqForm() {
   const product = item.data;
   const ready = deal?.accountId && deal.status === 'OPEN';
   const duplicate = lines.some(line => line.productId === productId);
-  const candidate = product && product.isActive !== false && product.currency === deal?.currency && !duplicate
-    && Number.isFinite(quantity) && quantity > 0 && Number(product.listPrice) >= 0
-    ? { productId, quantity, description: product.name, unitPrice: Number(product.listPrice) } : undefined;
+  const localPrice = product && deal?.currency ? priceIn(product, deal.currency) : undefined;
+  const candidate = product && localPrice !== undefined && !duplicate
+    && Number.isFinite(quantity) && quantity > 0 && Number(localPrice) >= 0
+    ? { productId, quantity, description: product.name, unitPrice: Number(localPrice) } : undefined;
   const lineItems = candidate ? [...lines, candidate] : lines;
   const valid = Boolean(title.trim() && ready && contactId && buyer.data?.accountId === deal?.accountId
     && (!productId || candidate) && lineItems.length);

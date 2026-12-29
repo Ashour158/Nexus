@@ -1,4 +1,4 @@
-import { productAvailability } from '../services/product-window.js';
+import { catalogPrices, productAvailability } from '../services/product-window.js';
 import { resolveAccountTax } from '../lib/account-tax.js';
 import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
@@ -299,16 +299,29 @@ export class CpqPricingEngine {
       where: { id: { in: productIds }, tenantId: req.tenantId, isActive: true },
       include: { priceTiers: true },
     });
+    const productMap = new Map<string, ProductWithTiers>();
+    const localCosts = new Map<string, Decimal>();
     for (const row of rawProducts) {
       const unavailable = productAvailability(row.customFields);
       if (unavailable) throw new BusinessRuleError(row.name+' — '+unavailable);
+      const product = toProductWithTiers(row);
       if (row.currency && row.currency !== req.currency) {
-        throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
+        const offer = catalogPrices(row.customFields, row.currency).find(price => price.currency === req.currency);
+        if (!offer) {
+          throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
+        }
+        const expired = productAvailability(offer);
+        if (expired) throw new BusinessRuleError(row.name + ' · ' + req.currency + ' — ' + expired);
+        product.listPrice = new Decimal(offer.listPrice);
+        // Tiers and floors are monetary. Keep percentage and quantity rules
+        // and use only a book denominated in this quote currency for tiers.
+        product.priceTiers = [];
+        product.pricingRules = product.pricingRules.filter(rule => rule.type !== 'FLOOR');
+        product.pricingRules.push({type:'FLOOR', floors:{ DEFAULT: offer.floor }});
+        localCosts.set(row.id, new Decimal(offer.cost));
       }
+      productMap.set(row.id, product);
     }
-    const productMap = new Map<string, ProductWithTiers>(
-      rawProducts.map((p) => [p.id, toProductWithTiers(p)])
-    );
 
     // ── Price Books (feature 1) ────────────────────────────────────────────
     // A selected book is a commercial commitment. Never silently use list
@@ -348,7 +361,8 @@ export class CpqPricingEngine {
     // ── Cost data for margin (feature 2) ───────────────────────────────────
     // Preferred cost is the preferred/active VendorProduct.costPrice; otherwise
     // Product.cost. Missing cost → line contributes no margin (undefined).
-    const costMap = await this.loadCostMap(req.tenantId, productIds, productMap);
+    const costMap = await this.loadCostMap(req.tenantId, productIds.filter(id => !localCosts.has(id)), productMap);
+    for (const [id, cost] of localCosts) costMap.set(id, cost);
     const marginLines: MarginLineInput[] = [];
 
     // ── Load account pricing context ───────────────────────────────────────

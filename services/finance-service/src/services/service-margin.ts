@@ -3,6 +3,7 @@ import type { Invoice } from '../../../../node_modules/.prisma/finance-client/in
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import type { FinancePrisma } from '../prisma.js';
 import { Money, precision } from '../lib/settlement-engine.js';
+import { catalogPrices, productAvailability } from './product-window.js';
 import { creditLines } from './invoice-credits.js';
 
 const snapshot = z.object({
@@ -20,7 +21,7 @@ export async function snapshotServiceCosts(db: FinancePrisma, tenantId: string, 
   if (!margins || !pricing.items.length || margins.length !== pricing.items.length) return undefined;
   const ids = pricing.items.map(item => item.productId);
   const [catalog, vendors] = await Promise.all([
-    db.product.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, cost: true, currency: true } }),
+    db.product.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, cost: true, currency: true, customFields: true } }),
     db.vendorProduct.findMany({ where: { tenantId, productId: { in: ids }, isActive: true },
       select: { productId: true, currency: true, costPrice: true, isPreferred: true } }),
   ]);
@@ -32,9 +33,13 @@ export async function snapshotServiceCosts(db: FinancePrisma, tenantId: string, 
     const preferred = possible.filter(v => v.isPreferred);
     const sources = preferred.length ? preferred : possible;
     const product = catalog.find(p => p.id === item.productId);
-    if (!product || sources.length > 1) return undefined;
-    const unit = sources[0] ? sources[0].costPrice : product.cost;
-    if (!unit || (sources[0] ?? product).currency !== currency) return undefined;
+    if (!product) return undefined;
+    const alternate = product.currency !== currency;
+    const offer = alternate ? catalogPrices(product.customFields, product.currency).find(price => price.currency === currency) : undefined;
+    if (alternate && (!offer || productAvailability(offer) || productAvailability(product.customFields))) return undefined;
+    if (!alternate && (sources.length > 1 || (sources[0] && sources[0].currency !== currency))) return undefined;
+    const unit = offer ? offer.cost : sources[0] ? sources[0].costPrice : product.cost;
+    if (unit == null) return undefined;
     const cost = new Money(unit.toString()).times(item.quantity);
     if (!cost.eq(margin.cost) || cost.lt(0)) return undefined;
     lines.push({ productId: item.productId, quantity: item.quantity, cost: cost.toFixed(3) });

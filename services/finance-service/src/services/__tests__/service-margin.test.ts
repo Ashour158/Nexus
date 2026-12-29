@@ -35,3 +35,17 @@ it('retains verified costs through partial credit and reversal, excluding tax', 
   pricing.lineMargins.pop();
   await expect(snapshotServiceCosts(db, 't', 'KWD', pricing as never)).resolves.toBeUndefined();
 });
+
+it('snapshots the quote-currency offer and never relabels primary costs', async () => {
+  const offer = {currency:'KWD',listPrice:40,floor:35,cost:20.125};
+  const db = {
+    product:{findMany: async () => [{id:'sku',currency:'USD',cost:71,customFields:{currencyPrices:[offer]}}]},
+    vendorProduct:{findMany: async () => [{productId:'sku',currency:'USD',costPrice:50,isPreferred:true}]},
+  } as never;
+  const pricing = {items:[{productId:'sku',quantity:2}],lineMargins:[{productId:'sku',cost:40.25}]};
+  expect(await snapshotServiceCosts(db,'tenant','KWD',pricing as never)).toEqual({
+    currency:'KWD',lines:[{productId:'sku',quantity:2,cost:'40.250'}],
+  });
+  offer.cost = 25;
+  expect(await snapshotServiceCosts(db,'tenant','KWD',pricing as never)).toBeUndefined();
+});

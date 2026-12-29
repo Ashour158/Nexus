@@ -45,3 +45,23 @@ it('preserves existing metadata when changing sales dates',()=>{
   fireEvent.click(screen.getByText('Save changes'));
   expect(update.mock.calls.at(-1)?.[0].data.customFields).toEqual({support:'priority',salesStart:'2030-02-01',salesEnd:'2031-01-01'});
 });
+
+it('adds and retires independent currency offers without changing the base price',()=>{
+  const product = { id:'p', name:'Plan', sku:'PLAN', currency:'USD', listPrice:'450', customFields:{support:'priority'} };
+  const {unmount} = render(<ProductEditor product={product}/>);
+  fireEvent.click(screen.getByText('Add currency price'));
+  for(const [field,value] of Object.entries({'Price currency':'KWD','Selling price':'30.125','Local unit cost':'15.125',
+    'Minimum price':'22.125','Effective from':'2027-03-01'})) {
+    fireEvent.change(screen.getByLabelText(field),{target:{value}});
+  }
+  fireEvent.click(screen.getByText('Save changes'));
+  const data = update.mock.calls.at(-1)?.[0].data;
+  expect(data).toMatchObject({listPrice:450,currency:'USD',customFields:{support:'priority',currencyPrices:[
+    {currency:'KWD',listPrice:30.125,cost:15.125,floor:22.125,salesStart:'2027-03-01'},
+  ]}});
+  unmount();
+  render(<ProductEditor product={{...product,customFields:data.customFields}}/>);
+  fireEvent.click(screen.getByText('Remove KWD price'));
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(update.mock.calls.at(-1)?.[0].data.customFields.currencyPrices).toEqual([]);
+});

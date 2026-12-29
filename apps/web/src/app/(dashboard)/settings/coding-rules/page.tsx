@@ -15,7 +15,7 @@ type Rule = {
 
 const modules: Record<string, string> = {
   ACCOUNT:'accounts', CONTACT:'contacts', LEAD:'leads', DEAL:'deals', ACTIVITY:'activities', TASK:'tasks',
-  PRODUCT:'products', QUOTE:'quotes', ORDER:'orders', INVOICE:'invoices', TICKET:'tickets',
+  RFQ:'rfqs', PRODUCT:'products', QUOTE:'quotes', ORDER:'orders', INVOICE:'invoices', TICKET:'tickets',
   CAMPAIGN:'campaigns', CONTRACT:'contracts', SUBSCRIPTION:'subscriptions', WORKFLOW:'workflows',
 };
 const api = apiClients.customModules;
@@ -120,7 +120,7 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
 type Entry = { id:string; entityId:string; code:string; sourceCode?:string; allocatedAt:string; archivedAt?:string; restoredAt?:string };
 const filingClients: Record<string, keyof typeof apiClients> = {
   ACCOUNT:'crm',CONTACT:'crm',LEAD:'crm',DEAL:'crm',ACTIVITY:'crm',TASK:'crm',
-  QUOTE:'finance',INVOICE:'finance',PRODUCT:'finance',ORDER:'finance',CONTRACT:'finance',
+  RFQ:'finance',QUOTE:'finance',INVOICE:'finance',PRODUCT:'finance',ORDER:'finance',CONTRACT:'finance',
   TICKET:'tickets',SUBSCRIPTION:'billingRegister',WORKFLOW:'workflow',CAMPAIGN:'campaigns',
 };
 function Register({entity}:{entity:string}) {

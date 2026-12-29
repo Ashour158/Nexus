@@ -17,6 +17,7 @@ export const recordSources = new Map<string, Mapping>([
     'finance-service',
     {
       products: ['PRODUCT', 'sku'],
+      rfqs: ['RFQ', 'rfqNumber'],
       quotes: ['QUOTE', 'quoteNumber'],
       orders: ['ORDER', 'orderNumber'],
       invoices: ['INVOICE', 'invoiceNumber'],
@@ -35,6 +36,21 @@ export function createdReference(
   user: { tenantId?: string; sub?: string } | undefined,
   payload: unknown,
 ) {
+  // Conversions return the new document rather than a normal collection POST.
+  // Never file the source RFQ or transition ledger ID as the resulting quote.
+  if (service === 'finance-service' && user?.tenantId && user.sub) {
+    const rfq = /^\/api\/v1\/rfqs\/([a-zA-Z0-9_-]+)\/convert\/?$/.exec(path);
+    if (rfq) {
+      const response = payload as {success?:boolean;data?:Record<string,unknown>} | undefined;
+      const data = response?.data;
+      if (response?.success !== true || data?.rfqId !== rfq[1] ||
+          typeof data?.quoteId !== 'string' || !data.quoteId ||
+          (data.tenantId !== undefined && data.tenantId !== user.tenantId)) return;
+      return {tenantId:user.tenantId,actorId:user.sub,entityType:'QUOTE',entityId:data.quoteId,
+        sourceCode:typeof data.quoteNumber === 'string' ? data.quoteNumber : undefined};
+    }
+    if (/^\/api\/v1\/quotes\/[a-zA-Z0-9_-]+\/convert-order\/?$/.test(path)) path='/api/v1/orders';
+  }
   const collection = service === 'billing-service' ? /^\/api\/v1\/billing\/([a-z]+)\/?$/ : /^\/api\/v1\/([a-z]+)\/?$/;
   const route = collection.exec(path)?.[1];
   const map = recordSources.get(service);

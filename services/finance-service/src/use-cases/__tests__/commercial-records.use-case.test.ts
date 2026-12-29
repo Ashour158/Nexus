@@ -423,7 +423,7 @@ describe('commercial records use case', () => {
 
     const result = await useCase.convertRfq(ctx, 'rfq_1');
 
-    expect(result).toEqual({ rfqId: 'rfq_1', quoteId: 'quote_created' });
+    expect(result).toMatchObject({ rfqId: 'rfq_1', quoteId: 'quote_created', quoteNumber: expect.any(String) });
     expect(pricingEngine.calculate).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant_1', dealId: 'deal_1' }));
     expect(quotes.createQuote).toHaveBeenCalledWith('tenant_1', expect.objectContaining({
       rfqId: 'rfq_1',

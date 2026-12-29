@@ -7,17 +7,25 @@
 The isolated pilot used synthetic tenants, a temporary PostgreSQL instance, Redis, a dedicated Kafka cluster, CRM and Desk web builds, and a private TLS proxy for the linked session checks. Several services used a copy of the earlier synthetic pilot. Planning, Reporting, Incentives and Email Sync started without production business data. The buyer portal used the existing web client and a rebuilt API with the credential-version migration. No vendor credentials, tax submissions, email deliveries or live payments were used.
 
 - The account register started empty. The Super Admin browser checked the existing accounts, repeated the check, archived a reference, reloaded, restored it and verified the same number after reload. The database finished with 175 distinct references, one restored and none left archived.
+- Two RFQs were created using the stored deal, buyer and product selectors. Each went through submission, review, readiness and conversion. Both resulting quotes reopened and matched the source tenant and deal in PostgreSQL. The first conversion exposed missing reference registration. After the correction the second RFQ and its resulting quote each received a reference with a source number. No supplier was contacted.
 - A private deal report grouped by status returned 34 open deals, matching the active records in the CRM database. The CSV showed 34, the XLSX downloaded and the saved report reopened. This verifies one grouped dataset. It does not establish spreadsheet cell fidelity for all data types.
 - In the linked fixture, the same employee received HTTP 403 before invitation and while pending, signed in to Desk after accepting, opened and reloaded Tickets, then lost access on reload and received 403 on a new login after revocation. The CRM link used a reserved HTTPS domain. The test opened the local Desk origin directly. No public SSO handoff was tested.
 - The first linked test exposed an authentication failure after login. Desk now awaits the database query inside the tenant scope. Independent regressions cover five additional lazy reads in Portal, Community and Knowledge Base.
 - Missing Kafka topics in the isolated cluster caused four synthetic login events to fail. After provisioning the topics and manually requeuing those four rows, the relay published all four. Production topic bootstrap and alerting must be verified separately.
+- Eight CRM profiles were changed, reloaded, restored and reloaded again. The focused English walkthrough covered 39 CRM and 20 Desk pages. It included nine standalone staff personas, the expected customer denial and two buyer portal logins. These are checks of selected actions, not complete role journeys.
 - The first browser sweep found an incorrect SLA port, mixed authentication versions for notifications, a stale buyer portal Prisma client, unavailable services and a legacy staff ID rejected by the activity list. The candidate uses matching services and a regenerated portal client. Legacy staff may filter by their own signed identity. Assignments retain the existing ID restrictions.
+
+## English CRM route sweep
+
+Eight personas visited all 70 distinct static destinations in the CRM module registry. The first run required rechecks of 34 role and page combinations including slow first renders, access messages and backend failures. After rechecks, 543 observations showed page content and 17 showed access messaging. No observed API or BFF request remained at HTTP 400 or higher on the sampled navigations. This was a short browser probe. It did not check every hidden action, nested page, background job, field or permission. Confirm the intended access matrix before launch. The sweep preceded the final RFQ numbering selector change.
+
+See [role and destination matrix](acceptance-39-routes.csv). An access message may be the correct outcome for a particular role.
 
 ## Findings and acceptance gates
 
 | ID | Evidence or change | Remaining acceptance |
 |---|---|---|
-|1|Register repair in six services for 15 collections, a bounded cursor, role checks, and safe retries. Verified accounts 4, contacts 6, leads 2, deals 34, activities 78, quotes 12, orders 26, products 3, contracts 1 and invoices 9.|Populate tasks and remaining services. Prove automatic recovery during an outage, import parity and full record retention. Archiving a reference leaves the source record unchanged.|
+|1|Register repair in six services for 16 collections including RFQs, a bounded cursor, role checks, and safe retries. Verified accounts 4, contacts 6, leads 2, deals 34, activities 78, quotes 12, orders 26, products 3, contracts 1 and invoices 9.|Populate tasks and remaining services. Prove automatic recovery during an outage, import parity and full record retention. Archiving a reference leaves the source record unchanged.|
 |2|Report fields use names, and business rule inputs use structured controls.|Review every editor and remaining technical fields as a non-developer.|
 |3|Personal quota coverage, missing rates and forecast navigation improved.|Reconcile every dashboard with role-specific populated data and obtain design approval.|
 |4|Existing template and mapping controls, plus repair of imported records.|Exercise sample files, invalid rows, corrections and replays for every entity.|
@@ -29,7 +37,7 @@ The isolated pilot used synthetic tenants, a temporary PostgreSQL instance, Redi
 |10|RFQ conversion and valid price book checks improve quoting.|Verify taxes, margin, discounts and output across currencies in the browser.|
 |11|Period alignment, coverage and missing exchange-rate feedback.|Reconcile the forecast to accounting data by currency and owner.|
 |12|Quarterly and annual quotas and read-only past periods.|Publish, reassign and verify actual progress for a team.|
-|13|RFQ owner scope on both paths, send permissions and transactional conversion with version checks.|Exercise buyer submission, award and downstream order in one run.|
+|13|RFQ owner scope on both paths, send permissions, version checks and two successful browser conversions.|Exercise buyer submission, award and downstream order in one run.|
 |14|Editable DOCX table round trip.|PDF import, embedded images and complex Word layouts are outstanding.|
 |15|Existing owner checks and bulk access controls.|Confirm transfer with old and new owner sessions.|
 |16|Full-page contact mode and account controls.|Persist custom fields and test duplicate resolution and keyboard access.|

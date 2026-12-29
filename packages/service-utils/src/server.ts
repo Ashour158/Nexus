@@ -622,7 +622,9 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   if (process.env.METADATA_SERVICE_URL && recordSources.has(config.name)) {
     const baseUrl = process.env.METADATA_SERVICE_URL;
     app.addHook('preSerialization', async (request, reply, payload) => {
-      if (request.method === 'POST' && reply.statusCode === 201) {
+      const convertedRfq = config.name === 'finance-service' && reply.statusCode === 200 &&
+        request.routeOptions.url === '/api/v1/rfqs/:id/convert';
+      if (request.method === 'POST' && (reply.statusCode === 201 || convertedRfq)) {
         const user = request.user as { tenantId?: string; sub?: string } | undefined;
         const entry = createdReference(config.name, pathOnly(request.url), user, payload);
         if (entry) {

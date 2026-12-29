@@ -2734,7 +2734,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           },
         });
 
-        return { rfqId: rfq.id, quoteId: quote.id };
+        return { rfqId: rfq.id, quoteId: quote.id, quoteNumber: quote.quoteNumber };
       });
     },
 

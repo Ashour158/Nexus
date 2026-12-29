@@ -32,3 +32,17 @@ describe('filing reference boundaries', () => {
       }
   });
 });
+
+it('files converted documents without misidentifying the RFQ, quote or transition',()=>{
+  const read=(path:string,data:Record<string,unknown>)=>createdReference('finance-service',path,user,{success:true,data});
+  const path='/api/v1/rfqs/request-1/convert';
+  const converted={rfqId:'request-1',quoteId:'quote-1',id:'ledger'};
+  expect(read(path,converted)).toMatchObject({entityType:'QUOTE',entityId:'quote-1'});
+  expect(read(path,{...converted,tenantId:'foreign'})).toBeUndefined();
+  expect(read(path,{...converted,rfqId:'other'})).toBeUndefined();
+  expect(read(path,{id:'ledger'})).toBeUndefined();
+  expect(read('/api/v1/quotes/quote-1/convert-order',{id:'order-1',orderNumber:'SO-1'}))
+    .toMatchObject({entityType:'ORDER',entityId:'order-1',sourceCode:'SO-1'});
+  expect(read('/api/v1/rfqs',{id:'request-1',rfqNumber:'R-001'}))
+    .toMatchObject({entityType:'RFQ',entityId:'request-1',sourceCode:'R-001'});
+});

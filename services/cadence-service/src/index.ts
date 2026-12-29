@@ -39,7 +39,7 @@ const enrollments = createEnrollmentsService(prisma, producer);
 //
 // The step runner is the service's only cross-tenant worker: it has to find the
 // executions that are due before it can scope any of them, so it asks
-// nexus_active_tenants('StepExecution') and then binds each tenant it names.
+// nexus_active_tenants('CadenceEnrollment') and then binds each tenant it names.
 //
 // It is optional here, exactly as blueprint's SLA poller and comm's pollers are: a
 // service that cannot build its sweeper client still serves HTTP, and crashing

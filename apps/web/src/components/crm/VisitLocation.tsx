@@ -33,7 +33,7 @@ export function VisitCheckIn({id,updatedAt,details}:{id:string;updatedAt:string;
     <VisitLocation label="Check-in location" value={location} change={setLocation} disabled={edit.isPending}/>
     <button type="button" className="me-4 text-sm font-medium text-primary disabled:opacity-50" disabled={!location.trim()||edit.isPending}
       onClick={()=>edit.mutate({id,updatedAt,data:{status:'IN_PROGRESS',customFields:{...details,
-        visitStart:new Date().toISOString(),visitArrival:location.trim()}}},{onSuccess:()=>setOpen(false)})}>Confirm check-in</button>
+        visitArrival:location.trim()}}},{onSuccess:()=>setOpen(false)})}>Confirm check-in</button>
     <button type="button" disabled={edit.isPending} onClick={()=>setOpen(false)}>Cancel</button>
     {edit.isError && <p role="alert">Check-in not confirmed. Reload the visit before retrying.</p>}
   </div>;

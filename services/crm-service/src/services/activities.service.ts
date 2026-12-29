@@ -244,6 +244,16 @@ export function createActivitiesService(
       requestId?: string,
       actorId?: string
     ): Promise<Activity> {
+      if (data.customFields?.siteVisit === true) {
+        const start = data.startDate && Date.parse(data.startDate);
+        const end = data.endDate && Date.parse(data.endDate);
+        if (data.type !== 'MEETING' || !data.location?.trim() || !start || !end || end <= start || end-start>86400000) {
+          throw new BusinessRuleError('A visit needs a site and a valid start and end within 24 hours.');
+        }
+        if (['visitStart','visitArrival','visitDeparture','visitEnd'].some(key=>key in data.customFields)) {
+          throw new BusinessRuleError('Check in after creating the visit.');
+        }
+      }
       // Validate that any referenced parent belongs to the tenant.
       const checks: Promise<void>[] = [];
       if (data.dealId) checks.push(assertDealExists(tenantId, data.dealId));
@@ -370,8 +380,33 @@ export function createActivitiesService(
         updateData.account = data.accountId
           ? { connect: { id: data.accountId } }
           : { disconnect: true };
-      if (data.customFields !== undefined)
+      const details = (existing.customFields ?? {}) as Record<string, unknown>;
+      if (details.siteVisit === true) {
+        if (data.status === 'COMPLETED') {
+          throw new BusinessRuleError('Use visit completion to record the outcome.');
+        }
+        if (data.customFields !== undefined) {
+          const incoming = data.customFields;
+          const fields: Record<string, unknown> = {...incoming, siteVisit:true};
+          for (const key of ['visitStart','visitArrival','visitDeparture','visitEnd']) {
+            delete fields[key];
+            if (key in details) fields[key] = details[key];
+          }
+          if (!details.visitStart && incoming.visitArrival !== undefined) {
+            const arrival = incoming.visitArrival;
+            if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED' ||
+                data.status !== 'IN_PROGRESS' || typeof arrival !== 'string' || !arrival.trim() || arrival.length>350) {
+              throw new BusinessRuleError('Check in to an open visit with a valid location.');
+            }
+            fields.visitStart = new Date().toISOString();
+            fields.visitArrival = arrival.trim();
+          }
+          updateData.customFields = fields as Prisma.InputJsonValue;
+        }
+      } else if (data.customFields !== undefined) {
+        if (data.customFields.siteVisit === true) throw new BusinessRuleError('Create a new visit to schedule check-in.');
         updateData.customFields = data.customFields as Prisma.InputJsonValue;
+      }
 
       return prisma.$transaction(async tx => {
         const updated = await tx.activity.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data: updateData });

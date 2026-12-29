@@ -1,4 +1,5 @@
 'use client';
+import { usePipelines } from '@/hooks/use-pipelines';
 import { ModuleGate } from '@/components/layout/module-gate';
 import { accessDenied } from '@/lib/access-denied';
 import { PermissionDenied } from '@/components/ui/permission-denied';
@@ -318,6 +319,12 @@ function WorkflowCanvasPageContent() {
   type Trace = { nodeId: string; type: string; detail: string }[];
   const [simTrace, setSimTrace] = useState<Trace>([]);
   const [triggerConditions, setTriggerConditions] = useState<Record<string, unknown>>({});
+  const pipelines = usePipelines(trigger === 'deal.stage_changed');
+  const stages = (pipelines.data ?? []).flatMap(p=>(p.stages??[]).map(stage=>({id:stage.id,label:p.name+' / '+stage.name})));
+  const stageOptions = stages.map(s=><option key={s.id} value={s.id}>{s.label}</option>);
+  const rules = Array.isArray(triggerConditions.rules) ? triggerConditions.rules : [];
+  const stageRule = rules.find(r=>r?.field==='newStageId' && r.operator==='eq');
+  const simple = (!rules.length || (rules.length===1 && !!stageRule)) && Object.keys(triggerConditions).every(k=>['rules','match'].includes(k));
   const [sample, setSample] = useState('{"amount": 120000}');
   const [summary, setSummary] = useState('');
   type Impact = { changedFields: string[]; coverage: string[]; entries: { name: string; group: string; matched: boolean; writes: string[]; warnings: string[] }[]; conflicts: string[] };
@@ -461,7 +468,10 @@ function WorkflowCanvasPageContent() {
     );
     if (key === 'event' && typeof value === 'string') {
       const target = nodes.find((n) => n.id === selectedNodeId);
-      if (target?.type === 'TRIGGER') setTrigger(value);
+      if (target?.type === 'TRIGGER') {
+        if(value!==trigger && simple && stageRule)setTriggerConditions({});
+        setTrigger(value);
+      }
     }
   };
 
@@ -609,6 +619,7 @@ function WorkflowCanvasPageContent() {
               const bp = STARTER_BLUEPRINTS.find((b) => b.name === e.target.value);
               if (!bp) return;
               setName(bp.name);
+              setTriggerConditions({});
               setTrigger(bp.trigger);
               setTriggerConditions({});
               setNodes(bp.nodes);
@@ -686,9 +697,20 @@ function WorkflowCanvasPageContent() {
         </div>)}
       </section>}
       {canPreview && previewOpen && <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-3 text-sm">
-        <label>Sample event for {trigger}
-          <textarea value={sample} rows={2} className="block w-full rounded border border-outline-variant p-2 font-mono text-xs" onChange={e => setSample(e.target.value)} />
-        </label>
+        <fieldset><legend>Sample event for {trigger}</legend>
+          {trigger==='deal.stage_changed' ? <label>Destination stage
+            <select className="mx-2 rounded border p-2" value={(() => {try{return JSON.parse(sample)?.newStageId??'';}catch{return '';}})()}
+              onChange={e=>setSample(JSON.stringify({newStageId:e.target.value}))}>
+              <option value="">Choose stage</option>{stageOptions}
+            </select></label> : <label>Sample amount
+            <input type="number" step="any" className="mx-2 rounded border p-2"
+              value={(() => {try{return JSON.parse(sample)?.amount??'';}catch{return '';}})()}
+              onChange={e=>setSample(JSON.stringify(e.target.value?{amount:Number(e.target.value)}:{}))}/></label>}
+          <p className="text-xs">Changing the sample above replaces the test event. Live records are unaffected.</p>
+          <details><summary>Developer tools</summary>
+            <textarea aria-label="Sample event JSON" value={sample} rows={2} className="block w-full rounded border p-2 font-mono text-xs" onChange={e=>setSample(e.target.value)}/>
+          </details>
+        </fieldset>
         <div className="flex items-center gap-3">
           <Button size="sm" onClick={runDrySimulation} disabled={previewing}>Preview path</Button>
           <span role="status">{summary || 'Checks conditions and supported actions. No records or messages are created.'}</span>
@@ -931,6 +953,22 @@ function WorkflowCanvasPageContent() {
                       ))}
                     </select>
                   </label>
+                )}
+
+                {selectedNode.type === 'TRIGGER' && trigger==='deal.stage_changed' && (
+                  simple ? <label className="block text-sm">Run when a deal enters
+                    <select className="block w-full rounded border p-2" disabled={!canEdit || !stages.length}
+                      value={String(stageRule?.value ?? '')} onChange={e=>{
+                        const value=e.target.value;
+                        setTriggerConditions(value?{match:'all',rules:[{field:'newStageId',operator:'eq',value}]}:{});
+                        setSample(JSON.stringify({newStageId:value}));
+                      }}>
+                      <option value="">Any stage</option>
+                      {stageRule && !stages.some(s=>s.id===stageRule.value) && <option value={String(stageRule.value)}>Saved stage unavailable</option>}
+                      {stageOptions}
+                    </select>
+                    {pipelines.isError && <span role="alert">Cannot load pipeline stages.</span>}
+                  </label> : <p>Existing advanced trigger rules are preserved.</p>
                 )}
 
                 {selectedNode.type === 'CONDITION' && (

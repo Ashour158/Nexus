@@ -38,6 +38,7 @@ model DefinitionReportSchedule {
   format     String           @default("xlsx")
   recipients String[]
   lastRunAt  DateTime?
+  lastError  String?
   nextRunAt  DateTime?
   isActive   Boolean          @default(true)
   createdAt  DateTime         @default(now())
@@ -96,6 +97,7 @@ model ReportSchedule {
   recipients  String[]
   subject     String?
   lastRunAt   DateTime?
+  lastError  String?
   nextRunAt   DateTime?
   isActive    Boolean     @default(true)
   createdAt   DateTime    @default(now())

@@ -5,7 +5,8 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
 import { toCsv, toXlsx } from '../lib/bi-export.js';
-import { loadScheduledDownload } from '../lib/schedule-runner.js';
+import { verifiedRecipients } from '../lib/report-audience.js';
+import { computeNextRun,isValidCron,loadScheduledDownload } from '../lib/schedule-runner.js';
 import { executeReport } from '../lib/report-engine.js';
 import { createReportAuditLogger } from '../lib/audit-logger.js';
 
@@ -281,11 +282,12 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     });
     if (!found) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
     const schedules = await prisma.reportSchedule.findMany({
-    take: 500, where: { reportId: id } });
+      take:500,where:{tenantId:jwt.tenantId,reportId:id},orderBy:{createdAt:'desc'} });
     return reply.send({ success: true, data: schedules });
   });
 
-  app.post('/api/v1/saved-reports/:id/schedules', WRITE, async (req, reply) => {
+  app.post('/api/v1/saved-reports/:id/schedules', {preHandler:[WRITE.preHandler,READ.preHandler,
+    requirePermission(PERMISSIONS.ANALYTICS.READ),requirePermission(PERMISSIONS.ANALYTICS.EXPORT)]}, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const existing = await prisma.savedReport.findFirst({
@@ -293,16 +295,24 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     });
     if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
 
-    const body = req.body as { cronExpr: string; recipients: string[]; format?: string; subject?: string };
-    const nextRunAt = new Date();
-    nextRunAt.setMinutes(nextRunAt.getMinutes() + 1);
+    const input = z.object({
+      cronExpr:z.string().trim().refine(isValidCron),
+      recipients:z.array(z.string().trim().email()).min(1).max(100),
+      format:z.enum(['csv','xlsx']).default('csv'),
+      subject:z.string().trim().min(1).max(150).regex(/^[^\r\n]+$/).optional(),
+    }).strict().safeParse(req.body);
+    if(!input.success||existing.objectType.startsWith('custom:'))return reply.code(422).send({success:false,error:'Invalid or unsupported report schedule'});
+    const body=input.data;
+    const recipients=await verifiedRecipients({tenantId:jwt.tenantId,report:existing,recipients:body.recipients});
+    if(!recipients)return reply.code(422).send({success:false,error:'Check verified recipients and report access'});
+    const nextRunAt=computeNextRun(body.cronExpr,new Date());
 
     const schedule = await prisma.reportSchedule.create({
       data: {
         tenantId: jwt.tenantId,
         reportId: id,
         cron: body.cronExpr,
-        recipients: body.recipients,
+        recipients,
         format: body.format ?? 'csv',
         subject: body.subject,
         nextRunAt,
@@ -317,9 +327,10 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
   app.delete('/api/v1/saved-reports/schedules/:scheduleId', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { scheduleId } = req.params as { scheduleId: string };
-    await prisma.reportSchedule.deleteMany({
-      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub } },
+    const deleted=await prisma.reportSchedule.deleteMany({
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub,tenantId:jwt.tenantId } },
     });
+    if(!deleted.count)return reply.code(404).send({success:false,error:'Schedule unavailable'});
     return reply.send({ success: true });
   });
 }

@@ -2,6 +2,7 @@
 
 import { useAuthStore } from '@/stores/auth.store';
 import { useCallback, useEffect, useState, useRef } from 'react';
+import { SavedDelivery } from './saved-delivery';
 import { CrmBuilder, ExportReport, heading } from './crm-builder';
 import { BarChart3 } from 'lucide-react';
 import {
@@ -18,6 +19,9 @@ interface ReportData {
   description?: string;
   type: string;
   groupBy?:string;
+  ownerId?:string;
+  isShared?:boolean;
+  objectType?:string;
   total?:number;
   data: Record<string, unknown>[];
   updatedAt: string;
@@ -160,6 +164,7 @@ function AuthorizedReportingPage() {
               description={activeReport.description}
               badges={<span className="text-xs text-on-surface-variant">Updated {new Date(activeReport.updatedAt).toLocaleDateString()}</span>}
             />
+            <SavedDelivery key={activeReport.id} report={activeReport}/>
             {running?<p role="status">Running report…</p>:runError?null:data.length>0 ? (<>
               <ExportReport key={activeReport.id} id={activeReport.id}/>
               {activeReport.groupBy && <p className="my-2 text-sm">Counts by {heading(activeReport.groupBy)} include every matching record, across all pages.</p>}

@@ -22,11 +22,11 @@ const SCHEDULE_QUERY_TIMEOUT_MS = 15000;
  */
 export function computeNextRun(cronExpr: string, from: Date): Date {
   try {
-    const it = CronExpressionParser.parse(cronExpr, { currentDate: from });
+    const it = CronExpressionParser.parse(cronExpr, { currentDate: from, tz:'UTC' });
     return it.next().toDate();
   } catch {
     const fallback = new Date(from);
-    fallback.setDate(fallback.getDate() + 1);
+    fallback.setUTCDate(fallback.getUTCDate() + 1);
     return fallback;
   }
 }
@@ -40,7 +40,8 @@ export function computeNextRun(cronExpr: string, from: Date): Date {
  */
 export function isValidCron(cronExpr: string): boolean {
   try {
-    CronExpressionParser.parse(cronExpr);
+    if (typeof cronExpr!=='string' || cronExpr.trim().split(/\s+/).length!==5 || cronExpr.length>128)return false;
+    CronExpressionParser.parse(cronExpr,{tz:'UTC'}).next();
     return true;
   } catch {
     return false;
@@ -66,7 +67,7 @@ async function runSpecInternally(tenantId: string, spec: unknown, svc: string, a
   // the internal route lives at `/api/v1/internal/analytics/query`, so derive the
   // service root rather than assuming the base.
   const configured = process.env.ANALYTICS_SERVICE_URL ?? 'http://localhost:3008/api/v1/analytics';
-  const root = configured.replace(/\/api\/v1\/analytics\/?$/, '');
+  const root = configured.replace(/(?:\/api\/v1(?:\/analytics)?)?\/?$/, '');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SCHEDULE_QUERY_TIMEOUT_MS);
   try {
@@ -74,11 +75,10 @@ async function runSpecInternally(tenantId: string, spec: unknown, svc: string, a
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-service-token': svc, 'x-tenant-id': tenantId },
       body: JSON.stringify({ tenantId, spec, audience }),
-      signal: controller.signal,
+      redirect:'error',signal: controller.signal,
     });
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`analytics query failed: ${res.status} ${text.slice(0, 300)}`);
+      throw new Error('Analytics report unavailable');
     }
     const body = (await res.json()) as { data?: InternalQueryResult };
     if (!Array.isArray(body?.data?.rows)) throw new Error('analytics query returned no data');
@@ -99,12 +99,12 @@ function escapeHtml(s: string): string {
 type Model = 'saved' | 'definition' | 'bi';
 
 function buildHtmlBody(model: Model, schedule: { id: string; format: string }, now: Date) {
-  const origin = process.env.WEB_APP_URL ?? 'http://localhost:3100';
+  const origin = process.env.WEB_APP_URL ?? (process.env.NODE_ENV==='production'?'':'http://localhost:3000');
   const url = new URL('/reports/download', origin);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) {
+  if (url.username || url.password || (url.protocol !== 'https:' && !(process.env.NODE_ENV!=='production' && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) {
     throw Error('Configure a secure dashboard origin.');
   }
-  url.search = new URLSearchParams({ model, id: schedule.id, run: now.toISOString() }).toString();
+  url.search = new URLSearchParams({ model, id: schedule.id, run: now.toISOString(),format:schedule.format }).toString();
   return '<p>A scheduled report is ready.</p><p><a href="' + escapeHtml(url.toString()) +
     '">Sign in to download</a></p><p>Current records and access are checked when you download. ' +
     'This link expires after seven days or at the next run, whichever comes first.</p>';
@@ -165,7 +165,10 @@ async function deliverReportEmail(
   subject: string,
   htmlBody: string
 ): Promise<void> {
-  const res = await fetch(`${comm}/api/v1/internal/outbox/email-broadcast`, {
+  if(!svc||!recipients.length)throw Error('Report queue unavailable');
+  const root=comm.replace(/(?:\/api\/v1)?\/?$/, '');
+  const res = await fetch(`${root}/api/v1/internal/outbox/email-broadcast`, {
+    redirect:'error',signal:AbortSignal.timeout(15000),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -174,10 +177,8 @@ async function deliverReportEmail(
     },
     body: JSON.stringify({ tenantId, recipients, subject, htmlBody }),
   });
-  if (!res.ok) {
-    const bodyText = await res.text().catch(() => '');
-    throw new Error(`email-broadcast failed: ${res.status} ${bodyText.slice(0, 500)}`);
-  }
+  const receipt = res.ok ? await res.json() as {success?:boolean;data?:{queued?:number}} : null;
+  if (!receipt?.success || receipt.data?.queued!==recipients.length)throw new Error('Queue did not confirm every recipient');
 }
 
 /**
@@ -226,20 +227,61 @@ async function processDue<S>(
   return due.length;
 }
 
+const incomplete='The last run was interrupted. Check delivery before scheduling another run.';
+const accessFailure='Check report ownership, recipient verification and dataset access.';
+type ScheduledRow={id:string;tenantId:string;nextRunAt:Date|null;cron:string;updatedAt?:Date};
+type ScheduleWrite=(args:{
+  where:{id:string;tenantId:string;isActive:true;nextRunAt:Date|null;updatedAt?:Date;lastRunAt?:Date};
+  data:{lastRunAt?:Date;nextRunAt?:Date;lastError:string|null};
+})=>Promise<{count:number}>;
+
+// Reserve the occurrence before contacting any external service. A crashed worker
+// leaves an explicit interrupted status and a future run, never a false delivery.
+async function processMail<S extends ScheduledRow>(
+  now:Date, findDue:()=>Promise<S[]>, write:ScheduleWrite, handle:(row:S)=>Promise<void>
+):Promise<number>{
+  let processed=0;
+  for(const row of await findDue()){
+    const where={id:row.id,tenantId:row.tenantId,isActive:true as const};
+    const nextRunAt=computeNextRun(row.cron,now);
+    try{
+      const claim=await write({
+        where:{...where,nextRunAt:row.nextRunAt,...(row.updatedAt&&{updatedAt:row.updatedAt})},
+        data:{lastRunAt:now,nextRunAt,lastError:incomplete},
+      });
+      if(!claim.count)continue;
+      processed++;
+      let lastError:string|null=null;
+      try{
+        if(!isValidCron(row.cron))throw Error('Invalid schedule');
+        await handle(row);
+      }catch(error){
+        const reason=error instanceof Error?error.message:'';
+        lastError=/eligible report recipients|access revoked|ownership/i.test(reason)?accessFailure:
+          /delivery limit|partial report/i.test(reason)?'Narrow the report to 2,000 rows or fewer.':
+          /Queue did not confirm/i.test(reason)?'Email queue did not confirm delivery. Check recipient status before retrying.':
+          'Report could not be queued. Check the schedule, sources and delivery services.';
+      }
+      await write({where:{...where,lastRunAt:now,nextRunAt},data:{lastError}});
+    }catch{
+      console.error('Report schedule persistence failed',{tenantId:row.tenantId,id:row.id});
+    }
+  }
+  return processed;
+}
+
 /** Saved ReportSchedule rows: the self-serve builder's scheduled reports. */
 async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
-  return processDue(
-    'ReportSchedule',
+  return processMail(
+    ctx.now,
     () =>
       prisma.reportSchedule.findMany({
         where: { isActive: true, nextRunAt: { lte: ctx.now } },
         include: { report: true },
-        take: BATCH,
+        orderBy:[{nextRunAt:'asc'},{id:'asc'}],take: BATCH,
       }),
+    args=>prisma.reportSchedule.updateMany(args),
     async (schedule) => {
-      // Run the saved report of ANY dataset (was hard-cast to 'deals'). Datasets
-      // the background path can't source degrade to an empty result rather than
-      // throwing - see report-engine.executeReportViaServiceToken.
       const { recipients, audience } = await resolveAudience(schedule);
       const columns = schedule.report.columns as string[];
       const result = await executeReport(
@@ -258,7 +300,7 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
         { serviceToken: ctx.svc, audience }
       );
 
-      if (result.total > result.rows.length) throw new Error('Report exceeds delivery limit. Narrow the filter.');
+      if (result.total !== result.rows.length) throw new Error('Report exceeds delivery limit. Narrow the filter.');
       await deliverReportEmail(
         ctx.comm,
         ctx.svc,
@@ -268,12 +310,6 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
         buildHtmlBody('saved', schedule, ctx.now)
       );
     },
-    async (schedule) => {
-      await prisma.reportSchedule.update({
-        where: { id: schedule.id },
-        data: { lastRunAt: ctx.now, nextRunAt: computeNextRun(schedule.cron, ctx.now) },
-      });
-    }
   );
 }
 
@@ -283,14 +319,15 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
  * through the same outbox email path as the self-serve schedules above.
  */
 async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
-  return processDue(
-    'DefinitionReportSchedule',
+  return processMail(
+    ctx.now,
     () =>
       prisma.definitionReportSchedule.findMany({
         where: { isActive: true, nextRunAt: { lte: ctx.now } },
         include: { report: true },
-        take: BATCH,
+        orderBy:[{nextRunAt:'asc'},{id:'asc'}],take: BATCH,
       }),
+    args=>prisma.definitionReportSchedule.updateMany(args),
     async (schedule) => {
       const { recipients, audience } = await resolveAudience(schedule);
       const spec = (schedule.report.querySpec ?? {}) as QuerySpec;
@@ -305,12 +342,6 @@ async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickCont
         buildHtmlBody('definition', schedule, ctx.now)
       );
     },
-    async (schedule) => {
-      await prisma.definitionReportSchedule.update({
-        where: { id: schedule.id },
-        data: { lastRunAt: ctx.now, nextRunAt: computeNextRun(schedule.cron, ctx.now) },
-      });
-    }
   );
 }
 
@@ -324,14 +355,15 @@ async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickCont
  * that reports why.
  */
 async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContext): Promise<number> {
-  return processDue(
-    'BiReportSchedule',
+  return processMail(
+    ctx.now,
     () =>
       prisma.biReportSchedule.findMany({
         where: { isActive: true, nextRunAt: { lte: ctx.now } },
         include: { report: true },
-        take: BATCH,
+        orderBy:[{nextRunAt:'asc'},{id:'asc'}],take: BATCH,
       }),
+    args=>prisma.biReportSchedule.updateMany(args),
     async (schedule) => {
       const { recipients, audience } = await resolveAudience(schedule, schedule.report.spec);
       const result = await runSpecInternally(schedule.tenantId, schedule.report.spec, ctx.svc, audience);
@@ -345,16 +377,6 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
         buildHtmlBody('bi', schedule, ctx.now)
       );
     },
-    async (schedule, failure) => {
-      await prisma.biReportSchedule.update({
-        where: { id: schedule.id },
-        data: {
-          lastRunAt: ctx.now,
-          nextRunAt: computeNextRun(schedule.cron, ctx.now),
-          lastError: failure ? failure.slice(0, 500) : null,
-        },
-      });
-    }
   );
 }
 
@@ -433,7 +455,11 @@ export async function runDueSchedules(
     const tenants = await activeTenants(raw, table.dbTable);
     let processed = 0;
     for (const tenantId of tenants) {
-      processed += await runInTenantScope({ tenantId }, () => table.run(prisma, ctx));
+      try {
+        processed += await runInTenantScope({ tenantId }, () => table.run(prisma, ctx));
+      }catch{
+        console.error('Schedule tenant pass failed',{tenantId,table:table.dbTable});
+      }
     }
     counts[table.key] = processed;
   }

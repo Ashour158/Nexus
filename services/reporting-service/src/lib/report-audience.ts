@@ -44,8 +44,17 @@ export async function resolveAudience(schedule: Schedule, spec?: unknown) {
   const { tenantId, recipients, report } = schedule;
   if (report.tenantId !== tenantId || !report.ownerId) throw new Error('Report ownership could not be verified');
   const response = await callInternalService<{ data: Member[] }>({
-    service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000',
+    service: 'auth-service', baseUrl: (process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000').replace(/(?:\/api\/v1)?\/?$/, ''),
     path: '/api/v1/internal/report-audience', method: 'POST', tenantId, body: { ownerId: report.ownerId, recipients },
   });
   return selectAudience(schedule, response.data, spec);
+}
+
+export async function verifiedRecipients(schedule:Schedule,spec?:unknown){
+  const recipients=Array.from(new Set(schedule.recipients.map(s=>s.trim().toLowerCase())));
+  if(!recipients.length||recipients.length>100)return null;
+  try{
+    const result=await resolveAudience({...schedule,recipients},spec);
+    return result.recipients.length===recipients.length?result.recipients:null;
+  }catch{return null;}
 }

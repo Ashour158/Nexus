@@ -255,7 +255,15 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           await expect(invoices.sendInvoice(tenantId, invoice.id)).rejects.toThrow(/returned units/);
           await db.deliveredUnit.update({ where: { tenantId, id: active.id }, data: { retiredAt: null } });
         }
-        if (currency === 'OMR') await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/warranty/);
+        if (currency === 'OMR') {
+          await expect(invoices.sendInvoice(tenantId,invoice.id)).rejects.toThrow(/warranty/);
+          const draft = await db.invoice.findFirstOrThrow({ where: { tenantId, id: invoice.id } });
+          expect(draft.status).toBe('DRAFT');
+          expect(draft.sentAt).toBeNull();
+          expect(draft.paidAmount?.isZero() ?? true).toBe(true);
+          expect(await db.payment.count({ where: { tenantId, invoiceId: invoice.id } })).toBe(0);
+          expect(await db.outboxMessage.count({ where: { tenantId, correlationId: 'invoice.sent:' + invoice.id } })).toBe(0);
+        }
         if (currency === 'KWD') {
           const deposit = { reference: 'PENDING-27', amount:'12.345', currency, receivedAt:new Date().toISOString() };
           const record = () => invoices.recordAdvance(tenantId,invoice.id,'operator',deposit);

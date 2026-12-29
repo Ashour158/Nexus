@@ -153,13 +153,16 @@ it.each(['accept', 'decline'])(
   async (decision) => {
     mock.get
       .mockResolvedValueOnce({ ...summary, referrals: true })
-      .mockResolvedValueOnce([{ id: 'ref/42', reason: 'Upgrade' }])
+      .mockResolvedValueOnce([{ id: 'ref/42', createdAt: '2026-01-01T10:00:00Z',
+        evidence: { caseNumber:'T-42', buyer:'Ranya', requestedAt:'2026-01-01T09:00:00Z', excerpt:'Please renew' } }])
       .mockImplementation(async (path: string) =>
         path.includes('/referrals') ? [] : { ...summary, referrals: true },
       );
     mock.patch.mockResolvedValue({});
     mount();
     await screen.findByText(/Desk referral/);
+    expect(screen.getByText('Ranya')).toBeTruthy();
+    expect(screen.getByText('#T-42')).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'Restricted' })).toBeNull();
     if (decision === 'accept') {
       fireEvent.change(screen.getByLabelText('Your deal'), { target: { value: 'mine' } });

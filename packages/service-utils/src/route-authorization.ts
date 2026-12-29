@@ -238,11 +238,19 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   // Never extend these grants to the connector catalog or management routes.
   const calendarPath = rawPath.split(/[?#]/)[0]?.replace(/^\/api\/v1/, '');
   // Engagement events do not edit the article. All other mutations retain their normal guards.
+  if (method.toUpperCase() === 'DELETE' && /^\/contacts\/[^/]+\/consents\/MARKETING$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['contacts'], read: [],
+      write: [PERMISSIONS.CONTACTS.UPDATE, PERMISSIONS.MARKETING_CONSENT.WITHDRAW] };
+  }
   if (method.toUpperCase() === 'POST' && /^\/knowledge\/articles\/[^/]+\/(view|helpful)$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['knowledge'], read: [], write: [PERMISSIONS.KNOWLEDGE.READ] };
   }
   if (method.toUpperCase() === 'POST' && /^\/orders\/[^/]+\/service-approval$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['quotes'], read: [], write: [PERMISSIONS.QUOTES.APPROVE] };
+  }
+  // Financial statement only. Ticket service requires invoice read as well.
+  if (method.toUpperCase() === 'GET' && /^\/tickets\/[a-zA-Z0-9_-]+\/service-contribution$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['billing'], read: [PERMISSIONS.BILLING.READ], write: [] };
   }
   // Only the risk classification is available to contract readers. Ticket
   // routes also re-authorize the linked contract and account as this user.

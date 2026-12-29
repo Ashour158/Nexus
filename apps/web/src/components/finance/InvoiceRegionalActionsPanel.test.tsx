@@ -1,3 +1,4 @@
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { InvoiceRegionalActionsPanel } from './InvoiceRegionalActionsPanel';
@@ -19,4 +20,14 @@ it('requires explicit provider readiness and respects invoice eligibility', () =
   expect(submit).toBeEnabled();
   rerender(<InvoiceRegionalActionsPanel {...props} submitted enabledProviders={['ZATCA_SA_V2']} />);
   expect(submit).toBeDisabled();
+});
+
+it('labels disabled gateways and the tax selector in Arabic', () => {
+  render(<NavigationLocale.Provider value="ar">
+    <InvoiceRegionalActionsPanel invoiceId="one" invoiceNumber="INV-1" currency="KWD" status="DRAFT" />
+  </NavigationLocale.Provider>);
+  expect(screen.getByRole('button', { name: 'إنشاء رابط دفع' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'تقديم للاعتماد' })).toBeDisabled();
+  expect(screen.getByLabelText('نظام الامتثال الضريبي')).toBeVisible();
+  expect(screen.getByText(/مزوّد الضرائب معطّل/)).toBeVisible();
 });

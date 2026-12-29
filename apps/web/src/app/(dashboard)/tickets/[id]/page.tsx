@@ -7,7 +7,8 @@ import { RecordTab } from '@/components/layout/record-tabs';
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { AccountChoice, ContactChoice } from '@/components/tickets/create-ticket-modal';
-import { useEffect, useState, useRef } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext, useEffect, useState, useRef } from 'react';
 import { useContact } from '@/hooks/use-contacts';
 import { useCampaign } from '@/hooks/use-campaigns';
 import { useAccount } from '@/hooks/use-accounts';
@@ -110,8 +111,24 @@ function TicketLinks({contactId, campaignId}: {contactId?: string | null; campai
   </>;
 }
 
+function FinanceStatement() {
+  const params = useParams();
+  const ar = useContext(NavigationLocale) === 'ar';
+  const users = useUsers();
+  return <main className="p-6">
+    <h1 className="text-xl font-semibold">{ar ? 'مساهمة الخدمة' : 'Service contribution'}</h1>
+    <p>{ar ? 'عرض مالي للقراءة فقط دون سجل التذكرة.' : 'Read-only financial statement. Ticket history is restricted.'}</p>
+    <ServiceLedger ticketId={params.id as string} userName={id => {
+      const person = users.data?.data.find(u => u.id === id);
+      return person ? memberLabel(person) : ar ? 'عضو في الفريق' : 'Team member';
+    }} />
+  </main>;
+}
+
 export default function TicketDetailPage() {
   const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
+  const canReconcile = useAuthStore(s => s.hasPermission('invoices:read') && s.hasPermission('billing:read'));
+  if (!canRead && canReconcile) return <FinanceStatement />;
   if (!canRead) {
     return <div className="p-6"><EmptyState icon="Lock" title="Ticket access required"
       description="You do not have permission to view tickets." /></div>;

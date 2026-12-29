@@ -540,9 +540,12 @@ export function createInvoicesService(
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
         let applyDeposits = false;
-        if (existing.orderId && existing.quoteId) {
+        if (existing.quoteId) {
           const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });
           if (release) {
+            if (!existing.orderId || existing.orderId !== release.orderId || existing.accountId !== release.accountId) {
+              throw new BusinessRuleError('Review the approved service order before issuing.');
+            }
             await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${existing.orderId} FOR UPDATE`;
             const order = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id: existing.orderId } });
             assertServiceBilling(order, release);

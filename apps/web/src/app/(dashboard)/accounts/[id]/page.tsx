@@ -455,7 +455,7 @@ function AccountDetailPageContent() {
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'tickets' && !canReadTickets && seller && <DeskPanel intakeOnly accountId={accountId} deals={[]} />}
           {tab === 'tickets' && !canReadTickets && !seller && <p>{deskLabel('Ask your administrator for ticket access to view support history.')}</p>}
-          {tab === 'tickets' && canReadTickets && <DeskPanel accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
+          {tab === 'tickets' && canReadTickets && <DeskPanel accountName={account.name} accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab

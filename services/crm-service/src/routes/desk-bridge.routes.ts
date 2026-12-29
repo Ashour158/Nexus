@@ -310,10 +310,11 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
     },
   );
   async function referrals(req: FastifyRequest) {
-    const { tenantId, actor, id, grant, contactId } = await scope(req);
+    const { tenantId, actor, id, grant, contactId, contacts } = await scope(req);
     if (!grant?.link.scopes.includes('referral')) throw new BridgeError(403);
     return {
       actor,
+      buyer: contacts.find(c => c.id === contactId)?.name,
       where: {
         tenantId,
         accountId: id,
@@ -325,18 +326,42 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
       },
     };
   }
+  // Recheck the latest customer message at display and again at acceptance.
+  // No customer body is copied to CRM. Edited, withdrawn or replaced messages
+  // have a different intent and cannot authorize an old pending referral.
+  async function currentEvidence(req: FastifyRequest, row: { intentId: string; remoteId: string | null; contactId: string | null }) {
+    if (!row.remoteId || row.intentId[14] !== '8') return null;
+    const { data } = await withCurrentAccess(req, 'renewal-evidence', {
+      caseId: row.remoteId, ...(row.contactId ? { contactId: row.contactId } : {}),
+    });
+    if (!('excerpt' in data) || data.intentId !== row.intentId) return null;
+    return { caseNumber: data.caseNumber, requestedAt: data.requestedAt, excerpt: data.excerpt, buyer: data.buyer };
+  }
   app.get('/api/v1/accounts/:id/desk/referrals', { preHandler: review }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    const { where } = await referrals(req);
-    return {
-      success: true,
-      data: await db.deskReceipt.findMany({
-        where,
-        orderBy: { createdAt: 'asc' },
-        take: 50,
-        select: { id: true, reason: true, createdAt: true },
-      }),
-    };
+    const { where, buyer } = await referrals(req);
+    const rows = await db.deskReceipt.findMany({
+      where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 50,
+      select: { id: true, intentId: true, remoteId: true, contactId: true, createdAt: true },
+    });
+    const data = [];
+    for (let start = 0; start < rows.length; start += 4) {
+      data.push(...await Promise.all(rows.slice(start, start + 4).map(async row => {
+        const proof = await currentEvidence(req, row).catch(error => {
+          if (error instanceof BridgeError && [404, 409].includes(error.statusCode)) return null;
+          throw error;
+        });
+        return { id: row.id, createdAt: row.createdAt,
+          evidence: proof ? { ...proof, buyer: buyer ?? proof.buyer } : null };
+      })));
+    }
+    const history = await db.deskReceipt.findMany({
+      where: { ...where, status: { in: ['ACCEPTED', 'DECLINED'] } },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: 20,
+      select: { id: true, createdAt: true, updatedAt: true, status: true, dealId: true },
+    });
+    await referrals(req);
+    return { success: true, data: [...data, ...history] };
   });
   app.patch('/api/v1/accounts/:id/desk/referrals/:receipt', { preHandler: review }, async (req) => {
     const { actor, where } = await referrals(req);
@@ -355,12 +380,18 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
           id: decision.dealId,
           accountId: where.accountId,
           ownerId: actor,
+          status: 'OPEN',
           deletedAt: null,
         },
         select: { id: true },
       }))
     )
       throw new BridgeError(403);
+    if (decision.status === 'ACCEPTED') {
+      const row = await db.deskReceipt.findFirst({ where: { ...where, id: receipt },
+        select: { intentId: true, remoteId: true, contactId: true } });
+      if (!row || !(await currentEvidence(req, row))) throw new BridgeError(409);
+    }
     const result = await db.deskReceipt.updateMany({
       where: { ...where, id: receipt },
       data: { ...decision, reviewer: actor, reason: null },

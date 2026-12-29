@@ -194,3 +194,13 @@ The scripts below are specific to the disposable pilot26 private deployment. The
 - Run `services/crm-service/scripts/desk-acceptance.ts` with the local desk_test database to check the separate billing signature, removed contact, duplicate request and revoked grant boundaries against the Fastify routes.
 
 These drills supplement the original matrix. External payment verification, a full cutover, physical offline field work and independent human acceptance still require separate evidence.
+
+## Pilot 35 follow-up
+
+The [business task ledger](pilot35-80-task-rerun.csv) covers 20 role journeys in English and Arabic with two interface versions. The [finding ledger](pilot35-17-findings.csv) separates end-to-end evidence, narrower checks and outstanding acceptance. The previous UI produced 14 passes, 12 partial results and 14 blockers. The candidate produced 30 passes, 10 partial results and no blocked tasks. Each language contributed 15 candidate passes and five partial results.
+
+These were automated browser, API and disposable database exercises. Both interfaces shared synthetic services that were updated during the test, so this cannot measure a causal productivity lift. The CRM administrator and Desk super administrator exercises used isolated restoration for destructive operations. The agent used a mobile browser emulator. The auditor used keyboard controls. The customer verified enrollment using a local delivery sink. Independent human approval, assistive technology, hardware and external delivery remain outstanding.
+
+Deploy the CRM system-role migration and the Desk Auth migration before the updated web clients. Keep custom role overrides intact. Sign in again to receive new permissions. On a disposable PostgreSQL cluster use separate loopback databases named with the qa_ prefix for CRM, Campaign and Communications, then run `services/comm-service/scripts/consent-acceptance.ts` with tsx. The test sends exclusively to an in-memory sink. Expect one permitted campaign, two suppressions, a service reply to the withdrawn contact, and no duplicate after replay.
+
+Run both sides of the renewal contract together. Require the correct buyer message at submission and at review. Confirm seller access cannot reveal restricted case history. Verify the finance-only projection, revoked draft hold and the absence of issuance, payment or submission events. A passing pilot does not authorize activation of payment, telephony or tax providers.

@@ -67,7 +67,7 @@ const envelope = z
   })
   .strict();
 const referral = z
-  .object({ ...identity, intentId: uuid, caseId: id, reason: z.string().trim().min(1).max(500) })
+  .object({ ...identity, intentId: uuid, caseId: id, reviewMessageId: id.optional(), requestedAt: z.string().datetime().optional(), reason: z.string().trim().min(1).max(500) })
   .strict();
 export const createCase = z
   .object({
@@ -182,6 +182,7 @@ const message = z.object({
 });
 const requests = {
   create: createCase,
+  'renewal-evidence': z.object({ ...identity, caseId: id }).strict(),
   'service-case': z.object({ ...identity, caseId: id }).strict(),
   summary: pageQuery,
   receipt: z.object({ ...identity, intentId: uuid }).strict(),
@@ -332,7 +333,7 @@ export async function dispatch(
   check(
     active &&
       active.link.crmActors.includes(actorId) &&
-      active.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
+      active.link.scopes.includes(operation === 'receipt' ? 'create' : operation === 'renewal-evidence' ? 'referral' : operation),
   );
   await ensureLinked(db, active);
   const { pairId, epoch, deskOrigin, secret, deskTenantId } = active.pair;
@@ -416,13 +417,20 @@ export async function dispatch(
         current.pair.deskOrigin === deskOrigin &&
         current.pair.secret === secret &&
         current.link.crmActors.includes(actorId) &&
-        current.link.scopes.includes(operation === 'receipt' ? 'create' : operation),
+        current.link.scopes.includes(operation === 'receipt' ? 'create' : operation === 'renewal-evidence' ? 'referral' : operation),
     );
     await ensureLinked(db, current);
     await verifyContact(db, current, data.contactId);
     check(z.object(identity).parse(result).contactId === data.contactId, 503);
     if ('caseId' in data) {
       const bound = z.object({ accountId: z.literal(accountId), caseId: z.literal(data.caseId) });
+      if (operation === 'renewal-evidence') {
+        return bound.extend({
+          intentId: uuid, reviewMessageId: id, requestedAt: z.string().datetime(),
+          caseNumber: z.string().min(1).max(80), buyer: z.string().max(120).nullable(),
+          excerpt: z.string().min(1).max(64),
+        }).parse(result);
+      }
       if (operation === 'service-case') {
         const source = bound
           .extend({

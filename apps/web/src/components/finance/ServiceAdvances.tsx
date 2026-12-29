@@ -1,5 +1,6 @@
 'use client';
 
+import { useInvoiceLocale } from '@/components/finance/invoice-locale';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -11,8 +12,9 @@ const field = 'block w-full rounded border px-3 py-2 text-sm';
 type Decision = 'VERIFIED' | 'CANCELLED' | 'REFUND_PENDING' | 'REFUNDED';
 
 export function ServiceAdvances({ invoice, actor, canReview, prework }: {
-  invoice: Pick<Invoice,'id'|'currency'|'serviceAdvances'> & {status:string}; prework?:boolean; actor: string | null | undefined; canReview: boolean;
+  invoice: Pick<Invoice,'id'|'currency'|'serviceAdvances'|'serviceBillingHold'> & {status:string}; prework?:boolean; actor: string | null | undefined; canReview: boolean;
 }) {
+  const { arabic, text, locale } = useInvoiceLocale();
   const client = useQueryClient();
   const [notice, setNotice] = useState('');
   const path = (prework ? '/orders/' : '/invoices/') + encodeURIComponent(invoice.id) + '/service-advances';
@@ -24,7 +26,7 @@ export function ServiceAdvances({ invoice, actor, canReview, prework }: {
   const rows = invoice.serviceAdvances;
   if (!rows || (invoice.status !== 'DRAFT' && !rows.length)) return null;
   const draft = prework || invoice.status === 'DRAFT';
-  const canRecord = prework ? ['CONFIRMED','FULFILLING','FULFILLED','CLOSED'].includes(invoice.status) : draft;
+  const canRecord = prework ? ['CONFIRMED','FULFILLING','FULFILLED','CLOSED'].includes(invoice.status) : draft && !invoice.serviceBillingHold;
   const digits = currencyDigits(invoice.currency);
   const saving = action.isPending;
   async function save(form: HTMLFormElement, id?: string, decision?: Decision) {
@@ -33,68 +35,68 @@ export function ServiceAdvances({ invoice, actor, canReview, prework }: {
     const value = (name: string) => String(values.get(name) ?? '').trim();
     const data: Record<string, string> = {};
     if (id && decision) {
-      if (value('reason').length < 3) return setNotice('Enter a review reason of at least three characters.');
+      if (value('reason').length < 3) return setNotice(text('Enter a review reason of at least three characters.'));
       if (decision === 'REFUND_PENDING') {
         const refunded = new Date(value('refundAt'));
-        if (!Number.isFinite(refunded.valueOf()) || refunded.valueOf() > Date.now()) return setNotice('Check the refund date.');
+        if (!Number.isFinite(refunded.valueOf()) || refunded.valueOf() > Date.now()) return setNotice(text('Check the refund date.'));
         Object.assign(data,{refundReference:value('refundReference'),refundAt:refunded.toISOString()});
       }
       Object.assign(data, { decision, reason: value('reason') });
     } else {
       const received = new Date(value('receivedAt'));
       if (!Number.isFinite(received.valueOf()) || received.valueOf() > Date.now())
-        return setNotice('Enter the local date and time the bank received the transfer.');
+        return setNotice(text('Enter the local date and time the bank received the transfer.'));
       const amount = value('amount');
       if (!/^\d+(\.\d+)?$/.test(amount) || !(Number(amount) > 0) || (amount.split('.')[1]?.length ?? 0) > digits)
-        return setNotice('Enter a positive amount with up to ' + digits + ' decimal places.');
+        return setNotice(arabic ? 'أدخل مبلغًا موجبًا بعدد منازل عشرية لا يتجاوز ' + digits : 'Enter a positive amount with up to ' + digits + ' decimal places.');
       Object.assign(data, { amount, reference: value('reference'), currency: invoice.currency, receivedAt: received.toISOString() });
     }
     setNotice('');
     try {
       await action.mutateAsync({ suffix: id ? '/' + encodeURIComponent(id) + '/decision' : '', data });
       form.reset();
-      setNotice(id ? 'Review recorded.' : 'Deposit recorded. Another authorized colleague must verify it.');
+      setNotice(id ? text('Review recorded.') : text('Deposit recorded. Another authorized colleague must verify it.'));
     } catch {
-      setNotice('Could not confirm this change. Check the current deposits and the original bank reference before retrying.');
+      setNotice(text('Could not confirm this change. Check the current deposits and the original bank reference before retrying.'));
     }
   }
-  return <section className="space-y-3 rounded-lg border p-4 text-sm" aria-label="Bank deposits">
-    <h2 className="font-semibold">Service deposits</h2>
-    {prework ? <p>Record bank transfers against this accepted order before work starts. Verified deposits carry over to the draft invoice. This screen never transfers funds.</p> : draft && <p>Record only money already received by bank transfer. A second reviewer must verify it before issue. Issuing applies verified deposits to this invoice.</p>}
+  return <section className="space-y-3 rounded-lg border p-4 text-sm" aria-label={text('Bank deposits')}>
+    <h2 className="font-semibold">{text('Service deposits')}</h2>
+    {prework ? <p>{text('Record bank transfers against this accepted order before work starts. Verified deposits carry over to the draft invoice. This screen never transfers funds.')}</p> : canRecord && <p>{text('Record only money already received by bank transfer. A second reviewer must verify it before issue. Issuing applies verified deposits to this invoice.')}</p>}
     {rows.map(row => <div key={row.id} className="space-y-2 border-t pt-3">
       <div className="flex flex-wrap justify-between gap-3">
         <strong>{row.reference} · {formatCurrency(Number(row.amount), row.currency)}</strong>
-        <span>{new Date(row.receivedAt).toLocaleString()} · {row.status}</span>
+        <span>{new Date(row.receivedAt).toLocaleString(locale)} · {text(row.status)}</span>
       </div>
-      {row.refundReference && <p>Refund {row.refundReference} · {new Date(row.refundAt!).toLocaleString()} · {row.refundReason}</p>}
+      {row.refundReference && <p>{arabic ? 'استرداد' : 'Refund'} {row.refundReference} · {new Date(row.refundAt!).toLocaleString(locale)} · {row.refundReason}</p>}
       {draft && row.status === 'VERIFIED' && canReview && <details>
-        <summary className="cursor-pointer">Record a full refund</summary>
-        <p>Only record a refund already paid by the bank. A colleague must verify it.</p>
+        <summary className="cursor-pointer">{text('Record a full refund')}</summary>
+        <p>{text('Only record a refund already paid by the bank. A colleague must verify it.')}</p>
         <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void save(e.currentTarget,row.id,'REFUND_PENDING');}}>
-          <label>Refund reference<input className={field} name="refundReference" required minLength={4} maxLength={64}/></label>
-          <label>Refunded at<input className={field} name="refundAt" type="datetime-local" required/></label>
-          <label>Reason<input className={field} name="reason" required minLength={3} maxLength={300}/></label>
-          <Button disabled={saving} type="submit">Record refund for review</Button>
+          <label>{text('Refund reference')}<input className={field} name="refundReference" required minLength={4} maxLength={64}/></label>
+          <label>{text('Refunded at')}<input className={field} name="refundAt" type="datetime-local" required/></label>
+          <label>{text('Reason')}<input className={field} name="reason" required minLength={3} maxLength={300}/></label>
+          <Button disabled={saving} type="submit">{text('Record refund for review')}</Button>
         </form>
       </details>}
       {draft && ['PENDING','REFUND_PENDING'].includes(row.status) && (actor === (row.status === 'PENDING' ? row.recordedBy : row.refundRecordedBy) || !actor || !canReview
-        ? <p>Awaiting independent review</p>
+        ? <p>{text('Awaiting independent review')}</p>
         : <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
           e.preventDefault();
           const decision = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
           if (decision === 'VERIFIED' || decision === 'CANCELLED' || decision === 'REFUNDED') void save(e.currentTarget, row.id, decision);
         }}>
-          <label className="grow">Review reason<input name="reason" minLength={3} maxLength={300} required className={field}/></label>
-          {row.status === 'PENDING' && <Button type="submit" value="VERIFIED" disabled={saving}>Verify deposit</Button>}
-          {row.status === 'PENDING' ? <Button type="submit" value="CANCELLED" variant="outline" disabled={saving}>Cancel deposit</Button>
-            : <Button type="submit" value="REFUNDED" disabled={saving}>Verify refund</Button>}
+          <label className="grow">{text('Review reason')}<input name="reason" minLength={3} maxLength={300} required className={field}/></label>
+          {row.status === 'PENDING' && !invoice.serviceBillingHold && <Button type="submit" value="VERIFIED" disabled={saving}>{text('Verify deposit')}</Button>}
+          {row.status === 'PENDING' ? <Button type="submit" value="CANCELLED" variant="outline" disabled={saving}>{text('Cancel deposit')}</Button>
+            : <Button type="submit" value="REFUNDED" disabled={saving}>{text('Verify refund')}</Button>}
         </form>)}
     </div>)}
     {canRecord && <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); void save(e.currentTarget); }}>
-      <label className="grow">Bank reference<input className={field} name="reference" required minLength={4} maxLength={64} pattern={'[A-Za-z0-9._\\-]{4,64}'} /></label>
-      <label>Amount ({invoice.currency})<input name="amount" required inputMode="decimal" className={field}/></label>
-      <label>Received at (local time)<input name="receivedAt" required type="datetime-local" className={field}/></label>
-      <Button type="submit" disabled={saving}>Record deposit</Button>
+      <label className="grow">{text('Bank reference')}<input className={field} name="reference" required minLength={4} maxLength={64} pattern={'[A-Za-z0-9._\\-]{4,64}'} /></label>
+      <label>{text(text('Amount'))} ({invoice.currency})<input name="amount" required inputMode="decimal" className={field}/></label>
+      <label>{text('Received at (local time)')}<input name="receivedAt" required type="datetime-local" className={field}/></label>
+      <Button type="submit" disabled={saving}>{text('Record deposit')}</Button>
     </form>}
     {notice && <p role="status">{notice}</p>}
   </section>;

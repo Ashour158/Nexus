@@ -1,5 +1,6 @@
 'use client';
 
+import { useI18n } from '@/i18n/provider';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -69,7 +70,10 @@ type ContactTab =
 
 interface ConsentRecord {
   channel: string;
-  granted: boolean;
+  status: string;
+  withdrawnAt?: string;
+  expiresAt?: string;
+  source?: string;
   updatedAt: string;
 }
 
@@ -103,13 +107,17 @@ function ContactDetailPageContent() {
   const [editOpen, setEditOpen] = useState(false);
   const [documentOpen, setDocumentOpen] = useState(false);
   const canLog = useAuthStore(s => s.hasPermission('activities:create'));
+  const { locale } = useI18n();
+  const canSuppress = useAuthStore(s => s.hasPermission('marketing-consent:withdraw'));
   const canUpdate = useAuthStore((s) => s.hasPermission('contacts:update'));
   const canPortal = useAuthStore(s => s.hasPermission('settings:read'));
   const contactQuery = useContact(contactId);
   useRealtimeContact(contactId);
-  const dealsQuery = useContactDeals(contactId);
+  const canReadDeals = useAuthStore(s => s.hasPermission('deals:read'));
+  const canReadActivities = useAuthStore(s => s.hasPermission('activities:read'));
+  const dealsQuery = useContactDeals(canReadDeals ? contactId : '');
   const relatedAccountsQuery = useRelatedAccounts(contactId);
-  const activitiesQuery = useActivities({ contactId, limit: 50 });
+  const activitiesQuery = useActivities({ contactId, limit: 50 }, { enabled: canReadActivities });
   const usersQuery = useUsers({ limit: 100 });
   const quotesQuery = useQuery<Record<string, unknown>>({
     queryKey: ['contacts', contactId, 'quotes'],
@@ -175,9 +183,9 @@ function ContactDetailPageContent() {
     onError: (error) => notify.error('Upload failed', error instanceof Error ? error.message : 'Could not attach document'),
   });
 
-  const consentsQuery = useQuery<{ data: ConsentRecord[] }>({
+  const consentsQuery = useQuery<ConsentRecord[]>({
     queryKey: ['contacts', contactId, 'consents'],
-    queryFn: () => api.get<{ data: ConsentRecord[] }>(`/contacts/${contactId}/consents`),
+    queryFn: () => api.get<ConsentRecord[]>(`/contacts/${contactId}/consents`),
     enabled: Boolean(contactId) && tab === 'consent',
   });
 
@@ -225,21 +233,21 @@ function ContactDetailPageContent() {
     : contact.ownerId?'Assigned teammate':'Unassigned';
 
   const tabs: { id: ContactTab; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'enrichment', label: 'Enrichment' },
-    { id: 'customFields', label: 'Custom Fields' },
-    { id: 'timeline', label: 'Timeline' },
-    { id: 'quotes', label: 'CPQ Quotes' },
-    { id: 'deals', label: 'Deals' },
-    { id: 'relatedAccounts', label: 'Related Accounts' },
-    { id: 'activities', label: 'Activities' },
-    { id: 'documents', label: 'Documents' },
-    { id: 'mail', label: 'Mail' },
-    { id: 'history', label: 'History' },
-    { id: 'fieldHistory', label: 'Field History' },
-    { id: 'audit', label: 'Audit' },
-    { id: 'outbox', label: 'Outbox' },
-    { id: 'consent', label: 'Consent' },
+    { id: 'overview', label: locale === 'ar' ? 'نظرة عامة' : 'Overview' },
+    { id: 'enrichment', label: locale === 'ar' ? 'إثراء البيانات' : 'Enrichment' },
+    { id: 'customFields', label: locale === 'ar' ? 'الحقول المخصصة' : 'Custom Fields' },
+    { id: 'timeline', label: locale === 'ar' ? 'التسلسل الزمني' : 'Timeline' },
+    { id: 'quotes', label: locale === 'ar' ? 'عروض الأسعار' : 'CPQ Quotes' },
+    ...(canReadDeals ? [{ id: 'deals' as const, label: locale === 'ar' ? 'الصفقات' : 'Deals' }] : []),
+    { id: 'relatedAccounts', label: locale === 'ar' ? 'الحسابات المرتبطة' : 'Related Accounts' },
+    ...(canReadActivities ? [{ id: 'activities' as const, label: locale === 'ar' ? 'الأنشطة' : 'Activities' }] : []),
+    { id: 'documents', label: locale === 'ar' ? 'المستندات' : 'Documents' },
+    { id: 'mail', label: locale === 'ar' ? 'البريد' : 'Mail' },
+    { id: 'history', label: locale === 'ar' ? 'السجل' : 'History' },
+    { id: 'fieldHistory', label: locale === 'ar' ? 'سجل الحقول' : 'Field History' },
+    { id: 'audit', label: locale === 'ar' ? 'التدقيق' : 'Audit' },
+    { id: 'outbox', label: locale === 'ar' ? 'البريد الصادر' : 'Outbox' },
+    { id: 'consent', label: locale === 'ar' ? 'الموافقة' : 'Consent' },
   ];
 
   return (
@@ -501,7 +509,8 @@ function ContactDetailPageContent() {
           {tab === 'outbox' && (
             <RecordsTab rows={outboxQuery.data ?? []} isLoading={outboxQuery.isLoading} emptyTitle="No outbox events" emptyDescription="Integration and webhook events will appear here." />
           )}
-          {tab === 'consent' && <ConsentTab data={consentsQuery.data} isLoading={consentsQuery.isLoading} />}
+          {tab === 'consent' && <ConsentTab contactId={contactId} canUpdate={canUpdate} canSuppress={canSuppress}
+            records={consentsQuery.data} failed={consentsQuery.isError} />}
         </div>
       </section>
 
@@ -1182,38 +1191,48 @@ function RecordsTab({
   );
 }
 
-function ConsentTab({ data, isLoading }: { data: { data: ConsentRecord[] } | undefined; isLoading: boolean }) {
-  if (isLoading) {
-    return (
-      <div className="space-y-3">
-        {[...Array(2)].map((_, i) => (
-          <Skeleton key={i} className="h-16" />
-        ))}
-      </div>
-    );
-  }
-  const records = data?.data ?? [];
-  if (records.length === 0) {
-    return <EmptyState icon="Consent" title="No consent records" description="Consent preferences will appear here." />;
-  }
-  return (
-    <div className="space-y-3">
-      {records.map((r) => (
-        <div key={r.channel} className="rounded-lg border border-outline-variant bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-on-surface">{r.channel}</p>
-            <span
-              className={cn(
-                'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                r.granted ? 'bg-success-container text-success' : 'bg-error-container text-error'
-              )}
-            >
-              {r.granted ? 'Granted' : 'Denied'}
-            </span>
+function ConsentTab({ contactId, canUpdate, canSuppress, records, failed }: {
+  contactId: string; canUpdate: boolean; canSuppress: boolean; records?: ConsentRecord[]; failed: boolean;
+}) {
+  const { locale } = useI18n();
+  const ar = locale === 'ar';
+  const client = useQueryClient();
+  const [confirm, setConfirm] = useState('');
+  const withdraw = useMutation({
+    mutationFn: (channel: string) => api.delete(`/contacts/${contactId}/consents/${encodeURIComponent(channel)}`),
+    onSuccess: async () => {
+      setConfirm('');
+      await client.invalidateQueries({ queryKey: ['contacts', contactId, 'consents'] });
+    },
+  });
+  if (failed) return <p role="alert">{ar ? 'تعذّر تحميل سجل الموافقات. أعد تحميل الصفحة.' : 'Consent history unavailable. Reload to try again.'}</p>;
+  if (!records) return <Skeleton className="h-16" />;
+  const channels: Record<string, string> = ar
+    ? { MARKETING: 'التسويق', PHONE: 'الهاتف', EMAIL: 'البريد الإلكتروني', SMS: 'الرسائل النصية', WHATSAPP: 'واتساب', PROFILING: 'التنميط' }
+    : { MARKETING: 'Marketing', PHONE: 'Phone', EMAIL: 'Email', SMS: 'SMS', WHATSAPP: 'WhatsApp', PROFILING: 'Profiling' };
+  return <div className="space-y-3">
+    {withdraw.isError && <p role="alert">{ar ? 'تعذّر تسجيل السحب. حاول مجددًا.' : 'Withdrawal failed. Please try again.'}</p>}
+    {Object.entries(channels).map(([channel, name]) => {
+      const row = records.find(item => item.channel === channel);
+      if (!row && channel !== 'MARKETING') return null;
+      const withdrawn = row?.status === 'WITHDRAWN' || !!row?.withdrawnAt;
+      const expired = row?.expiresAt && Date.parse(row.expiresAt) <= Date.now();
+      const status = withdrawn ? (ar ? 'مسحوبة' : 'Withdrawn') : expired ? (ar ? 'منتهية' : 'Expired')
+        : row?.status === 'GRANTED' ? (ar ? 'ممنوحة' : 'Granted') : (ar ? 'لا توجد موافقة سارية' : 'No active grant');
+      return <section key={channel} className="rounded-lg border border-outline-variant p-4">
+        <h3 className="font-medium">{name} · <span role="status">{status}</span></h3>
+        {row && <p className="my-2 text-sm">{new Date(row.withdrawnAt || row.updatedAt).toLocaleString(locale)}
+          {row.source && <> · {row.source === 'MANUAL' ? (ar ? 'تسجيل يدوي' : 'Manual entry') : row.source}</>}</p>}
+        {!withdrawn && (canUpdate || (canSuppress && channel === 'MARKETING')) && (confirm === channel
+          ? <div className="space-y-2">
+            <p>{ar ? `تأكيد سحب الموافقة على ${name}؟` : `Withdraw permission for ${name}?`}</p>
+            <Button disabled={withdraw.isPending} onClick={() => withdraw.mutate(channel)}>{ar ? 'تأكيد السحب' : 'Confirm withdrawal'}</Button>
+            <Button disabled={withdraw.isPending} onClick={() => setConfirm('')}>{ar ? 'إلغاء' : 'Cancel'}</Button>
           </div>
-          <p className="mt-1 text-xs text-on-surface-variant">Updated {formatDate(r.updatedAt)}</p>
-        </div>
-      ))}
-    </div>
-  );
+          : <Button disabled={withdraw.isPending} onClick={() => setConfirm(channel)}>
+            {ar ? `سحب الموافقة على ${name}` : `Withdraw ${name} consent`}
+          </Button>)}
+      </section>;
+    })}
+  </div>;
 }

@@ -20,7 +20,10 @@ type Summary = {
   asOf: string;
   cases: { id: string; number: string | number; priority: string; status: string; updatedAt: string }[];
 };
-type Referral = { id: string; reason: string };
+type Referral = {
+  id: string; createdAt: string; updatedAt?: string; dealId?: string; status?: 'ACCEPTED' | 'DECLINED';
+  evidence?: { buyer: string | null; caseNumber: string; requestedAt: string; excerpt: string } | null;
+};
 const field = 'rounded-md border border-outline-variant bg-surface p-2';
 const action = 'rounded-md bg-primary px-3 py-2 text-on-primary disabled:opacity-50';
 
@@ -47,12 +50,14 @@ export function DeskPanel(props: Parameters<typeof ScopedDeskPanel>[0]) {
 
 function ScopedDeskPanel({
   accountId,
+  accountName,
   deals,
   intakeOnly = false,
 }: {
   intakeOnly?: boolean;
   accountId: string;
-  deals: { id: string; name: string; ownerId?: string | null }[];
+  accountName?: string;
+  deals: { id: string; name: string; ownerId?: string | null; amount?: string | number | null; currency?: string | null; status?: string }[];
 }) {
   const actor = useAuthStore((s) => s.userId);
   const tenant = useAuthStore((s) => s.tenantId);
@@ -369,7 +374,7 @@ function ScopedDeskPanel({
             (queue.isError ? (
               <p>{deskFailure(t, queue.error, t('Referrals unavailable.'))} <button onClick={() => void queue.refetch()}>{t('Retry')}</button></p>
             ) : (
-              queue.data?.map((r) => (
+              queue.data?.filter(r => !r.status).map((r) => (
                 <form
                   key={r.id}
                   className="flex flex-wrap items-center gap-2"
@@ -378,20 +383,27 @@ function ScopedDeskPanel({
                     void decide(r.id, String(new FormData(e.currentTarget).get('dealId')));
                   }}
                 >
-                  <p className="w-full">{t('Desk referral')} · {r.reason}</p>
-                  <select className={field} aria-label={t('Your deal')} name="dealId" required defaultValue="">
+                  <div className="w-full border-t pt-3">
+                    <strong>{t('Desk referral')} · <bdi>{accountName}</bdi> · {new Date(r.createdAt).toLocaleString(locale)}</strong>
+                    {r.evidence ? <>
+                      <p><bdi>{r.evidence.buyer || (ar ? 'مشتري الحساب' : 'Account buyer')}</bdi> · {ar ? 'تذكرة' : 'Case'} <bdi>#{r.evidence.caseNumber}</bdi></p>
+                      <p>{ar ? 'طلب التجديد العلني' : 'Public renewal request'} · {new Date(r.evidence.requestedAt).toLocaleString(locale)}</p>
+                      <blockquote className="border-s-2 ps-2" dir="auto">{r.evidence.excerpt}…</blockquote>
+                    </> : <p role="alert">{ar ? 'لا يوجد طلب حديث قابل للتحقق. اطلب إحالة جديدة قبل الربط.' : 'No current verified request. Ask for a fresh referral before linking.'}</p>}
+                  </div>
+                  <select disabled={!r.evidence || busy} className={field} aria-label={t('Your deal')} name="dealId" required defaultValue="">
                     <option disabled value="">
                       {t('Select your deal')}
                     </option>
                     {deals
-                      .filter((d) => d.ownerId === actor)
+                      .filter((d) => d.ownerId === actor && (!d.status || d.status === 'OPEN'))
                       .map((d) => (
                         <option key={d.id} value={d.id}>
-                          {d.name}
+                          {d.name}{d.amount != null && d.currency && <> · {Number(d.amount).toLocaleString(locale, { maximumFractionDigits: 3 })} {d.currency}</>}
                         </option>
                       ))}
                   </select>
-                  <button className={action} disabled={busy}>
+                  <button className={action} disabled={busy || !r.evidence}>
                     {t('Accept and link')}
                   </button>
                   <button type="button" disabled={busy} onClick={() => void decide(r.id, '')}>
@@ -400,6 +412,15 @@ function ScopedDeskPanel({
                 </form>
               ))
             ))}
+          {review && data.referrals && queue.isSuccess && queue.data.some(r => r.status) && <details>
+            <summary>{ar ? 'آخر قرارات الإحالة' : 'Recent referral decisions'}</summary>
+            <ol>{queue.data.filter(r => r.status).map(r => <li key={r.id}>
+              {r.status === 'ACCEPTED' ? (ar ? 'تم الربط' : 'Linked') : (ar ? 'مرفوض' : 'Declined')}
+              {' · '}{new Date(r.updatedAt!).toLocaleString(locale)}
+              {' · '}{ar ? 'طلب بتاريخ' : 'Requested'} {new Date(r.createdAt).toLocaleString(locale)}
+              {r.dealId && <bdi> {deals.find(d => d.id === r.dealId)?.name}</bdi>}
+            </li>)}</ol>
+          </details>}
           <p role="status">{notice}</p>
         </div>
       )}

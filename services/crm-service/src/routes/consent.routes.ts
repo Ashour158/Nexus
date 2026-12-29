@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
-import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { PERMISSIONS, requireAnyPermission, requirePermission, ValidationError } from '@nexus/service-utils';
 import { emailKey, suppressedLeads } from '../lib/outreach-identity.js';
 import { outreachPreferences } from '../lib/contact-preferences.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -101,7 +101,12 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
 
   app.delete(
     '/api/v1/contacts/:contactId/consents/:channel',
-    { preHandler: requirePermission(PERMISSIONS.CONTACTS.UPDATE) },
+    { preHandler: async (request, reply) => {
+      const { channel } = request.params as { channel: string };
+      const permissions: string[] = [PERMISSIONS.CONTACTS.UPDATE];
+      if (channel === 'MARKETING') permissions.push(PERMISSIONS.MARKETING_CONSENT.WITHDRAW);
+      return requireAnyPermission(permissions)(request, reply);
+    } },
     async (request, reply) => {
       const jwt = request.user as JwtPayload;
       const userId = jwt.sub;
@@ -109,36 +114,26 @@ export async function registerConsentRoutes(app: FastifyInstance, prisma: CrmPri
       if (!VALID_CHANNELS.some(value => value === channel)) {
         return reply.code(400).send({ success: false, error: 'Unsupported consent channel' });
       }
-      const { reason } = (request.body as { reason?: string } | undefined) ?? {};
+      const { reason } = z.object({ reason: z.string().trim().max(500).optional() }).parse(request.body ?? {});
       const contact = await prisma.contact.findFirst({
         where: { id: contactId, tenantId: jwt.tenantId, deletedAt: null, isActive: true },
       });
       if (!contact)
         return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Contact not found', requestId: request.id } });
 
-      await prisma.consentRecord.upsert({
-        where: {
-          tenantId_contactId_channel: {
-            tenantId: jwt.tenantId,
-            contactId,
-            channel,
-          },
-        },
-        create: {
-          tenantId: jwt.tenantId,
-          contactId,
-          channel,
-          status: 'WITHDRAWN',
-          withdrawnAt: new Date(),
-          recordedBy: userId,
-          notes: reason,
-        },
-        update: {
-          status: 'WITHDRAWN',
-          withdrawnAt: new Date(),
-          recordedBy: userId,
-          notes: reason,
-        },
+      const withdrawnAt = new Date();
+      const key = { tenantId: jwt.tenantId, contactId, channel };
+      const decision = { status: 'WITHDRAWN', withdrawnAt, recordedBy: userId, source: 'MANUAL', notes: reason ?? null };
+      await prisma.$transaction(async tx => {
+        const where = { tenantId_contactId_channel: key };
+        const previous = await tx.consentRecord.findUnique({ where, select: { status: true } });
+        if (previous?.status === 'WITHDRAWN') return;
+        await tx.consentRecord.upsert({ where, create: { ...key, ...decision }, update: decision });
+        await tx.fieldChangeLog.create({ data: {
+          tenantId: jwt.tenantId, objectType: 'contact', objectId: contactId,
+          fieldName: `consent.${channel}`, oldValue: previous?.status ?? null,
+          newValue: 'WITHDRAWN', changedBy: userId, changedAt: withdrawnAt,
+        } });
       });
       return reply.send({ success: true });
     }

@@ -16,7 +16,7 @@ type Line = {
   workAuthorization?: { serviceCaseRef: string; verifiedById: string; verifiedAt: string } | null;
   laborReview?: { shiftLine: string; rateReference: string; workDate: string; minutes: number; overheadPolicy: string;
     overheadBps: number; overheadAmount: string; reviewerId: string; reviewedAt: string } | null;
-  actorId: string; createdAt: string; reversed: boolean; reason: string | null;
+  isReversal?: boolean; actorId: string; createdAt: string; reversed: boolean; reason: string | null;
 };
 type Statement = {
   allocations?: Array<{ currency: string; reviewed: number; lines: number; overhead: string | null; afterOverhead: string | null }>;
@@ -31,14 +31,15 @@ type TicketProps = { ticketId: string; userName: (id: string) => string };
 export function ServiceLedger(props: TicketProps) {
   const tenantId = useAuthStore(s => s.tenantId);
   const userId = useAuthStore(s => s.userId);
-  const read = useAuthStore(s => s.hasPermission('tickets:read') && s.hasPermission('billing:read'));
+  const financial = useAuthStore(s => !s.hasPermission('tickets:read'));
+  const read = useAuthStore(s => (s.hasPermission('tickets:read') || s.hasPermission('invoices:read')) && s.hasPermission('billing:read'));
   const write = useAuthStore(s => s.hasPermission('tickets:update') && s.hasPermission('billing:manage'));
   if (!read || !tenantId || !userId) return null;
-  return <Ledger key={[tenantId, userId, props.ticketId, write].join('/')} {...props} tenantId={tenantId} userId={userId} write={write} />;
+  return <Ledger key={[tenantId, userId, props.ticketId, write, financial].join('/')} {...props} tenantId={tenantId} userId={userId} write={write && !financial} financial={financial} />;
 }
 
-function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
-  tenantId: string; userId: string; write: boolean;
+function Ledger({ ticketId, userName, tenantId, userId, write, financial }: TicketProps & {
+  tenantId: string; userId: string; write: boolean; financial: boolean;
 }) {
   const arabic = useContext(NavigationLocale) === 'ar';
   const t = (en: string, ar: string) => arabic ? ar : en;
@@ -53,8 +54,8 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
   const [review, setReview] = useState<Line | null>(null);
   const [desk, setDesk] = useState(false);
   const [revision, setRevision] = useState(0);
-  const key = ['ticket-finance', tenantId, userId, ticketId];
-  const url = '/tickets/' + encodeURIComponent(ticketId) + '/service-ledger';
+  const key = ['ticket-finance', tenantId, userId, ticketId, financial];
+  const url = '/tickets/' + encodeURIComponent(ticketId) + (financial ? '/service-contribution' : '/service-ledger');
   const ledger = useQuery({
     queryKey: [...key, page], retry: false, enabled: open, gcTime: 0, staleTime: 0, refetchOnMount: 'always',
     queryFn: ({ signal }) => apiClients.tickets.get<Statement>(url, {
@@ -131,11 +132,11 @@ function Ledger({ ticketId, userName, tenantId, userId, write }: TicketProps & {
           </details>}
           <ul className="divide-y">
             {ledger.data.entries.map(entry => <li className="space-y-1 break-words py-2" key={entry.id}>
-              <strong>{entry.reason ? t('Reversal · ', 'عكس · ') : ''}{categories[entry.category]} · {entry.amount} {entry.currency}</strong>
-              <p>{entry.sourceLine} · {userName(entry.actorId)} · {formatDateTime(entry.createdAt)}</p>
-              {entry.workAuthorization && <p>{t('Desk case', 'حالة Desk')} {entry.workAuthorization.serviceCaseRef} · {t('Verified by', 'تحقق منه')} {userName(entry.workAuthorization.verifiedById)} · {formatDateTime(entry.workAuthorization.verifiedAt)}</p>}
+              <strong>{entry.reason || entry.isReversal ? t('Reversal · ', 'عكس · ') : ''}{categories[entry.category]} · {entry.amount} {entry.currency}</strong>
+              <p>{entry.sourceLine} · {userName(entry.actorId)} · {formatDateTime(entry.createdAt, arabic ? 'ar' : 'en-US')}</p>
+              {entry.workAuthorization && <p>{t('Desk case', 'حالة Desk')} {entry.workAuthorization.serviceCaseRef} · {t('Verified by', 'تحقق منه')} {userName(entry.workAuthorization.verifiedById)} · {formatDateTime(entry.workAuthorization.verifiedAt, arabic ? 'ar' : 'en-US')}</p>}
               {entry.reason && <p>{entry.reason}</p>}
-              {entry.laborReview && <p>{t('Shift', 'الوردية')} {entry.laborReview.shiftLine} · {entry.laborReview.workDate} · {entry.laborReview.minutes} {t('min', 'دقيقة')} · {t('Rate', 'التعرفة')} {entry.laborReview.rateReference} · {t('Overhead', 'التكاليف غير المباشرة')} {entry.laborReview.overheadPolicy} ({entry.laborReview.overheadBps / 100}%) · {entry.currency} {entry.laborReview.overheadAmount} · {t('Reviewed by', 'راجعه')} {userName(entry.laborReview.reviewerId)} · {formatDateTime(entry.laborReview.reviewedAt)}</p>}
+              {entry.laborReview && <p>{t('Shift', 'الوردية')} {entry.laborReview.shiftLine} · {entry.laborReview.workDate} · {entry.laborReview.minutes} {t('min', 'دقيقة')} · {t('Rate', 'التعرفة')} {entry.laborReview.rateReference} · {t('Overhead', 'التكاليف غير المباشرة')} {entry.laborReview.overheadPolicy} ({entry.laborReview.overheadBps / 100}%) · {entry.currency} {entry.laborReview.overheadAmount} · {t('Reviewed by', 'راجعه')} {userName(entry.laborReview.reviewerId)} · {formatDateTime(entry.laborReview.reviewedAt, arabic ? 'ar' : 'en-US')}</p>}
               {write && entry.category === 'LABOR' && !entry.reason && !entry.reversed && !entry.laborReview &&
                 (entry.actorId === userId || entry.workAuthorization?.verifiedById === userId
                   ? <p>{t('Awaiting another finance reviewer.', 'بانتظار مراجع مالي آخر.')}</p>

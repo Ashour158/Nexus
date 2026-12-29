@@ -1,5 +1,8 @@
 'use client';
 
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+
 import { DeleteDocument } from '@/components/documents/DeleteDocument';
 import { memberLabel } from '@/lib/member-label';
 import { CustomFieldsSection } from '@/components/crm/CustomFieldsSection';
@@ -102,6 +105,7 @@ export default function DealDetailPage() {
 }
 
 function DealDetailPageContent() {
+  const arabic = useContext(NavigationLocale) === 'ar';
   const params = useParams();
   const router = useRouter();
   const dealId = params.id as string;
@@ -232,7 +236,7 @@ function DealDetailPageContent() {
             {canUpdate && !deal.isRenewal ? (
               <ConvertToRenewalButton dealId={dealId} />
             ) : null}
-            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit deal or change stage</Button>}
+            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>{arabic ? 'تعديل الصفقة أو تغيير المرحلة' : 'Edit deal or change stage'}</Button>}
             {canDelete && <Button variant="secondary" disabled={removeDeal.isPending} onClick={() => {
               if (window.confirm('Move this deal to the recycle bin?')) {
                 removeDeal.mutate(dealId, { onSuccess: () => router.replace('/deals') });

@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import { PrismaClient as CRM } from '../../../node_modules/.prisma/crm-client/index.js';
 import { PrismaClient as Campaign } from '../../../node_modules/.prisma/campaign-client/index.js';
 import { PrismaClient as Comm } from '../../../node_modules/.prisma/comm-client/index.js';
+import { registerConsentRoutes } from '../../crm-service/src/routes/consent.routes.js';
 import { registerInternalReportingRoutes } from '../../crm-service/src/routes/internal-reporting.routes.js';
 import { createEngagementService } from '../../campaign-service/src/services/engagement.service.js';
 import { createCampaignsService } from '../../campaign-service/src/services/campaigns.service.js';
@@ -24,6 +25,11 @@ async function main() {
   const tenantId = randomUUID();
   const crm = new CRM(), campaigns = new Campaign(), comm = new Comm();
   const marketing = Fastify(), registry = Fastify();
+  const operator = Fastify();
+  operator.addHook('onRequest', async request => {
+    Object.assign(request, { user: { tenantId, sub: 'pilot', permissions: ['contacts:read', 'marketing-consent:withdraw'] } });
+  });
+  await registerConsentRoutes(operator, crm as never);
   const offline = { publish: async () => { throw new Error('Isolated test'); } } as never;
   const delivered: string[] = [];
   const sink = { send: async (input: { to: string }) => { delivered.push(input.to); } };
@@ -53,9 +59,21 @@ async function main() {
     };
     await deliver();
     assert.equal(await comm.commOutbox.count({where:{tenantId,status:'QUEUED'}}),3);
-    await crm.consentRecord.updateMany({where:{tenantId,contactId:contacts[1]!.id},data:{
-      status:'WITHDRAWN',withdrawnAt:new Date(),
-    }});
+    const contactId = contacts[1]!.id;
+    const path = '/api/v1/contacts/' + contactId + '/consents';
+    assert.equal((await operator.inject({ method: 'DELETE', url: path + '/EMAIL' })).statusCode, 403);
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await operator.inject({ method: 'DELETE', url: path + '/MARKETING' })).statusCode, 200);
+    }
+    const evidence = await crm.fieldChangeLog.findMany({ where: { tenantId, objectId: contactId } });
+    assert.equal(evidence.length, 1);
+    assert.equal(evidence[0]!.changedBy, 'pilot');
+    const decisions = await operator.inject({ method: 'GET', url: path });
+    assert.equal(decisions.statusCode, 200);
+    const choice = decisions.json().data.find((item: { channel: string }) => item.channel === 'MARKETING');
+    assert.equal(choice.status, 'WITHDRAWN');
+    assert.equal(choice.source, 'MANUAL');
+    assert.equal(choice.withdrawnAt, evidence[0]!.changedAt.toISOString());
     const engagement = createEngagementService(campaigns);
     const member = await campaigns.campaignMember.findFirstOrThrow({where:{tenantId,entityId:contacts[2]!.id}});
     await engagement.handleEmailEvent('email.unsubscribed',{tenantId,payload:{memberId:member.id}});
@@ -75,15 +93,20 @@ async function main() {
     assert.equal(await campaigns.campaignMember.count({where:{tenantId}}),3);
     assert.equal(await campaigns.campaignMember.count({where:{tenantId,status:'SENT'}}),1);
     assert.equal(await crm.contact.count({where:{tenantId}}),3);
-    console.log('PASS queued 3, durable CRM withdrawal and campaign unsubscribe suppressed 2, replay sent once to isolated sink');
+    await comm.commOutbox.create({ data: { tenantId, channel: 'EMAIL', entityType: 'TICKET',
+      entityId: 'requested-support', to: 'revoked@example.test', subject: 'Support reply', body: 'Your requested update' } });
+    await worker.processQueue(tenantId);
+    assert.deepEqual(delivered, ['allowed@example.test', 'revoked@example.test']);
+    console.log('PASS two marketing suppressions, one allowed campaign, one requested service reply, no duplicate');
   } finally {
-    await Promise.all([registry.close(),marketing.close()]);
+    await Promise.all([registry.close(),marketing.close(),operator.close()]);
     await comm.commOutbox.deleteMany({where:{tenantId}});
     await comm.outboxMessage.deleteMany({where:{tenantId}});
     await campaigns.outboxMessage.deleteMany({where:{tenantId}});
     await campaigns.campaignEvent.deleteMany({where:{tenantId}});
     await campaigns.campaignMember.deleteMany({where:{tenantId}});
     await campaigns.campaign.deleteMany({where:{tenantId}});
+    await crm.fieldChangeLog.deleteMany({where:{tenantId}});
     await crm.consentRecord.deleteMany({where:{tenantId}});
     await crm.contact.deleteMany({where:{tenantId}});
     await crm.account.deleteMany({where:{tenantId}});

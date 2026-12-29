@@ -62,6 +62,7 @@ async function fixture() {
     }),
   };
   const db = {
+    serviceEstimate: { findFirst: vi.fn() },
     cpqTransitionLedger: ledger,
     quote: { findFirst: () => quote, findFirstOrThrow: () => quote },
     salesOrder: { findFirstOrThrow: () => order },
@@ -219,6 +220,17 @@ describe('WhatsApp finance checkout', () => {
     await expect(step('link')).rejects.toThrow(/reconciliation/);
     expect(mocks.link).toHaveBeenCalledTimes(1);
   });
+});
+
+it('stops an unreleased service invoice before reserving or contacting the tax provider', async () => {
+  const { db, invoice } = await fixture();
+  db.serviceEstimate.findFirst.mockResolvedValue({ accountId: invoice.accountId, orderId: invoice.orderId, approvedAt: null });
+  await expect(submitInvoice(db as never, invoice as never, {
+    tenantId, legalEntityId: 'seller', buyer: { name: 'Buyer' }, driver: 'ZATCA_SA_V2',
+    invoiceType: 'STANDARD', documentUuid: 'document', correlationId: 'hold',
+  })).rejects.toThrow(/independent approver/i);
+  expect(db.invoice.update).not.toHaveBeenCalled();
+  expect(mocks.submit).not.toHaveBeenCalled();
 });
 
 it('uses the same locked clearance for ordinary invoices, denied reservations and replay', async () => {

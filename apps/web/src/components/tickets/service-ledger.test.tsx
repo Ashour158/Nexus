@@ -144,3 +144,12 @@ it('requires a verified Desk reference before recording service evidence', async
   expect(fixture.post.mock.calls[0][1]).toMatchObject({ verified: true, serviceCaseRef: 'ORG/C-42', sourceLine: 'DESK:GL-78/2' });
   expect(fixture.post.mock.calls[1][1]).toMatchObject({ workAuthorizationId: 'authorization', amount: '3.456' });
 });
+
+it('uses only the financial projection without ticket access and never renders write controls', async () => {
+  fixture.permissions = new Set(['invoices:read', 'billing:read', 'billing:manage', 'tickets:update']);
+  mount();
+  open();
+  await screen.findByText(/GL-77/);
+  expect(fixture.get).toHaveBeenCalledWith('/tickets/ticket-a/service-contribution', expect.anything());
+  expect(screen.queryByRole('button', { name: /Reverse|Post entry/ })).toBeNull();
+});

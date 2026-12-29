@@ -1,4 +1,7 @@
 'use client';
+
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { memberLabel } from '@/lib/member-label';
 import { DealDuplicateWarning } from '@/components/deals/deal-duplicate-warning';
 import { useDealHandoff } from '@/components/deals/deal-handoff';
@@ -21,6 +24,7 @@ import { useAuthStore } from '@/stores/auth.store';
 
 
 export default function DealEditPage() {
+  const arabic = useContext(NavigationLocale) === 'ar';
   const params = useParams();
   const router = useRouter();
   const dealId = params.id as string;
@@ -78,7 +82,7 @@ export default function DealEditPage() {
     return (
       <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
-          You do not have permission to edit deals.
+          {arabic ? 'ليس لديك صلاحية تعديل الصفقات.' : 'You do not have permission to edit deals.'}
         </div>
       </div>
     );
@@ -145,7 +149,7 @@ export default function DealEditPage() {
     return (
       <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-error/30 bg-error-container p-6 text-sm text-error">
-          Failed to load deal.
+          {arabic ? 'تعذّر تحميل الصفقة.' : 'Failed to load deal.'}
         </div>
       </div>
     );
@@ -154,9 +158,9 @@ export default function DealEditPage() {
   return (
     <div className="mx-auto max-w-4xl">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold text-on-surface">Edit Deal</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">{arabic ? 'تعديل الصفقة' : 'Edit Deal'}</h1>
         <Button variant="secondary" onClick={() => router.push(`/deals/${dealId}`)}>
-          Cancel
+          {arabic ? 'إلغاء' : 'Cancel'}
         </Button>
       </div>
 
@@ -164,7 +168,7 @@ export default function DealEditPage() {
       {handoff.dialog}
       <form onSubmit={onSubmit} className="surface-card space-y-4 p-4 sm:p-5">
         <div>
-          <label htmlFor="evidence-name" className="block text-xs font-medium text-on-surface-variant">Name</label>
+          <label htmlFor="evidence-name" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'الاسم' : 'Name'}</label>
           <Input id="evidence-name" value={name} onChange={(e) => setName(e.target.value)} required className="mt-1" />
           <DealDuplicateWarning id={dealId} name={name} accountId={deal.accountId ?? undefined}
             amount={amount || null} currency={currency} stageId={stageId} />
@@ -172,64 +176,64 @@ export default function DealEditPage() {
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label htmlFor="evidence-amount" className="block text-xs font-medium text-on-surface-variant">Amount</label>
+            <label htmlFor="evidence-amount" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'المبلغ' : 'Amount'}</label>
             <Input type="number" step="any" disabled={deal.amount == null} id="evidence-amount" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1" />
           </div>
           <div>
-            <label htmlFor="evidence-currency" className="block text-xs font-medium text-on-surface-variant">Currency</label>
+            <label htmlFor="evidence-currency" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'العملة' : 'Currency'}</label>
             <select id="evidence-currency" value={currency} onChange={e=>setCurrency(e.target.value)} className="block w-full rounded border bg-surface p-2">{currencies.map(c=><option key={c.value} value={c.value}>{c.value}</option>)}</select>
-            {currency!==deal.currency&&<label key={currency}><input type="checkbox" required/> Confirm new currency. Amounts are not converted.</label>}
+            {currency!==deal.currency&&<label key={currency}><input type="checkbox" required/> {arabic ? 'أكّد العملة الجديدة. لن تُحوّل المبالغ.' : 'Confirm new currency. Amounts are not converted.'}</label>}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-on-surface-variant">Probability (%)</label>
-            <Input readOnly aria-label="Stage probability" value={stages.find(s => s.id === stageId)?.probability ?? deal.probability ?? ''} className="mt-1" />
-            <p className="mt-1 text-xs text-on-surface-variant">Set by the selected stage.</p>
+            <label className="block text-xs font-medium text-on-surface-variant">{arabic ? 'الاحتمال (%)' : 'Probability (%)'}</label>
+            <Input readOnly aria-label={arabic ? 'احتمال المرحلة' : 'Stage probability'} value={stages.find(s => s.id === stageId)?.probability ?? deal.probability ?? ''} className="mt-1" />
+            <p className="mt-1 text-xs text-on-surface-variant">{arabic ? 'تحدده المرحلة المختارة.' : 'Set by the selected stage.'}</p>
           </div>
           <div>
-            <label htmlFor="evidence-expectedCloseDate" className="block text-xs font-medium text-on-surface-variant">Expected Close Date</label>
-            <Input aria-label="Expected close date" type="date" id="evidence-expectedCloseDate" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
+            <label htmlFor="evidence-expectedCloseDate" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'تاريخ الإغلاق المتوقع' : 'Expected Close Date'}</label>
+            <Input aria-label={arabic ? 'تاريخ الإغلاق المتوقع' : 'Expected close date'} type="date" id="evidence-expectedCloseDate" value={expectedCloseDate} onChange={(e) => setExpectedCloseDate(e.target.value)} className="mt-1" />
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label htmlFor="evidence-status" className="block text-xs font-medium text-on-surface-variant">Status</label>
+            <label htmlFor="evidence-status" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'الحالة' : 'Status'}</label>
             <select
               disabled={deal.status === 'WON' || deal.status === 'LOST' || deal.stageId !== stageId}
               id="evidence-status" value={status}
               onChange={(e) => setStatus(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
-              <option value="OPEN">Open</option>
-              <option disabled value="WON">Won</option>
-              <option disabled value="LOST">Lost</option>
-              <option value="DORMANT">Dormant</option>
+              <option value="OPEN">{arabic ? 'مفتوحة' : 'Open'}</option>
+              <option disabled value="WON">{arabic ? 'ناجحة' : 'Won'}</option>
+              <option disabled value="LOST">{arabic ? 'خاسرة' : 'Lost'}</option>
+              <option value="DORMANT">{arabic ? 'غير نشطة' : 'Dormant'}</option>
             </select>
           </div>
           <div>
-            <label htmlFor="evidence-forecastCategory" className="block text-xs font-medium text-on-surface-variant">Forecast Category</label>
+            <label htmlFor="evidence-forecastCategory" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'فئة التوقعات' : 'Forecast Category'}</label>
             <select
-              aria-label="Forecast category"
+              aria-label={arabic ? 'فئة التوقعات' : 'Forecast category'}
               disabled={deal.status === 'WON' || deal.status === 'LOST' || stages.some(s => s.id === stageId && (s.isWon || s.isLost))}
               id="evidence-forecastCategory" value={forecastCategory}
               onChange={(e) => setForecastCategory(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
-              <option value="PIPELINE">Pipeline</option>
-              <option value="BEST_CASE">Best Case</option>
-              <option value="COMMIT">Commit</option>
-              {forecastCategory === 'CLOSED' && <option disabled value="CLOSED">Closed</option>}
-              <option value="OMITTED">Omitted</option>
+              <option value="PIPELINE">{arabic ? 'مسار المبيعات' : 'Pipeline'}</option>
+              <option value="BEST_CASE">{arabic ? 'أفضل احتمال' : 'Best Case'}</option>
+              <option value="COMMIT">{arabic ? 'التزام' : 'Commit'}</option>
+              {forecastCategory === 'CLOSED' && <option disabled value="CLOSED">{arabic ? 'مغلقة' : 'Closed'}</option>}
+              <option value="OMITTED">{arabic ? 'مستبعدة' : 'Omitted'}</option>
             </select>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label htmlFor="evidence-pipelineId" className="block text-xs font-medium text-on-surface-variant">Pipeline</label>
+            <label htmlFor="evidence-pipelineId" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'مسار المبيعات' : 'Pipeline'}</label>
             <select
               id="evidence-pipelineId" value={pipelineId}
               onChange={(e) => {
@@ -249,13 +253,13 @@ export default function DealEditPage() {
             </select>
           </div>
           <div>
-            <label htmlFor="evidence-stageId" className="block text-xs font-medium text-on-surface-variant">Stage</label>
+            <label htmlFor="evidence-stageId" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'المرحلة' : 'Stage'}</label>
             <select
-              id="evidence-stageId" aria-label="Stage" required value={stageId}
+              id="evidence-stageId" aria-label={arabic ? 'المرحلة' : 'Stage'} required value={stageId}
               onChange={(e) => setStageId(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-outline-variant bg-surface px-2 text-sm"
             >
-              {!destination && <option value="">Choose a stage</option>}
+              {!destination && <option value="">{arabic ? 'اختر مرحلة' : 'Choose a stage'}</option>}
               {stages.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -266,7 +270,7 @@ export default function DealEditPage() {
         </div>
 
         <div>
-          <label htmlFor="evidence-ownerId" className="block text-xs font-medium text-on-surface-variant">Owner</label>
+          <label htmlFor="evidence-ownerId" className="block text-xs font-medium text-on-surface-variant">{arabic ? 'المسؤول' : 'Owner'}</label>
           <select
             id="evidence-ownerId" value={ownerId}
             onChange={(e) => setOwnerId(e.target.value)}
@@ -280,8 +284,8 @@ export default function DealEditPage() {
           </select>
         </div>
 
-        {pipelinesQuery.isError && <button type="button" onClick={() => void pipelinesQuery.refetch()}>Unable to load pipelines. Retry</button>}
-        {stagesQuery.isError && <button type="button" onClick={() => void stagesQuery.refetch()}>Unable to load stage requirements. Retry</button>}
+        {pipelinesQuery.isError && <button type="button" onClick={() => void pipelinesQuery.refetch()}>{arabic ? 'تعذّر تحميل مسارات المبيعات. أعد المحاولة' : 'Unable to load pipelines. Retry'}</button>}
+        {stagesQuery.isError && <button type="button" onClick={() => void stagesQuery.refetch()}>{arabic ? 'تعذّر تحميل متطلبات المرحلة. أعد المحاولة' : 'Unable to load stage requirements. Retry'}</button>}
         <RecordFields entity="deal" value={custom} onChange={setCustom}/>
         {destination && destination.id !== deal.stageId && <StageRequirements stage={destination}
           record={{ ...deal, name, amount, currency, expectedCloseDate, ownerId, pipelineId, stageId }}
@@ -293,7 +297,7 @@ export default function DealEditPage() {
             isLoading={updateDeal.isPending}
             disabled={updateDeal.isPending || !destination}
           >
-            Save Changes
+            {arabic ? 'حفظ التغييرات' : 'Save Changes'}
           </Button>
         </div>
       </form>

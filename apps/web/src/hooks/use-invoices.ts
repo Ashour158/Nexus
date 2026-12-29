@@ -1,3 +1,4 @@
+import { useInvoiceLocale } from '@/components/finance/invoice-locale';
 import { collectPages } from '@/lib/collect-pages';
 import { useAuthStore } from '@/stores/auth.store';
 import { retryFinanceRead } from '@/lib/finance-read';
@@ -36,6 +37,7 @@ export interface InvoiceLineItem {
 }
 
 export interface Invoice {
+  serviceBillingHold?: 'REVIEW' | 'UNAVAILABLE';
   serviceAdvances?: Array<{
     id: string; reference: string; currency: string; amount: string; recordedBy: string;
     receivedAt: string; status: 'PENDING' | 'VERIFIED' | 'CANCELLED' | 'APPLIED' | 'REFUND_PENDING' | 'REFUNDED';
@@ -201,21 +203,23 @@ export function useUpdateInvoice() {
 }
 
 export function useVoidInvoice() {
+  const { text } = useInvoiceLocale();
   const qc = useQueryClient();
   return useMutation<Invoice, Error, string>({
     mutationFn: (id) => apiClients.finance.post<Invoice>(`/invoices/${id}/void`),
     onSuccess: (_d, id) => {
       qc.invalidateQueries({ queryKey: invoiceKeys.detail(id) });
       qc.invalidateQueries({ queryKey: invoiceKeys.lists() });
-      notify.success('Invoice voided');
+      notify.success(text('Invoice voided'));
     },
     onError: (err) => {
-      notify.error('Failed to void invoice', err.message);
+      notify.error(text('Failed to void invoice'), err.message);
     },
   });
 }
 
 export function useRecordPayment() {
+  const { text } = useInvoiceLocale();
   const qc = useQueryClient();
   return useMutation<Payment, Error, { id: string; data: RecordPaymentInput }>({
     mutationFn: ({ id, data }) => apiClients.finance.post<Payment>(`/invoices/${id}/payments`, data),
@@ -223,10 +227,10 @@ export function useRecordPayment() {
       qc.invalidateQueries({ queryKey: invoiceKeys.detail(id) });
       qc.invalidateQueries({ queryKey: invoiceKeys.payments(id) });
       qc.invalidateQueries({ queryKey: invoiceKeys.lists() });
-      notify.success(_d.replayed ? 'Payment already recorded. No new receipt added.' : 'Payment recorded');
+      notify.success(_d.replayed ? text('Payment already recorded. No new receipt added.') : text('Payment recorded'));
     },
     onError: () => {
-      notify.error('Payment unconfirmed', 'Check the receipt ledger before retrying with the same reference.');
+      notify.error(text('Payment unconfirmed'), text('Check the receipt ledger before retrying with the same reference.'));
     },
   });
 }

@@ -1,10 +1,11 @@
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import InvoiceDetailPage from './page';
 
 const state = vi.hoisted(() => ({
-  delivery: '', receipts: [] as object[], pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
+  hold: false, delivery: '', receipts: [] as object[], pay: vi.fn(), post: vi.fn().mockResolvedValue({}), writable: true, error: false, retry: vi.fn(), status: 'PARTIAL', paidAmount: 400,
 }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'invoice1' }) }));
 vi.mock('@/components/layout/record-tabs', () => ({ RecordTab: () => null }));
@@ -20,6 +21,7 @@ vi.mock('@/hooks/use-invoices', () => ({
   useInvoice: () => ({ refetch: async () => ({isError:false}),data: {
     deliveryConfigured:true,sentAt:state.delivery ? '2026-12-10' : null,
     customerDelivery:state.delivery ? {state:state.delivery,updatedAt:'2026-12-11'} : null,
+    serviceBillingHold: state.hold ? 'REVIEW' : undefined,
     id: 'invoice1', issuedAt: '2026-12-10', invoiceNumber: 'INV-6', accountId: 'a', status: state.status, currency: 'EGP',
     subtotal: 1200, total: 1000, discountAmount: 200, paidAmount: state.paidAmount,
     lineItems: [{ productName: 'Service', quantity: 2, listPrice: 600, unitPrice: 500, discountAmount: 100, total: 1000 }],
@@ -35,7 +37,7 @@ function renderPage() {
 
 afterEach(() => {
   cleanup(); state.retry.mockClear(); state.delivery=""; state.post.mockClear(); sessionStorage.clear();state.pay.mockClear();state.receipts=[];
-  Object.assign(state, { writable: true, error: false, status: 'PARTIAL', paidAmount: 400 });
+  Object.assign(state, { hold: false, writable: true, error: false, status: 'PARTIAL', paidAmount: 400 });
 });
 
 it.each([true, false])('reloads receipts after issue even when acknowledgement is lost (acknowledged %s)', async acknowledged => {
@@ -106,7 +108,7 @@ it('reports a failed receipt lookup separately from no receipts', () => {
 });
 
 it('does not expose payment or void controls to readers', () => {
-  Object.assign(state, { writable: false, status: 'SENT', paidAmount: 0 });
+  Object.assign(state, { hold: false, writable: false, status: 'SENT', paidAmount: 0 });
   renderPage();
   expect(screen.queryByText('Void')).toBeNull();
   expect(screen.queryByText('Record Payment')).toBeNull();
@@ -135,4 +137,19 @@ it('retries delivery without reissuing and removes the action once confirmed',as
   renderPage();
   expect(screen.getByText(/Delivered. Provider confirmation/)).toBeVisible();
   expect(screen.queryByText('Retry delivery')).toBeNull();
+});
+
+it('blocks issue and displays Arabic recovery guidance for service drafts on hold', () => {
+  state.status = 'DRAFT';
+  state.paidAmount = 0;
+  state.hold = true;
+  render(<NavigationLocale.Provider value="ar"><QueryClientProvider client={new QueryClient()}>
+    <InvoiceDetailPage />
+  </QueryClientProvider></NavigationLocale.Provider>);
+  expect(screen.getByText('إصدار الفاتورة')).toBeDisabled();
+  expect(screen.getByText(/الإصدار موقوف/)).toBeVisible();
+  expect(screen.getByText('تحقق مجددًا')).toBeVisible();
+  expect(screen.getByText('إلغاء الفاتورة')).toBeVisible();
+  expect(screen.getByText('لم تُسجّل أي دفعات.')).toBeVisible();
+  expect(state.post).not.toHaveBeenCalled();
 });

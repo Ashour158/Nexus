@@ -183,6 +183,23 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
       return reply.code(201).send({ success: true, data: { number: ticket.number } });
     });
 
+  // Read-only, explicitly projected financial evidence. Never return the
+  // ticket, requester, comments or free-text reversal reasons on this route.
+  app.get('/api/v1/tickets/:id/service-contribution', {
+    preHandler: [requirePermission(PERMISSIONS.BILLING.READ), requirePermission(PERMISSIONS.INVOICES.READ)],
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { tenantId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const { page } = z.object({ page: z.coerce.number().int().min(1).max(1_000_000).default(1) }).parse(request.query);
+    const { bySource, allocations, totals, breakdown, hasMore, entries } = await tickets.serviceLedger(tenantId, id, page);
+    const lines = entries.map(({ id, actorId, createdAt, category, currency, amount, sourceLine, reversed, reason, laborReview, workAuthorization }) => ({
+      id, actorId, createdAt, category, currency, amount, sourceLine, reversed, isReversal: Boolean(reason),
+      laborReview, workAuthorization,
+    }));
+    return reply.send({ success: true, data: { bySource, allocations, totals, breakdown, hasMore, entries: lines } });
+  });
+
   const ledgerAccess = [requirePermission(R.READ), requirePermission(PERMISSIONS.BILLING.READ)];
   app.get('/api/v1/tickets/:id/service-ledger', { preHandler: ledgerAccess }, async (request, reply) => {
     const { tenantId } = ctx(request);

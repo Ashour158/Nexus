@@ -71,6 +71,14 @@ describeWithDb('Ticket deadline queue and transactional dispatch', TICKET_DB_URL
     const statement = async () => (await ctx.app.inject({ method: 'GET', url, headers })).json().data;
     expect((await statement()).bySource).toEqual([{ source: 'DESK', currency: 'KWD', labor: '12.345',
       revenue: '0.000', costs: '12.345', contribution: null, marginPercent: null }]);
+    const finance = authHeader(ctx.app, { roles: ['FINANCE'], permissions: ['billing:read', 'invoices:read'] });
+    const projected = url.replace('/service-ledger', '/service-contribution');
+    const statementOnly = () => ctx.app.inject({ method: 'GET', url: projected, headers: finance });
+    expect((await statementOnly()).json().data.bySource).toEqual((await statement()).bySource);
+    expect((await statementOnly()).body).not.toContain('Repair');
+    expect((await ctx.app.inject({ method: 'GET', url, headers: finance })).statusCode).toBe(403);
+    expect((await ctx.app.inject({ method: 'GET', url: projected,
+      headers: authHeader(ctx.app, { roles: ['FINANCE'], permissions: ['billing:read'] }) })).statusCode).toBe(403);
     const reversal = { reversalOfId: result.find(r => r.statusCode === 201)!.json().data.id, reason: 'Correct labor', requestId: randomUUID() };
     const reviewer = authHeader(ctx.app, { sub: 'reviewer', roles: ['FINANCE'],
       permissions: ['tickets:read', 'tickets:update', 'billing:read', 'billing:manage'] });
@@ -99,6 +107,10 @@ describeWithDb('Ticket deadline queue and transactional dispatch', TICKET_DB_URL
     ]);
     expect((await statement()).entries[0].laborReview).toMatchObject({ shiftLine: 'TS-99/5', reviewerId: 'reviewer' });
     expect((await post(reversal)).statusCode).toBe(201);
+    const reduced = await statementOnly();
+    expect(reduced.body).not.toContain('Correct labor');
+    expect(reduced.json().data.entries[0].isReversal).toBe(true);
+    expect(reduced.json().data.entries[1].laborReview.reviewerId).toBe('reviewer');
     expect((await review(evidence)).statusCode).toBe(404);
     expect((await statement()).allocations[0]).toMatchObject({ reviewed: 0, lines: 0, overhead: null });
     expect((await post(reversal)).statusCode).toBe(200);

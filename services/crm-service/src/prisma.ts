@@ -1,7 +1,7 @@
 import { reviewedEdit } from './lib/review-events.js';
 import { activityVisibility } from './lib/private-coaching.js';
 import { activityEventScope } from './lib/activity-events.js';
-import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
+import { Prisma, PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { createPrismaClientWithReplicas } from '@nexus/service-utils/prisma-client';
 import { currentTenantScope, createTenantScopedClient } from '@nexus/service-utils';
 import { withFieldEncryption } from '@nexus/security';
@@ -20,25 +20,20 @@ import { invalidateListCache, cachedEntityForModel } from './lib/read-cache.js';
 // the tenant every later query runs in.
 
 
-const softDeleteModels = new Set([
-  'Lead', 'Contact', 'Deal', 'Account', 'Activity', 'Note', 'Quote',
-  'Pipeline', 'Stage', 'EmailThread', 'Competitor', 'Territory', 'SalesRep',
-  'EnrichmentJob', 'LeadScore', 'AccountHealthScore', 'LeadScoringRule',
-  'CustomFieldDefinition', 'Attachment', 'WinLossReason', 'FieldPermission',
-  'ValidationRule', 'DuplicateGroup', 'DuplicateRule', 'ConsentRecord', 'DealRoom',
-  'DealCompetitor', 'LeadRoutingEvent', 'DealRoomDocument', 'MutualActionItem',
-  'Quota',
-]);
+// Match the generated schema, including new models, without injecting invalid predicates.
+const softDeleteModels = new Set(Prisma.dmmf.datamodel.models
+  .filter(model => model.fields.some(field => field.name === 'deletedAt' && field.kind === 'scalar' && !field.isRequired))
+  .map(model => model.name));
 
 const readOperations = new Set([
   'findMany', 'findFirst', 'findFirstOrThrow', 'findUnique', 'findUniqueOrThrow',
   'count', 'aggregate', 'groupBy',
 ]);
 
-function applySoftDeleteFilter(model: string, args: unknown): unknown {
+export function applySoftDeleteFilter(model: string, args: unknown): unknown {
   if (!softDeleteModels.has(model)) return args;
   const a = (args || {}) as Record<string, unknown>;
-  const where = (a.where || {}) as Record<string, unknown>;
+  const where = { ...(a.where as Record<string, unknown> | undefined) };
   if (where.deletedAt === undefined) {
     where.deletedAt = null;
   }

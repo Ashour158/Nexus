@@ -3,6 +3,7 @@ import { deliverInvoice, deliveryConfig, deliveryView } from '../services/invoic
 import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
+import { verifyServiceClearance } from '../services/service-estimates.js';
 import { serviceMargin } from '../services/service-margin.js';
 import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
@@ -128,6 +129,24 @@ export async function registerInvoicesRoutes(
             });
           }
           const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
+          // A draft can predate a coverage revocation. Re-read the source
+          // for display only. Sending repeats the check under the invoice lock.
+          let serviceBillingHold: 'REVIEW' | 'UNAVAILABLE' | undefined;
+          if (invoice.status === 'DRAFT' && invoice.quoteId) {
+            const release = await prisma.serviceEstimate.findFirst({
+              where: { tenantId: jwt.tenantId, quoteId: invoice.quoteId },
+            });
+            if (release?.deskSource) {
+              if (!invoice.orderId || release.orderId !== invoice.orderId || release.accountId !== invoice.accountId ||
+                  !release.approvedAt) serviceBillingHold = 'REVIEW';
+              else {
+                try { await verifyServiceClearance(release); }
+                catch (error) {
+                  serviceBillingHold = (error as { statusCode?: number }).statusCode === 503 ? 'UNAVAILABLE' : 'REVIEW';
+                }
+              }
+            }
+          }
           const serviceAdvances = checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.UPDATE) &&
             await serviceInvoice(prisma,invoice) ? await prisma.serviceAdvance.findMany({
               where:{tenantId:jwt.tenantId,invoiceId:id}, orderBy:{createdAt:'asc'},
@@ -161,7 +180,7 @@ export async function registerInvoicesRoutes(
           const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
             event?.status === 'FAILED' ? 'FAILED' :
             event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
-          return reply.send({ success: true, data: { ...detail, serviceAdvances, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...detail, serviceBillingHold, serviceAdvances, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
         }
       );
 

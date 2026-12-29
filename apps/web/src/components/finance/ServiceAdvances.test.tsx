@@ -1,3 +1,4 @@
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -63,4 +64,24 @@ it('requires a different reviewer for an order refund and sends the order route'
   fireEvent.click(screen.getByText('Verify refund'));
   await waitFor(() => expect(post).toHaveBeenCalledWith('/orders/sale/service-advances/hold/decision',
     {decision:'REFUNDED',reason:'Matched debit'}));
+});
+
+it('shows Arabic deposit guidance and suspends recording and verification on hold', () => {
+  const invoice = { id: 'invoice', currency: 'KWD', status: 'DRAFT', serviceAdvances: [
+    { id:'d1', reference:'REF-1', recordedBy:'recorder', status:'PENDING', amount:'5.125', currency:'KWD', receivedAt:'2026-01-01T09:00:00Z' },
+  ] } as Invoice;
+  const client = new QueryClient();
+  const panel = () => <NavigationLocale.Provider value="ar"><QueryClientProvider client={client}>
+    <ServiceAdvances invoice={invoice} actor="independent" canReview />
+  </QueryClientProvider></NavigationLocale.Provider>;
+  const { rerender } = render(panel());
+  expect(screen.getByText('اعتماد الإيداع')).toBeVisible();
+  fireEvent.submit(screen.getByText('تسجيل إيداع').closest('form')!);
+  expect(screen.getByRole('status')).toHaveTextContent('أدخل تاريخ ووقت استلام البنك');
+  invoice.serviceBillingHold = 'REVIEW';
+  rerender(panel());
+  expect(screen.queryByText('تسجيل إيداع')).toBeNull();
+  expect(screen.queryByText('اعتماد الإيداع')).toBeNull();
+  expect(screen.getByText('إلغاء الإيداع')).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
 });

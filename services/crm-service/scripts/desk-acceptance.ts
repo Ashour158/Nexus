@@ -77,6 +77,9 @@ async function exercise() {
     const read = () => app.inject({ method: 'GET', headers: auth(), url: path });
     assert.equal((await read()).json().data.connected, false);
     process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
+    const reviewId = randomUUID();
+    const reviewIntent = reviewId.slice(0, 14) + '8' + reviewId.slice(15);
+    let currentReview = reviewIntent;
     const effects = new Set<string>();
     let lost = false;
     let beforeResponse: (() => Promise<void>) | undefined;
@@ -96,6 +99,12 @@ async function exercise() {
         updatedAt: call.issuedAt,
         privateNote: 'never project',
       };
+      if (call.operation === 'renewal-evidence')
+        return Response.json({
+          accountId, caseId: call.payload.caseId, intentId: currentReview, reviewMessageId: 'm1',
+          caseNumber: 'D-42', buyer: 'Buyer', requestedAt: call.issuedAt, excerpt: 'Please renew',
+          internalNote: 'never project',
+        });
       if (call.operation === 'service-case')
         return Response.json({
           accountId,
@@ -250,7 +259,7 @@ async function exercise() {
       operation: 'referral',
       issuedAt: new Date().toISOString(),
       requestId: randomUUID(),
-      payload: { intentId: randomUUID(), caseId: 'case1', reason: 'Review request' },
+      payload: { intentId: reviewIntent, caseId: 'case1', reason: 'Review request', reviewMessageId: 'm1', requestedAt: new Date().toISOString() },
     };
     const send = (destination = tenantId, secret = pair.secret) =>
       app.inject({
@@ -283,7 +292,15 @@ async function exercise() {
     body.requestId = randomUUID();
     assert.equal((await send()).statusCode, 409);
     const queue = path + '/referrals';
-    assert.equal((await app.inject({ method: 'GET', headers: auth(), url: queue })).json().data.length, 1);
+    const preview = async () => (await app.inject({ method: 'GET', headers: auth(), url: queue })).json().data;
+    const queued = await preview();
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].evidence.caseNumber, 'D-42');
+    assert.equal(queued[0].evidence.excerpt, 'Please renew');
+    assert.equal(queued[0].evidence.buyer, 'Buyer');
+    assert(!JSON.stringify(queued).includes('never project'));
+    currentReview = randomUUID();
+    assert.equal((await preview())[0].evidence, null);
     const decide = () =>
       app.inject({
         method: 'PATCH',

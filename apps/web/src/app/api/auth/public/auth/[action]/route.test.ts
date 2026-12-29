@@ -24,3 +24,14 @@ it('preserves a rejected sign-in without forwarding browser cookies', async () =
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(new Headers(send.mock.calls[0][1].headers).has('cookie')).toBe(false);
 });
+
+it('passes the retry window even when a gateway sends plain text', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Slow down', {
+    status: 429, headers: { 'Retry-After': '37', 'Set-Cookie': 'sensitive=1' },
+  })));
+  const result = await POST(request(), context('login'));
+  expect(result.status).toBe(429);
+  expect(result.headers.get('retry-after')).toBe('37');
+  expect(result.headers.has('set-cookie')).toBe(false);
+  expect(result.headers.get('cache-control')).toBe('no-store');
+});

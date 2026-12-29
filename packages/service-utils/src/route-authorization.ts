@@ -115,6 +115,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   'deal-dedup': 'deals',
   'deal-dedup-merge': 'deals',
   pipelines: 'deals',
+  'personal-progress': 'deals',
   forecast: 'deals',
   forecasts: 'deals',
   quotas: 'deals',

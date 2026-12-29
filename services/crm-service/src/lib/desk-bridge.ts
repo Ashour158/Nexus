@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { currentDeskSeats, checkCommercialAccess, NexusError, runInTenantScope } from '@nexus/service-utils';
 import type { CrmPrisma } from '../prisma.js';
 
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+export const deskIdentifier = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const id = deskIdentifier;
 const identity = { contactId: id.optional() };
 const uuid = z.string().uuid();
 const grants = z.array(

@@ -392,9 +392,21 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
         select: { intentId: true, remoteId: true, contactId: true } });
       if (!row || !(await currentEvidence(req, row))) throw new BridgeError(409);
     }
-    const result = await db.deskReceipt.updateMany({
-      where: { ...where, id: receipt },
-      data: { ...decision, reviewer: actor, reason: null },
+    // The external evidence check may outlive a deal transfer, closure or
+    // account change. Keep the final ownership check and decision together.
+    const result = await db.$transaction(async tx => {
+      if (decision.status === 'ACCEPTED') {
+        const [owned] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "Deal" WHERE "tenantId" = ${where.tenantId} AND id = ${decision.dealId}
+            AND "accountId" = ${where.accountId} AND "ownerId" = ${actor}
+            AND status = 'OPEN' AND "deletedAt" IS NULL FOR SHARE
+        `;
+        if (!owned) throw new BridgeError(403);
+      }
+      return tx.deskReceipt.updateMany({
+        where: { ...where, id: receipt },
+        data: { ...decision, reviewer: actor, reason: null },
+      });
     });
     if (!result.count) throw new BridgeError(409);
     return { success: true, data: { status: decision.status } };

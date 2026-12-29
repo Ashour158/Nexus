@@ -1,9 +1,9 @@
 // Isolated PostgreSQL and the native route handlers. No production credentials.
-import { recordSharingGuard } from '../src/lib/record-sharing-guard.js';
+import { getSharedCache } from '@nexus/cache';
+import type { NexusProducer } from '@nexus/kafka';
 import { randomUUID, createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
-import { registerDeskBridge } from '../src/routes/desk-bridge.routes.js';
 import { createCrmPrisma } from '../src/prisma.js';
 import { createService, currentInternalServiceToken, globalErrorHandler, ROLE_PERMISSIONS, enterTenantScope } from '@nexus/service-utils';
 
@@ -11,6 +11,7 @@ async function exercise() {
   const url = new URL(process.env.CRM_DATABASE_URL!);
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/desk_test');
+  const cache = getSharedCache({ url: 'redis://127.0.0.1:6379', keyPrefix: 'qa-renewals-' + randomUUID() });
   const seed = new PrismaClient();
   const db = createCrmPrisma();
   process.env.AUDIT_TRAIL = 'off';
@@ -61,22 +62,6 @@ async function exercise() {
   const saved = globalThis.fetch;
   try {
     await seed.account.create({ data: { tenantId, id: accountId, name: 'Fixture', ownerId: actorId } });
-    app.addHook('preHandler', async (req) => {
-      if (req.user) enterTenantScope({ tenantId: req.user.tenantId, userId: req.user.sub });
-    });
-    app.addHook('preHandler', recordSharingGuard(db));
-    const auth = () => ({
-      authorization:
-        'Bearer ' +
-        app.jwt.sign({ sub: actor, tenantId, email: 'fixture@example.test', roles: [role], permissions }),
-    });
-    await registerDeskBridge(app, db);
-    delete process.env.NEXUS_DESK_BRIDGE;
-    await app.ready();
-    assert.equal((await app.inject({ method: 'GET', url: path })).statusCode, 401);
-    const read = () => app.inject({ method: 'GET', headers: auth(), url: path });
-    assert.equal((await read()).json().data.connected, false);
-    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
     const reviewId = randomUUID();
     const reviewIntent = reviewId.slice(0, 14) + '8' + reviewId.slice(15);
     let currentReview = reviewIntent;
@@ -84,6 +69,10 @@ async function exercise() {
     let lost = false;
     let beforeResponse: (() => Promise<void>) | undefined;
     globalThis.fetch = async (target, init) => {
+      if (String(target).endsWith('/api/v1/internal/users/operator/reports?recursive=true')) {
+        assert.equal(new Headers(init?.headers).get('x-tenant-id'), tenantId);
+        return Response.json({ success: true, data: [] });
+      }
       assert.equal(target, pair.deskOrigin + '/api/v1/crm-bridge/command');
       const call = JSON.parse(String(init?.body));
       assert.equal(
@@ -99,6 +88,7 @@ async function exercise() {
         updatedAt: call.issuedAt,
         privateNote: 'never project',
       };
+      if (call.operation === 'renewal-evidence' && beforeResponse) await beforeResponse();
       if (call.operation === 'renewal-evidence')
         return Response.json({
           accountId, caseId: call.payload.caseId, intentId: currentReview, reviewMessageId: 'm1',
@@ -147,6 +137,31 @@ async function exercise() {
       }
       return Response.json({ accountId, case: item });
     };
+    const { registerAccountsRoutes } = await import('../src/routes/accounts.routes.js');
+    const { registerDealsRoutes } = await import('../src/routes/deals.routes.js');
+    const { registerActivitiesRoutes } = await import('../src/routes/activities.routes.js');
+    const { recordSharingGuard } = await import('../src/lib/record-sharing-guard.js');
+    const { registerDeskBridge } = await import('../src/routes/desk-bridge.routes.js');
+    app.addHook('preHandler', async (req) => {
+      if (req.user) enterTenantScope({ tenantId: req.user.tenantId, userId: req.user.sub });
+    });
+    app.addHook('preHandler', recordSharingGuard(db));
+    const auth = () => ({
+      authorization:
+        'Bearer ' +
+        app.jwt.sign({ sub: actor, tenantId, email: 'fixture@example.test', roles: [role], permissions }),
+    });
+    await registerDeskBridge(app, db);
+    const producer = { publish: async () => undefined } as unknown as NexusProducer;
+    await registerAccountsRoutes(app, db, producer);
+    await registerDealsRoutes(app, db, producer);
+    await registerActivitiesRoutes(app, db, producer);
+    delete process.env.NEXUS_DESK_BRIDGE;
+    await app.ready();
+    assert.equal((await app.inject({ method: 'GET', url: path })).statusCode, 401);
+    const read = () => app.inject({ method: 'GET', headers: auth(), url: path });
+    assert.equal((await read()).json().data.connected, false);
+    process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
     const payload = { intentId: randomUUID(), subject: 'Fault', description: 'Screen', priority: 'HIGH' };
     const post = () => app.inject({ method: 'POST', headers: auth(), url: path, payload });
     for (const [profile, rights] of Object.entries(ROLE_PERMISSIONS)) {
@@ -328,6 +343,68 @@ async function exercise() {
     );
     Object.assign(body, { requestId: randomUUID(), operation: 'referrals', payload: { caseId: 'case1' } });
     assert.equal((await send()).json().referrals[0].status, 'DECLINED');
+    // A legacy grant uses external, non-CUID account and owner keys. The
+    // manager must also reach every account tab the referral panel depends on.
+    const originalRole = role;
+    const originalPermissions = permissions;
+    role = 'SALES_MANAGER';
+    permissions = [...ROLE_PERMISSIONS.SALES_MANAGER];
+    for (const endpoint of [
+      '/accounts/' + accountId,
+      '/accounts/' + accountId + '/health',
+      '/accounts/' + accountId + '/contacts',
+      '/accounts/' + accountId + '/deals',
+      '/activities?accountId=' + accountId,
+    ]) {
+      const result = await app.inject({ method: 'GET', url: '/api/v1' + endpoint, headers: auth() });
+      assert.equal(result.statusCode, 200, endpoint + result.body);
+    }
+    const pipeline = await seed.pipeline.create({ data: { tenantId, name: 'Renewals' } });
+    const stage = await seed.stage.create({ data: { tenantId, name: 'Review', pipelineId: pipeline.id, order: 1 } });
+    const create = (name: string, changes: Record<string, string> = {}) => app.inject({
+      method: 'POST', url: '/api/v1/deals', headers: auth(),
+      payload: { name, accountId, ownerId: actorId, amount: 3500, currency: 'USD', pipelineId: pipeline.id,
+        stageId: stage.id, expectedCloseDate: new Date(Date.now() + 86400000).toISOString(), ...changes },
+    });
+    assert.equal((await create('Unmapped', { accountId: 'unmapped' })).statusCode, 403);
+    assert.equal((await create('Wrong owner', { ownerId: 'someone-else' })).statusCode, 403);
+    assert.equal((await create('Bad stage', { stageId: 'legacy-stage' })).statusCode, 422);
+    actor = 'unlisted';
+    assert.equal((await create('Unlisted', { ownerId: actor })).statusCode, 403);
+    actor = actorId;
+    for (const [index, name] of ['Renewal A', 'Renewal B', 'تجديد أ', 'تجديد ب'].entries()) {
+      const message = randomUUID();
+      currentReview = message.slice(0, 14) + '8' + message.slice(15);
+      Object.assign(body, { operation: 'referral', requestId: randomUUID(),
+        payload: { intentId: currentReview, caseId: 'renew-' + index, reason: 'Review request',
+          reviewMessageId: 'm1', requestedAt: new Date().toISOString() } });
+      const receipt = await send();
+      assert.equal(receipt.statusCode, 200, receipt.body);
+      const created = await create(name);
+      assert.equal(created.statusCode, 201, created.body);
+      const dealId = created.json().data.id;
+      const accept = () => app.inject({ method: 'PATCH', headers: auth(), url: queue + '/' + receipt.json().referralId,
+        payload: { status: 'ACCEPTED', dealId } });
+      if (index === 0) {
+        beforeResponse = async () => {
+          await seed.deal.update({ where: { id: dealId }, data: { ownerId: 'replacement' } });
+        };
+        assert.equal((await accept()).statusCode, 403);
+        beforeResponse = undefined;
+        await seed.deal.update({ where: { id: dealId }, data: { ownerId: actorId } });
+      }
+      const accepted = await accept();
+      assert.equal(accepted.statusCode, 200, accepted.body);
+      assert.equal((await accept()).statusCode, 409);
+      const record = await seed.deskReceipt.findFirstOrThrow({ where: { tenantId, id: receipt.json().referralId } });
+      assert.equal(record.dealId, dealId);
+      assert.equal(record.reviewer, actorId);
+      assert.equal(record.status, 'ACCEPTED');
+    }
+    assert.equal(await seed.deal.count({ where: { tenantId, accountId } }), 4);
+    console.log('PASS four mapped legacy renewals, account tabs, unauthorized owners and duplicate decisions');
+    role = originalRole;
+    permissions = originalPermissions;
     const people = ['one', 'two'].map((s) => ({ contactId: randomUUID(), confirmed: true, firstName: s }));
     await seed.contact.createMany({
       data: people.map((p) => ({
@@ -426,6 +503,8 @@ async function exercise() {
     permissions = ['*'];
     const revoked = await unlink();
     assert.equal(revoked.statusCode, 200, revoked.body);
+    const afterUnlink = await app.inject({ method: 'GET', url: '/api/v1/accounts/' + accountId, headers: auth() });
+    assert.equal(afterUnlink.statusCode, 403);
     assert.equal((await bill()).statusCode, 403);
     assert.equal((await read()).statusCode, 403);
     body.requestId = randomUUID();
@@ -445,10 +524,13 @@ async function exercise() {
     globalThis.fetch = saved;
     await app.close();
     await seed.deskReceipt.deleteMany({ where: { tenantId } });
+    await seed.deal.deleteMany({ where: { tenantId } });
+    await seed.pipeline.deleteMany({ where: { tenantId } });
     await seed.contact.deleteMany({ where: { tenantId } });
     await seed.account.deleteMany({ where: { tenantId } });
     await seed.$disconnect();
     await db.$disconnect();
+    await cache.disconnect();
   }
 }
 exercise().catch((e) => {

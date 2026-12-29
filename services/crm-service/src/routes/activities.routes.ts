@@ -1,3 +1,4 @@
+import { checkLegacyRenewal, renewalAccountId } from '../lib/desk-renewal.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -159,7 +160,7 @@ export async function registerActivitiesRoutes(
         '/activities',
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.READ) },
         async (request, reply) => {
-          const parsed = ListQuery.refine(input => !input.dealId || !input.dealIds, {
+          const parsed = ListQuery.extend({ accountId: renewalAccountId.optional() }).refine(input => !input.dealId || !input.dealIds, {
             message: 'Choose either dealId or dealIds.',
           }).safeParse(request.query);
           if (!parsed.success) {
@@ -167,6 +168,7 @@ export async function registerActivitiesRoutes(
           }
           const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          if (q.accountId) await checkLegacyRenewal(prisma, request, q.accountId);
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId], ['deal', q.dealId], ['lead', q.leadId]], request.headers.authorization);

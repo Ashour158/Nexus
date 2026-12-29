@@ -1,3 +1,4 @@
+import { renewalAccountParams } from '../lib/desk-renewal.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { accountIdentityKeys } from '../services/dedup.service.js';
 import { getReadBlockedFields, maskFieldPermissions } from '../lib/write-guards.js';
@@ -229,7 +230,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/health',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
           const insight = await accounts.getAccountHealth(jwt.tenantId, id);
           return reply.send({ success: true, data: insight });
@@ -255,7 +256,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/contacts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = ContactsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.CONTACTS.READ)(request,reply);
@@ -276,7 +277,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/deals',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = DealsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.DEALS.READ)(request,reply);
@@ -436,7 +437,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
           const own = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own';
           const detail = async (db: CrmPrisma) => {

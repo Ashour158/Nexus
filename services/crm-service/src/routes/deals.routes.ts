@@ -1,3 +1,4 @@
+import { checkLegacyRenewal, renewalDealSchema } from '../lib/desk-renewal.js';
 import { ratesService } from '../lib/currency.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { requireEditableInput } from '../lib/write-guards.js';
@@ -17,7 +18,6 @@ import {
 import type { NexusProducer } from '@nexus/kafka';
 import {
   AddDealContactSchema,
-  CreateDealSchema,
   DealListQuerySchema,
   IdParamSchema,
   MarkDealLostSchema,
@@ -530,11 +530,12 @@ export async function registerDealsRoutes(
         '/deals',
         { preHandler: requirePermission(PERMISSIONS.DEALS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateDealSchema.safeParse(request.body);
+          const parsed = renewalDealSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await checkLegacyRenewal(prisma, request, parsed.data.accountId, parsed.data.ownerId);
           await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
           // Assignment Rules (opt-in): when the caller did NOT explicitly supply
           // an ownerId and an active rule assigns one, auto-assign. An explicitly

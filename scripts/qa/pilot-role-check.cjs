@@ -85,6 +85,8 @@ async function check(browser, surface, role, lang) {
           assert(res?.ok());
           await p.waitForTimeout(1800);
           assert.equal(new URL(p.url()).pathname,route);
+          const privacy=p.getByRole('button',{name:'Reject non-essential',exact:true});
+          if(await privacy.isVisible())await privacy.click();
           const content=await p.locator('body').innerText();
           assert(content.trim().length>35 && !/Application error|Internal Server Error|This page could not be found/i.test(content));
           if(route==='/contacts/new') {
@@ -126,8 +128,9 @@ async function check(browser, surface, role, lang) {
           }
           if(route==='/settings/sla') assert(content.includes('Service levels'));
           entry.pass=entry.failures.length===0;
-        } catch {entry.pass=false;} finally {p.off('response',capture);}
+        } catch (failure) {entry.pass=false;entry.reason=failure.name;} finally {p.off('response',capture);}
       }
+      stage=result.pages.find(page=>!page.pass)?.route??'page checks';
       assert(result.pages.every(page=>page.pass));
     }
     assert.equal(result.errors.length,0);

@@ -39,6 +39,7 @@
   },
   "pnpm": {
     "overrides": {
+      "node-forge": "1.5.0",
       "simple-plist>plist": "5.0.1",
       "@expo/fingerprint>minimatch": "11.0.10",
       "js-yaml@4": "4.3.2",

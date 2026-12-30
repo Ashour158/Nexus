@@ -1,4 +1,4 @@
-import { queueExpiringQuotes } from './quote-expiring.js';
+import { queueExpiringQuotes } from '../services/quote-expiring.js';
 import { TOPICS } from '@nexus/kafka';
 import { commercialAuthority } from '../consumers/approval.consumer.js';
 import { balances } from '../services/withholding.service.js';

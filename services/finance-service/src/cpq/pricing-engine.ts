@@ -364,7 +364,7 @@ export class CpqPricingEngine {
     // ── Cost data for margin (feature 2) ───────────────────────────────────
     // Preferred cost is the preferred/active VendorProduct.costPrice; otherwise
     // Product.cost. Missing cost → line contributes no margin (undefined).
-    const costMap = await this.loadCostMap(req.tenantId, productIds.filter(id => !localCosts.has(id)), productMap);
+    const costMap = await this.loadCostMap(req.tenantId, req.currency, productIds.filter(id => !localCosts.has(id)), productMap);
     for (const [id, cost] of localCosts) costMap.set(id, cost);
     const marginLines: MarginLineInput[] = [];
 
@@ -768,6 +768,7 @@ export class CpqPricingEngine {
    */
   private async loadCostMap(
     tenantId: string,
+    currency: string,
     productIds: string[],
     productMap: Map<string, ProductWithTiers>
   ): Promise<Map<string, Decimal>> {
@@ -775,8 +776,8 @@ export class CpqPricingEngine {
     if (productIds.length === 0) return costMap;
 
     const vendorProducts = await this.prisma.vendorProduct.findMany({
-      where: { tenantId, productId: { in: productIds }, isActive: true },
-      orderBy: { isPreferred: 'desc' },
+      where: { tenantId, currency, productId: { in: productIds }, isActive: true },
+      orderBy: [{ isPreferred: 'desc' }, { id: 'asc' }],
     });
     for (const vp of vendorProducts) {
       // First write wins → preferred vendor (orderBy desc) takes precedence.

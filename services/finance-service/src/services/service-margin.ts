@@ -22,7 +22,7 @@ export async function snapshotServiceCosts(db: FinancePrisma, tenantId: string, 
   const ids = pricing.items.map(item => item.productId);
   const [catalog, vendors] = await Promise.all([
     db.product.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, cost: true, currency: true, customFields: true } }),
-    db.vendorProduct.findMany({ where: { tenantId, productId: { in: ids }, isActive: true },
+    db.vendorProduct.findMany({ where: { tenantId, currency, productId: { in: ids }, isActive: true },
       select: { productId: true, currency: true, costPrice: true, isPreferred: true } }),
   ]);
   const lines: { productId: string; quantity: number; cost: string }[] = [];

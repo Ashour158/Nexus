@@ -79,7 +79,7 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
 
 function makeUseCase(overrides: Record<string, unknown> = {}) {
   const prisma = {
-    product: { findMany: vi.fn(async () => []) },
+    product: { findMany: vi.fn(async () => [{ id: 'prod_1', currency: 'USD', cost: null }]) },
     vendorProduct: { findMany: vi.fn(async () => []) },
     paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: { findMany: vi.fn(async () => []) },

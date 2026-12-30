@@ -4,6 +4,10 @@ import { BusinessRuleError, ConflictError } from '@nexus/service-utils';
 import { createQuotesService } from '../quotes.service.js';
 
 const TENANT = 'tenant_1';
+const pricedLine = {
+  productId: 'p1', productName: 'Widget', quantity: 1, listPrice: 100, unitPrice: 100,
+  discountPercent: 0, discountAmount: 0, taxPercent: 0, taxAmount: 0, total: 100,
+};
 
 const evidence = { documentId: 'doc_1', quoteVersion: 0, amount: '1000.00', currency: 'USD', contactId: 'buyer',
   checksum: '43cc23fa52b87b4cc1d02b5b114154151d6adddb17c9fddc06b027fa99e24008' };
@@ -58,6 +62,7 @@ function makePrisma() {
     quoteDocument: { findFirst: vi.fn(async () => ({
       id: 'doc_1', renderData: evidence, checksum: evidence.checksum, contentBase64: Buffer.from('document').toString('base64'),
     })) },
+    quoteLine: { deleteMany: vi.fn(), createMany: vi.fn() },
     quoteRevision: { create: vi.fn(), createMany: vi.fn() },
     quoteESignEnvelope: { findFirst: vi.fn(async () => null) },
     quoteNumberConfig: {
@@ -86,6 +91,20 @@ function makePrisma() {
 function makeProducer() {
   return { publish: vi.fn(async () => undefined) };
 }
+
+it('cannot publish an unversioned quote when the revision write fails', async () => {
+  const prisma = makePrisma();
+  const tx = makePrisma();
+  prisma.$transaction.mockImplementation(async fn => fn(tx));
+  tx.quoteRevision.createMany.mockRejectedValueOnce(new Error('revision conflict'));
+  const service = createQuotesService(prisma as never, makeProducer() as never);
+  await expect(service.sendQuote(TENANT, 'q1', 1)).rejects.toThrow('revision conflict');
+  expect(prisma.quote.update).not.toHaveBeenCalled();
+  expect(tx.quote.update).toHaveBeenCalledTimes(1);
+  expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  await expect(service.sendQuote(TENANT, 'q1', 2)).rejects.toBeInstanceOf(ConflictError);
+  expect(tx.quote.update).toHaveBeenCalledTimes(1);
+});
 
 describe('sendQuote', () => {
   let prisma: ReturnType<typeof makePrisma>;
@@ -207,10 +226,15 @@ describe('duplicateQuote', () => {
 
   it('copies all line items', async () => {
     const prisma = makePrisma();
-    prisma.quote.findFirst = vi.fn(async (_args: unknown) => makeQuote({ lineItems: [{ p: 1 }, { p: 2 }] })) as never;
+    const lineItems = [pricedLine, { ...pricedLine, productId: 'p2' }];
+    prisma.quote.findFirst = vi.fn(async (_args: unknown) => makeQuote({ lineItems })) as never;
     const svc = createQuotesService(prisma as never, makeProducer() as never);
     const res = await svc.duplicateQuote(TENANT, 'q1');
-    expect((res as { lineItems?: unknown[] }).lineItems).toEqual([{ p: 1 }, { p: 2 }]);
+    expect((res as { lineItems?: unknown[] }).lineItems).toEqual(lineItems);
+    expect(prisma.quoteLine.createMany).toHaveBeenCalledWith({ data: [
+      expect.objectContaining({ productId: 'p1', quoteId: 'q_copy', sortOrder: 0 }),
+      expect.objectContaining({ productId: 'p2', quoteId: 'q_copy', sortOrder: 1 }),
+    ] });
   });
 });
 
@@ -237,7 +261,7 @@ describe('quote create requests approval on the internal surface', () => {
   let baseUrl: string;
 
   const pricing = {
-    items: [{ productId: 'p1', quantity: 1, unitPrice: 100, discount: 0, tax: 0 }],
+    items: [pricedLine],
     subtotal: 100,
     discountAmount: 0,
     taxAmount: 0,

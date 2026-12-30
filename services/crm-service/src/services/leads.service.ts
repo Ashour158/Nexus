@@ -1032,9 +1032,9 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
 
         // Preserve the original lead timeline and surface its work on the converted records.
         const links = { contactId:contact.id, accountId:account.id, ...(deal ? {dealId:deal.id} : {}) };
-        const unlinked = { tenantId, leadId:id, contactId:null, accountId:null, dealId:null };
-        await tx.activity.updateMany({where:unlinked,data:links});
-        await tx.note.updateMany({where:unlinked,data:links});
+        const unlinked = { leadId:id, contactId:null, accountId:null, dealId:null };
+        await tx.activity.updateMany({ where: { ...unlinked, tenantId }, data: links });
+        await tx.note.updateMany({ where: { ...unlinked, tenantId }, data: links });
         await tx.lead.update({
           where: { id },
           data: {

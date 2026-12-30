@@ -260,11 +260,16 @@ export async function registerQuotesRoutes(
         '/quotes',
         { preHandler: requirePermission(PERMISSIONS.QUOTES.CREATE) },
         async (request, reply) => {
-          const parsed = CreateQuoteSchema.safeParse(request.body);
+          const jwt = request.user as JwtPayload;
+          // Imported staff identities can contain hyphens and underscores. Accept
+          // that shape only for the authenticated seller, never a delegated owner.
+          const schema = typeof jwt.sub === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(jwt.sub)
+            ? CreateQuoteSchema.extend({ ownerId: z.union([CreateQuoteSchema.shape.ownerId, z.literal(jwt.sub)]) })
+            : CreateQuoteSchema;
+          const parsed = schema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
           if (parsed.data.rfqId) await guardOrderRecord(prisma, jwt, parsed.data.rfqId, PERMISSIONS.QUOTES.CREATE, 'rfq');
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();

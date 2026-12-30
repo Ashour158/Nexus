@@ -14,11 +14,11 @@ const rows = [
   { id: 'outside', ownerId: own, tenantId: 'another' },
 ];
 
-async function fixture(permissions: string[]) {
+async function fixture(permissions: string[], sub = own) {
   const app = Fastify();
   app.setErrorHandler(globalErrorHandler);
   app.addHook('onRequest', async req => {
-    req.user = { tenantId: 't', sub: own, permissions } as never;
+    req.user = { tenantId: 't', sub, permissions } as never;
   });
   type Filter = { id?: string; tenantId: string; ownerId?: string | { in: string[] }; AND?: { ownerId: { in: string[] } } };
   const filter = ({ where }: { where: Filter }) => rows.filter(row =>
@@ -102,4 +102,15 @@ describe('seller quote scope', () => {
       expect((await app.inject({ url: '/api/v1/quotes/outside' })).statusCode).toBe(404);
     } finally { await app.close(); }
   });
+});
+
+it('does not extend imported seller identity support to delegated owners', async () => {
+  const { app } = await fixture(ROLE_PERMISSIONS.SALES_REP, 'crm-sales_rep');
+  try {
+    for (const ownerId of ['crm-another_rep', '../invalid', '']) {
+      const result = await app.inject({ method: 'POST', url: '/api/v1/quotes',
+        payload: { accountId: own, dealId: own, ownerId, name: 'Wrong owner', items: [{ productId: own, quantity: 1 }] } });
+      expect(result.statusCode).toBe(422);
+    }
+  } finally { await app.close(); }
 });

@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { globalErrorHandler } from '@nexus/service-utils';
-import { expect, it } from 'vitest';
+import { registerDeskAgentRoutes } from './routes/desk-agents.routes.js';
+import { expect, it, vi } from 'vitest';
 import { registerAuthLimits } from './auth-limits.js';
 
 it('enforces endpoint limits without charging unrelated directory reads', async () => {
@@ -42,4 +43,27 @@ it('keeps the shared per-user limit without pooling sessions behind the proxy', 
     }
     expect((await app.inject({method:'POST',url:'/api/v1/auth/login'})).statusCode).toBe(429);
   } finally { await app.close(); }
+});
+
+it('isolates unverified Desk traffic and checks each trusted request independently', async () => {
+  const app = Fastify();
+  const token = 'test-only'.repeat(5);
+  vi.stubEnv('DESK_AGENT_ACCESS_TOKEN', token);
+  try {
+    app.setErrorHandler(globalErrorHandler);
+    await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
+    await registerAuthLimits(app);
+    await registerDeskAgentRoutes(app, {} as never);
+    const read = (value: string) => app.inject({
+      method: 'POST', url: '/api/v1/internal/desk/agent-access',
+      headers: { 'x-service-token': value }, payload: {},
+    });
+    for (let i = 0; i < 5; i++) expect((await read('wrong')).statusCode).toBe(401);
+    expect((await read('wrong')).statusCode).toBe(429);
+    // Invalid payloads must still reach validation, without a cached grant.
+    for (let i = 0; i < 12; i++) expect((await read(token)).statusCode).toBe(400);
+  } finally {
+    vi.unstubAllEnvs();
+    await app.close();
+  }
 });

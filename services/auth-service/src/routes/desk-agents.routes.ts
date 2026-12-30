@@ -67,7 +67,17 @@ async function state(db:Db,w:Space,pair:Pair,email?:string) {
 }
 
 export async function registerDeskAgentRoutes(app:FastifyInstance, db:AuthPrisma) {
-  app.post('/api/v1/internal/desk/agent-access',async (req,reply)=>{
+  // A single ticket view verifies several parallel backend requests. Keep this
+  // bounded per peer without spending the shared interactive session budget.
+  app.post('/api/v1/internal/desk/agent-access', {
+    config: {
+      rateLimit: {
+        timeWindow: '1 second',
+        max: (req) => authorized(req.headers['x-service-token']) ? 100 : 5,
+        keyGenerator: (req) => 'desk-access:' + req.ip + (authorized(req.headers['x-service-token']) ? ':trusted' : ':unverified'),
+      },
+    },
+  }, async (req,reply)=>{
     reply.header('Cache-Control','no-store');
     if (!authorized(req.headers['x-service-token'])) return reply.code(401).send({success:false});
     const request = identity.safeParse(req.body);

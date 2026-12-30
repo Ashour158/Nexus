@@ -15,12 +15,24 @@ describe('scheduled report membership at delivery time', () => {
     expect(result.recipients).toEqual([user.email]);
   });
 
-  it('prevents partial delivery after membership, sharing or permissions change', () => {
-    for (const members of [[owner], [owner, { ...user, permissions: ['analytics:read'] }],
-      [owner, user, { ...user, sub: 'other' }], [owner, user, owner]]) {
-      expect(() => selectAudience(schedule, members)).toThrow(/access revoked/);
+  it('excludes revoked or ambiguous recipients and reports the count without leaking addresses', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const members of [[owner], [owner, { ...user, permissions: ['analytics:read'] }],
+        [owner, user, { ...user, sub: 'other' }]]) {
+        expect(selectAudience(schedule, members).recipientIds).toEqual(['a']);
+      }
+      expect(selectAudience({ ...schedule, report: { ...report, isShared: false } }, [owner, user]).recipientIds).toEqual(['a']);
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledWith('Scheduled report excluded ineligible recipients', { excluded: 1 });
+    } finally {
+      warn.mockRestore();
     }
-    expect(() => selectAudience({ ...schedule, report: { ...report, isShared: false } }, [owner, user])).toThrow(/access revoked/);
+  });
+
+  it('rejects an empty audience, duplicate owner or wrong workspace', () => {
+    expect(() => selectAudience({ ...schedule, recipients: [user.email] }, [owner])).toThrow(/access revoked/);
+    expect(() => selectAudience(schedule, [owner, user, owner])).toThrow(/access revoked/);
     expect(() => selectAudience({ ...schedule, tenantId: 'other' }, [owner, user])).toThrow(/ownership/);
   });
 });

@@ -38,7 +38,12 @@ export function selectAudience(schedule: Schedule, members: Member[], spec?: unk
     if (!schedule.report.isShared && user.sub !== owner.sub) continue;
     selected.set(user.sub, user);
   }
-  if (selected.size !== requested.size) throw new Error('Report recipient access revoked');
+  if (!selected.size) throw new Error('Report recipient access revoked');
+  // Removing one team member must not stop delivery to other authorized recipients.
+  // Never log addresses, report contents or membership identifiers.
+  if (selected.size < requested.size) {
+    console.warn('Scheduled report excluded ineligible recipients', { excluded: requested.size - selected.size });
+  }
   const recipients = [...selected.values()].map(user => user.email!);
   const recipientIds = [...selected.keys()];
   selected.set(owner.sub, owner);

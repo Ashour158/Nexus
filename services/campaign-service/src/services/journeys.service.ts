@@ -84,7 +84,7 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
      * exactly the people the last evaluation found. A person the engine refuses
      * is recorded with the reason and does not stop the rest.
      */
-    async launch(tenantId: string, id: string) {
+    async launch(tenantId: string, id: string, evaluatedAt?: string) {
       const journey = await load(tenantId, id);
       if (!journey.segmentId) {
         throw new BusinessRuleError('Attach a segment to this journey before launching it');
@@ -101,16 +101,36 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
         throw new BusinessRuleError('The segment has no members yet. Evaluate the segment before launching the journey.');
       }
 
+      if (segment.status !== 'ACTIVE' || !segment.lastEvaluatedAt || segment.lastMemberCount !== members.length ||
+          members.some(row => row.module !== segment.module) ||
+          (evaluatedAt && new Date(evaluatedAt).getTime() !== segment.lastEvaluatedAt.getTime())) {
+        throw new BusinessRuleError('The audience is no longer current. Evaluate the segment and review its members before launching.');
+      }
+      // Check the published revision after each remote permission check.
+      // An edit stops all remaining deliveries. A retry is deduplicated by the engine.
+      const requireCurrentAudience = async () => {
+        const current = await prisma.segment.findFirst({
+          where: { tenantId, id: segment.id, updatedAt: segment.updatedAt, status: 'ACTIVE',
+            deletedAt: null, lastEvaluatedAt: segment.lastEvaluatedAt, lastMemberCount: members.length },
+          select: { id: true },
+        });
+        if (!current) throw new BusinessRuleError('The audience changed during launch. Review enrollments and evaluate the segment again.');
+      };
+
       let enrolled = 0;
       let failed = 0;
       let unchanged = 0;
       const prior = await prisma.marketingJourneyEnrollment.findMany({ where: { tenantId, journeyId: id } });
       const previous = new Map(prior.map(row => [row.entityId, row]));
       for (const member of members) {
+        let checkingRevision = false;
         try {
           if (deps.eligible && !(await deps.eligible(tenantId, member.entityId))) {
             throw new BusinessRuleError('No verified email permission for this audience member.');
           }
+          checkingRevision = true;
+          await requireCurrentAudience();
+          checkingRevision = false;
           const { enrollmentId, created, status } = await deps.engine.enroll(tenantId, journey.workflowJourneyId, member.entityId, {
             campaignId: journey.campaignId,
             journeyId: journey.id,
@@ -133,6 +153,7 @@ export function createJourneysService(prisma: CampaignPrisma, deps: JourneysDeps
           if (existing) unchanged += 1;
           else enrolled += 1;
         } catch (error) {
+          if (checkingRevision) throw error;
           failed += 1;
           await prisma.marketingJourneyEnrollment.upsert({
             where: { tenantId_journeyId_entityId: { tenantId, journeyId: journey.id, entityId: member.entityId } },

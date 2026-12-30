@@ -129,10 +129,23 @@ const TRIGGER_EVENTS = [
   'invoice.overdue',
   'payment.received',
   'ticket.created',
-  'ticket.sla_warning',
-  'approval.requested',
+  'ticket.sla.breached',
+  'ticket.resolved',
+  'ticket.closed',
+  'approval.request.created',
+  'approval.request.approved',
+  'approval.request.rejected',
+  'schedule',
   'schedule.cron',
-  'webhook.inbound',
+  'quote.accepted',
+  'quote.rejected',
+  'quote.expired',
+  'activity.created',
+  'activity.completed',
+  'invoice.paid',
+  'lead.converted',
+  'contact.created',
+  'account.created',
 ];
 
 const EXPRESSION_CHIPS = [
@@ -222,18 +235,18 @@ interface StarterBlueprint {
 
 const STARTER_BLUEPRINTS: StarterBlueprint[] = [
   {
-    name: 'Quote Expiring → In-app + Email Reminder',
+    name: 'Quote Expiring → Owner notification and email',
     trigger: 'quote.expiring',
     nodes: [
       { id: 't1', type: 'TRIGGER', config: { event: 'quote.expiring', _pos: { x: 60, y: 120 } } },
-      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires in 24h.', _pos: { x: 360, y: 60 } } },
-      { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Quote expiring soon', body: 'Review and approve your quote today.', _pos: { x: 360, y: 200 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires at {{trigger.expiresAt}}.', _pos: { x: 360, y: 60 } } },
+      { id: 'e1', type: 'EMAIL', config: { recipientIdField: 'ownerId', subject: 'Quote {{trigger.quoteNumber}} expires soon', body: 'Follow up with your buyer before {{trigger.expiresAt}}.', _pos: { x: 360, y: 200 } } },
       { id: 'tk1', type: 'CREATE_TASK', config: { title: 'Call prospect before quote expires', dueInHours: 4, _pos: { x: 660, y: 120 } } },
     ],
     edges: [
       { from: 't1', to: 'n1' },
       { from: 't1', to: 'e1' },
-      { from: 'n1', to: 'tk1' },
+      { from: 'e1', to: 'tk1' },
     ],
   },
   {
@@ -471,7 +484,13 @@ function WorkflowCanvasPageContent() {
     if (key === 'event' && typeof value === 'string') {
       const target = nodes.find((n) => n.id === selectedNodeId);
       if (target?.type === 'TRIGGER') {
-        if(value!==trigger && simple && stageRule)setTriggerConditions({});
+        if (value !== trigger) {
+          if (value === 'schedule' || value === 'schedule.cron') {
+            setTriggerConditions({schedule:{intervalMinutes:15}});
+          } else if (trigger === 'schedule' || trigger === 'schedule.cron' || (simple && stageRule)) {
+            setTriggerConditions({});
+          }
+        }
         setTrigger(value);
       }
     }
@@ -621,7 +640,6 @@ function WorkflowCanvasPageContent() {
               const bp = STARTER_BLUEPRINTS.find((b) => b.name === e.target.value);
               if (!bp) return;
               setName(bp.name);
-              setTriggerConditions({});
               setTrigger(bp.trigger);
               setTriggerConditions({});
               setNodes(bp.nodes);
@@ -950,6 +968,7 @@ function WorkflowCanvasPageContent() {
                       onChange={(e) => updateSelectedConfig('event', e.target.value)}
                       className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
                     >
+                      {!TRIGGER_EVENTS.includes(trigger) && <option value={trigger} disabled>Existing trigger · {trigger}</option>}
                       {TRIGGER_EVENTS.map((ev) => (
                         <option key={ev} value={ev}>{ev}</option>
                       ))}
@@ -957,6 +976,9 @@ function WorkflowCanvasPageContent() {
                   </label>
                 )}
 
+                {selectedNode.type === 'TRIGGER' && (trigger==='schedule' || trigger==='schedule.cron') &&
+                  <TimerFields disabled={!canEdit} schedule={triggerConditions.schedule}
+                    change={schedule=>setTriggerConditions(previous=>({...previous,schedule}))} />}
                 {selectedNode.type === 'TRIGGER' && trigger==='deal.stage_changed' && (
                   simple ? <label className="block text-sm">Run when a deal enters
                     <select className="block w-full rounded border p-2" disabled={!canEdit || !stages.length}
@@ -1166,4 +1188,35 @@ function WorkflowCanvasPageContent() {
       </div>
     </div>
   );
+}
+
+function TimerFields({schedule,change,disabled}:{schedule:unknown; change:(s:Record<string,unknown>)=>void;disabled:boolean}) {
+  const config = (schedule ?? {}) as Record<string,unknown>;
+  const mode = 'dailyAt' in config ? 'dailyAt' : 'cron' in config ? 'cron' : 'intervalMinutes';
+  return <fieldset className="grid gap-3 text-sm" disabled={disabled}>
+    <legend className="font-semibold">Run schedule</legend>
+    <label>Repeat
+      <select value={mode} className="block w-full rounded border p-2" onChange={e=>change(e.target.value==='intervalMinutes'
+        ? {intervalMinutes:15} : { [e.target.value]:e.target.value==='dailyAt'?'09:00':'0 9 * * 1-5', timezone:'UTC' })}>
+        <option value="intervalMinutes">Every few minutes</option>
+        <option value="dailyAt">Daily</option>
+        <option value="cron">Custom schedule</option>
+      </select>
+    </label>
+    {mode==='intervalMinutes' ? <label>Minutes between runs
+        <input type="number" min={1} max={525600} value={Number(config.intervalMinutes)||''} className="block w-full rounded border p-2"
+          onChange={e=>change({intervalMinutes:Number(e.target.value)})}/></label>
+      : <>
+        <label>{mode==='dailyAt'?'Local time':'Cron expression'}
+          <input type={mode==='dailyAt'?'time':'text'} value={String(config[mode]??'')} className="block w-full rounded border p-2"
+            onChange={e=>change({...config,[mode]:e.target.value})}/>
+        </label>
+        <label>Time zone
+          <input list="workflow-zones" value={String(config.timezone??'UTC')} className="block w-full rounded border p-2"
+            onChange={e=>change({...config,timezone:e.target.value})}/>
+          <datalist id="workflow-zones">{['UTC','Africa/Cairo','Asia/Riyadh','Asia/Dubai','Europe/London','America/New_York'].map(zone=><option key={zone}>{zone}</option>)}</datalist>
+        </label>
+      </>}
+    <p>Separate paths from the same trigger run in connection order.</p>
+  </fieldset>;
 }

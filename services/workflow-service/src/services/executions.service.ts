@@ -68,8 +68,10 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       workflowId: string,
       triggerType: string,
       triggerPayload: Record<string, unknown>,
-      eventId: string | undefined
+      eventId: string | undefined,
+      timer?: { tx: Pick<WorkflowPrisma, 'workflowExecution'>; dueAt: Date }
     ): Promise<WorkflowExecutionRow | null> {
+      const store = timer?.tx ?? prisma;
       const triggerEventId = typeof eventId === 'string' ? eventId.trim() : '';
       // No event id means no identity to dedupe on (the framework falls back to
       // the Kafka offset, which the handler does not receive). Create as before
@@ -81,11 +83,14 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         // the decision once in run history, without executing any nodes.
         if ((error as { code?: string } | null)?.code !== 'PLAN_LIMIT_REACHED') throw error;
         try {
-          await prisma.workflowExecution.create({
+          await store.workflowExecution.create({
             data: {
               tenantId, workflowId, triggerType, triggerEventId: triggerEventId || null,
               triggerPayload: {}, status: 'FAILED', completedAt: new Date(),
-              error: 'Workflow run limit reached. Review workspace usage before starting a new run.',
+              error: ['missing_plan','disabled_plan','missing_metric'].includes(
+                (error as { details?: { reason?: string } }).details?.reason ?? '')
+                ? 'Workflow runs are not enabled. Ask a workspace administrator to check the subscription and plan configuration.'
+                : 'Workflow run limit reached. Review workspace usage before starting a new run.',
             },
           });
         } catch (writeError) {
@@ -94,7 +99,7 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         return null;
       }
       if (triggerEventId.length === 0) {
-        return prisma.workflowExecution.create({
+        return store.workflowExecution.create({
           data: {
             tenantId,
             workflowId,
@@ -105,14 +110,17 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         });
       }
       try {
-        return await prisma.workflowExecution.create({
+        return await store.workflowExecution.create({
           data: {
             tenantId,
             workflowId,
             triggerType,
             triggerPayload: triggerPayload as object,
             triggerEventId,
-            status: 'RUNNING',
+            // A committed timer remains discoverable by the normal resume sweep
+            // if the scheduling worker disappears before dispatch.
+            status: timer ? 'PAUSED' : 'RUNNING',
+            ...(timer ? { resumeAt: timer.dueAt } : {}),
           },
         });
       } catch (err) {

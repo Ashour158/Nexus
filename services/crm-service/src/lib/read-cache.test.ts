@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cachedListRead, invalidateListCache } from './read-cache.js';
 
 const store = vi.hoisted(() => new Map<string, unknown>());
@@ -9,7 +9,9 @@ const cache = vi.hoisted(() => ({
 }));
 vi.mock('@nexus/cache', () => ({ getSharedCache: () => cache }));
 
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
+  vi.stubEnv('REDIS_URL', 'redis://127.0.0.1:6379');
   store.clear();
   vi.clearAllMocks();
 });
@@ -51,4 +53,12 @@ it('does not retry the factory on a cache or database failure', async () => {
   load.mockRejectedValueOnce(new Error('db'));
   await expect(cachedListRead('account', 'a', {}, load)).rejects.toThrow('db');
   expect(load).toHaveBeenCalledTimes(3);
+});
+
+it('does not attempt a localhost connection when Redis is not configured',async()=>{
+  vi.stubEnv('REDIS_URL','');
+  expect(await cachedListRead('contact','one',{},async()=>['owner'])).toEqual(['owner']);
+  await invalidateListCache('contact','one');
+  expect(cache.get).not.toHaveBeenCalled();
+  expect(cache.set).not.toHaveBeenCalled();
 });

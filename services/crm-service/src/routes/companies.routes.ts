@@ -161,18 +161,7 @@ export async function registerCompaniesRoutes(
         }
       );
 
-      r.delete(
-        '/companies/:id',
-        { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.DELETE) },
-        async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
-          const jwt = request.user as JwtPayload;
-          const existing = await prisma.account.findFirst({ where: { id, tenantId: jwt.tenantId } });
-          if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
-          await prisma.account.update({ where: { id }, data: { deletedAt: new Date() } });
-          return reply.send({ success: true, data: { id, deleted: true } });
-        }
-      );
+      // DELETE /companies/:id shares the account archive handler.
     },
     { prefix: '/api/v1' }
   );

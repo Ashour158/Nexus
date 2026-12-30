@@ -488,6 +488,9 @@ export class CpqPricingEngine {
 
       // ── Rule 7: Floor Price Enforcement ───────────────────────────────────
       const floorPrice = this.getFloorPrice(product, accountCtx.tier);
+      if (floorPrice?.gt(listPrice)) {
+        throw new BusinessRuleError(product.name + ' has a minimum above its current selling price. Check the price book and catalog.');
+      }
       if (floorPrice && workingPrice.lt(floorPrice)) {
         floorWarnings.push(
           `${product.name}: price floored at ${req.currency} ${floorPrice.toFixed(precision(req.currency))}`
@@ -524,7 +527,7 @@ export class CpqPricingEngine {
       }
 
       // ── Rule 9: Payment Terms Discount ────────────────────────────────────
-      if (req.paymentTerms === 'NET_0' || req.paymentTerms === 'PREPAID') {
+      if (listPrice.gt(0) && (req.paymentTerms === 'NET_0' || req.paymentTerms === 'PREPAID')) {
         const payDiscount = new Decimal(EARLY_PAYMENT_DISCOUNT_PERCENT);
         workingPrice = workingPrice.times(
           new Decimal(1).minus(payDiscount.div(100))

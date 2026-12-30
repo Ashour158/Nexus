@@ -13,6 +13,7 @@ import {
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 import { billingCurrencies, computeInvoiceBalance, money, preciseAmount } from '../lib/billing-math.js';
+import { lockInvoice, openInvoiceStatuses, reconcileDunning } from '../lib/settlement.js';
 import type { EntitlementResolver } from '@nexus/service-utils';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
@@ -58,13 +59,13 @@ export async function registerCreditNotesRoutes(
           const jwt = request.user as JwtPayload;
 
           const { creditNote, balance } = await prisma.$transaction(async tx => {
-            await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "tenantId"=${jwt.tenantId} AND id=${id} FOR UPDATE`;
+            await lockInvoice(tx, jwt.tenantId, id);
             const invoice = await tx.invoice.findFirst({
               where: { id, tenantId: jwt.tenantId, deletedAt: null },
               include: { payments: true, creditNotes: true },
             });
             if (!invoice) throw new NotFoundError('Invoice not found');
-            if (!['OPEN', 'SENT', 'PARTIAL', 'OVERDUE', 'PAST_DUE'].includes(invoice.status)) {
+            if (!openInvoiceStatuses.includes(invoice.status)) {
               throw new BusinessRuleError('Credit notes require an open invoice.');
             }
             if (!(billingCurrencies as readonly string[]).includes(invoice.currency) ||
@@ -118,6 +119,7 @@ export async function registerCreditNotesRoutes(
             }
 
             const tenantId = jwt.tenantId;
+            await reconcileDunning(tx, tenantId, invoice.subscriptionId, new Date());
             const eventType = 'credit_note.issued';
             await tx.outboxMessage.create({ data: {
               tenantId, topic: TOPICS.INVOICES, key: invoice.id, aggregateId: creditNote.id, eventType: 'credit_note.issued',

@@ -244,7 +244,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE qa_data"
           DATA_DATABASE_URL="$QA_DATA_DATABASE_URL" pnpm --filter @nexus/data-service exec prisma db push --skip-generate
           out="$(mktemp)"
-          pnpm exec vitest run services/data-service/tests/csv-crm.integration.test.ts --reporter=json --outputFile="$out"
+          pnpm exec vitest run services/data-service/tests/csv-crm.integration.test.ts services/data-service/tests/crm-starters.integration.test.ts --no-file-parallelism --reporter=json --outputFile="$out"
           node scripts/ci/tenant-suite-results.mjs crm-service "$out" "$RUNNER_TEMP/tenant-cases-import.json" --paired-import
 
       - name: Publish tenant assertion inventory

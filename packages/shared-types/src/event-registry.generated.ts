@@ -185,6 +185,7 @@ export const EVENT_CONTRACTS = {
   'quote.esign.viewed': { type: 'quote.esign.viewed', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.esign.viewed.v1' },
   'quote.esign.voided': { type: 'quote.esign.voided', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.esign.voided.v1' },
   'quote.expired': { type: 'quote.expired', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.expired.v1' },
+  'quote.expiring': { type: 'quote.expiring', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.expiring.v1' },
   'quote.rejected': { type: 'quote.rejected', topics: ["nexus.finance.quotes"], version: 1, payload: 'typed', canonical: 'revenue.quote.rejected.v1' },
   'quote.restored': { type: 'quote.restored', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.restored.v1' },
   'quote.revised_from_drq': { type: 'quote.revised_from_drq', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.quote.revised_from_drq.v1' },

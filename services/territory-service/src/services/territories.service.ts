@@ -29,7 +29,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       const territories = await prisma.territory.findMany({
         where: { tenantId, isActive: true },
         include: { rules: true },
-        orderBy: { priority: 'desc' },
+        orderBy: [{ priority: 'desc' }, { id: 'asc' }],
       });
 
       const match = matchTerritory(territories as unknown as EvalTerritory[], recordData) as
@@ -52,22 +52,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       }
 
       const { territory, matchedRuleIds, viaDefault } = match;
-      let assignedOwnerId: string | undefined;
-      if (territory.ownerIds.length === 1) {
-        assignedOwnerId = territory.ownerIds[0];
-      } else if (territory.ownerIds.length > 1) {
-        const rr = await prisma.roundRobinState.upsert({
-          where: { tenantId_territoryId: { tenantId, territoryId: territory.id } },
-          update: {},
-          create: { tenantId, territoryId: territory.id, lastIndex: 0 },
-        });
-        const nextIndex = (rr.lastIndex + 1) % territory.ownerIds.length;
-        assignedOwnerId = territory.ownerIds[nextIndex];
-        await prisma.roundRobinState.update({
-          where: { id: rr.id },
-          data: { lastIndex: nextIndex },
-        });
-      }
+      const assignedOwnerId = await nextOwnerForTerritory(tenantId, territory.id, territory.ownerIds);
 
       await prisma.leadRoutingLog.create({
         data: {
@@ -112,18 +97,24 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
   async function nextOwnerForTerritory(
     tenantId: string,
     territoryId: string,
-    ownerIds: string[]
+    ownerIds: string[],
+    preview = false
   ): Promise<string | undefined> {
-    if (ownerIds.length === 0) return undefined;
-    if (ownerIds.length === 1) return ownerIds[0];
-    const rr = await prisma.roundRobinState.upsert({
-      where: { tenantId_territoryId: { tenantId, territoryId } },
-      update: {},
+    const pool = [...new Set(ownerIds)];
+    if (pool.length < 2) return pool[0];
+    const where = { tenantId_territoryId: { tenantId, territoryId } };
+    if (preview) {
+      const state = await prisma.roundRobinState.findUnique({ where });
+      return pool[((state?.lastIndex ?? -1) + 1) % pool.length];
+    }
+    // Increment in the database. A read/modify/write cycle can give concurrent
+    // requests the same slot. Never advance the cursor for an admin preview.
+    const state = await prisma.roundRobinState.upsert({
+      where,
       create: { tenantId, territoryId, lastIndex: 0 },
+      update: { lastIndex: { increment: 1 } },
     });
-    const nextIndex = (rr.lastIndex + 1) % ownerIds.length;
-    await prisma.roundRobinState.update({ where: { id: rr.id }, data: { lastIndex: nextIndex } });
-    return ownerIds[nextIndex];
+    return pool[state.lastIndex % pool.length];
   }
 
   /**
@@ -139,7 +130,8 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
   async function assign(
     tenantId: string,
     entityType: 'lead' | 'deal' | 'account',
-    fields: Record<string, unknown>
+    fields: Record<string, unknown>,
+    preview = false
   ): Promise<{
     territoryId: string | null;
     ownerId: string | null;
@@ -149,8 +141,8 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
   }> {
     try {
       const rules = await prisma.assignmentRule.findMany({
-        where: { tenantId, isActive: true },
-        orderBy: { priority: 'desc' },
+        where: { tenantId, isActive: true, territory: { tenantId, isActive: true } },
+        orderBy: [{ priority: 'desc' }, { id: 'asc' }],
       });
       const matched = matchAssignmentRule(
         rules as unknown as EvalAssignmentRule[],
@@ -161,13 +153,14 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
         let ownerId: string | undefined = matched.ownerId ?? undefined;
         if (!ownerId) {
           const territory = await prisma.territory.findFirst({
-            where: { tenantId, id: matched.territoryId },
+            where: { tenantId, id: matched.territoryId, isActive: true },
             select: { ownerIds: true },
           });
           ownerId = await nextOwnerForTerritory(
             tenantId,
             matched.territoryId,
-            territory?.ownerIds ?? []
+            territory?.ownerIds ?? [],
+            preview
           );
         }
         return {
@@ -183,7 +176,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       const territories = await prisma.territory.findMany({
         where: { tenantId, isActive: true },
         include: { rules: true },
-        orderBy: { priority: 'desc' },
+        orderBy: [{ priority: 'desc' }, { id: 'asc' }],
       });
       const legacy = matchTerritory(territories as unknown as EvalTerritory[], fields) as
         | (MatchResult & { territory: (typeof territories)[number] })
@@ -194,7 +187,8 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       const ownerId = await nextOwnerForTerritory(
         tenantId,
         legacy.territory.id,
-        legacy.territory.ownerIds
+        legacy.territory.ownerIds,
+        preview
       );
       return {
         territoryId: legacy.territory.id,
@@ -405,7 +399,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       module: 'lead' | 'deal' | 'account',
       recordData: Record<string, unknown>
     ) {
-      return assign(tenantId, module, recordData);
+      return assign(tenantId, module, recordData, true);
     },
 
     /**
@@ -606,7 +600,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       const territories = await prisma.territory.findMany({
         where: { tenantId, isActive: true },
         include: { rules: true },
-        orderBy: { priority: 'desc' },
+        orderBy: [{ priority: 'desc' }, { id: 'asc' }],
       });
       const match = matchTerritory(territories as unknown as EvalTerritory[], recordData) as
         | (MatchResult & { territory: (typeof territories)[number] })
@@ -614,7 +608,7 @@ export function createTerritoriesService(prisma: TerritoryPrisma, producer: Nexu
       if (!match) return null;
       return {
         territory: match.territory,
-        assignedOwnerId: match.territory.ownerIds[0] ?? null,
+        assignedOwnerId: (await nextOwnerForTerritory(tenantId, match.territory.id, match.territory.ownerIds, true)) ?? null,
         matchedRuleIds: match.matchedRuleIds,
         viaDefault: match.viaDefault,
       };

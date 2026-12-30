@@ -79,6 +79,18 @@ function buildWhere(
 }
 
 export function createContractsService(prisma: FinancePrisma) {
+  async function validateOwner(tenantId: string, ownerId: string, renewalOwner = false) {
+    const directory = await callInternalService<{ data: { id: string; eligible?: boolean }[] }>({
+      service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
+      method: 'POST', path: '/api/v1/internal/statement-names', tenantId,
+      body: { ids: [ownerId], ...(renewalOwner && { renewalOwnersOnly: true }) },
+    });
+    if (!directory.data.some(user => user.id === ownerId && (!renewalOwner || user.eligible === true))) {
+      throw new BusinessRuleError(renewalOwner
+        ? 'Choose an active workspace member with contract read access.'
+        : 'Choose a contract owner from this workspace.');
+    }
+  }
   async function validateProducts(tenantId:string, lines:CreateContractInput['lineItems']) {
     const ids=[...new Set(lines.flatMap(line=>line.productId ? [line.productId] : []))];
     if (ids.length && await prisma.product.count({where:{tenantId,id:{in:ids},isActive:true}})!==ids.length) {
@@ -122,6 +134,7 @@ export function createContractsService(prisma: FinancePrisma) {
       guardRenewalFields(data.customFields);
       checkContractValue(data.currency, data.totalValue, data.lineItems);
       await validateProducts(tenantId,data.lineItems);
+      await validateOwner(tenantId, data.ownerId);
       return prisma.$transaction(async tx => {
         const contractNumber = await generateContractNumber(tx, tenantId);
         const created = await tx.contract.create({ data: {
@@ -194,16 +207,7 @@ export function createContractsService(prisma: FinancePrisma) {
         throw new NexusError('CONFLICT', 'Contract changed. Refresh before handing off the renewal.', 409);
       }
       if (data.ownerId !== undefined && data.ownerId !== existing.ownerId) {
-        if (existing.status === 'ACTIVE') {
-          const eligible = await callInternalService<{ data: { id: string; eligible: boolean }[] }>({
-            service: 'auth-service', baseUrl: process.env.AUTH_SERVICE_URL ?? 'http://auth-service:3000',
-            method: 'POST', path: '/api/v1/internal/statement-names', tenantId,
-            body: { ids: [data.ownerId], renewalOwnersOnly: true },
-          });
-          if (!eligible.data.some(user => user.id === data.ownerId && user.eligible === true)) {
-            throw new BusinessRuleError('Choose an active workspace member with contract read access.');
-          }
-        }
+        await validateOwner(tenantId, data.ownerId, existing.status === 'ACTIVE');
         update.ownerId = data.ownerId;
       }
       if (data.name !== undefined) update.name = data.name;
@@ -244,9 +248,11 @@ export function createContractsService(prisma: FinancePrisma) {
     async signContract(
       tenantId: string,
       id: string,
-      data: SignContractInput
+      data: SignContractInput & { signedById: string }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      const stale = () => new NexusError('CONFLICT', 'Contract changed. Review the latest revision before signing.', 409);
+      if (existing.version !== data.expectedVersion) throw stale();
       if (existing.status === 'ACTIVE') {
         throw new ConflictError('Contract', 'already signed');
       }
@@ -262,7 +268,7 @@ export function createContractsService(prisma: FinancePrisma) {
       return prisma.$transaction(async tx => {
         await verifyTermForSigning(tx, existing);
         const signed = await tx.contract.update({
-          where: { id, tenantId, version: existing.version, deletedAt: null },
+          where: { id, tenantId, version: data.expectedVersion, status: existing.status, deletedAt: null },
           data: {
             status: 'ACTIVE',
             signedAt: new Date(),
@@ -270,10 +276,14 @@ export function createContractsService(prisma: FinancePrisma) {
             signatureData: (data.signatureData ?? {}) as Prisma.InputJsonValue,
             version: { increment: 1 },
           },
+        }).catch((error: unknown) => {
+          if ((error as { code?: string }).code === 'P2025') throw stale();
+          throw error;
         });
         await recordSettlement(tx, tenantId, data.signedById, 'contract.signed', id, {
           contractId: id, contractNumber: signed.contractNumber, accountId: signed.accountId,
           signedById: signed.signedById, signedAt: signed.signedAt!.toISOString(),
+          reviewedVersion: data.expectedVersion, version: signed.version,
         });
         return signed;
       });

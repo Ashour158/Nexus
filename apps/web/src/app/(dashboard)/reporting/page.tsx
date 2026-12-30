@@ -2,6 +2,7 @@
 
 import { useAuthStore } from '@/stores/auth.store';
 import { useCallback, useEffect, useState, useRef } from 'react';
+import { breakdown, reportLabel } from './breakdown';
 import { SavedDelivery } from './saved-delivery';
 import { CrmBuilder, ExportReport, heading } from './crm-builder';
 import { BarChart3 } from 'lucide-react';
@@ -69,8 +70,9 @@ function AuthorizedReportingPage() {
       // Unwrap the envelope. Storing `full` put { success, data } into state, so
       // every field read (`activeReport.rows`, `.name`) was undefined and the
       // table always fell through to its "no data" branch.
-      if (!full?.data) throw new Error();
+      if (full?.data?.id !== report.id || !Array.isArray(full.data.data)) throw new Error();
       if(request.current!==seq)return;
+      groupBy(full.data.groupBy ?? '');
       setActiveReport(previous=>previous?.id===report.id?full.data:previous);
     } catch {
       if(request.current===seq)setRunError('Could not run the selected report. Select it again to retry.');
@@ -112,12 +114,8 @@ function AuthorizedReportingPage() {
 
   const data=activeReport?.data??[];
   const columns=Array.from(new Set(data.flatMap(row=>Object.keys(row))));
-  const counts=new Map<string,number>();
-  const display=(v:unknown)=>v==null?'—':typeof v==='object'?'Complex field':String(v);
-  if(group)for(const row of data){
-    const value=display(row[group]);
-    counts.set(value,(counts.get(value)??0)+1);
-  }
+  const chart = group ? breakdown(data, group, activeReport?.groupBy) : null;
+  const display = reportLabel;
   const visible=filter===null?data:data.filter(row=>display(row[group])===filter);
   return (
     <CRMModuleShell
@@ -173,16 +171,17 @@ function AuthorizedReportingPage() {
                 <button disabled={!offset} onClick={()=>handleSelectReport(activeReport,Math.max(0,offset-500))}>Previous</button>
                 <button disabled={offset+data.length>=(activeReport.total??0)} onClick={()=>handleSelectReport(activeReport,offset+500)}>Next</button>
                 <label>Break down this page by <select className="rounded border p-2" value={group} onChange={e=>{groupBy(e.target.value);select(null)}}>
-                  <option value="">Choose column</option>{columns.map(c=><option key={c} value={c}>{c.replace(/_/g,' ')}</option>)}
+                  <option value="">Choose column</option>{columns.filter(c=>!activeReport.groupBy || c===activeReport.groupBy).map(c=><option key={c} value={c}>{c.replace(/_/g,' ')}</option>)}
                 </select></label>
               </div>
-              {group && <section aria-label="Row counts on this page" className="space-y-2 rounded border p-4">
-                <h2>Top 10 groups on this page · {visible.length} rows shown</h2>
-                {Array.from(counts).sort((a,b)=>b[1]-a[1]).slice(0,10).map(([label,count])=>
-                  <button type="button" key={label} className="grid w-full grid-cols-[30%_1fr_3rem] items-center gap-3 text-start text-sm" aria-pressed={filter===label}
+              {group && !chart && <p role="alert">The report has incomplete counts. Check the source before using this breakdown.</p>}
+              {chart && <section aria-label="Row counts on this page" className="space-y-2 rounded border p-4">
+                <h2>Top groups on this page · {filter===null ? chart.total : chart.counts.get(filter)} of {chart.total} records</h2>
+                {chart.top.map(([label,count])=>
+                  <button type="button" key={label} aria-label={label+', '+count+' records'} className="grid w-full grid-cols-[30%_1fr_auto] items-center gap-3 text-start text-sm" aria-pressed={filter===label}
                     onClick={()=>select(filter===label?null:label)}>
                     <span className="truncate" title={label}>{label}</span>
-                    <span className="rounded bg-surface-container"><span className={filter===label?'block h-3 rounded bg-primary':'block h-3 rounded bg-teal-600'} style={{width:100*count/data.length+'%'}}/></span>
+                    <span className="rounded bg-surface-container"><span className={filter===label?'block h-3 rounded bg-primary':'block h-3 rounded bg-teal-600'} style={{width:(chart.total ? 100*count/chart.total : 0)+'%'}}/></span>
                     <span>{count}</span>
                   </button>)}
                 {filter!==null && <button onClick={()=>select(null)} className="text-primary underline">Clear filter</button>}

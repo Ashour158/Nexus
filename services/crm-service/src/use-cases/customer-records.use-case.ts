@@ -6,6 +6,7 @@ import { checkPermission, NexusError } from '@nexus/service-utils';
 export type CustomerEntityType = 'contact' | 'account';
 
 type CustomerModuleService = {
+  assertArchivable?: (tenantId: string, id: string) => Promise<void>;
   create: (tenantId: string, data: Record<string, unknown>, userId?: string, userName?: string) => Promise<unknown>;
   get: (tenantId: string, id: string) => Promise<Record<string, unknown>>;
   update: (tenantId: string, id: string, updates: Record<string, unknown>, userId?: string, userName?: string, roles?: string[], ifMatch?: string) => Promise<unknown>;
@@ -139,6 +140,9 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
   }
 
   async function fileInBin(ctx: EngineContext, entityType: CustomerEntityType, row: CustomerRecordSnapshot): Promise<void> {
+    // Reject known-ineligible records before sending a recycle snapshot.
+    // The account service checks again under a row lock before archiving.
+    await deps.services[entityType].assertArchivable?.(actor(ctx).tenantId, row.id);
     try {
       await deps.recycle?.({
         tenantId: actor(ctx).tenantId,

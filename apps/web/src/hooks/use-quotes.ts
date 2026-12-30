@@ -530,6 +530,9 @@ export function useConvertQuoteToOrder() {
 
 type QuotePreview = CpqPricingResult & {
   taxWarnings?: string[];
+  baseCurrency?: string;
+  exchangeRate?: number;
+  baseTotal?: number;
   totals: { subtotal: number; discountAmount: number; taxAmount: number; total: number };
   policy: { policyVersion: string; requiredApprovers: string[]; metrics: { discountPct: number } };
   discrepancies: Array<{ index: number; requested: number; calculated: number; reason: string }>;

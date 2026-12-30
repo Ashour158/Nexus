@@ -72,6 +72,26 @@ export function prepareActivity(job: CrmImport, row: Record<string, unknown>) {
   return result.data;
 }
 
+const dealWithDefaultStage = CreateDealSchema.omit({ pipelineId: true, stageId: true });
+
+// Preview and submission validate the same fields before considering duplicates.
+// The default pipeline is resolved only on submission, once per file.
+export function prepareCrmRow(job: CrmImport, value: Record<string, unknown>): Record<string, unknown> {
+  if (job.module === 'tasks' || job.module === 'activities') return prepareActivity(job, value);
+  if (job.module === 'leads') value = { ...value, source: 'IMPORT' };
+  if (job.module === 'deals') {
+    if (!!value.pipelineId !== !!value.stageId) throw new Error('Supply both pipelineId and stageId, or omit both.');
+    value = prepareDeal(value);
+  }
+  const schema = job.module === 'leads' ? CreateLeadSchema : job.module === 'contacts' ? CreateContactSchema
+    : job.module === 'deals' ? (value.pipelineId ? CreateDealSchema : dealWithDefaultStage) : CreateAccountSchema;
+  const result = schema.safeParse({ ...value, ownerId: job.createdBy });
+  if (!result.success) {
+    throw new Error(result.error.issues.map(i => i.path.join('.') + ' · ' + i.message).join(', '));
+  }
+  return result.data;
+}
+
 // Only the owning CRM service creates records. It applies permissions, tenant
 // checks and validation, and publishes the domain event after persistence.
 export async function createCrmRow(
@@ -83,26 +103,18 @@ export async function createCrmRow(
   reserve?: () => Promise<{ confirm: (id: string) => Promise<unknown>; reject: () => Promise<unknown> }>,
 ) {
   if (!authorization) throw new Error('CRM import needs an authenticated user. Run this job manually.');
-  if (job.module === 'leads') value = { ...value, source: 'IMPORT' };
+  value = prepareCrmRow(job, value);
   const activity = job.module === 'tasks' || job.module === 'activities';
   if (activity) {
-    value = prepareActivity(job, value);
     const account = await readCrm(job, authorization, 'accounts/' + encodeURIComponent(String(value.accountId)));
     if (account.id !== value.accountId || (account.tenantId && account.tenantId !== job.tenantId) || account.deletedAt) {
       throw new Error('Account unavailable in this workspace.');
     }
   }
-  const schema = activity ? CreateActivitySchema : job.module === 'leads' ? CreateLeadSchema : job.module === 'contacts' ? CreateContactSchema : job.module === 'deals' ? CreateDealSchema : CreateAccountSchema;
-  if (job.module === 'deals') {
-    if (!!value.pipelineId !== !!value.stageId) throw new Error('Supply both pipelineId and stageId, or omit both.');
-    value = prepareDeal(value);
-    if (!value.pipelineId) value = { ...value, ...await getStage() };
+  if (job.module === 'deals' && !value.pipelineId) {
+    value = CreateDealSchema.parse({ ...value, ...await getStage() });
   }
-  const result = schema.safeParse({ ...value, ownerId: job.createdBy });
-  if (!result.success) {
-    throw new Error(result.error.issues.map(i => i.path.join('.') + ' · ' + i.message).join(', '));
-  }
-  const body = JSON.stringify(result.data);
+  const body = JSON.stringify(value);
   // Stable when an interrupted upload or a rejected row is resubmitted.
   const key = 'csv-' + createHash('sha256').update(JSON.stringify([job.tenantId, job.module, body])).digest('hex');
   if (seen.has(key)) throw new Error('Identical row already included in this file.');

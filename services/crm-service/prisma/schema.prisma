@@ -396,7 +396,7 @@ model Deal {
   tenantId          String
   ownerId           String
   accountId         String
-  account           Account           @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account           Account           @relation(fields: [accountId], references: [id], onDelete: Restrict)
   pipelineId        String
   pipeline          Pipeline          @relation(fields: [pipelineId], references: [id])
   stageId           String

@@ -90,8 +90,20 @@ describe('source record retention and recovery', () => {
     expect(account.deleteMany).not.toHaveBeenCalled();
   });
 
+  it('reports new dependencies and continues purging independent rows', async () => {
+    const { account, service, row } = fixture();
+    account.count.mockResolvedValue(0);
+    account.findMany.mockResolvedValue([row, { ...row, id: 'two' }]);
+    account.deleteMany.mockRejectedValueOnce({ code: 'P2003' }).mockResolvedValueOnce({ count: 1 });
+    await expect(service.purge('tenant', { olderThanDays: 30, module: 'accounts' })).resolves.toMatchObject({
+      purged: 1, skipped: 1, linked: 1, held: 0,
+    });
+    expect(account.deleteMany).toHaveBeenCalledTimes(2);
+  });
+
   it('never purges a record restored, held or rearchived after the initial scan', async () => {
     const { account, service } = fixture();
+    account.count.mockResolvedValue(0);
     account.deleteMany.mockResolvedValue({ count: 0 });
     await expect(service.hardDelete('accounts', 'tenant', 'one')).rejects.toThrow('changed');
     await expect(service.purge('tenant', { olderThanDays: 30, module: 'accounts' })).resolves.toMatchObject({ purged: 0, skipped: 1 });

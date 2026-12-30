@@ -15,6 +15,20 @@ const field = 'mt-1 block w-full rounded-md border border-outline-variant bg-sur
 const section = 'grid gap-4 rounded-xl border border-outline-variant bg-surface p-5 text-sm font-medium md:grid-cols-2';
 const currencies = [...SUPPORTED_CURRENCIES.map(c => c.code), 'QAR', 'KWD', 'BHD', 'OMR'];
 
+function floorValues(rule?: Record<string, unknown>): Record<string, unknown> {
+  const floors = rule?.floors;
+  return floors && typeof floors === 'object' && !Array.isArray(floors) ? floors as Record<string, unknown> : {};
+}
+
+function withMinimum(rules: CreateProductInput['pricingRules'], value: string) {
+  const floor = rules.find(rule => rule.type === 'FLOOR');
+  const floors = { ...floorValues(floor) };
+  if (value) floors.DEFAULT = Number(value);
+  else delete floors.DEFAULT;
+  const others = rules.filter(rule => rule.type !== 'FLOOR');
+  return Object.keys(floors).length ? [...others, { ...floor, type: 'FLOOR', floors }] : others;
+}
+
 export function ProductEditor({ product }: { product?: Product }) {
   const router = useRouter();
   const create = useCreateProduct();
@@ -23,6 +37,8 @@ export function ProductEditor({ product }: { product?: Product }) {
   const [error, setError] = useState('');
   const salesStart=String(product?.customFields?.salesStart??'');
   const salesEnd=String(product?.customFields?.salesEnd??'');
+  const rules = Array.isArray(product?.pricingRules) ? product.pricingRules : [];
+  const minimum = String(floorValues(rules.find(rule => rule.type === 'FLOOR')).DEFAULT ?? '');
   const [base, setBase] = useState(product?.currency ?? 'USD');
   const [offers, setOffers] = useState(() => currencyPrices(product).map(price => ({
     currency: price.currency, listPrice: String(price.listPrice), cost: String(price.cost ?? ''), floor: String(price.floor ?? ''),
@@ -40,6 +56,8 @@ export function ProductEditor({ product }: { product?: Product }) {
     const form = new FormData(event.currentTarget);
     const text = (key: string) => String(form.get(key) ?? '').trim();
     if (!text('name') || !text('sku')) return setError('Enter a product name and SKU.');
+    if (Number(text('minimum')) > Number(text('listPrice'))) return setError('Minimum price cannot exceed list price.');
+    const pricingRules = withMinimum(rules, text('minimum'));
     if (product?.cost != null && !text('cost')) return setError('Enter a cost or keep the previous amount.');
     if (text('salesEnd') && text('salesStart')>text('salesEnd')) return setError('Sales must end on or after their start date.');
     if (offers.some(row => row.currency === base)) return setError('Remove the additional price in the main currency first.');
@@ -61,15 +79,17 @@ export function ProductEditor({ product }: { product?: Product }) {
       currency: text('currency'), listPrice: Number(text('listPrice')),
       cost: text('cost') ? Number(text('cost')) : undefined,
       billingType: text('billingType') as CreateProductInput['billingType'],
-      billingPeriod: text('billingPeriod'), taxable: form.has('taxable'), taxCode: text('taxCode'),
+      billingPeriod: text('billingPeriod') || (text('billingType') === 'RECURRING' ? 'MONTHLY' : ''),
+      taxable: form.has('taxable'), taxCode: text('taxCode'),
       isActive: form.has('isActive'),
       ...(changed ? {customFields} : {}),
     };
     if (product) {
       // Never replace tiers, rules or custom fields with creation defaults on edit.
-      update.mutate({ id: product.id, data: fields }, { onSuccess: () => router.push('/products') });
+      update.mutate({ id: product.id, data: { ...fields, ...(text('minimum') !== minimum && { pricingRules }) } },
+        { onSuccess: () => router.push('/products') });
     } else {
-      create.mutate({ ...fields, pricingRules: [], customFields, priceTiers: [] },
+      create.mutate({ ...fields, pricingRules, customFields, priceTiers: [] },
         { onSuccess: () => router.push('/products') });
     }
   }
@@ -106,7 +126,9 @@ export function ProductEditor({ product }: { product?: Product }) {
             <label>Billing type<select className={field} name="billingType" defaultValue={product?.billingType ?? 'ONE_TIME'}>
               {['ONE_TIME','RECURRING','USAGE','MILESTONE'].map(type => <option key={type} value={type}>{type.toLowerCase().replace('_',' ')}</option>)}
             </select></label>
-            <label>List price<input className={field} required name="listPrice" type="number" min="0" step="0.001" defaultValue={product?.listPrice} /></label>
+            <label>List price<input className={field} required name="listPrice" type="number" min="0" step={10 ** -currencyDigits(base)} defaultValue={product?.listPrice} /></label>
+            {canSave && <label>Default minimum price<input className={field} name="minimum" type="number" min="0"
+              step={10 ** -currencyDigits(base)} defaultValue={minimum}/></label>}
             <label>Unit cost<input className={field} name="cost" type="number" min="0" step="0.001" defaultValue={product?.cost ?? ''} /></label>
             <label>Billing period<select className={field} name="billingPeriod" defaultValue={product?.billingPeriod ?? ''}>
               <option value="">Default (monthly if recurring)</option>
@@ -114,6 +136,10 @@ export function ProductEditor({ product }: { product?: Product }) {
             </select></label>
             <label>Tax code<input className={field} name="taxCode" maxLength={50} defaultValue={product?.taxCode ?? ''} /></label>
             <label><input type="checkbox" name="taxable" defaultChecked={product?.taxable ?? true} /> Taxable</label>
+            {canSave && <p className="text-xs font-normal text-on-surface-variant md:col-span-2">
+              The default minimum applies in {base}. Tier-specific limits take precedence. A lower manual offer requires approval.
+              {!documentCurrencies.includes(base) && ' This catalog currency is unavailable for commercial documents. Add a supported currency price to quote this product.'}
+            </p>}
           </section>
           <section className={section}>
             <h2 className="text-base font-semibold">Additional currency prices</h2>

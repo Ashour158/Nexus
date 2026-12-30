@@ -114,6 +114,11 @@ export async function startTriggerConsumer(
   onWithTenant(consumer, 'ticket.created', onEvent);
   onWithTenant(consumer, 'ticket.closed', onEvent);
   onWithTenant(consumer, 'quote.created', onEvent);
+  onWithTenant(consumer, 'quote.expiring', onEvent);
+  onWithTenant(consumer, 'quote.expired', onEvent);
+  onWithTenant(consumer, 'payment.received', onEvent);
+  onWithTenant(consumer, 'ticket.sla.breached', onEvent);
+  onWithTenant(consumer, 'approval.request.created', onEvent);
   onWithTenant(consumer, 'quote.sent', onEvent);
   onWithTenant(consumer, 'quote.accepted', onEvent);
   onWithTenant(consumer, 'quote.rejected', onEvent);

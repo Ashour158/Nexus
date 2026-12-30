@@ -1,8 +1,8 @@
-import { recordStripeSettlement } from './stripe-receipt.js';
+import { settleLockedStripeInvoice } from './stripe-receipt.js';
 import { externalProvidersEnabled } from '../lib/external-providers.js';
 import Stripe from 'stripe';
 import { Decimal } from 'decimal.js';
-import type { BillingPrisma } from '../prisma.js';
+import type { BillingPrisma, BillingTransaction } from '../prisma.js';
 import { money, toDecimal } from './billing-math.js';
 
 /**
@@ -269,79 +269,40 @@ export async function provisionStripeSubscription(
   };
 }
 
-export interface DunningChargeResult {
-  attempted: boolean; // did we make a real Stripe call?
-  recovered: boolean; // did the invoice get paid?
-  stripePaymentIntentId: string | null;
-  amountPaid: string | null; // major units, 2dp
-  currency: string | null;
-}
-
-/**
- * Attempts to collect payment for a subscription's outstanding Stripe invoice as
- * part of dunning. Calls `stripe.invoices.pay()` (which charges the customer's
- * default payment method) with a per-attempt idempotency key so a retried tick
- * never double-charges. Returns whether the invoice is now paid.
- *
- * Only invoices that carry a `stripeInvoiceId` can be retried against Stripe;
- * locally-only renewal invoices (no Stripe mirror) return `attempted:false` so
- * the caller falls back to the event-only retry path.
- */
+// Called with the subscription and selected invoice locked. Check Stripe's
+// actual remaining amount before paying, especially after a local credit or
+// bank transfer. Bound both requests to the worker's transaction budget.
 export async function attemptDunningCharge(
   stripe: Stripe,
-  prisma: BillingPrisma,
+  tx: BillingTransaction,
   log: LoggerLike,
-  args: { tenantId: string; subscriptionId: string; attempt: number; now: Date }
-): Promise<DunningChargeResult> {
-  const none: DunningChargeResult = {
-    attempted: false,
-    recovered: false,
-    stripePaymentIntentId: null,
-    amountPaid: null,
-    currency: null,
-  };
-
-  const invoice = await prisma.invoice.findFirst({
-    where: {
-      tenantId: args.tenantId,
-      subscriptionId: args.subscriptionId,
-      status: { in: ['OPEN', 'PAST_DUE'] },
-      stripeInvoiceId: { not: null },
-      deletedAt: null,
-    },
-    orderBy: { dueDate: 'asc' },
-  });
-  if (!invoice?.stripeInvoiceId) return none;
-
-  try {
-    const paid = await stripe.invoices.pay(
-      invoice.stripeInvoiceId,
-      {},
-      { idempotencyKey: `nexus_dun_${invoice.id}_${args.attempt}` }
-    );
-
-    const pi = paid.payment_intent;
-    const stripePaymentIntentId = typeof pi === 'string' ? pi : pi?.id ?? null;
-
-    if (paid.status === 'paid') {
-      await recordStripeSettlement(prisma, args.tenantId, invoice.id, paid, args.now);
-
-      return {
-        attempted: true,
-        recovered: true,
-        stripePaymentIntentId,
-        amountPaid: money(toDecimal((paid.amount_paid ?? 0) / 100)).toFixed(2),
-        currency: (paid.currency ?? invoice.currency ?? 'usd').toUpperCase(),
-      };
-    }
-
-    // Invoice still open/uncollectible after the attempt — a genuine retry that
-    // did not recover. Caller continues the dunning schedule.
-    return { attempted: true, recovered: false, stripePaymentIntentId, amountPaid: null, currency: null };
-  } catch (err) {
-    // Card declines surface as StripeCardError; treat any pay() failure as a
-    // non-recovering attempt so the dunning schedule advances normally.
-    log.warn({ err, invoiceId: invoice.id, subscriptionId: args.subscriptionId }, 'Dunning invoices.pay() failed');
-    return { attempted: true, recovered: false, stripePaymentIntentId: null, amountPaid: null, currency: null };
+  args: {
+    tenantId: string; subscriptionId: string; attempt: number; now: Date;
+    invoiceId: string; stripeInvoiceId: string; currency: string; outstanding: string;
   }
+): Promise<{ attempted: boolean; recovered: boolean }> {
+  const { tenantId, invoiceId, stripeInvoiceId, currency, outstanding, now } = args;
+  const options = { timeout: 3000, maxNetworkRetries: 0 };
+  let remote = await stripe.invoices.retrieve(stripeInvoiceId, {}, options);
+  if (remote.status !== 'paid') {
+    if (remote.status !== 'open' || remote.id !== stripeInvoiceId || remote.currency.toUpperCase() !== currency ||
+        remote.amount_paid !== 0 || !toDecimal(outstanding).times(100).eq(remote.amount_remaining)) {
+      throw new Error('Provider and local balances must be reconciled before collection.');
+    }
+    try {
+      remote = await stripe.invoices.pay(stripeInvoiceId, {}, {
+        ...options, idempotencyKey: `nexus_dun_${invoiceId}_${args.attempt}`,
+      });
+    } catch (err) {
+      // An ambiguous failure must not advance dunning. The next tick checks
+      // the provider again and reuses the same attempt key if still open.
+      if (!(err instanceof Stripe.errors.StripeCardError)) throw err;
+      log.warn({ invoiceId, subscriptionId: args.subscriptionId }, 'Dunning card declined');
+      return { attempted: true, recovered: false };
+    }
+  }
+  if (remote.status !== 'paid') return { attempted: true, recovered: false };
+  const receipt = await settleLockedStripeInvoice(tx, tenantId, invoiceId, remote, now);
+  if (receipt.status !== 'COMPLETED') throw new Error('Provider settlement was reversed.');
+  return { attempted: true, recovered: true };
 }

@@ -31,3 +31,25 @@ it.each([
     expect(audit).toHaveBeenCalledTimes(1);
   } finally { await app.close(); }
 });
+
+it('rejects a foreign or inactive head on department creation and edit',async () => {
+  const app = Fastify();
+  app.addHook('preHandler', async req => {
+    Object.assign(req, {user:{tenantId:'allowed',sub:'admin',roles:['ADMIN'],permissions:['*']},requestContext:{set:vi.fn()}});
+  });
+  const member = vi.fn().mockResolvedValue(null);
+  const write = vi.fn();
+  try {
+    await registerDepartmentsRoutes(app, {
+      user:{findFirst:member}, department:{findFirst:async()=>({id:'sales'}),create:write,update:write},
+    } as never);
+    for(const method of ['POST','PATCH'] as const){
+      const url='/api/v1/departments'+(method==='POST'?'':'/sales');
+      const response=await app.inject({method,url,payload:{name:'Sales',headUserId:'unavailable'}});
+      expect(response.statusCode).toBe(422);
+      expect(response.json().error.code).toBe('INVALID_DEPARTMENT_HEAD');
+    }
+    expect(member).toHaveBeenCalledWith({where:{tenantId:'allowed',id:'unavailable',isActive:true,identitySyncPending:false},select:{id:true}});
+    expect(write).not.toHaveBeenCalled();
+  } finally {await app.close();}
+});

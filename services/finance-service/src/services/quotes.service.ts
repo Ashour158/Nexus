@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { allocateQuoteNumber } from './quote-numbering.js';
 import { deliveredPackage } from './quote-package.js';
 import { verifyQuoteRelease } from './quote-release.js';
 import { checkDocumentCurrency, check, precision } from '../lib/settlement-engine.js';
@@ -60,42 +61,6 @@ interface ListPagination {
 export type QuoteWithLineItems = Quote;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-/**
- * Generates the next tenant quote number from the admin-controlled
- * `QuoteNumberConfig` (prefix / separator / year / padding / yearly reset). The
- * sequence is incremented inside a transaction so concurrent quote creation can
- * never mint the same number (the old count()-based scheme was race-prone).
- */
-export async function generateQuoteNumber(
-  prisma: FinancePrisma,
-  tenantId: string
-): Promise<string> {
-  const year = new Date().getUTCFullYear();
-  return prisma.$transaction(async (tx) => {
-    // A non-empty upsert serializes first use and concurrent allocations
-    // on this tenant's row before reading the counter.
-    const cfg = await tx.quoteNumberConfig.upsert({
-      where: { tenantId }, create: { tenantId }, update: { nextSequence: { increment: 0 } },
-    });
-
-    let seq = cfg.nextSequence;
-    let lastYear = cfg.lastYear;
-    if (cfg.resetYearly && cfg.includeYear && cfg.lastYear !== year) {
-      if (cfg.lastYear != null) seq = 1;
-      lastYear = year;
-    }
-    await tx.quoteNumberConfig.update({
-      where: { tenantId },
-      data: { nextSequence: seq + 1, lastYear },
-    });
-
-    const parts = [cfg.prefix];
-    if (cfg.includeYear) parts.push(String(year));
-    parts.push(String(seq).padStart(Math.max(1, cfg.padding), '0'));
-    return parts.join(cfg.separator);
-  });
-}
 
 /**
  * QuoteTemplate.variables is stored as a JSON ARRAY (schema default `[]`), where
@@ -489,7 +454,6 @@ export function createQuotesService(
         throw new BusinessRuleError('Pricing or approval policy changed. Recalculate before saving.');
       }
       const costSnapshot = data.serviceTicketId ? await snapshotServiceCosts(prisma, tenantId, data.currency, pricingResult) : undefined;
-      const quoteNumber = await generateQuoteNumber(prisma, tenantId);
       const expiry = data.validUntil
         ? new Date(data.validUntil)
         : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
@@ -508,7 +472,7 @@ export function createQuotesService(
       });
 
       try {
-        const insert = (db: Pick<FinancePrisma, 'quote'>) => db.quote.create({
+        const insert = (db: Pick<FinancePrisma, 'quote'>, quoteNumber: string) => db.quote.create({
           data: {
               tenantId,
               ...(data.serviceTicketId && { serviceEstimate: { create: {
@@ -590,7 +554,7 @@ export function createQuotesService(
         // revision. A concurrent conversion or cancellation rolls it all back.
         const sourceId = data.rfqId;
         const created = await prisma.$transaction(async tx => {
-          const quote = await insert(tx);
+          const quote = await insert(tx, await allocateQuoteNumber(tx, tenantId));
           if (sourceId) {
             const claim = await tx.rFQ.updateMany({
               where: { tenantId, id: sourceId, dealId: data.dealId, accountId: data.accountId, currency: data.currency,
@@ -810,8 +774,8 @@ export function createQuotesService(
       if (await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: id }, select: { id: true } })) {
         throw new BusinessRuleError('A linked service estimate cannot be copied into an unverified quote.');
       }
-      const newNumber = await generateQuoteNumber(prisma, tenantId);
       return prisma.$transaction(async tx => {
+        const newNumber = await allocateQuoteNumber(tx, tenantId);
         const duplicated = await tx.quote.create({
           data: {
             tenantId,

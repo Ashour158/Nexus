@@ -13,6 +13,14 @@ import { createWithholdingService } from '../services/withholding.service.js';
 import { evaluateCreditExposure } from '../lib/credit-exposure.js';
 import { dispatchCreditHold } from '../use-cases/credit-approval.js';
 
+vi.mock('@nexus/service-utils', async load => {
+  const actual = await load<typeof import('@nexus/service-utils')>();
+  return {
+    ...actual,
+    callInternalService: (input: Parameters<typeof actual.callInternalService>[0]) =>
+      input.path === '/api/v1/internal/statement-names' ? { data: [{ id: 'seller' }] } : actual.callInternalService(input),
+  };
+});
 vi.mock('@nexus/kafka', async importOriginal => ({
   ...await importOriginal<typeof import('@nexus/kafka')>(),
   NexusProducer: class { async publish() {} },
@@ -46,8 +54,8 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
         const [one, two] = await Promise.all([create(), create()]);
         expect([one.contractNumber, two.contractNumber].sort()).toEqual([prefix + '000048', prefix + '000049']);
         await expect(contracts.updateContract(tenantId, one.id, { currency: 'USD' })).rejects.toThrow(/exactly/);
-        await expect(contracts.signContract(tenantId, one.id, { signedById: 'maker' })).rejects.toThrow(/different/);
-        await contracts.signContract(tenantId, one.id, { signedById: 'signer' });
+        await expect(contracts.signContract(tenantId, one.id, { signedById: 'maker', expectedVersion: one.version })).rejects.toThrow(/different/);
+        await contracts.signContract(tenantId, one.id, { signedById: 'signer', expectedVersion: one.version });
         await expect(contracts.updateContract(tenantId, one.id, { accountId: 'another' })).rejects.toThrow(/draft/);
         const product = await prisma.product.create({ data: { tenantId, sku: 'addon', name: 'Add-on', listPrice: '1.005', currency } });
         const amendment = await coTermSubscription(prisma, tenantId, 'seller', one.id, {
@@ -109,6 +117,7 @@ describe.skipIf(!url)('Settlement on isolated PostgreSQL', () => {
         await prisma.cpqTransitionLedger.deleteMany({ where });
         await prisma.quoteRevision.deleteMany({ where });
         await prisma.quote.deleteMany({ where });
+        await prisma.quoteNumberConfig.deleteMany({ where });
         await prisma.paymentProof.deleteMany({ where });
         await prisma.payment.deleteMany({ where });
         await prisma.invoice.deleteMany({ where });

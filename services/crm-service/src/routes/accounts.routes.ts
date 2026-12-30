@@ -85,6 +85,7 @@ export async function registerAccountsRoutes(
         restore: async () => undefined,
       },
       account: {
+        assertArchivable: accounts.assertArchivable,
         create: (tenantId, data) => accounts.createAccount(tenantId, data as never),
         get: (tenantId, id) => accounts.getAccountById(tenantId, id) as Promise<Record<string, unknown>>,
         update: (tenantId, id, updates, userId, userName, roles, ifMatch) => accounts.updateAccount(tenantId, id, updates as never, userId, userName, roles, ifMatch),
@@ -528,8 +529,10 @@ export async function registerAccountsRoutes(
         }
       );
 
-      r.delete(
-        '/accounts/:id',
+      // Both names address the same source. Always enforce sharing, archive
+      // eligibility, audit and recycling on the legacy company URL as well.
+      for (const path of ['/accounts/:id', '/companies/:id']) r.delete(
+        path,
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.DELETE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);

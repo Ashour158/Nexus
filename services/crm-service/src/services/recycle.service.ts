@@ -65,6 +65,7 @@ export function retentionDays(): number {
 }
 
 type RawRow = Record<string, unknown>;
+type PurgeCounts = { purged: number; skipped: number; held: number; linked: number };
 
 interface ModuleAdapter {
   delegate: (prisma: CrmPrisma) => {
@@ -328,7 +329,7 @@ export function createRecycleService(deps: RecycleServiceDeps) {
   async function purge(
     tenantId: string,
     opts: { olderThanDays: number; module?: RecycleModule }
-  ): Promise<{ cutoff: string; purged: number; skipped: number; byModule: Record<string, { purged: number; skipped: number }> }> {
+  ): Promise<PurgeCounts & { cutoff: string; byModule: Record<string, PurgeCounts> }> {
     const days = opts.olderThanDays;
     if (!Number.isSafeInteger(days) || days < retentionDays() || days > 1_000_000) {
       throw new BusinessRuleError('Purge period must respect the current retention policy.');
@@ -337,19 +338,30 @@ export function createRecycleService(deps: RecycleServiceDeps) {
     // Children before parents to minimise avoidable FK skips.
     const order: RecycleModule[] = opts.module ? [opts.module] : ['deals', 'leads', 'contacts', 'accounts'];
 
-    const byModule: Record<string, { purged: number; skipped: number }> = {};
+    const byModule: Record<string, PurgeCounts> = {};
     let purged = 0;
     let skipped = 0;
+    let held = 0;
+    let linked = 0;
 
     for (const m of order) {
-      const rows = await ADAPTERS[m].delegate(prisma).findMany({
-        where: { tenantId, archiveHeldAt: null, deletedAt: { not: null, lt: cutoff } },
+      const delegate = ADAPTERS[m].delegate(prisma);
+      const aged = { tenantId, deletedAt: { not: null, lt: cutoff } };
+      const onHold = await delegate.count({ where: { ...aged, archiveHeldAt: { not: null } } });
+      // Exclude protected parents before the batch limit. A page of linked
+      // accounts must not prevent later eligible records from being processed.
+      const dependencies = m === 'accounts' ? { OR: [{ contacts: { some: {} } }, { deals: { some: {} } }] } : null;
+      let blocked = dependencies ? await delegate.count({
+        where: { ...aged, archiveHeldAt: null, ...dependencies },
+      }) : 0;
+      const rows = await delegate.findMany({
+        where: { ...aged, archiveHeldAt: null, ...(dependencies && { NOT: dependencies }) },
         select: { id: true, deletedAt: true },
         orderBy: [{ deletedAt: 'asc' }, { id: 'asc' }],
         take: 5000,
       });
       let p = 0;
-      let s = 0;
+      let s = onHold + blocked;
       for (const row of rows) {
         try {
           const { count } = await ADAPTERS[m].delegate(prisma).deleteMany({
@@ -359,15 +371,18 @@ export function createRecycleService(deps: RecycleServiceDeps) {
           else s += 1;
         } catch (error) {
           if ((error as { code?: string })?.code !== 'P2003') throw error;
-          s += 1; // FK-blocked or already gone — skip, keep going.
+          blocked += 1;
+          s += 1; // New dependency since the scan. Keep processing the batch.
         }
       }
-      byModule[m] = { purged: p, skipped: s };
+      byModule[m] = { purged: p, skipped: s, held: onHold, linked: blocked };
       purged += p;
       skipped += s;
+      held += onHold;
+      linked += blocked;
     }
 
-    return { cutoff: cutoff.toISOString(), purged, skipped, byModule };
+    return { cutoff: cutoff.toISOString(), purged, skipped, held, linked, byModule };
   }
 
   return { list, restore, hardDelete, purge, setHold };

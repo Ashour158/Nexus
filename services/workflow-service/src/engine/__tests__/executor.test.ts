@@ -56,6 +56,17 @@ describe('WorkflowExecutor', () => {
     executor = new WorkflowExecutor(prisma as never, producer as never);
   });
 
+  it('executes every independent unconditional branch in authored order', async () => {
+    prisma.workflowExecution.findUnique = vi.fn(async () => makeExecution({
+      workflow: makeTemplate([{id:'t',type:'TRIGGER'},{id:'one',type:'END'},{id:'two',type:'END'}],
+        [{from:'t',to:'one'},{from:'t',to:'two'}]),
+    }));
+    await executor.run('ex_1');
+    expect(prisma.workflowStep.create.mock.calls.map(([row])=>row.data.nodeId)).toEqual(['t','one','two']);
+    expect(prisma.workflowExecution.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({data:expect.objectContaining({status:'COMPLETED'})}));
+  });
+
   it('executes linear workflow from trigger to end node', async () => {
     prisma.workflowExecution.findUnique = vi.fn(async () =>
       makeExecution({

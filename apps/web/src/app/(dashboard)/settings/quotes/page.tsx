@@ -16,6 +16,8 @@ interface NumberConfig {
   resetYearly: boolean;
   nextSequence: number;
   lastYear?: number | null;
+  gaps?: { first: number; last: number }[];
+  moreGaps?: boolean;
 }
 interface ApprovalTier {
   id: string;
@@ -113,7 +115,12 @@ function QuoteSettings() {
       {superAdmin && (
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="text-sm font-bold text-on-surface">Auto-numbering</h2>
-        <p className="mt-1 text-xs text-on-surface-variant">Next quote will be numbered <span className="font-mono font-semibold text-primary">{preview}</span>.</p>
+        <p className="mt-1 text-xs text-on-surface-variant">Number preview <span className="font-mono font-semibold text-primary">{preview}</span>. Issued, archived and imported numbers are skipped. Renewals share the REN series when formats match.</p>
+        {Boolean(cfgQuery.data?.gaps?.length) && <p className="mt-2 text-sm" role="status">
+          Unassigned sequences in the saved series include custom starts and skipped ranges.{' '}
+          {cfgQuery.data?.gaps?.map(({ first, last }) => first === last ? first : first + '–' + last).join(', ')}
+          {cfgQuery.data?.moreGaps ? ' (first 10 ranges shown)' : ''}
+        </p>}
         {cfgQuery.isError ? <p role="alert">Cannot load quote numbering. <button onClick={() => void cfgQuery.refetch()}>Retry</button></p> : cfg ? (
           <div className="mt-4 grid gap-4 md:grid-cols-3">
             <label className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">

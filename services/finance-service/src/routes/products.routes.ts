@@ -2,7 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
-  checkPermission,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -13,22 +12,8 @@ import {
   UpdateProductSchema,
 } from '@nexus/validation';
 import type { FinancePrisma } from '../prisma.js';
-import { createProductsService, type ProductWithTiers } from '../services/products.service.js';
+import { catalogView, createProductsService } from '../services/products.service.js';
 import { NexusCache } from '@nexus/cache';
-
-// Cache tenant data once. Project each response after cache lookup so a
-// catalog reader never gets an editor's cost or local approval floor.
-function catalogView(product: ProductWithTiers, jwt: JwtPayload) {
-  if (checkPermission(jwt.permissions ?? [], PERMISSIONS.PRODUCTS.UPDATE)) return product;
-  const fields = product.customFields;
-  const prices = fields && typeof fields === 'object' && !Array.isArray(fields) ? fields.currencyPrices : undefined;
-  const visible = { ...product, cost: null };
-  if (!Array.isArray(prices) || !fields || typeof fields !== 'object' || Array.isArray(fields)) return visible;
-  return { ...visible, customFields: { ...fields, currencyPrices: prices.flatMap(row =>
-    row && typeof row === 'object' && !Array.isArray(row) ? [{
-      currency: row.currency, listPrice: row.listPrice, salesStart: row.salesStart, salesEnd: row.salesEnd,
-    }] : []) } };
-}
 
 export async function registerProductsRoutes(
   app: FastifyInstance,
@@ -60,7 +45,7 @@ export async function registerProductsRoutes(
               ),
             300_000
           );
-          return reply.send({ success: true, data: { ...result, data: result.data.map(row => catalogView(row, jwt)) } });
+          return reply.send({ success: true, data: { ...result, data: result.data.map(row => catalogView(row, jwt.permissions ?? [])) } });
         }
       );
 
@@ -75,7 +60,7 @@ export async function registerProductsRoutes(
           const jwt = request.user as JwtPayload;
           const product = await products.createProduct(jwt.tenantId, parsed.data);
           await cache.invalidatePattern(`products:${jwt.tenantId}:*`);
-          return reply.code(201).send({ success: true, data: product });
+          return reply.code(201).send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 
@@ -91,7 +76,7 @@ export async function registerProductsRoutes(
             () => products.getProductById(jwt.tenantId, id),
             300_000
           );
-          return reply.send({ success: true, data: catalogView(product, jwt) });
+          return reply.send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 
@@ -108,7 +93,7 @@ export async function registerProductsRoutes(
           const product = await products.updateProduct(jwt.tenantId, id, parsed.data);
           await cache.del(`product:${jwt.tenantId}:${id}`);
           await cache.invalidatePattern(`products:${jwt.tenantId}:*`);
-          return reply.send({ success: true, data: catalogView(product, jwt) });
+          return reply.send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 

@@ -4,7 +4,7 @@ import { createContractsService } from '../contracts.service.js';
 it('requires an independent signer and blocks generic activation', async () => {
   const contract = {
     findFirst: vi.fn().mockResolvedValue({
-      ownerId: 'owner', customFields: { preparedBy: 'maker' },
+      ownerId: 'owner', customFields: { preparedBy: 'maker' }, version: 2,
       status: 'PENDING_SIGNATURE', currency: 'USD',
     }),
     update: vi.fn(),
@@ -12,9 +12,29 @@ it('requires an independent signer and blocks generic activation', async () => {
   const service = createContractsService({ contract } as never);
   await expect(service.updateContract('t', 'c', { status: 'ACTIVE' })).rejects.toThrow(/requires its own action/);
   for (const signedById of ['maker', 'owner']) {
-    await expect(service.signContract('t', 'c', { signedById })).rejects.toThrow(/different authorized signer/);
+    await expect(service.signContract('t', 'c', { signedById, expectedVersion: 2 })).rejects.toThrow(/different authorized signer/);
   }
   expect(contract.update).not.toHaveBeenCalled();
+});
+
+it('fails closed if the draft changes before review or between review and activation', async () => {
+  const contract = {
+    findFirst: vi.fn().mockResolvedValue({
+      ownerId: 'owner', status: 'DRAFT', version: 2, currency: 'USD', totalValue: '250',
+    }),
+    update: vi.fn().mockRejectedValue({ code: 'P2025' }),
+  };
+  const outboxMessage = { create: vi.fn() };
+  const db = { contract, $transaction: vi.fn(fn => fn({ contract, outboxMessage })) };
+  const service = createContractsService(db as never);
+  const sign = (expectedVersion: number) => service.signContract('t', 'c', { signedById: 'reviewer', expectedVersion });
+  await expect(sign(1)).rejects.toMatchObject({ code: 'CONFLICT' });
+  expect(db.$transaction).not.toHaveBeenCalled();
+  await expect(sign(2)).rejects.toMatchObject({ code: 'CONFLICT' });
+  expect(contract.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { tenantId: 't', id: 'c', version: 2, status: 'DRAFT', deletedAt: null },
+  }));
+  expect(outboxMessage.create).not.toHaveBeenCalled();
 });
 
 it('prevents changes to signed clauses and financial terms', async () => {

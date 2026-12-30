@@ -19,7 +19,9 @@ const dealProducts = vi.hoisted(() => vi.fn().mockReturnValue({ isSuccess: true,
 vi.mock('@/hooks/use-deal-products', () => ({ useDealProducts: dealProducts }));
 vi.mock('@/hooks/use-quotes', () => ({ useCpqPrice: () => ({
   mutateAsync: price, variables: price.mock.calls.at(-1)?.[0],
-  data: { policy: { policyVersion: 1 }, totals: { subtotal: 10 }, total: 10 },
+  data: { policy: { policyVersion: 1 }, totals: { subtotal: 10, discountAmount: 2, taxAmount: 0.4 }, total: 8.4,
+    items: [{ productName: 'Care plan', quantity: 1, unitPrice: 8, total: 8, taxPercent: 5, taxAmount: 0.4 }],
+    baseCurrency: 'EGP', baseTotal: 420, exchangeRate: 50 },
 }), useCreateQuote: () => ({ mutateAsync: save }) }));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
   finance: { get: async (url: string, opts: unknown) => url.startsWith('/service-estimates/') ? nav.lookup(url, opts) : [
@@ -61,12 +63,29 @@ it('prices using template terms and sends the reviewed terms on creation', async
   fireEvent.change(screen.getByLabelText(/Buyer receiving/), { target: { value: 'buyer' } });
   fireEvent.click(screen.getByText('Next step'));
   fireEvent.click(screen.getByRole('button', { name: /Care plan/ }));
+  const quantity = screen.getByLabelText('Quantity for Care plan');
+  fireEvent.change(quantity, { target: { value: '1.5' } });
+  expect(screen.getByText('Next step').closest('button')).toBeDisabled();
+  expect(quantity).toHaveAccessibleDescription('Enter a positive whole quantity.');
+  fireEvent.change(quantity, { target: { value: '1' } });
+  const priceField = screen.getByLabelText('Unit price for Care plan');
+  fireEvent.change(priceField, { target: { value: '' } });
+  expect(priceField).toHaveValue(null);
+  expect(screen.getByText('Next step').closest('button')).toBeDisabled();
+  fireEvent.change(priceField, { target: { value: '10.101' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('up to 2 decimal places');
+  fireEvent.change(priceField, { target: { value: '10.00' } });
   fireEvent.click(screen.getByText('Next step'));
+  expect(screen.getByRole('heading', { name: /CPQ pricing/ })).toHaveFocus();
   expect(screen.getByLabelText('Payment terms')).toHaveValue('NET_60');
   expect(screen.getByText(/Run CPQ to calculate discounts/)).toBeInTheDocument();
   expect(screen.queryByText(/Total:/)).toBeNull();
   fireEvent.click(screen.getByText('Run CPQ & continue'));
   const terms = await screen.findByLabelText('Terms and conditions');
+  expect(screen.getByRole('heading', { name: /Review · USD/ })).toHaveFocus();
+  expect(screen.getByRole('list', { name: 'Calculated quote lines' })).toHaveTextContent('1 × $8');
+  expect(screen.getByText(/Tax 5%/)).toHaveTextContent('$0.40');
+  expect(screen.getByText(/Base currency total/)).toHaveTextContent('50 EGP per USD');
   expect(terms).toHaveValue('Annual renewal');
   fireEvent.change(terms, { target: { value: 'Renew by written consent' } });
   fireEvent.click(screen.getByText('Create quote'));

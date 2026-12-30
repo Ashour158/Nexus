@@ -1,5 +1,6 @@
 'use client';
 
+import { PriorityBreakdown, matchesPriority } from './priority-breakdown';
 import { PersonalProgress } from './personal-progress';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import Link from 'next/link';
@@ -30,18 +31,26 @@ function Queue({ title, query, items, scope, explain, attention, loadMore }: {
 }) {
   const uiLabel = useWorkspaceLabel();
   const [filter, setFilter] = useState(0);
+  const [search, setSearch] = useState('');
+  function prioritize(value:number) {setFilter(value);setExpanded(false);setSelected('');}
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState('');
-  const sorted = items.filter(item => item.rank >= filter).sort(order);
+  const matching = items.filter(item => matchesPriority(item,0,search));
+  const sorted = matching.filter(item => matchesPriority(item,filter,'')).sort(order);
   const rows = expanded ? sorted : sorted.slice(0, 8);
   const focus = rows.find(item => item.href === selected) ?? rows[0];
   return <section aria-label={uiLabel(title)} className="mt-6 border-y border-outline-variant">
     <div className="flex flex-wrap items-center gap-3 py-4">
       <h2 className="me-auto font-semibold">{uiLabel(title)}</h2>
       <select className="rounded-md border border-outline-variant bg-surface p-2 text-sm" aria-label={uiLabel("Priority")}
-        value={filter} onChange={e => { setFilter(Number(e.target.value)); setExpanded(false); }}>
+        value={filter} onChange={e => prioritize(Number(e.target.value))}>
         <option value={0}>{uiLabel("All priorities")}</option><option value={3}>{uiLabel("Needs attention")}</option>
+        <option value={4}>{uiLabel("Urgent")}</option><option value={2}>{uiLabel("Follow up")}</option>
+        <option value={1}>{uiLabel("Routine")}</option>
       </select>
+      <input type="search" className="min-w-0 rounded-md border border-outline-variant bg-surface p-2 text-sm"
+        aria-label={uiLabel('Search this list')} placeholder={uiLabel('Search this list')} value={search}
+        onChange={event=>{setSearch(event.target.value);setExpanded(false);setSelected('')}} />
       <button type="button" className="p-2" aria-label={uiLabel("Refresh work list")} disabled={query.isFetching}
         onClick={() => void query.refetch()}><RefreshCw size={16} /></button>
     </div>
@@ -49,6 +58,11 @@ function Queue({ title, query, items, scope, explain, attention, loadMore }: {
       <p role="alert" className="pb-4">{uiLabel("Unable to load this list.")} <button className="underline" onClick={() => void query.refetch()}>{uiLabel("Retry")}</button></p> :
       <>
         <p className="pb-3 text-sm text-on-surface-variant">{uiLabel(scope)} · {attention ?? items.filter(r => r.rank >= 3).length} {uiLabel("need attention")}</p>
+        {!!items.length && <PriorityBreakdown items={matching} value={filter} change={prioritize} />}
+        {(!!filter || !!search) && <div className="flex gap-4 pb-3 text-sm">
+          <span role="status">{sorted.length} {uiLabel('matching records')}</span>
+          <button type="button" className="underline" onClick={()=>{setSearch('');prioritize(0)}}>{uiLabel('Clear filters')}</button>
+        </div>}
         {!rows.length && <p className="py-6">{uiLabel("No matching items in this view.")}</p>}
         {rows.map(row => <div key={row.href} className="flex items-center gap-3 border-t border-outline-variant py-3 text-sm">
           <Link href={row.href} className="grid min-w-0 flex-1 items-center gap-1 hover:underline md:grid-cols-[1fr_1.4fr_1fr] md:gap-4">

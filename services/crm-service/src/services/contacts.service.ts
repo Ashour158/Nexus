@@ -1,4 +1,5 @@
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
+import { lockRestorableAccount } from '../lib/archive-parent.js';
 import { createDedupService } from './dedup.service.js';
 import { canonicalFields, indexPhonePatch } from '../lib/phone.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
@@ -401,9 +402,23 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
           create: proof, update: { ...proof, withdrawnAt: null, expiresAt: null },
         } };
       }
-      const updated = await prisma.contact.update({
-        where: { id, tenantId, ...revision }, data: safeUpdate,
-      }).catch(error => revisionFailure(error, ifMatch));
+      const ownerChanged = typeof safeUpdate.ownerId === 'string' && safeUpdate.ownerId !== existing.ownerId;
+      const where = { id, tenantId, ownerId: existing.ownerId, ...revision };
+      const updated = await (ownerChanged ? prisma.$transaction(async tx => {
+        const row = await tx.contact.update({ where, data: safeUpdate });
+        // The recipient can follow the link only while still authorized.
+        // Keep private contact details out of the durable notification.
+        await tx.outboxMessage.create({ data: {
+          tenantId, topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested', aggregateId: id, key: id,
+          headers: { tenantId, eventType: 'notification.requested', source: 'crm-service' },
+          payload: {
+            channel: 'in_app', recipientId: row.ownerId, notificationType: 'contact.assigned',
+            title: 'Contact assigned to you', body: 'Open the contact to review its history and next steps.',
+            entityType: 'contact', entityId: id, actionUrl: '/contacts/' + id,
+          },
+        } });
+        return row;
+      }) : prisma.contact.update({ where, data: safeUpdate })).catch(error => revisionFailure(error, ifMatch));
       if (changedBy) {
         await recordFieldChanges(prisma, tenantId, 'contact', id, oldValues, data as Record<string, unknown>, changedBy, changedByName);
       }
@@ -480,9 +495,15 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
     },
 
     async restoreContact(tenantId: string, id: string, ownerId?: string): Promise<Contact> {
-      const result = await prisma.contact.updateMany({
-        where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) },
-        data: { deletedAt: null, isActive: true, deletedBy: null, deletedByName: null },
+      const result = await prisma.$transaction(async tx => {
+        const eligible = { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) };
+        const row = await tx.contact.findFirst({ where: eligible, select: { accountId: true } });
+        if (!row) throw new NotFoundError('Contact', id);
+        await lockRestorableAccount(tx, tenantId, row.accountId);
+        return tx.contact.updateMany({
+          where: { ...eligible, accountId: row.accountId },
+          data: { deletedAt: null, isActive: true, deletedBy: null, deletedByName: null },
+        });
       });
       if (result.count === 0) throw new NotFoundError('Contact', id);
       const restored = await prisma.contact.findFirstOrThrow({ where: { id, tenantId } });

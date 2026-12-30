@@ -119,6 +119,7 @@ export default function ActivitiesPage() {
   const [tab, setTab] = useState<ActivityTab>('all');
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [createOpen, setCreateOpen] = useState(false);
+  const [resolving,setResolving] = useState(false);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const toast = useUiStore((s) => s.pushToast);
   const canComplete = useAuthStore(s => s.hasPermission('activities:update'));
@@ -444,7 +445,7 @@ export default function ActivitiesPage() {
             </div>
             <label className="block">Location<Input maxLength={500} required={draft.type==='VISIT'} value={draft.location} onChange={e=>setDraft({...draft,location:e.target.value})}/></label>
             <label className="block">Purpose and notes<textarea rows={2} maxLength={5000} className="block w-full rounded border p-2" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})}/></label>
-            <ParticipantPicker value={draft.attendees} change={attendees=>setDraft(prev=>({...prev,attendees}))}/>
+            <ParticipantPicker onBusy={setResolving} value={draft.attendees} change={attendees=>setDraft(prev=>({...prev,attendees}))}/>
             <RelatedRecordPicker
               value={draft}
               onChange={(record) => setDraft((prev) => ({ ...prev, ...record }))}
@@ -453,7 +454,7 @@ export default function ActivitiesPage() {
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" isLoading={createActivity.isPending}>
+              <Button type="submit" disabled={resolving} isLoading={createActivity.isPending}>
                 Create activity
               </Button>
             </DialogFooter>

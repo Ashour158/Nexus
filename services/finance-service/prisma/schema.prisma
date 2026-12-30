@@ -243,7 +243,7 @@ model ServiceEstimate {
 }
 
 /// Admin-controlled quote-number format + atomic sequence, one row per tenant.
-/// `generateQuoteNumber` upserts+increments `nextSequence` inside a transaction
+/// `allocateQuoteNumber` updates `nextSequence` inside the quote transaction
 /// so concurrent creates never collide, and lets admins set the prefix/padding/
 /// yearly-reset instead of the old hardcoded `QUO-{year}-{seq}`.
 model QuoteNumberConfig {

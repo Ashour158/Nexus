@@ -1,4 +1,6 @@
-import { CreateContractSchema, UpdateContractSchema } from '@nexus/validation';
+import { CreateContractSchema, CreateProductSchema, UpdateContractSchema, UpdateProductSchema } from '@nexus/validation';
+import { NexusCache } from '@nexus/cache';
+import { catalogView, createProductsService } from '../services/products.service.js';
 import { createContractsService } from '../services/contracts.service.js';
 import { commercialScope } from '../lib/order-access.js';
 import { checkPermission, ForbiddenError, PERMISSIONS } from '@nexus/service-utils';
@@ -36,6 +38,20 @@ function createTenant(ctx: GraphQLContext, requested: unknown): string {
     throw new ForbiddenError();
   }
   return ctx.tenantId;
+}
+
+const catalogCache = new NexusCache();
+function catalogAccess(ctx: GraphQLContext, grant: string, requested?: string) {
+  const tenantId = createTenant(ctx, requested);
+  const permissions = ctx.quoteViewer?.permissions ?? [];
+  if (!checkPermission(permissions, grant)) throw new ForbiddenError(grant);
+  return { tenantId, permissions };
+}
+
+async function readProduct(ctx: GraphQLContext, id: string) {
+  const { tenantId, permissions } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.READ);
+  const record = await ctx.prisma.product.findFirst({ where: { tenantId, id } });
+  return record ? mapRecord(catalogView(record, permissions)) : null;
 }
 
 function contractCommand(ctx: GraphQLContext, input: Record<string, unknown>, grant: string) {
@@ -83,25 +99,21 @@ export const resolvers = {
   JSON: JSONScalar,
   Query: {
     async products(_parent: unknown, { limit = 20, offset = 0 }: { limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
-      const records = await ctx.prisma.product.findMany({ where, take: Math.min(limit, 100), skip: offset });
-      return records.map(mapRecord);
+      const { tenantId, permissions } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.READ);
+      const records = await ctx.prisma.product.findMany({ where: { tenantId }, take: Math.min(limit, 100), skip: offset });
+      return records.map((row: Parameters<typeof catalogView>[0]) => mapRecord(catalogView(row, permissions)));
     },
     async product(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.product.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return readProduct(ctx, id);
     },
     async priceTiers(_parent: unknown, { productId, limit = 20, offset = 0 }: { productId?: string; limit?: number; offset?: number }, ctx: GraphQLContext) {
-      const where: any = ctx.tenantId ? { tenantId: ctx.tenantId } : {};
+      const where: any = { tenantId: catalogAccess(ctx, PERMISSIONS.PRODUCTS.READ).tenantId };
       if (productId) where.productId = productId;
       const records = await ctx.prisma.priceTier.findMany({ where, take: Math.min(limit, 100), skip: offset });
       return records.map(mapRecord);
     },
     async priceTier(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
+      const where = { id, tenantId: catalogAccess(ctx, PERMISSIONS.PRODUCTS.READ).tenantId };
       const record = await ctx.prisma.priceTier.findFirst({ where });
       return record ? mapRecord(record) : null;
     },
@@ -217,35 +229,39 @@ export const resolvers = {
   },
   Mutation: {
     async createProduct(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
-      const record = await ctx.prisma.product.create({ data });
-      return mapRecord(record);
+      const { tenantId, permissions } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.CREATE, input.tenantId);
+      const record = await createProductsService(ctx.prisma).createProduct(tenantId, CreateProductSchema.parse(input));
+      await catalogCache.invalidatePattern(`products:${tenantId}:*`);
+      return mapRecord(catalogView(record, permissions));
     },
     async updateProduct(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.product.updateMany({ where, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.product.findUnique({ where: { id } }));
+      const { tenantId, permissions } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.UPDATE, input.tenantId);
+      const record = await createProductsService(ctx.prisma).updateProduct(tenantId, id, UpdateProductSchema.parse(input));
+      await catalogCache.del(`product:${tenantId}:${id}`);
+      await catalogCache.invalidatePattern(`products:${tenantId}:*`);
+      return mapRecord(catalogView(record, permissions));
     },
     async deleteProduct(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.product.deleteMany({ where });
-      if (count === 0) throw new Error('NOT_FOUND');
+      const { tenantId } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.DELETE);
+      await createProductsService(ctx.prisma).deleteProduct(tenantId, id);
+      await catalogCache.del(`product:${tenantId}:${id}`);
+      await catalogCache.invalidatePattern(`products:${tenantId}:*`);
       return true;
     },
     async createPriceTier(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
+      const { tenantId } = catalogAccess(ctx, PERMISSIONS.PRODUCTS.UPDATE, input.tenantId);
+      const data = { ...input, tenantId };
       const record = await ctx.prisma.priceTier.create({ data });
       return mapRecord(record);
     },
     async updatePriceTier(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      const where = { id, tenantId: catalogAccess(ctx, PERMISSIONS.PRODUCTS.UPDATE).tenantId };
       const { count } = await ctx.prisma.priceTier.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.priceTier.findUnique({ where: { id } }));
+      return mapRecord(await ctx.prisma.priceTier.findFirst({ where }));
     },
     async deletePriceTier(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      const where = { id, tenantId: catalogAccess(ctx, PERMISSIONS.PRODUCTS.UPDATE).tenantId };
       const { count } = await ctx.prisma.priceTier.deleteMany({ where });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;
@@ -393,16 +409,12 @@ export const resolvers = {
   },
   Product: {
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id: reference.id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
-      const record = await ctx.prisma.product.findFirst({ where });
-      return record ? mapRecord(record) : null;
+      return readProduct(ctx, reference.id);
     },
   },
   PriceTier: {
     async __resolveReference(reference: { id: string }, ctx: GraphQLContext) {
-      const where: any = { id: reference.id };
-      if (ctx.tenantId) where.tenantId = ctx.tenantId;
+      const where = { id: reference.id, tenantId: catalogAccess(ctx, PERMISSIONS.PRODUCTS.READ).tenantId };
       const record = await ctx.prisma.priceTier.findFirst({ where });
       return record ? mapRecord(record) : null;
     },

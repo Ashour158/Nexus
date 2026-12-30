@@ -37,6 +37,7 @@ function createMockPrisma(overrides: Record<string, unknown> = {}) {
       create: vi.fn(async ({ data }) => ({ id: 'order_1', orderNumber: data.orderNumber, ...data })),
     },
     quote: {
+      findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => null),
       update: vi.fn(async ({ where, data }) => makeQuote({ id: where.id, ...data })),
     },

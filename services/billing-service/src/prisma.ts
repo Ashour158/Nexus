@@ -1,8 +1,9 @@
-import { PrismaClient } from '../../../node_modules/.prisma/billing-client/index.js';
+import { PrismaClient, type Prisma } from '../../../node_modules/.prisma/billing-client/index.js';
 import { createTenantScopedClient } from '@nexus/service-utils';
 import { attachSlowQueryLog, buildDatabaseUrl } from '@nexus/service-utils/db';
 
 export type BillingPrisma = PrismaClient;
+export type BillingTransaction = Prisma.TransactionClient;
 
 /** The production base client: one pool per process, URL from the environment. */
 function defaultCreateBase(): PrismaClient {

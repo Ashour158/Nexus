@@ -190,7 +190,12 @@ function JourneysPageContent() {
             <CRMEmptyState icon={Route} title={tr('No journeys yet')} description={tr('Create one on the left.')} />
           )}
           <div className="space-y-3">
-            {(journeys.data ?? []).map((journey) => (
+            {(journeys.data ?? []).map((journey) => {
+              const audience = segments.data?.find(row => row.id === journey.segmentId);
+              const evaluatedAt = audience?.lastEvaluatedAt;
+              const ready = audience?.status === 'ACTIVE' && audience.module === 'CONTACT' &&
+                !!evaluatedAt && audience.lastMemberCount > 0;
+              return (
               <div key={journey.id} className="rounded-md border border-slate-200 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -203,10 +208,12 @@ function JourneysPageContent() {
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                   <span>{journey.enrolledCount} {tr('enrolled')}</span>
+                  {canLaunch && (ready ? <span>{audience?.lastMemberCount} {tr('saved members')}</span> :
+                    <a href="/campaigns/segments" className="underline">{tr('Evaluate this segment before launch.')}</a>)}
                   {canLaunch && <button
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1"
-                    onClick={() => launch.mutate(journey.id)}
-                    disabled={launch.isPending}
+                    onClick={() => evaluatedAt && launch.mutate({ id: journey.id, evaluatedAt })}
+                    disabled={!ready || launch.isPending || journey.status === 'ARCHIVED' || journey.status === 'PAUSED'}
                   >
                     <Play className="h-3 w-3" /> {tr('Launch')}
                   </button>}
@@ -222,7 +229,7 @@ function JourneysPageContent() {
                   </button>
                 </div>
               </div>
-            ))}
+            );})}
           </div>
           {launch.error && <p className="mt-2 text-sm text-red-600">{explain(launch.error)}</p>}
           {refresh.error && <p className="mt-2 text-sm text-red-600">{explain(refresh.error)}</p>}

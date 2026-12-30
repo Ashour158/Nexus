@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useUpdateOnboarding } from '@/hooks/use-onboarding';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
-import { selectedImportRows, starters, starterCsv, accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
+import { reconcileImport, selectedImportRows, starters, starterCsv, accountDirectory, restorePhones, uploadCsv, type AccountRef, targets, mappingError, suggestTarget, readCsv, importState, rejectedCsv, type EntityType, type ImportJob } from '@/lib/migration';
 
 function importHeaders(): HeadersInit {
   const token = useAuthStore.getState().accessToken;
@@ -86,7 +86,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
   const [jobId, setJobId] = useState('');
-  const [job, setJob] = useState<ImportJob | null>(null);
+  const [status, setJob] = useState<ImportJob | null>(null);
   const setup = useUpdateOnboarding();
   const { mutate: updateOnboarding } = setup;
   const qc = useQueryClient();
@@ -113,8 +113,11 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
   const pending = useMemo(() => {
     const blocked = new Set(skip ? matches.map(m => m.row) : []);
     if (applyUpdates) updates.forEach(change => blocked.delete(change.row));
+    rejections.forEach(item => blocked.add(item.row));
     return selectedImportRows(prepared, blocked);
-  }, [prepared, matches, skip, updates, applyUpdates]);
+  }, [prepared, matches, skip, updates, applyUpdates, rejections]);
+  const skipped = prepared.rows.length - pending.rows.length - rejections.length;
+  const job = status && (step === 'done' ? reconcileImport(status, pending, rejections) : status);
   const previewRows = pending.rows.slice(0, 3).map(row => Object.fromEntries(csv.headers.map((h, i) => [h, row[i]])));
   const importProgress = job?.totalRows ? Math.round((job.imported + job.failed) * 100 / job.totalRows) : 0;
   const outcome = job && importState(job);
@@ -235,7 +238,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
             void qc.invalidateQueries({ queryKey: [entityType] });
             onImported?.();
           }
-          if (!onClose && importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
+          if (!onClose && !rejections.length && importState(snapshot) === 'complete') updateOnboarding({ steps: { import: true } });
         }
       } catch {
         if (!stopped) setError('Status unavailable. The job may still be running.');
@@ -243,10 +246,10 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
     };
     void poll();
     return () => { stopped = true; controller.abort(); clearTimeout(timer); };
-  }, [jobId, step, error, entityType, qc, updateOnboarding, onClose, onImported]);
+  }, [jobId, step, error, entityType, qc, updateOnboarding, onClose, onImported, rejections.length]);
 
   const downloadRejected = () => {
-    const content = job && rejectedCsv(pending, job);
+    const content = job && rejectedCsv(prepared, job);
     if (!content) return;
     downloadCsv(content, entityType + '-rejected.csv');
   };
@@ -366,6 +369,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
           <section className="my-4 space-y-2 text-sm">
             <h3 className="font-medium">Download a starter CSV for {entityType}</h3>
             <p className="text-xs text-on-surface-variant">Replace the example row with your data. Use one sheet with all cells formatted as text. Upload up to 5,000 rows or 5 MB.</p>
+            <p className="text-xs text-on-surface-variant">Give each row a unique externalId from your source, such as sales-42. Keep it on retries to prevent duplicate records. If you have no source IDs, skip the column when mapping.</p>
             <div className="flex flex-wrap gap-3">
               <button type="button" className="text-primary underline" onClick={async () => {
                 try {
@@ -400,7 +404,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
           <h2 className="mb-1 font-semibold text-on-surface">Map your fields</h2>
           <p className="mb-3 text-sm text-on-surface-variant">
             You’ll own the imported {entityType}. Map externalId to prevent repeat creates. Use a stable source prefix. Review changed fields and choose whether to update matching records.
-            {entityType === 'deals' && ' Map name, accountId, amount and currency. Use YYYY-MM-DD for expectedCloseDate. Omit pipelineId and stageId to use the first open stage of the default pipeline.'}
+            {entityType === 'deals' && ' Map name, accountId, amount and currency. Use YYYY-MM-DD for expectedCloseDate. Omit pipelineId and stageId to use the first open stage of the default pipeline. The stage sets the probability.'}
             {(entityType === 'tasks' || entityType === 'activities') &&
               ' Map subject and an existing accountId. Use YYYY-MM-DD (midnight UTC) or a UTC timestamp for dueDate. Priority may be LOW, NORMAL, HIGH or URGENT.'}
             {entityType === 'activities' && ' Map type to TASK, CALL or FOLLOW_UP.'}
@@ -457,7 +461,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
           <p className="text-sm text-on-surface-variant">Checked against this file and visible CRM records. Showing up to three selected rows.</p>
           <div className="my-3 rounded-lg border border-outline-variant p-3 text-sm">
             {rejections.length > 0 && <div className="mb-3 space-y-1">
-              <p>{rejections.length} invalid rows will appear in the rejection report.</p>
+              <p>Invalid rows held for repair · {rejections.length}. Only selected rows will be submitted.</p>
               <ul className="max-h-36 overflow-auto">
                 {rejections.map(item => <li key={item.row}>Row {item.row} · {item.error}</li>)}
               </ul>
@@ -466,6 +470,7 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
                   failed: rejections.length, errors: rejections });
                 if (report) downloadCsv(report, entityType + '-invalid.csv');
               }}>Download invalid rows</button>
+              <button type="button" className="ms-3 text-primary underline" onClick={() => setStep('upload')}>Replace file before import</button>
             </div>}
             {updates.length > 0 && <div className="mb-4">
               <label className="flex items-center gap-2 font-semibold">
@@ -572,10 +577,10 @@ export function MigrationWizard({ onClose, initialEntity = 'contacts', onImporte
                 <p>Check these rows in the CRM. A later edit or an unconfirmed response requires review.</p>}
             </>}
           </div>}
-          {skip && prepared.rows.length > pending.rows.length && <p>{prepared.rows.length - pending.rows.length} possible duplicates skipped. Errors refer to the submitted rows.</p>}
+          {skipped > 0 && <p>Possible duplicates skipped · {skipped}. Row numbers refer to the original file.</p>}
           <p className="text-xs text-on-surface-variant">Job {jobId}</p>
           {job.errors.length > 0 && <ul className="max-h-48 overflow-auto rounded-md border border-outline-variant p-3">
-            {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + pending.sourceLine(row) + ' · ' : ''}{error}</li>)}
+            {job.errors.map(({ row, error }, i) => <li key={i}>{row ? 'Row ' + row + ' · ' : ''}{error}</li>)}
           </ul>}
           {outcome !== 'complete' && (
             <>

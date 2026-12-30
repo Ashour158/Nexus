@@ -55,6 +55,7 @@ export const userKeys = {
 };
 
 export interface UserListFilters {
+  forMeeting?: boolean;
   forApproval?: boolean;
   forContact?: boolean;
   forDeal?: boolean;
@@ -82,9 +83,10 @@ export function useUsers(filters: UserListFilters = {}) {
   const mayAssignDeal = useAuthStore(s => s.hasPermission('deals:create') || s.hasPermission('deals:update'));
   const mayAssignTask = useAuthStore(s => s.hasPermission('activities:create') || s.hasPermission('activities:update'));
   const mayAssignLead = useAuthStore(s => s.hasPermission('leads:create') || s.hasPermission('leads:update'));
-  const directory = restricted || Boolean(filters.forContact || filters.forApproval || filters.forTicket || filters.forTask || filters.forDeal || filters.forLead);
+  const directory = restricted || Boolean(filters.forMeeting || filters.forContact || filters.forApproval || filters.forTicket || filters.forTask || filters.forDeal || filters.forLead);
   const aggregate = filters.page === undefined && (filters.limit ?? PAGE_SIZE) >= PAGE_SIZE;
   const normalized = {
+    ...(filters.forMeeting && { forMeeting: 'true' }),
     ...(filters.forContact && mayAssignContact && { forContact: 'true' }),
     ...(filters.forDeal && mayAssignDeal && { forDeal: 'true' }),
     ...(filters.forTask && mayAssignTask && { forTask: 'true' }),

@@ -1,4 +1,5 @@
 'use client';
+import { WorkflowFields } from '@/components/workflow-fields';
 
 import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
@@ -233,7 +234,7 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
     try {
       record = JSON.parse(formulaSample || '{}');
     } catch {
-      setFormulaPreview('Invalid sample JSON');
+      setFormulaPreview('Check the example values.');
       return;
     }
     try {
@@ -361,11 +362,10 @@ function FieldManager({ moduleId, fields, loading }: { moduleId: string; fields:
               <label className="mb-1 block text-sm font-medium text-on-surface">Formula</label>
               <Textarea value={form.formula} onChange={(e) => setForm({ ...form, formula: e.target.value })} rows={2} placeholder="budget - spent" className="font-mono" />
               <details className="mt-3">
-                <summary className="cursor-pointer text-sm font-medium">Advanced formula testing</summary>
+                <summary className="cursor-pointer text-sm font-medium">Try example values</summary>
               <div className="mt-3 grid grid-cols-[1fr_auto] items-end gap-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-on-surface-variant">Sample record (JSON)</label>
-                  <Input value={formulaSample} onChange={(e) => setFormulaSample(e.target.value)} className="font-mono text-xs" placeholder='{"budget":100,"spent":40}' />
+                  <WorkflowFields value={formulaSample} change={setFormulaSample} legend="Example record" rawLabel="Record data" />
                 </div>
                 <Button variant="secondary" size="sm" onClick={runFormulaPreview}>
                   <FlaskConical className="h-4 w-4" /> Test

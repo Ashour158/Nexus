@@ -7,6 +7,7 @@ import type { PaginatedResult } from '@nexus/shared-types';
 import type { CreateProductInput, UpdateProductInput } from '@nexus/validation';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { useAuthStore } from '@/stores/auth.store';
 
 /**
  * React Query hooks for the Finance/Products domain.
@@ -31,6 +32,7 @@ export interface Product {
   category?: string | null;
   type?: string;
   cost?: string | null;
+  pricingRules?: CreateProductInput['pricingRules'];
   createdAt?: string;
   updatedAt?: string;
 }
@@ -53,7 +55,14 @@ export const productKeys = {
   detail: (id: string) => [...productKeys.details(), id] as const,
 };
 
+// Catalog editors can see costs and floors. A cached editor response must
+// never be used as placeholder data after a workspace or permission change.
+function useCatalogScope() {
+  return useAuthStore(state => JSON.stringify([state.tenantId, state.userId, state.roles, state.permissions]));
+}
+
 export function useProducts(filters: ProductListFilters = {}) {
+  const scope = useCatalogScope();
   const normalized: Record<string, unknown> = {
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
@@ -62,19 +71,20 @@ export function useProducts(filters: ProductListFilters = {}) {
     type: filters.type,
   };
   return useQuery<ProductPaginatedResult>({
-    queryKey: productKeys.list(normalized),
+    queryKey: [...productKeys.list(normalized), scope],
     queryFn: () =>
       apiClients.finance.get<ProductPaginatedResult>('/products', {
         params: normalized,
       }),
     staleTime: 60_000,
-    placeholderData: (prev) => prev,
+    placeholderData: (prev, query) => query?.queryKey.at(-1) === scope ? prev : undefined,
   });
 }
 
 export function useProduct(id: string) {
+  const scope = useCatalogScope();
   return useQuery<Product>({
-    queryKey: productKeys.detail(id),
+    queryKey: [...productKeys.detail(id), scope],
     queryFn: () => apiClients.finance.get<Product>(`/products/${id}`),
     enabled: Boolean(id),
   });
@@ -117,7 +127,7 @@ export function useDeleteProduct() {
     onSuccess: (_d, id) => {
       qc.removeQueries({ queryKey: productKeys.detail(id) });
       qc.invalidateQueries({ queryKey: productKeys.lists() });
-      notify.success('Product deleted');
+      notify.success('Product deactivated');
     },
     onError: (err) => {
       notify.error('Failed to delete product', err.message);

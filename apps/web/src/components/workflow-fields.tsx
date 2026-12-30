@@ -84,3 +84,17 @@ export function WorkflowFields({value,change,disabled,rawLabel,legend}:{
     </details>}
   </fieldset>;
 }
+
+// Only seed new actions. Saved configurations, including extensions supplied by
+// integrations, round-trip as entered when a user edits a single field.
+export function actionDefaults(type:string):Record<string,unknown> {
+  switch(type) {
+    case 'NOTIFY': case 'SEND_NOTIFICATION': return {title:'Workflow update',message:'Review this record.'};
+    case 'EMAIL': case 'SEND_EMAIL': return {subject:'',body:'',to:''};
+    case 'CREATE_ACTIVITY': return {type:'CALL',subject:'Follow up',dueInHours:24};
+    case 'CREATE_TASK': return {title:'Follow up',dueInHours:24};
+    case 'WEBHOOK': return {url:'',method:'POST'};
+    case 'UPDATE_FIELD': case 'SET_FIELD': return {entity:'deal',idField:'dealId',field:'',value:''};
+    default: return {};
+  }
+}

@@ -49,6 +49,35 @@ describe('users routes', () => {
     prisma = createMockPrisma();
   });
 
+  it('limits meeting expansion to verified staff in the selected local group without user administration', async () => {
+    const app = await createTestApp(prisma, ['activities:create']);
+    prisma.role.findMany.mockResolvedValue([{ id:'sales', name:'Sales' }]);
+    prisma.user.findMany.mockResolvedValue([{ email: 'Rep@example.test' }, { email: 'rep@example.test' }]);
+    const groups = await app.inject('/api/v1/me/meeting-groups');
+    expect(groups.json().data).toEqual([{ id:'sales', name:'Sales' }]);
+    const result = await app.inject({method:'POST',url:'/api/v1/me/meeting-recipients',payload:{kind:'group',id:'sales'}});
+    expect(result.json().data).toEqual(['rep@example.test']);
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
+      where:{tenantId:'ten_test',isActive:true,emailVerified:true,identitySyncPending:false,
+        userRoles:{some:{roleId:'sales',role:{tenantId:'ten_test'}}}},select:{email:true},take:501,
+    });
+    expect(result.headers['cache-control']).toContain('no-store');
+    prisma.user.findMany.mockResolvedValue([]);
+    expect((await app.inject({method:'POST',url:'/api/v1/me/meeting-recipients',payload:{kind:'person',id:'foreign'}})).statusCode).toBe(422);
+    prisma.user.findMany.mockResolvedValue(Array(501).fill({email:'example@example.org'}));
+    expect((await app.inject({method:'POST',url:'/api/v1/me/meeting-recipients',payload:{kind:'group',id:'all'}})).statusCode).toBe(422);
+    await app.close();
+  });
+
+  it('does not expose meeting directory choices to a read-only identity', async () => {
+    const app = await createTestApp(prisma, ['activities:read']);
+    expect((await app.inject('/api/v1/me/directory?forMeeting=true')).statusCode).toBe(403);
+    expect((await app.inject('/api/v1/me/meeting-groups')).statusCode).toBe(403);
+    expect((await app.inject({method:'POST',url:'/api/v1/me/meeting-recipients',payload:{kind:'person',id:'rep'}})).statusCode).toBe(403);
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('limits the delegation picker to eligible local approvers without exposing grants', async () => {
     const app = await createTestApp(prisma);
     prisma.user.findMany.mockResolvedValue(['approver','reader','foreign'].map(id => ({

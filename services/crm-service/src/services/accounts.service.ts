@@ -256,7 +256,18 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     }
   }
 
+  async function assertArchivable(db: Pick<CrmPrisma, 'deal' | 'contact'>, tenantId: string, id: string) {
+    if (await db.deal.count({
+      where: { accountId: id, tenantId, deletedAt: null, status: { in: ['OPEN', 'WON'] } },
+    })) throw new BusinessRuleError('Account cannot be archived while open or won deals are linked');
+    if (await db.contact.count({
+      where: { accountId: id, tenantId, isActive: true, deletedAt: null },
+    })) throw new BusinessRuleError('Account cannot be archived while active contacts are linked');
+  }
+
   return {
+    assertArchivable: (tenantId: string, id: string) => assertArchivable(prisma, tenantId, id),
+
     async listAccounts(
       tenantId: string,
       filters: AccountListFilters,
@@ -663,23 +674,15 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     ): Promise<void> {
       const existing = await loadOrThrow(tenantId, id);
       if (existing.deletedAt) return;
-      const [openDealCount, activeContactCount] = await Promise.all([
-        prisma.deal.count({
-          where: { accountId: id, tenantId, status: { in: ['OPEN', 'WON'] } },
-        }),
-        prisma.contact.count({
-          where: { accountId: id, tenantId, isActive: true, deletedAt: null },
-        }),
-      ]);
-      if (openDealCount > 0) {
-        throw new BusinessRuleError('Account cannot be archived while open or won deals are linked');
-      }
-      if (activeContactCount > 0) {
-        throw new BusinessRuleError('Account cannot be archived while active contacts are linked');
-      }
-      await prisma.account.update({
-        where: { id },
-        data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
+      await prisma.$transaction(async tx => {
+        // A linked-record restore uses this same parent lock before it can
+        // reactivate a contact or deal. Check dependencies only after locking.
+        await tx.$executeRaw`SELECT id FROM "Account" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+        await assertArchivable(tx, tenantId, id);
+        await tx.account.update({
+          where: { id, tenantId, ownerId: existing.ownerId, deletedAt: null, archiveHeldAt: null },
+          data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
+        });
       });
       await recordSingleChange(
         prisma,

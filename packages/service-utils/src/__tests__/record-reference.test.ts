@@ -1,9 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { createdReference, recordSources } from '../record-reference.js';
+import { committedReferences, createdReference, recordSources } from '../record-reference.js';
 
 const user = { tenantId: 'org', sub: 'owner' };
 const success = { success: true, data: { id: 'one', tenantId: 'org', quoteNumber: 'Q-7', name: 'private' } };
 describe('filing reference boundaries', () => {
+  it('registers only verified linked conversion results without private attributes', () => {
+    const data = {
+      leadId: 'lead-a', lead: { id: 'lead-a', tenantId: 'org' },
+      accountId: 'account-a', account: { id: 'account-a', code: 'ERP-1', name: 'private' },
+      contactId: 'contact-a', contact: { id: 'contact-a', email: 'private@example.test' },
+    };
+    const convert = (changes = {}, status = 200) => committedReferences('crm-service', status,
+      '/api/v1/leads/lead-a/convert', user, { success: true, data: { ...data, ...changes } });
+    expect(convert().map(row => row.entityType)).toEqual(['LEAD', 'ACCOUNT', 'CONTACT']);
+    const withDeal = convert({ deal: { id: 'deal-a' }, dealId: 'deal-a' });
+    expect(withDeal).toHaveLength(4);
+    expect(withDeal[1]).toMatchObject({ entityType: 'ACCOUNT', sourceCode: 'ERP-1', entityId: 'account-a' });
+    expect(withDeal[3]).toMatchObject({ entityType: 'DEAL', entityId: 'deal-a' });
+    expect(JSON.stringify(withDeal)).not.toContain('private');
+    expect(convert({ leadId: 'another' })).toEqual([]);
+    expect(convert({ account: { id: 'account-a', tenantId: 'other' } })).toEqual([]);
+    expect(convert({ contactId: 'other' })).toEqual([]);
+    expect(convert({ deal: { id: 'd', deletedAt: 'archived' }, dealId: 'd' })).toEqual([]);
+    expect(convert({}, 202)).toEqual([]);
+  });
+  it('maps company aliases and new deal actions to their canonical record types', () => {
+    const create = (path: string) => committedReferences('crm-service', 201, '/api/v1/' + path, user, success);
+    expect(create('companies')).toMatchObject([{ entityType: 'ACCOUNT', entityId: 'one' }]);
+    expect(create('deals/original/clone')).toMatchObject([{ entityType: 'DEAL', entityId: 'one' }]);
+    expect(create('deals/original/convert-to-renewal')).toMatchObject([{ entityType: 'DEAL', entityId: 'one' }]);
+    expect(create('deals/one/clone')).toEqual([]);
+  });
   it('sends the source number without private record attributes', () => {
     expect(createdReference('finance-service', '/api/v1/quotes', user, success)).toEqual({
       tenantId: 'org',

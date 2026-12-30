@@ -35,6 +35,23 @@ it('updates without resetting pricing rules, custom fields or price tiers', () =
   for (const key of ['pricingRules', 'customFields', 'priceTiers']) expect(change.data).not.toHaveProperty(key);
 });
 
+it('edits only the default price floor, preserving tier limits and promotion rules', () => {
+  const rules = [{ type: 'BOGO' }, { type: 'FLOOR', floors: { DEFAULT: 60, SMB: 70 } }];
+  render(<ProductEditor product={{ id: 'p', sku: 'PUMP', name: 'Pump', currency: 'USD',
+    type: 'PHYSICAL', listPrice: '100', pricingRules: rules, taxable: true, isActive: true }} />);
+  const minimum = screen.getByLabelText('Default minimum price');
+  expect(minimum).toHaveValue(60);
+  fireEvent.change(minimum, { target: { value: '101' } });
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(screen.getByRole('alert')).toHaveTextContent('cannot exceed');
+  fireEvent.change(minimum, { target: { value: '62.50' } });
+  fireEvent.click(screen.getByLabelText('Taxable'));
+  fireEvent.click(screen.getByLabelText('Active in catalog'));
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(update.mock.calls.at(-1)?.[0].data).toMatchObject({ type: 'PHYSICAL', isActive: false, taxable: false,
+    pricingRules: [{ type: 'BOGO' }, { type: 'FLOOR', floors: { DEFAULT: 62.5, SMB: 70 } }] });
+});
+
 it('preserves existing metadata when changing sales dates',()=>{
   render(<ProductEditor product={{ id:'abc',name:'Plan',sku:'S',currency:'USD',listPrice:'5',customFields:{support:'priority'} }}/>);
   fireEvent.change(screen.getByLabelText('Sales start'),{target:{value:'2030-02-01'}});

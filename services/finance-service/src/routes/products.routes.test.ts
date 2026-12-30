@@ -90,6 +90,31 @@ describe('products routes', () => {
     expect(body.success).toBe(true);
   });
 
+  it('enforces base currency, cost precision, price floors and sales dates on the catalog API', async () => {
+    const app = createTestApp(prisma);
+    const url = '/api/v1/products';
+    const base = { sku: 'FILT', name: 'Filter', currency: 'USD', listPrice: 90, type: 'PHYSICAL', taxable: false,
+      cost: 45.125, pricingRules: [{ type: 'FLOOR', floors: { DEFAULT: 70, SMB: 80 } }] };
+    prisma.product.create.mockImplementation(async ({ data }) => data);
+    try {
+      for (const change of [
+        { listPrice: 80.125 }, { cost: 45.1234 }, { listPrice: 79 }, { pricingRules: [{ type: 'FLOOR', floors: { DEFAULT: -1 } }] },
+        { customFields: { salesStart: '2030-01-01', salesEnd: '2029-12-31' } },
+      ]) {
+        expect((await app.inject({ method: 'POST', url, payload: { ...base, ...change } })).statusCode).toBe(422);
+      }
+      expect(prisma.product.create).not.toHaveBeenCalled();
+      const result = await app.inject({ method: 'POST', url, payload: base });
+      expect(result.statusCode, result.body).toBe(201);
+      expect(result.json().data).toMatchObject({ taxable: false, type: 'PHYSICAL', pricingRules: base.pricingRules });
+      prisma.product.findFirst.mockResolvedValue({ ...base, customFields: { salesStart: '2031-02-01' } });
+      const edit = (payload: object) => app.inject({ method: 'PATCH', url: url + '/' + PRODUCT_ID, payload });
+      expect((await edit({ listPrice: 50 })).statusCode).toBe(422);
+      expect((await edit({ customFields: { salesEnd: '2030-01-01' } })).statusCode).toBe(422);
+      expect(prisma.product.update).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it('GET /api/v1/products/:id returns product', async () => {
     const app = createTestApp(prisma);
     prisma.product.findFirst.mockResolvedValue(productFactory({ id: PRODUCT_ID }));

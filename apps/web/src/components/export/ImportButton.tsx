@@ -16,7 +16,8 @@ interface ImportButtonProps {
 export function ImportButton({ module, onImported }: ImportButtonProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const canImport=useAuthStore(s=>s.hasPermission('data:import') && s.hasPermission(module+':create'));
+  const destination = module === 'tasks' ? 'activities' : module;
+  const canImport = useAuthStore(s => s.hasPermission('data:import') && s.hasPermission(destination + ':create'));
   if (!canImport) return null;
   return (
     <>

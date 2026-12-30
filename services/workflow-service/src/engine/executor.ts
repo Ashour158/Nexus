@@ -1,3 +1,4 @@
+import { planBranches } from './branch-plan.js';
 import { intentWriter } from './notification-intent.js';
 import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
@@ -104,6 +105,7 @@ export class WorkflowExecutor {
     );
 
     try {
+      const continuation = planBranches(nodes, edges);
       while (currentNodeId) {
         const node = nodeById.get(currentNodeId);
         if (!node) {
@@ -181,12 +183,13 @@ export class WorkflowExecutor {
         if (result.nextNodeId !== undefined) {
           currentNodeId = result.nextNodeId;
         } else {
-          // Follow unconditional outgoing edge; if multiple exist, pick first
+          // For independent paths the continuation below advances between branches.
           const outgoing = edges.filter((e) => e.from === node.id);
           const edge = outgoing.find((e) => !e.condition) ?? outgoing[0];
           currentNodeId = edge?.to ?? null;
         }
 
+        currentNodeId ??= continuation.get(node.id) ?? null;
         await this.prisma.workflowExecution.update({
           where: { id: execution.id },
           data: { currentNodeId },

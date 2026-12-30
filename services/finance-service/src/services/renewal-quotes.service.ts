@@ -4,7 +4,7 @@ import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 import { checkDocumentCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
-import { allocateDocumentNumber } from '../lib/document-sequence.js';
+import { allocateQuoteNumber } from './quote-numbering.js';
 
 export const termsBody = z.object({
   renewalNoticeDays: z.number().int().min(0).max(3650),
@@ -139,8 +139,7 @@ export async function generateRenewal(
     const taxAmount = new Money(subtotal).times(fraction).toFixed(scale);
     const total = new Money(subtotal).plus(taxAmount).toFixed(scale);
     check(new Money(total).gt(0), 'Renewal requires a positive contract value.');
-    const year = now.getUTCFullYear();
-    const sequence = await allocateDocumentNumber(tx, tenantId, 'renewal-quote', String(year));
+    const quoteNumber = await allocateQuoteNumber(tx, tenantId, now.getUTCFullYear());
     const name = 'Renewal · ' + contract.name;
     const line = {
       id: contract.id, productName: contract.name, description: name, quantity: 1,
@@ -152,7 +151,7 @@ export async function generateRenewal(
     const quote = await tx.quote.create({ data: {
       tenantId, accountId: contract.accountId, ownerId: contract.ownerId, dealId: contract.renewalDealId,
       renewalContractId: id, renewalFor: end, currency: contract.currency, name,
-      quoteNumber: 'REN-' + year + '-' + String(sequence).padStart(6, '0'), status: 'DRAFT',
+      quoteNumber, status: 'DRAFT',
       validUntil, expiresAt: validUntil, total, subtotal, taxAmount, lineItems: [line], terms: contract.terms,
       // Require review and repricing before any outbound communication.
       approvalRequired: true, requiredApprovalLevel: 1,

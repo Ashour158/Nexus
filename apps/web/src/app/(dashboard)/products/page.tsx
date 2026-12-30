@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { useProducts, useDeleteProduct, type Product } from '@/hooks/use-products';
 import { useQuery } from '@tanstack/react-query';
-import { Boxes, CheckCircle2, Factory, Layers, Package, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Boxes, CheckCircle2, Factory, Layers, Package, Pencil, Plus, PauseCircle } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/crm';
 
 import { currencyPrices } from './currency-prices';
+import { currencyDigits } from '@/lib/currency';
 import { Kits, useKits } from './kit-editor';
 type Vendor = {
   id: string;
@@ -50,6 +51,7 @@ function ProductCatalog() {
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const [activity, setActivity] = useState('all');
   const [tab, setTab] = useState<'products' | 'kits' | 'vendors'>('products');
 
   const canCreate = hasPermission('products:create');
@@ -61,7 +63,7 @@ function ProductCatalog() {
   const authHeaders = (): Record<string, string> =>
     token ? { Authorization: `Bearer ${token}` } : {};
 
-  const productsQuery = useProducts({ page, search, limit: 25 });
+  const productsQuery = useProducts({ page, search, limit: 25, isActive: activity === 'all' ? undefined : activity === 'active' });
   const kitsQuery = useKits();
   const vendorsQuery = useQuery({
     queryKey: ['vendors'],
@@ -100,7 +102,7 @@ function ProductCatalog() {
         }
         metrics={
           <CRMMetricGrid>
-            <CRMMetricCard icon={Boxes} label="Products" value={productsQuery.data?.total ?? 0} note={search ? "matching products" : "in catalog"} />
+            <CRMMetricCard icon={Boxes} label="Products" value={productsQuery.data?.total ?? 0} note={search || activity !== 'all' ? "matching products" : "in catalog"} />
             <CRMMetricCard icon={CheckCircle2} label="Active" value={activeProducts} note="on this page" tone="emerald" />
             <CRMMetricCard icon={Layers} label="Kits" value={kits.length} note="bundled offers" tone="orange" />
             <CRMMetricCard icon={Factory} label="Vendors" value={vendors.length} note="supplying partners" tone="amber" />
@@ -118,11 +120,17 @@ function ProductCatalog() {
             { value: 'vendors', label: 'Vendors', icon: Factory },
           ]}
         />
-        {tab === 'products' && (
+        {tab === 'products' && <>
+          <select aria-label="Catalog status" className="rounded-md border border-outline-variant bg-surface p-2 text-sm"
+            value={activity} onChange={event => { setActivity(event.target.value); setPage(1); }}>
+            <option value="all">All products</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
           <input type="search" aria-label="Search products" placeholder="Search by name or SKU" value={search}
             onChange={e => { setSearch(e.target.value); setPage(1); }}
             className="rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm" />
-        )}
+        </>}
       </CRMToolbar>
 
       {tab === 'products' ? (
@@ -162,6 +170,9 @@ function ProductCatalog() {
                     <td className="px-3 py-2">
                       <div>
                         <Link className="font-medium text-primary hover:underline" href={'/products/' + p.id}>{p.name}</Link>
+                        <p className="text-xs text-on-surface-variant">
+                          {p.type} · {p.taxable ? 'Taxable' + (p.taxCode ? ' · ' + p.taxCode : '') : 'Non-taxable'}
+                        </p>
                         {p.nameAr ? (
                           <span className="mt-0.5 block text-xs text-on-surface-variant" dir="rtl" lang="ar">
                             {p.nameAr}
@@ -171,7 +182,7 @@ function ProductCatalog() {
                     </td>
                     <td className="px-3 py-2">{p.sku}</td>
                     <td className="px-3 py-2">
-                      {p.currency} {Number(p.listPrice ?? 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 3})}
+                      {p.currency} {Number(p.listPrice ?? 0).toLocaleString(undefined, {minimumFractionDigits: currencyDigits(p.currency), maximumFractionDigits: 3})}
                       {currencyPrices(p).map(price => <span key={price.currency} className="block text-xs text-on-surface-variant">
                         {price.currency} {price.listPrice.toLocaleString(undefined,{maximumFractionDigits:3})}
                         {price.salesStart && ' · from ' + price.salesStart}{price.salesEnd && ' · through ' + price.salesEnd}
@@ -179,8 +190,10 @@ function ProductCatalog() {
                     </td>
                     <td className="px-3 py-2">
                       <CRMStatusBadge tone={(p.isActive ?? true) ? 'emerald' : 'slate'}>
-                        {(p.isActive ?? true) ? 'Active' : 'Archived'}
+                        {(p.isActive ?? true) ? 'Active' : 'Inactive'}
                       </CRMStatusBadge>
+                      {typeof p.customFields?.salesStart === 'string' && p.customFields.salesStart && <p className="text-xs">From {p.customFields.salesStart}</p>}
+                      {typeof p.customFields?.salesEnd === 'string' && p.customFields.salesEnd && <p className="text-xs">Through {p.customFields.salesEnd}</p>}
                     </td>
                     {canUpdate || canDelete ? (
                       <td className="px-3 py-2">
@@ -194,13 +207,13 @@ function ProductCatalog() {
                               <Pencil className="h-4 w-4" />
                             </button>
                           ) : null}
-                          {canDelete ? (
+                          {canDelete && p.isActive !== false ? (
                             <button
                               onClick={() => setDeleting(p)}
-                              aria-label={`Delete ${p.name}`}
+                              aria-label={`Deactivate ${p.name}`}
                               className="rounded p-1.5 text-error hover:bg-error-container hover:text-error"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <PauseCircle className="h-4 w-4" />
                             </button>
                           ) : null}
                         </div>
@@ -213,7 +226,7 @@ function ProductCatalog() {
                     <td colSpan={5}>
                       <CRMEmptyState
                         icon={Package}
-                        title={search ? "No matching products" : "No products yet"}
+                        title={search || activity !== 'all' ? "No matching products" : "No products yet"}
                         description="Build your catalog so quotes and orders can reference priced items."
                         action={
                           canCreate ? (
@@ -291,17 +304,17 @@ function ProductCatalog() {
       <Modal
         open={deleting !== null}
         onClose={() => setDeleting(null)}
-        title="Delete product"
+        title="Deactivate product"
         size="sm"
       >
         <div className="space-y-4">
           <p className="text-sm text-on-surface-variant">
-            Are you sure you want to delete <span className="font-medium text-on-surface">{deleting?.name}</span>?
-            This action cannot be undone.
+            Deactivate <span className="font-medium text-on-surface">{deleting?.name}</span> for new quotes?
+            Existing quotes keep their prices. A catalog editor can reactivate this item.
           </p>
           {deleteMutation.isError ? (
             <p className="rounded-lg bg-error-container px-3 py-2 text-sm text-error">
-              Could not delete this product.
+              Could not deactivate this product.
             </p>
           ) : null}
           <div className="flex justify-end gap-2">
@@ -311,9 +324,9 @@ function ProductCatalog() {
             <Button
               variant="danger"
               isLoading={deleteMutation.isPending}
-              onClick={() => deleting && deleteMutation.mutate(deleting.id, { onSuccess: () => { setDeleting(null); if (products.length === 1 && page > 1) setPage(page - 1); } })}
+              onClick={() => deleting && deleteMutation.mutate(deleting.id, { onSuccess: () => { setDeleting(null); if (activity === 'active' && products.length === 1 && page > 1) setPage(page - 1); } })}
             >
-              Delete
+              Deactivate
             </Button>
           </div>
         </div>

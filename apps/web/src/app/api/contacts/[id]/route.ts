@@ -83,6 +83,7 @@ export async function PATCH(
     headers: {
       'Content-Type': 'application/json',
       Authorization: auth ?? '',
+      ...(req.headers.has('if-match') && { 'If-Match': req.headers.get('if-match')! }),
       'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
     },
     body: JSON.stringify(body),

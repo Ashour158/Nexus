@@ -1,5 +1,6 @@
 'use client';
 import { memberLabel } from '@/lib/member-label';
+import { recordUnavailable } from '@/lib/finance-read';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
@@ -167,6 +168,15 @@ export default function ContactsPage(): ReactElement {
   const createContact = useCreateContact();
   const updateContact = useUpdateContact();
   const deleteContact = useDeleteContact();
+  const accessChanged = recordUnavailable(updateContact.error);
+  useEffect(() => {
+    if (!accessChanged) return;
+    setActive(null);
+    setDrawerMode(null);
+    setDraft(EMPTY_DRAFT);
+    setFieldErrors({});
+    setSelectedIds([]);
+  }, [accessChanged]);
 
   const contacts = useMemo(() => contactsQuery.data?.data ?? [], [contactsQuery.data?.data]);
   const visibleIds = useMemo(() => new Set(contacts.map(row => row.id)), [contacts]);
@@ -255,7 +265,8 @@ export default function ContactsPage(): ReactElement {
       notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
-    await updateContact.mutateAsync({ id, data: result.data });
+    const row = contacts.find(contact => contact.id === id);
+    await updateContact.mutateAsync({ id, data: result.data, revision: row && String(row.updatedAt) });
   }
   const canDelete = hasPermission('contacts:delete');
 
@@ -373,8 +384,12 @@ export default function ContactsPage(): ReactElement {
 
     if (drawerMode === 'edit' && active) {
       updateContact.mutate(
-        { id: active.id, data: mutationPayload },
-        { onSuccess: () => setDrawerMode(null) }
+        { id: active.id, data: mutationPayload, revision: String(active.updatedAt) },
+        { onSuccess: () => {
+          setDrawerMode(null);
+          setActive(null);
+          setDraft(EMPTY_DRAFT);
+        } }
       );
     } else {
       if (!accountId || !ownerId) {
@@ -402,6 +417,12 @@ export default function ContactsPage(): ReactElement {
 
   return (
     <CRMModuleShell className="space-y-6">
+      {accessChanged && <div role="alert" className="rounded-lg border border-outline-variant bg-surface p-4 text-sm">
+        {uiLabel("Contact access changed. The owner or sharing permissions may have changed. Your edit was not saved.")}
+        <button type="button" onClick={() => updateContact.reset()} className="ms-3 text-primary underline">
+          {uiLabel("Dismiss")}
+        </button>
+      </div>}
       <CRMPageHeader
         eyebrow={uiLabel("Relationships")}
         icon={Users}

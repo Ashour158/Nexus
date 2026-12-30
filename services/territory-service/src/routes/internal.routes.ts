@@ -50,8 +50,7 @@ export async function registerTerritoryInternalRoutes(
 
       /**
        * B6 assignment resolver (criteria-JSON rules). Given an entity's fields,
-       * return the winning `{ territoryId, ownerId }`. Read-only (no persistence,
-       * no event) so crm-service can call it inline on lead/deal create. tenantId
+       * return the winning `{ territoryId, ownerId }`. Reserves a rotation slot, without emitting an event, so crm-service can call it inline on lead/deal create. tenantId
        * must agree with the authenticated request header.
        */
       r.post('/internal/territories/assign', async (req, reply) => {

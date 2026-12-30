@@ -1,6 +1,6 @@
-import { catalogPrices, productAvailability } from './product-window.js';
+import { catalogPrices, productAvailability, validatePrimaryPrice } from './product-window.js';
 import type { PaginatedResult } from '@nexus/shared-types';
-import { ConflictError, NotFoundError } from '@nexus/service-utils';
+import { checkPermission, ConflictError, NotFoundError, PERMISSIONS } from '@nexus/service-utils';
 import type {
   CreateProductInput,
   ProductListQuery,
@@ -12,6 +12,21 @@ import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 
 export type ProductWithTiers = Prisma.ProductGetPayload<{ include: { priceTiers: true } }>;
+
+// Apply the same projection after cache lookup and on federated reads.
+export function catalogView(product: Product, permissions: string[]) {
+  if (checkPermission(permissions, PERMISSIONS.PRODUCTS.UPDATE)) return product;
+  const fields = product.customFields;
+  const prices = fields && typeof fields === 'object' && !Array.isArray(fields) ? fields.currencyPrices : undefined;
+  const pricingRules = Array.isArray(product.pricingRules) ? product.pricingRules.filter(rule =>
+    rule && typeof rule === 'object' && !Array.isArray(rule) && rule.type !== 'FLOOR') : [];
+  const visible = { ...product, cost: null, pricingRules };
+  if (!Array.isArray(prices) || !fields || typeof fields !== 'object' || Array.isArray(fields)) return visible;
+  return { ...visible, customFields: { ...fields, currencyPrices: prices.flatMap(row =>
+    row && typeof row === 'object' && !Array.isArray(row) ? [{
+      currency: row.currency, listPrice: row.listPrice, salesStart: row.salesStart, salesEnd: row.salesEnd,
+    }] : []) } };
+}
 
 type ProductListFilters = Omit<
   ProductListQuery,
@@ -97,6 +112,7 @@ export function createProductsService(prisma: FinancePrisma) {
       data: CreateProductInput
     ): Promise<ProductWithTiers> {
       productAvailability(data.customFields);
+      validatePrimaryPrice(data.currency, data.listPrice, data.cost, data.pricingRules);
       catalogPrices(data.customFields, data.currency);
       const existing = await prisma.product.findFirst({
         where: { tenantId, sku: data.sku },
@@ -145,6 +161,10 @@ export function createProductsService(prisma: FinancePrisma) {
     ): Promise<ProductWithTiers> {
       productAvailability(data.customFields);
       const existing = await loadOrThrow(tenantId, id);
+      if (data.currency !== undefined || data.listPrice !== undefined || data.cost !== undefined || data.pricingRules !== undefined) {
+        validatePrimaryPrice(data.currency ?? existing.currency, data.listPrice ?? Number(existing.listPrice),
+          data.cost ?? (existing.cost == null ? null : Number(existing.cost)), data.pricingRules ?? existing.pricingRules);
+      }
       const stored = existing.customFields && typeof existing.customFields === 'object' && !Array.isArray(existing.customFields)
         ? existing.customFields : {};
       // A metadata-only import must not remove currency prices. An explicit
@@ -218,7 +238,7 @@ export function createProductsService(prisma: FinancePrisma) {
     /** Soft-deletes by setting `isActive=false`. */
     async deleteProduct(tenantId: string, id: string): Promise<void> {
       await loadOrThrow(tenantId, id);
-      await prisma.product.update({ where: { id }, data: { isActive: false } });
+      await prisma.product.update({ where: { id, tenantId }, data: { isActive: false } });
     },
 
     async listActiveProducts(tenantId: string): Promise<Product[]> {

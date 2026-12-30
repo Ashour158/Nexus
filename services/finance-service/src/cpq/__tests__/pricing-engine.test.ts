@@ -180,6 +180,14 @@ describe('CpqPricingEngine.calculate', () => {
     await expect(engine.calculate(baseReq as never)).rejects.toThrow();
   });
 
+  it('keeps a free service finite under prepaid terms and rejects an impossible price floor', async () => {
+    const {engine} = makeEngine({products:[{id:'p1', listPrice:0, taxable:false}]});
+    const quote = await engine.calculate({...baseReq, paymentTerms:'PREPAID'} as never);
+    expect(quote.items[0]).toMatchObject({discountPercent:0,unitPrice:0,taxAmount:0,total:0});
+    const bad = makeEngine({products:[{id:'p1', listPrice:0, pricingRules:[{type:'FLOOR',floors:{DEFAULT:10}}]}]});
+    await expect(bad.engine.calculate(baseReq as never)).rejects.toThrow(/minimum/);
+  });
+
   it('applies STRATEGIC tier 25% discount', async () => {
     const { engine } = makeEngine({
       products: [{ id: 'p1', listPrice: 1000 }],

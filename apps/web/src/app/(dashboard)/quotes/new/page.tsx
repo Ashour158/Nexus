@@ -18,13 +18,12 @@ import { formatCurrency, parseDecimal } from '@/lib/format';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
 import { priceIn } from '../../products/currency-prices';
 import { currencyDigits } from '@/lib/currency';
-import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
+import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, quoteLineIssues, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
 import { KitPicker } from '../../products/kit-editor';
 import { useProducts } from '@/hooks/use-products';
 import { useCpqPrice, useCreateQuote, type DeskEstimateSource } from '@/hooks/use-quotes';
 import { cn } from '@/lib/cn';
-import { notify } from '@/lib/toast';
 import type { CreateQuoteInput } from '@nexus/validation';
 
 interface DealRef {
@@ -114,7 +113,13 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   const [selectedCurrency, setSelectedCurrency] = useState('USD');
   const [selectedContactId, setSelectedContactId] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  const [lineErrors, setLineErrors] = useState<Record<string, string>>({});
+  const lineErrors = quoteLineIssues(lineItems, selectedCurrency);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (previousStep.current !== step) heading.current?.focus();
+    previousStep.current = step;
+  }, [step]);
   const [uiArabic, setUiArabic] = useState(false);
 
   useEffect(() => {
@@ -268,7 +273,8 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
     tenantId: '', ...pricingScope, dealId: selectedDealId, accountId: selectedDeal?.accountId ?? '',
     currency: selectedCurrency, paymentTerms, appliedPromos, items: pricedItems,
   };
-  const pricingResult = JSON.stringify(cpqPrice.variables) === JSON.stringify(request) ? cpqPrice.data : undefined;
+  const pricingResult = !Object.keys(lineErrors).length && JSON.stringify(cpqPrice.variables) === JSON.stringify(request)
+    ? cpqPrice.data : undefined;
 
 
   function addProduct(product: {
@@ -282,7 +288,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
       const existing = prev.find((l) => !l.fromDeal && l.productId === product.id);
       if (existing) {
         return prev.map((l) =>
-          l === existing ? { ...l, quantity: l.quantity + quantity } : l
+          l === existing ? { ...l, quantity: l.quantity + quantity, enteredQuantity: undefined } : l
         );
       }
       const list = parseDecimal(product.listPrice);
@@ -302,17 +308,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
 
   async function calculatePrice() {
     if (!selectedDeal) return;
-    const errors: Record<string, string> = {};
-    lineItems.forEach((line) => {
-      if (line.quantity <= 0) errors[`${line.key}-quantity`] = 'Quantity must be at least 1';
-      if (line.unitPrice < 0) errors[`${line.key}-unitPrice`] = 'Unit price cannot be negative';
-    });
-    if (Object.keys(errors).length > 0) {
-      setLineErrors(errors);
-      notify.error('Validation error', Object.values(errors)[0]);
-      throw new Error('Check line quantities and prices.');
-    }
-    setLineErrors({});
+    if (Object.keys(lineErrors).length) throw new Error('Check line quantities and prices.');
     await cpqPrice.mutateAsync(request);
   }
 
@@ -326,7 +322,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
   const buyer = contactsForAccountQuery.data?.data.find(contact => contact.id === selectedContactId);
   const canNextFrom0 = Boolean(!missingTemplate && (!desk?.source.contactId || desk.source.contactId === selectedContactId) && selectedDeal && supported && products.isSuccess &&
     buyer);
-  const canNextFrom1 = lineItems.length > 0;
+  const canNextFrom1 = lineItems.length > 0 && !Object.keys(lineErrors).length;
 
   function primaryNext() {
     if (step === 0 && !canNextFrom0) return;
@@ -358,6 +354,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
           <li key={s.id}>
             <button
               type="button"
+              aria-current={i === step ? 'step' : undefined}
               onClick={() => setStep(i)} disabled={i > step || cpqPrice.isPending}
               className={cn(
                 'flex items-center gap-2 rounded-lg border px-3 py-2 text-start text-sm transition',
@@ -392,7 +389,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
 
       {step === 0 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">Deal</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Deal</h2>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <FormField label="Search deals">
               {({ id }) => (
@@ -532,11 +529,12 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
 
       {step === 1 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">Line items</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Line items · {currency}</h2>
           <KitPicker currency={currency} add={addProduct}/>
           <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-center">
             <Input
               placeholder="Search product..."
+              aria-label="Search products"
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
               className="md:max-w-md"
@@ -586,14 +584,16 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         type="number"
                         min={1}
                         aria-label={`Quantity for ${line.productName}`}
-                        value={line.quantity}
+                        invalid={!!lineErrors[line.key + '-quantity']}
+                        aria-describedby={lineErrors[line.key + '-quantity'] ? line.key + '-quantity' : undefined}
+                        value={line.enteredQuantity ?? line.quantity}
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
                               l.key === line.key
                                 ? {
                                     ...l,
-                                    quantity: Math.max(1, Math.trunc(Number(e.target.value)) || 1),
+                                    quantity: Number(e.target.value), enteredQuantity: e.target.value,
                                   }
                                 : l
                             )
@@ -602,7 +602,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         className="ms-auto w-20 text-end"
                       />
                       {lineErrors[`${line.key}-quantity`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-quantity`]}</p>
+                        <p id={line.key + '-quantity'} role="alert" className="mt-1 text-xs text-error">{lineErrors[`${line.key}-quantity`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
@@ -614,14 +614,16 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         min={0}
                         step={10 ** -currencyDigits(currency)}
                         aria-label={`Unit price for ${line.productName}`}
-                        value={line.unitPrice}
+                        invalid={!!lineErrors[line.key + '-unitPrice']}
+                        aria-describedby={lineErrors[line.key + '-unitPrice'] ? line.key + '-unitPrice' : undefined}
+                        value={line.enteredPrice ?? line.unitPrice}
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
                               l.key === line.key
                                 ? {
                                     ...l,
-                                    unitPrice: Math.max(0, Number(e.target.value) || 0),
+                                    unitPrice: Number(e.target.value), enteredPrice: e.target.value,
                                   }
                                 : l
                             )
@@ -630,11 +632,11 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         className="ms-auto w-28 text-end"
                       />
                       {lineErrors[`${line.key}-unitPrice`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-unitPrice`]}</p>
+                        <p id={line.key + '-unitPrice'} role="alert" className="mt-1 text-xs text-error">{lineErrors[`${line.key}-unitPrice`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
-                      {line.listPrice > 0
+                      {lineErrors[line.key + '-unitPrice'] ? '—' : line.listPrice > 0
                         ? Math.max(
                             0,
                             Math.min(
@@ -645,12 +647,14 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         : '0.0'}
                     </td>
                     <td className="px-3 py-2 text-end">
-                      {formatCurrency(line.quantity * line.unitPrice, currency)}
+                      {lineErrors[line.key + '-quantity'] || lineErrors[line.key + '-unitPrice'] ? '—' :
+                        formatCurrency(line.quantity * line.unitPrice, currency)}
                     </td>
                     <td className="px-3 py-2 text-end">
                       <Button
                         type="button"
                         variant="destructive"
+                        aria-label={'Remove ' + line.productName}
                         onClick={() =>
                           setLineItems((prev) =>
                             prev.filter((l) => l.key !== line.key)
@@ -677,7 +681,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
 
       {step === 2 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">CPQ pricing</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">CPQ pricing · {currency}</h2>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <FormField label="Payment terms">
               {({ id }) => (
@@ -819,7 +823,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
       {step === 3 ? (
         <section className="space-y-4">
           <div className="rounded-lg border border-outline-variant bg-surface p-4">
-            <h2 className="text-sm font-semibold text-on-surface">Review</h2>
+            <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Review · {currency}</h2>
             {pricingResult?.taxWarnings?.map(warning => <p key={warning} role="alert" className="mt-2 text-sm text-amber-800">
               {warning} Check the buyer’s tax region and applicable rate before creating this quote.
             </p>)}
@@ -869,13 +873,23 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
               <div><dt className="text-on-surface-variant">Buyer</dt><dd>{[buyer?.firstName, buyer?.lastName].filter(Boolean).join(' ') || buyer?.email || 'Review buyer'}</dd></div>
               <div><dt className="text-on-surface-variant">Template</dt><dd>{chosenTemplate?.name || (missingTemplate ? 'Unavailable' : 'Workspace default')}</dd></div>
             </dl>
-            <ul className="mb-3 divide-y border-y">
-              {lineItems.map(line => <li key={line.key} className="flex justify-between gap-4 py-2">
-                <span>{line.productName}</span><span>{line.quantity} × {formatCurrency(line.unitPrice, currency)} requested</span>
+            <ul aria-label="Calculated quote lines" className="mb-3 divide-y border-y">
+              {pricingResult?.items?.map((line, index) => <li key={index} className="flex flex-wrap justify-between gap-2 py-2">
+                <span>{line.productName}</span>
+                <span>{line.quantity} × {formatCurrency(line.unitPrice, currency)}</span>
+                <span>Net {formatCurrency(line.total, currency)}</span>
+                <span>Tax {line.taxPercent}% · {formatCurrency(line.taxAmount, currency)}</span>
               </li>)}
             </ul>
+            {pricingResult && <>
+              <p>Discount {formatCurrency(pricingResult.totals.discountAmount, currency)} · Tax {formatCurrency(pricingResult.totals.taxAmount, currency)}</p>
+              {pricingResult.baseCurrency && pricingResult.baseTotal != null && <p>
+                Base currency total · {pricingResult.baseCurrency} {formatCurrency(pricingResult.baseTotal, pricingResult.baseCurrency)}
+                {pricingResult.exchangeRate != null && ' at ' + pricingResult.exchangeRate + ' ' + pricingResult.baseCurrency + ' per ' + currency}
+              </p>}
+            </>}
             <p className="mt-1">
-              <strong>Lines:</strong> {lineItems.length} ·{' '}
+              <strong>Lines:</strong> {pricingResult?.items?.length ?? lineItems.length} ·{' '}
               <strong>Total including tax:</strong>{' '}
               {pricingResult ? formatCurrency(pricingResult.total, currency) : 'Recalculate pricing'}
             </p>

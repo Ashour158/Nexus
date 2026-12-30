@@ -156,13 +156,13 @@ it.skipIf(!url).each([true, false])('checks out a taxed renewal, recovers accept
       expect(term.totalValue.toString()).toBe('110');
       expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'contract.created' } })).toBe(1);
       await expect(contracts.updateContract(tenantId, draftId, { totalValue: 90 })).rejects.toThrow(/order terms/);
-      await expect(contracts.signContract(tenantId, draftId, { signedById: 'rep' })).rejects.toThrow(/different/);
+      await expect(contracts.signContract(tenantId, draftId, { signedById: 'rep', expectedVersion: term.version })).rejects.toThrow(/different/);
       if (signature) {
         await db.salesOrder.update({ where: { tenantId, id: order.id }, data: { status: 'CANCELLED' } });
-        await expect(contracts.signContract(tenantId, draftId, { signedById: 'finance' })).rejects.toThrow(/Reconcile/);
+        await expect(contracts.signContract(tenantId, draftId, { signedById: 'finance', expectedVersion: term.version })).rejects.toThrow(/Reconcile/);
         expect((await checkout(sent.version + 2)).statusCode).toBe(409);
       } else {
-        expect((await contracts.signContract(tenantId, draftId, { signedById: 'finance' })).status).toBe('ACTIVE');
+        expect((await contracts.signContract(tenantId, draftId, { signedById: 'finance', expectedVersion: term.version })).status).toBe('ACTIVE');
         expect(await db.outboxMessage.count({ where: { tenantId, eventType: 'contract.signed' } })).toBe(1);
         expect((await next()).json().data).toMatchObject({ id: draftId, status: 'ACTIVE' });
       }
@@ -181,6 +181,7 @@ it.skipIf(!url).each([true, false])('checks out a taxed renewal, recovers accept
     await raw.quoteESignEnvelope.deleteMany({ where });
     await raw.quoteDocument.deleteMany({ where });
     await raw.quote.deleteMany({ where });
+    await raw.quoteNumberConfig.deleteMany({ where });
     await raw.quoteTemplate.deleteMany({ where });
     await raw.quoteAutomationRule.deleteMany({ where });
     await raw.contract.deleteMany({ where });

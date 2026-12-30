@@ -1,3 +1,6 @@
+import { usageGuard } from '@nexus/service-utils';
+import { enqueueTimer } from '../services/schedule-trigger.js';
+import { createExecutionsService } from '../services/executions.service.js';
 import { randomUUID } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
 import { PrismaClient } from '../../../../node_modules/.prisma/workflow-client/index.js';
@@ -113,3 +116,72 @@ it.skipIf(!url)('previews quote conflicts and recovers a lost intent acknowledge
     await db.$disconnect();
   }
 }, 30000);
+
+it.skipIf(!url)('stores both owner reminder intents once across independent branches and a restart', async () => {
+  const raw=new PrismaClient({ datasources: { db: { url } } });
+  const db=Object.assign(raw,{$read:raw});
+  const tenantId=randomUUID();
+  try {
+    const flow=await db.workflowTemplate.create({data:{
+      tenantId,name:'Expiry reminder',trigger:'quote.expiring',isActive:true,
+      nodes:[{id:'start',type:'TRIGGER'},{id:'alert',type:'NOTIFY',config:{message:'Review {{trigger.quoteNumber}}'}},
+        {id:'mail',type:'EMAIL',config:{recipientIdField:'ownerId',subject:'Check {{trigger.quoteNumber}}',body:'Follow up with buyer'}}],
+      edges:[{from:'start',to:'alert'},{from:'start',to:'mail'}],
+    }});
+    const execution=await db.workflowExecution.create({data:{
+      tenantId,workflowId:flow.id,status:'RUNNING',triggerType:'quote.expiring',
+      triggerPayload:{quoteNumber:'QT-042',ownerId:'rep',quoteId:'quote-42'},
+    }});
+    const run=()=>new WorkflowExecutor(db,{publish:vi.fn().mockResolvedValue(undefined)} as never).run(execution.id);
+    await run();
+    await run();
+    const rows=await db.outboxMessage.findMany({where:{tenantId}});
+    expect(rows).toHaveLength(2);
+    expect(rows.map(row=>row.payload)).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel:'in_app',recipientId:'rep',body:'Review QT-042'}),
+      expect.objectContaining({channel:'email',recipientId:'rep',subject:'Check QT-042'}),
+    ]));
+    expect(await db.workflowExecution.findFirst({where:{tenantId}})).toMatchObject({status:'COMPLETED'});
+  } finally {
+    await db.outboxMessage.deleteMany({where:{tenantId}});
+    await db.workflowStep.deleteMany({where:{execution:{tenantId}}});
+    await db.workflowExecution.deleteMany({where:{tenantId}});
+    await db.workflowTemplate.deleteMany({where:{tenantId}});
+    await db.$disconnect();
+  }
+});
+
+it.skipIf(!url)('atomically reserves a due slot and recovers a scheduling worker lost before dispatch',async () => {
+  const raw = new PrismaClient({datasources:{db:{url}}});
+  const db = Object.assign(raw,{$read:raw});
+  const tenantId = randomUUID();
+  const now = new Date(Date.now()-5000);
+  const meter = vi.spyOn(usageGuard,'check').mockRejectedValueOnce(new Error('meter unavailable')).mockResolvedValue(undefined as never);
+  const previous = task.mock.calls.length;
+  try {
+    const workflow = await db.workflowTemplate.create({data:{
+      tenantId,name:'Daily',trigger:'schedule.cron',triggerConditions:{schedule:{intervalMinutes:10}},
+      nodes:[{id:'call',type:'CREATE_TASK'}],edges:[],isActive:true,nextRunAt:now,
+    }});
+    const service = () => createExecutionsService(db, {publish:vi.fn().mockResolvedValue(undefined)} as never);
+    const enqueue = () => enqueueTimer(db,service(),tenantId,workflow,now);
+    await expect(enqueue()).rejects.toThrow('meter unavailable');
+    expect((await db.workflowTemplate.findUniqueOrThrow({where:{id:workflow.id}})).nextRunAt).toEqual(now);
+    const both = await Promise.all([enqueue(),enqueue()]);
+    expect(both.filter(Boolean)).toHaveLength(1);
+    const queued = await db.workflowExecution.findFirstOrThrow({where:{tenantId,status:'PAUSED',resumeAt:{lte:new Date()}}});
+    expect(await db.workflowExecution.count({where:{tenantId}})).toBe(1);
+    expect(meter.mock.calls[0]?.[2]).toEqual(meter.mock.calls[1]?.[2]);
+    expect(meter).toHaveBeenCalledTimes(2);
+    // A different worker finds the durable queued row. Only one may dispatch it.
+    await Promise.all([service().resumeDueExecution(queued.id),service().resumeDueExecution(queued.id)]);
+    expect(task.mock.calls.length-previous).toBe(1);
+    expect((await db.workflowExecution.findUniqueOrThrow({where:{id:queued.id}})).status).toBe('COMPLETED');
+  } finally {
+    meter.mockRestore();
+    await db.workflowStep.deleteMany({where:{execution:{tenantId}}});
+    await db.workflowExecution.deleteMany({where:{tenantId}});
+    await db.workflowTemplate.deleteMany({where:{tenantId}});
+    await db.$disconnect();
+  }
+});

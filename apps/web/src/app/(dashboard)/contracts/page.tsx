@@ -37,12 +37,16 @@ import { useAuthStore } from '@/stores/auth.store';
 import { formatCurrency, formatDate } from '@/lib/format';
 import SendForSignature from '@/components/esign/SendForSignature';
 import { ContractSettlementDialog, type RenewalContract } from '@/components/finance/ContractSettlementDialog';
+import { ContractReview } from './contract-review';
 import { ExportButton } from '@/components/export/ExportButton';
 
 const contractCurrencies = ['USD','EUR','GBP','EGP','AED','SAR','QAR','KWD'];
-interface Contract extends RenewalContract {
+export interface Contract extends RenewalContract {
   terms?: string | null;
-  lineItems?: {description?: string; quantity?: number}[];
+  contractNumber: string;
+  renewalTermDays: number;
+  lineItems?: { description?: string; quantity?: number; unitPrice?: string | number;
+    productId?: string; discountPercent?: number; taxPercent?: number }[];
   customFields?: {importantClauses?: string; preparedBy?: string};
   ownerId: string;
   version: number;
@@ -100,7 +104,8 @@ export default function ContractsPage(): JSX.Element {
 }
 
 function AuthorizedContractsPage(): JSX.Element {
-  return <Suspense fallback={<Skeleton className="h-48" />}><ContractsRegister /></Suspense>;
+  const actor = useAuthStore(s => JSON.stringify([s.tenantId, s.userId]));
+  return <Suspense fallback={<Skeleton className="h-48" />}><ContractsRegister key={actor} /></Suspense>;
 }
 
 function ContractsRegister(): JSX.Element {
@@ -203,16 +208,7 @@ function ContractsRegister(): JSX.Element {
     },
     onError: (err) => toast({ variant: 'error', title: 'Failed to create contract', description: err instanceof Error ? err.message : 'Unknown error' }),
   });
-  const sign = useMutation({
-    mutationFn: (id: string) => {
-      if (!userId) throw new Error('Missing user id');
-      return apiClients.finance.post(`/contracts/${id}/sign`, { signedById: userId });
-    },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['contracts'] });
-      toast({ variant: 'success', title: 'Contract signed' });
-    },
-  });
+  const [review, setReview] = useState<Contract | null>(null);
 
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -357,9 +353,9 @@ function ContractsRegister(): JSX.Element {
                     <RenewalReview contract={contract} now={now} />
                   </td>
                   <td className="space-y-2 pe-3 text-end">
-                    {canSign && contract.status === 'DRAFT' && (userId === contract.ownerId || userId === contract.customFields?.preparedBy
+                    {canSign && ['DRAFT', 'PENDING_SIGNATURE'].includes(contract.status) && (userId === contract.ownerId || userId === contract.customFields?.preparedBy
                       ? <p className="text-xs text-on-surface-variant">Another authorized signer must approve this contract.</p>
-                      : <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button>)}
+                      : <Button variant="secondary" onClick={() => setReview(contract)}>Review and sign</Button>)}
                     {canAssign && contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}
                     {canSign && contract.status === 'DRAFT' && <SendForSignature contractId={contract.id} documentName={contract.name} />}
                   </td>
@@ -369,6 +365,16 @@ function ContractsRegister(): JSX.Element {
           </table>
         )}
       </CRMTableShell>
+      {review && canSign && userId && (
+        <ContractReview contract={review} userId={userId}
+          ownerName={names.owner} accountName={names.accounts.label}
+          onClose={() => setReview(null)}
+          onSigned={() => {
+            setReview(null);
+            void qc.invalidateQueries({ queryKey: ['contracts'] });
+            toast({ variant: 'success', title: 'Contract signed' });
+          }} />
+      )}
     </CRMModuleShell>
   );
 }

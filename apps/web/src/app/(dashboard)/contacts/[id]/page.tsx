@@ -4,7 +4,7 @@ import { useI18n } from '@/i18n/provider';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Activity, Contact, Deal, PaginatedResult } from '@nexus/shared-types';
 import {
@@ -35,7 +35,9 @@ import { ComposeEmailButton } from '@/components/communications/ComposeEmailButt
 import { DetailQuickActions } from '@/components/crm/DetailQuickActions';
 import { FollowButton } from '@/components/crm/FollowButton';
 import { timelineMeta } from '@/lib/timeline-icons';
-import { useContact, useContactDeals } from '@/hooks/use-contacts';
+import { contactKeys, forgetContact, useContact, useContactDeals } from '@/hooks/use-contacts';
+import { recordUnavailable } from '@/lib/finance-read';
+import { memberLabel } from '@/lib/member-label';
 import { useRelatedAccounts, type RelatedAccount } from '@/hooks/use-account-relations';
 import { activityKeys, useActivities } from '@/hooks/use-activities';
 import { RecordReference } from '@/components/crm/record-reference';
@@ -83,25 +85,36 @@ interface TimelineResponse {
 }
 
 export default function ContactDetailPage() {
+  const contactId = useParams<{ id: string }>().id;
   const canRead = useAuthStore((s) => s.hasPermission('contacts:read'));
-  if (!canRead) {
-    return (
-      <div className="px-6 py-8">
-        <div className="rounded-lg border border-warning/30 bg-warning-container p-6 text-sm text-on-warning-container">
-          You do not have permission to view contacts.
-        </div>
-      </div>
-    );
-  }
-
-  return <ContactDetailPageContent />;
+  const [restrictedId, setRestrictedId] = useState<string>();
+  if (!canRead || restrictedId === contactId) return <ContactAccessChanged contactId={contactId} />;
+  return <ContactDetailPageContent key={contactId} contactId={contactId} onAccessLost={setRestrictedId} />;
 }
 
-function ContactDetailPageContent() {
-  const params = useParams();
+function ContactAccessChanged({ contactId }: { contactId: string }) {
+  const queryClient = useQueryClient();
+  const ar = useI18n().locale === 'ar';
+  useEffect(() => { forgetContact(queryClient, contactId); }, [queryClient, contactId]);
+  const title = ar ? 'تغيّرت صلاحية الوصول إلى جهة الاتصال' : 'Contact access changed';
+  return (
+    <section className="mx-auto max-w-lg space-y-4 p-8 text-center">
+      <RecordTab title={title} />
+      <h1 role="alert" className="font-semibold">{title}</h1>
+      <p>{ar ? 'قد يكون المالك أو إعداد المشاركة قد تغيّر. لم تعد تفاصيل جهة الاتصال متاحة لك.'
+        : 'Ownership or sharing permissions may have changed. This contact is no longer available to you.'}</p>
+      <Link className="block text-primary underline" href="/contacts">
+        {ar ? 'العودة إلى جهات الاتصال' : 'Back to contacts'}
+      </Link>
+    </section>
+  );
+}
+
+function ContactDetailPageContent({ contactId, onAccessLost }: {
+  contactId: string; onAccessLost: (id: string) => void;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const contactId = params.id as string;
   const [tab, setTab] = useState<ContactTab>('overview');
   const [editRevision, setEditRevision] = useState<string>();
   const [editOpen, setEditOpen] = useState(false);
@@ -156,16 +169,24 @@ function ContactDetailPageContent() {
   });
 
   const updateContact = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => api.patch<Contact>(`/contacts/${contactId}`, payload,editOpen && editRevision ? {headers:{'If-Match':JSON.stringify(editRevision)}} : undefined),
-    onSuccess: async () => {
-      notify.success('Contact updated');
+    gcTime: 0,
+    mutationFn: (payload: Record<string, unknown>) => api.patch<Contact>(`/contacts/${contactId}`, payload, {
+      quietAccessDenied: true,
+      ...(editOpen && editRevision && { headers: { 'If-Match': JSON.stringify(editRevision) } }),
+    }),
+    onSuccess: async (saved, payload) => {
+      notify.success(!saved ? 'Change submitted for review' : payload.ownerId ? 'Contact reassigned' : 'Contact updated');
       setEditOpen(false);
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: contactKeys.lists() }),
         queryClient.invalidateQueries({ queryKey: ['contacts', 'detail', contactId] }),
         queryClient.invalidateQueries({ queryKey: ['contacts', contactId] }),
       ]);
     },
-    onError: (error) => notify.error('Update failed', error instanceof Error ? error.message : 'Could not update contact'),
+    onError: (error) => {
+      if (recordUnavailable(error)) return onAccessLost(contactId);
+      notify.error('Update failed', error instanceof Error ? error.message : 'Could not update contact');
+    },
   });
 
   const uploadDocument = useMutation({
@@ -180,7 +201,10 @@ function ContactDetailPageContent() {
         queryClient.invalidateQueries({ queryKey: ['contacts', contactId, 'timeline'] }),
       ]);
     },
-    onError: (error) => notify.error('Upload failed', error instanceof Error ? error.message : 'Could not attach document'),
+    onError: (error) => {
+      if (recordUnavailable(error)) return onAccessLost(contactId);
+      notify.error('Upload failed', error instanceof Error ? error.message : 'Could not attach document');
+    },
   });
 
   const consentsQuery = useQuery<ConsentRecord[]>({
@@ -190,6 +214,11 @@ function ContactDetailPageContent() {
   });
 
   const contact = contactQuery.data;
+  const unavailable = recordUnavailable(contactQuery.error);
+  useEffect(() => {
+    if (unavailable) onAccessLost(contactId);
+  }, [unavailable, onAccessLost, contactId]);
+  if (unavailable) return null;
 
   if (contactQuery.isLoading) {
     return (
@@ -514,7 +543,7 @@ function ContactDetailPageContent() {
         </div>
       </section>
 
-      {editOpen ? (
+      {editOpen && canUpdate ? (
         <EditContactModal
           contact={contact}
           whatsapp={whatsapp}
@@ -632,7 +661,13 @@ function EditContactModal({
   onClose: () => void;
   onSave: (payload: Record<string, unknown>) => void;
 }) {
-  const [form, setForm] = useState({
+  const owners = useUsers({ limit: 200, forContact: true });
+  const eligible = (owners.data?.data ?? []).filter(user => user.isActive && !user.identitySyncPending);
+  const [newOwner, setNewOwner] = useState('');
+  const owner = eligible.find(user => user.id === contact.ownerId);
+  const transferring = !!newOwner && newOwner !== contact.ownerId;
+  const invalidOwner = transferring && (owners.isError || !eligible.some(user => user.id === newOwner));
+  const [initialForm] = useState({
     firstName: contact.firstName,
     lastName: contact.lastName,
     email: contact.email ?? '',
@@ -656,10 +691,15 @@ function EditContactModal({
     doNotEmail: contact.doNotEmail,
     doNotCall: contact.doNotCall,
   });
+  const [form, setForm] = useState(initialForm);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (invalidOwner || isSaving) return;
+    // Ownership-only changes must leave unrelated fields and consent intact.
+    if (transferring && form === initialForm) return onSave({ ownerId: newOwner });
     onSave({
+      ...(transferring && { ownerId: newOwner }),
       firstName: form.firstName.trim(),
       lastName: form.lastName.trim(),
       email: form.email.trim() || undefined,
@@ -703,6 +743,25 @@ function EditContactModal({
         </div>
         <div className="flex-1 space-y-5 overflow-y-auto p-6">
           <FormSection title="Identity">
+            <label className="block">
+              <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Owner</span>
+              <select
+                value={newOwner}
+                onChange={event => setNewOwner(event.target.value)}
+                disabled={owners.isLoading || owners.isError || isSaving}
+                aria-describedby="contact-owner-help"
+                className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface focus:border-primary focus:ring-primary"
+              >
+                <option value="">{owner ? memberLabel(owner) : 'Keep current owner'}</option>
+                {eligible.filter(user => user.id !== contact.ownerId).map(user =>
+                  <option key={user.id} value={user.id}>{memberLabel(user)}</option>)}
+              </select>
+            </label>
+            <p id="contact-owner-help" className="text-sm text-on-surface-variant">
+              {owners.isError || invalidOwner ? 'Unable to verify eligible owners. Reopen the editor to try again.'
+                : transferring ? 'The new owner will be notified. You may lose access when the assignment changes.'
+                : 'Choose an active teammate to transfer ownership.'}
+            </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Input label="First name" value={form.firstName} onChange={(value) => setForm({ ...form, firstName: value })} required />
               <Input label="Last name" value={form.lastName} onChange={(value) => setForm({ ...form, lastName: value })} required />
@@ -758,9 +817,9 @@ function EditContactModal({
         </div>
         <div className="flex justify-end gap-2 border-t border-outline-variant p-4">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" isLoading={isSaving}>
+          <Button type="submit" isLoading={isSaving} disabled={invalidOwner || isSaving}>
             <Save className="h-4 w-4" />
-            Save changes
+            {transferring ? 'Save and reassign' : 'Save changes'}
           </Button>
         </div>
       </form>

@@ -39,6 +39,7 @@ function makeQuote(overrides: Partial<Record<string, unknown>> = {}) {
 function makePrisma() {
   const prisma = {
     quote: {
+      findMany: vi.fn(async () => []),
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) => {
         if (typeof where.id !== 'string') return null;
         if (where.id === 'sent') return makeQuote({ id: 'sent', status: 'SENT' });

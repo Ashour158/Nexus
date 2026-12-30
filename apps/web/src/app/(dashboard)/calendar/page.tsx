@@ -46,6 +46,7 @@ export default function CalendarPage() {
   const day = anchor || dayKey(Date.now());
   const qc = useQueryClient();
   const [view, setView] = useState<'day' | 'week' | 'month'>('week');
+  const [resolving,setResolving] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [selected, setSelected] = useState<CalendarEvent | null>(null);
   const [form, setForm] = useState({ title: '', type: 'meeting' as EventType, date: '', time: '', duration: 30, attendees: '', deal: '', joinLink: '', notes: '', reminder: '15 min' });
@@ -227,7 +228,7 @@ export default function CalendarPage() {
               <input type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input type="time" value={form.time} onChange={(e) => setForm((p) => ({ ...p, time: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <input type="number" value={form.duration} onChange={(e) => setForm((p) => ({ ...p, duration: Number(e.target.value || 30) }))} placeholder="Duration" className="rounded border border-outline-variant px-3 py-2 text-sm" />
-              <ParticipantPicker value={form.attendees} change={attendees=>setForm(prev=>({...prev,attendees}))}/>
+              <ParticipantPicker onBusy={setResolving} value={form.attendees} change={attendees=>setForm(prev=>({...prev,attendees}))}/>
               <RecordPicker field="dealId" value={form.deal} onChange={deal => setForm(p => ({ ...p, deal }))} />
               <input value={form.joinLink} onChange={(e) => setForm((p) => ({ ...p, joinLink: e.target.value }))} placeholder="Video link" className="rounded border border-outline-variant px-3 py-2 text-sm" />
               <select value={form.reminder} onChange={(e) => setForm((p) => ({ ...p, reminder: e.target.value }))} className="rounded border border-outline-variant px-3 py-2 text-sm"><option>15 min</option><option>1 hour</option><option>1 day</option></select>
@@ -236,7 +237,7 @@ export default function CalendarPage() {
         {create.error && <p role="alert">{create.error.message}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={() => setShowCreate(false)} className="rounded border border-outline-variant px-4 py-2 text-sm text-on-surface">Cancel</button>
-          <button type="button" onClick={() => create.mutate()} disabled={!form.title || !form.date || !form.time || form.duration <= 0 || !validParticipants(participantList(form.attendees)) || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
+          <button type="button" onClick={() => create.mutate()} disabled={resolving || !form.title || !form.date || !form.time || form.duration <= 0 || !validParticipants(participantList(form.attendees)) || create.isPending} className="rounded bg-primary px-4 py-2 text-sm text-on-primary disabled:opacity-50">Save event</button>
         </div>
       </Modal>
     </CRMModuleShell>

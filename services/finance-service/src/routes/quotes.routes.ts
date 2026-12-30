@@ -23,6 +23,7 @@ import {
 import type { FinancePrisma } from '../prisma.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createQuotesService } from '../services/quotes.service.js';
+import { configureQuoteNumbering, numberingOverview } from '../services/quote-numbering.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
@@ -88,11 +89,7 @@ export async function registerQuotesRoutes(
       // ─── ADMIN: quote-number config (admin-controlled auto numbering) ────
       r.get('/quotes/config/numbering', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const cfg = await prisma.quoteNumberConfig.upsert({
-          where: { tenantId: jwt.tenantId },
-          update: {},
-          create: { tenantId: jwt.tenantId },
-        });
+        const cfg = await prisma.$transaction(tx => numberingOverview(tx, jwt.tenantId));
         return reply.send({ success: true, data: cfg });
       });
       r.put('/quotes/config/numbering', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
@@ -109,24 +106,7 @@ export async function registerQuotesRoutes(
           nextSequence: z.number().int().min(1).max(2147483646),
         }).partial().safeParse(request.body);
         if (!input.success || !Object.keys(input.data).length) throw new ValidationError('Invalid numbering settings');
-        const year = new Date().getUTCFullYear();
-        const cfg = await prisma.$transaction(async tx => {
-          const tenantId = jwt.tenantId;
-          const current = await tx.quoteNumberConfig.upsert({
-            where: { tenantId }, create: { tenantId }, update: { nextSequence: { increment: 0 } },
-          });
-          const next = { ...current, ...input.data };
-          if (next.resetYearly && !next.includeYear) throw new ValidationError('Include the year or disable annual reset.');
-          const minimum = current.resetYearly && current.includeYear && current.lastYear != null && current.lastYear !== year
-            ? 1 : current.nextSequence;
-          const nextSequence = input.data.nextSequence ?? minimum;
-          if (nextSequence < minimum) return null;
-          const quoteNumber = [next.prefix, ...(next.includeYear ? [year] : []), String(nextSequence).padStart(next.padding, '0')].join(next.separator);
-          if (await tx.quote.findFirst({ where: { tenantId, quoteNumber }, select: { id: true } })) return null;
-          return tx.quoteNumberConfig.update({
-            where: { tenantId }, data: { ...input.data, nextSequence, lastYear: year },
-          });
-        });
+        const cfg = await prisma.$transaction(tx => configureQuoteNumbering(tx, jwt.tenantId, input.data));
         if (!cfg) return reply.code(409).send({ success: false, error: { code: 'NUMBER_CONFLICT', message: 'Number already used or sequence advanced. Refresh and choose a higher number.' } });
         return reply.send({ success: true, data: cfg });
       });

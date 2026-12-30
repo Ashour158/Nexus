@@ -1,32 +1,12 @@
-/**
- * Idempotency-Key support for core CRM create endpoints.
- *
- * A client may send an `Idempotency-Key` (or `x-idempotency-key`) header on a
- * POST so a retried request — after a dropped connection, a proxy retry, a
- * double-click — returns the ORIGINAL result instead of creating a duplicate
- * record.
- *
- * Storage is per tenant, keyed by `{tenantId}:{key}`:
- *   1. Redis via the shared cache ({@link getSharedCache}) — primary, TTL-bounded.
- *   2. The `IdempotencyKey` DB table — durable fallback when Redis is down.
- *
- * The stored value is the full HTTP outcome (`{ statusCode, body }`) so the
- * replay is byte-for-byte the original success response. Errors are NOT stored:
- * `compute()` throwing propagates out untouched, so a failed create can be
- * retried and a validation/conflict error is never cached.
- */
-
+import { createHash, randomUUID } from 'node:crypto';
+import { NexusError } from '@nexus/service-utils';
 import type { FastifyRequest } from 'fastify';
-import { getSharedCache } from '@nexus/cache';
 import type { CrmPrisma } from '../prisma.js';
 
 export interface IdempotentResult {
   statusCode: number;
   body: unknown;
 }
-
-/** Replayed results live for 24h; well beyond any realistic client retry window. */
-const TTL_MS = 24 * 60 * 60 * 1000;
 
 function readKey(request: FastifyRequest): string | null {
   const headers = request.headers as Record<string, string | string[] | undefined>;
@@ -36,72 +16,21 @@ function readKey(request: FastifyRequest): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-async function lookup(prisma: CrmPrisma, scopedKey: string): Promise<IdempotentResult | null> {
-  // Redis first (fast path). Any failure (unavailable, mocked-out in tests)
-  // silently degrades to the DB.
-  try {
-    if (typeof getSharedCache === 'function') {
-      const cached = await getSharedCache().get<IdempotentResult>(`crm:idem:${scopedKey}`);
-      if (cached) return cached;
-    }
-  } catch {
-    // fall through to DB
-  }
-
-  try {
-    // `key` is unique per tenant; the tenant extension scopes the where by
-    // tenantId, so a bare `findFirst({ where: { key } })` is tenant-safe.
-    const row = await prisma.idempotencyKey.findFirst({
-      where: { key: scopedKey },
-      select: { statusCode: true, response: true },
-    });
-    if (row) return { statusCode: row.statusCode, body: row.response };
-  } catch {
-    // table may not exist yet (pre-migration) — treat as a cache miss
-  }
-  return null;
+// Only the original authenticated caller, route, access revision and inputs
+// may replay a previous response. Keys from the old tenant-only format have
+// no verifiable audience and must never be replayed or silently re-created.
+function requestDigest(request: FastifyRequest, tenantId: string) {
+  const user = request.user as {sub?:string;tenantId?:string;accessVersion?:number;roles?:string[];permissions?:string[]} | undefined;
+  if (!user?.sub || user.tenantId !== tenantId) throw new NexusError('UNAUTHORIZED','Sign in again.',401);
+  const data = [tenantId, user.sub, user.accessVersion ?? 0, [...(user.roles ?? [])].sort(),
+    [...(user.permissions ?? [])].sort(), request.method, request.routeOptions.url,
+    request.params, request.query, request.body];
+  const canonical = JSON.stringify(data, (_key,value) =>
+    value && typeof value==='object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value);
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
-async function persist(
-  prisma: CrmPrisma,
-  tenantId: string,
-  scopedKey: string,
-  result: IdempotentResult
-): Promise<void> {
-  try {
-    if (typeof getSharedCache === 'function') {
-      await getSharedCache().set(`crm:idem:${scopedKey}`, result, TTL_MS);
-    }
-  } catch {
-    // non-fatal — the DB row below is the durable copy
-  }
-
-  try {
-    // tenantId is also injected by the tenant Prisma extension; passing it here
-    // satisfies the static create type and keeps the row correct if the
-    // extension is ever bypassed.
-    await prisma.idempotencyKey.create({
-      data: {
-        tenantId,
-        key: scopedKey,
-        statusCode: result.statusCode,
-        response: result.body as never,
-      },
-    });
-  } catch {
-    // Unique-violation (a concurrent request won the race) or missing table —
-    // both are safe to ignore: the winner's row/Redis entry backs future replays.
-  }
-}
-
-/**
- * Runs `compute()` under idempotency protection. When the request carries no
- * idempotency header, `compute()` runs directly (no storage overhead). When it
- * does, a prior stored result is replayed if present; otherwise `compute()` runs
- * once and its result is persisted for future replays.
- *
- * The key is scoped by `tenantId` so keys never collide across tenants.
- */
 export async function withIdempotency(
   prisma: CrmPrisma,
   request: FastifyRequest,
@@ -110,12 +39,39 @@ export async function withIdempotency(
 ): Promise<IdempotentResult> {
   const key = readKey(request);
   if (!key) return compute();
-
-  const scopedKey = `${tenantId}:${key}`;
-  const prior = await lookup(prisma, scopedKey);
-  if (prior) return prior;
-
-  const result = await compute();
-  await persist(prisma, tenantId, scopedKey, result);
+  if (Buffer.byteLength(key)>512) throw new NexusError('INVALID_KEY','The request key is too long.',400);
+  const digest = requestDigest(request,tenantId);
+  const where = {tenantId, key: tenantId + ':' + key};
+  const id = randomUUID();
+  // One database reservation across workers. An uncertain completion stays
+  // reserved for reconciliation instead of starting another customer write.
+  const claimed = await prisma.idempotencyKey.createMany({
+    data: [{...where,id,statusCode:102,response:{digest}}],skipDuplicates:true,
+  });
+  if (!claimed.count) {
+    const prior = await prisma.idempotencyKey.findFirst({where,select:{statusCode:true,response:true}});
+    const saved = prior?.response as {digest?:string;body?:unknown} | null;
+    if (!prior || saved?.digest!==digest) {
+      throw new NexusError('REQUEST_KEY_CONFLICT','This request key was already used. Review the original record.',409);
+    }
+    if (prior.statusCode===102 || !Object.hasOwn(saved,'body')) {
+      throw new NexusError('REQUEST_PENDING','The original request is still pending confirmation. Check its status before retrying.',409);
+    }
+    return {statusCode:prior.statusCode,body:saved.body};
+  }
+  let result: IdempotentResult;
+  try {
+    result=await compute();
+  } catch (error) {
+    const status = (error as {statusCode?:number})?.statusCode;
+    if (status && [400,401,403,404,409,412,422].includes(status)) {
+      await prisma.idempotencyKey.deleteMany({where:{...where,id,statusCode:102}});
+    }
+    throw error;
+  }
+  await prisma.idempotencyKey.update({
+    where:{id,tenantId,statusCode:102},
+    data:{statusCode:result.statusCode,response:{digest,body:result.body} as never},
+  });
   return result;
 }

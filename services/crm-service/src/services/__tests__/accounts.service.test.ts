@@ -283,9 +283,9 @@ describe('accounts service hardening', () => {
   it('blocks account archive when open deals or active contacts are still linked', async () => {
     ctx.prisma.account.findFirst.mockResolvedValue(makeAccount());
     ctx.prisma.deal.count.mockResolvedValueOnce(1);
-    ctx.prisma.contact.count.mockResolvedValueOnce(0);
 
     await expect(ctx.service.deleteAccount(TENANT, 'account_1')).rejects.toBeInstanceOf(BusinessRuleError);
+    expect(ctx.prisma.contact.count).not.toHaveBeenCalled();
 
     ctx.prisma.deal.count.mockResolvedValueOnce(0);
     ctx.prisma.contact.count.mockResolvedValueOnce(2);

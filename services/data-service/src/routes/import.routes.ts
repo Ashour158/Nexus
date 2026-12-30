@@ -42,7 +42,7 @@ export async function registerImportRoutes(
   const service = createImportService(prisma, producer);
   const templates = createMappingTemplateService(prisma);
 
-  async function submit(request: FastifyRequest, reply: FastifyReply, crm: boolean) {
+  async function submit(request: FastifyRequest, reply: FastifyReply, crm: boolean, preview = false) {
     const { module } = ModuleParams.parse(request.params);
 
     // Keep CRM disabled on the legacy event-only endpoint. The explicit CRM
@@ -93,8 +93,19 @@ export async function registerImportRoutes(
       transforms = resolved.transforms;
     }
 
-    const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     const buffer = Buffer.from(body.csvBase64, 'base64');
+    if (preview) {
+      try {
+        const result = await previewCrm({ module, tenantId: user.tenantId, createdBy },
+          request.headers.authorization, buffer, fieldMap, undefined, prisma, transforms);
+        return { success: true, data: result };
+      } catch (err) {
+        return reply.code(422).send({ success: false, error: {
+          code: 'INVALID_PREVIEW', message: err instanceof Error ? err.message : 'Could not preview CSV.',
+        } });
+      }
+    }
+    const job = await service.createJob(user.tenantId, module, body.fileName, createdBy, fieldMap);
     if (crm && body.reviews) void service.processJob(job.id, buffer, transforms, request.headers.authorization, body.reviews);
     else void service.processJob(job.id, buffer, transforms, request.headers.authorization);
     return reply.code(202).send({ success: true, data: job });
@@ -103,21 +114,7 @@ export async function registerImportRoutes(
   app.post('/api/v1/import/:module', { preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
     (request, reply) => submit(request, reply, false));
   app.post('/api/v1/import/crm/:module/preview', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
-    async (request, reply) => {
-      const { module } = z.object({ module: z.enum(CRM_IMPORT_MODULES) }).parse(request.params);
-      const body = CreateBody.parse(request.body);
-      const { user } = request as FastifyRequest & { user: { tenantId: string; sub: string } };
-      try {
-        const result = await previewCrm({ module, tenantId: user.tenantId, createdBy: user.sub },
-          request.headers.authorization, Buffer.from(body.csvBase64, 'base64'), body.fieldMap ?? {},
-          undefined, prisma);
-        return { success: true, data: result };
-      } catch (err) {
-        return reply.code(422).send({ success: false, error: {
-          code: 'INVALID_PREVIEW', message: err instanceof Error ? err.message : 'Could not preview CSV.',
-        } });
-      }
-    });
+    (request, reply) => submit(request, reply, true, true));
   app.post('/api/v1/import/crm/:module', { bodyLimit: 8_000_000, preHandler: requirePermission(PERMISSIONS.DATA.IMPORT) },
     (request, reply) => submit(request, reply, true));
 

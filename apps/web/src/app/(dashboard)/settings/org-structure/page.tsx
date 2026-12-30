@@ -49,7 +49,7 @@ const EMPTY_DEPT: DeptFormState = {
 function DepartmentsTab({ canEdit }: { canEdit: boolean }) {
   const { data: tree, isLoading, isError, error } = useDepartments(true);
   const { data: flat } = useDepartments(false);
-  const usersQuery = useUsers({ limit: 200 });
+  const usersQuery = useUsers({ limit: 200, isActive: true });
 
   const createDept = useCreateDepartment();
   const updateDept = useUpdateDepartment();
@@ -62,7 +62,7 @@ function DepartmentsTab({ canEdit }: { canEdit: boolean }) {
 
   const nodes = (tree ?? []) as DepartmentNode[];
   const flatList = (flat ?? []) as Department[];
-  const users = usersQuery.data?.data ?? [];
+  const users = (usersQuery.data?.data ?? []).filter(user => user.isActive && !user.identitySyncPending);
 
   const userName = (id?: string | null) => {
     if (!id) return null;
@@ -307,6 +307,9 @@ function DepartmentsTab({ canEdit }: { canEdit: boolean }) {
                   onChange={(e) => setForm({ ...form, headUserId: e.target.value })}
                 >
                   <option value="">— Unassigned —</option>
+                  {form.headUserId && !users.some(user => user.id === form.headUserId) && (
+                    <option value={form.headUserId} disabled>Unavailable · select another department head</option>
+                  )}
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.firstName} {u.lastName} ({u.email})

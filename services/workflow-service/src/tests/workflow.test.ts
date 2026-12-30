@@ -26,9 +26,9 @@ const mocks = vi.hoisted(() => {
       state.app = app;
       await cb(app);
     }),
-    startTriggerConsumer: vi.fn().mockResolvedValue(undefined),
-    startBranchConsumer: vi.fn().mockResolvedValue(undefined),
-    startGdprConsumer: vi.fn().mockResolvedValue(undefined),
+    startTriggerConsumer: vi.fn().mockResolvedValue({disconnect: vi.fn()}),
+    startBranchConsumer: vi.fn().mockResolvedValue({disconnect: vi.fn()}),
+    startGdprConsumer: vi.fn().mockResolvedValue({disconnect: vi.fn()}),
   };
 });
 
@@ -102,6 +102,12 @@ describe('workflow-service', () => {
   afterAll(async () => {
     await mocks.state.app?.close();
     vi.unstubAllEnvs();
+  });
+
+  it('keeps readiness unavailable while required consumer groups are disconnected', async () => {
+    const result = await mocks.state.app!.inject({method:'GET',url:'/ready'});
+    expect(result.statusCode).toBe(503);
+    expect(result.json().checks).toContainEqual({name:'consumer-automation',status:'fail'});
   });
 
   it('health check returns healthy', async () => {

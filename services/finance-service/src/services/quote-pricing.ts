@@ -96,7 +96,7 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
   const ids = lines.map(line => line.productId).filter(Boolean);
   const products = await db.product.findMany({
     where: { tenantId, isActive: true, id: { in: ids } },
-    select: { id: true, category: true, cost: true, currency: true, customFields: true },
+    select: { id: true, category: true, cost: true, currency: true, customFields: true, pricingRules: true },
   });
   const nativeIds = products.filter(p => p.currency === quote.currency).map(p => p.id);
   const vendors = nativeIds.length ? await db.vendorProduct.findMany({
@@ -104,6 +104,11 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
     orderBy: [{ isPreferred: 'desc' }, { id: 'asc' }], select: { productId: true, costPrice: true },
   }) : [];
   const costs = new Map<string, InstanceType<typeof Money> | null>();
+  const floors = new Map<string, number>();
+  const account = products.some(p => p.currency === quote.currency && Array.isArray(p.pricingRules) &&
+    p.pricingRules.some(rule => fields(rule).type === 'FLOOR'))
+    ? await db.account.findFirst({ where: { tenantId, id: quote.accountId }, select: { tier: true } })
+    : null;
   for (const product of products) {
     check(!productAvailability(product.customFields), 'A product is outside its sales window. Reprice this quote.');
     // Alternate offers have an independent cost basis, even when a local vendor exists.
@@ -111,7 +116,12 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
       const offer = catalogPrices(product.customFields, product.currency).find(p => p.currency === quote.currency);
       check(offer && !productAvailability(offer), 'A currency offer is no longer available. Reprice this quote.');
       costs.set(product.id, new Money(offer.cost));
+      floors.set(product.id, offer.floor);
     } else {
+      const rules = Array.isArray(product.pricingRules) ? product.pricingRules : [];
+      const limits = fields(fields(rules.find(rule => fields(rule).type === 'FLOOR')).floors);
+      const floor = limits[account?.tier ?? ''] ?? limits.DEFAULT;
+      if (typeof floor === 'number') floors.set(product.id, floor);
       const cost = vendors.find(v => v.productId === product.id)?.costPrice ?? product.cost;
       costs.set(product.id, cost == null ? null : new Money(cost.toString()));
     }
@@ -128,14 +138,20 @@ export async function repriceDiscount(db: FinancePrisma, tenantId: string, quote
   });
   const policy = await approvalPolicy(db, tenantId, { ...money, subtotal: quote.subtotal,
     currency: quote.currency, marginTotal: margin.marginTotal }, margin.approverRole);
-  const approvalRequired = quote.approvalRequired || policy.level > 0 || margin.floorBreached;
+  // An edited discount is a manual concession, just like a unit-price
+  // override in the builder. Compare extended amounts before rounding units.
+  const belowFloor = lines.filter(line => new Money(line.total).lt(
+    new Money(floors.get(line.productId) ?? 0).times(line.quantity)));
+  const approvalRequired = quote.approvalRequired || policy.level > 0 || margin.floorBreached || belowFloor.length > 0;
   return {
     ...money, lineItems: lines, marginTotal: margin.marginTotal ?? null,
     baseTotal: quote.exchangeRate ? quote.exchangeRate.times(money.total).toFixed(precision(quote.baseCurrency ?? 'USD')) : null,
     approvalRequired, requiredApprovalLevel: Math.max(policy.level, quote.requiredApprovalLevel ?? 0, approvalRequired ? 1 : 0),
     approvalLevel: 0, approvalStatus: null, approvedAt: null, approvedById: null,
     pricingBreakdown: { ...fields(quote.pricingBreakdown), approvalRequestId: null, approvalVersion: null,
-      approvedDecision: null, ...policy, approvalReasons: [...margin.breachReasons, ...policy.reasons], marginPercent: margin.marginPercent ?? null } as Prisma.InputJsonObject,
+      approvedDecision: null, ...policy, approvalReasons: [...margin.breachReasons, ...policy.reasons,
+        ...belowFloor.map(line => 'Below minimum price for ' + line.productName)],
+      marginPercent: margin.marginPercent ?? null } as Prisma.InputJsonObject,
   };
 }
 

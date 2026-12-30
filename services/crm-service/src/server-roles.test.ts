@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { createTenantScopedClient } from '@nexus/service-utils';
+import { createCrmPrisma } from './prisma.js';
 import { buildServer } from './server.js';
 
 const probe = vi.hoisted(() => ({
@@ -9,7 +11,8 @@ const probe = vi.hoisted(() => ({
   hooks: [] as Array<() => Promise<void>>,
 }));
 
-vi.mock('@nexus/service-utils', () => ({
+vi.mock('@nexus/service-utils', async importOriginal => ({
+  ...await importOriginal<typeof import('@nexus/service-utils')>(),
   requireEnv: () => ({ JWT_SECRET: 'fixture' }),
   optionalEnv: (_k: string, fallback: string) => fallback,
   createService: async () => ({
@@ -18,12 +21,12 @@ vi.mock('@nexus/service-utils', () => ({
       if (name === 'onClose') probe.hooks.push(hook);
     },
   }),
-  registerReferenceRepair: vi.fn(), registerSetupAudit: vi.fn(), createTenantScopedClient: vi.fn(),
+  registerReferenceRepair: vi.fn(), registerSetupAudit: vi.fn(),
   globalErrorHandler: vi.fn(), registerHealthRoutes: vi.fn(),
 }));
 vi.mock('@nexus/service-utils/db', () => ({ buildDatabaseUrl: () => 'postgresql://localhost/test' }));
 vi.mock('@nexus/kafka', () => ({ NexusProducer: class { connect = probe.produce; disconnect = probe.disconnect; } }));
-vi.mock('./prisma.js', () => ({ createCrmPrisma: vi.fn() }));
+vi.mock('./prisma.js', () => ({ createCrmPrisma: vi.fn(() => createTenantScopedClient({})) }));
 vi.mock('./lib/record-sharing-guard.js', () => ({ recordSharingGuard: vi.fn() }));
 vi.mock('./graphql/index.js', () => ({ registerGraphQL: probe.graph }));
 vi.mock('./routes/index.js', () => ({ registerAllRoutes: probe.routes }));
@@ -56,4 +59,14 @@ it.each(['true', 'false', undefined])('starts only the intended workers for CRM_
   for (const close of probe.hooks) await close();
   expect(probe.disconnect).toHaveBeenCalledTimes(1);
   await prismaHealth.$disconnect();
+});
+
+it('refuses both missing and nested tenant scopes before starting the workers', async () => {
+  const wrapped = createTenantScopedClient({});
+  for (const candidate of [{}, createTenantScopedClient(wrapped as never)]) {
+    vi.mocked(createCrmPrisma).mockReturnValueOnce(candidate as never);
+    await expect(buildServer()).rejects.toThrow('exactly one tenant scope');
+    expect(probe.produce).not.toHaveBeenCalled();
+    expect(probe.routes).not.toHaveBeenCalled();
+  }
 });

@@ -1,9 +1,9 @@
 // Disposable sales tenant only. Import a synthetic PDF without linking any existing buyer.
 const { chromium, assert, check } = require('./pilot-browser.cjs');
 assert.equal(process.env.PILOT_FIXTURE, 'isolated-sales-fixture');
+let stage = 'login';
 (async () => {
   const browser = await chromium.launch();
-  let stage = 'login';
   try {
     const p = await check(browser, 0, 'super_admin', 'en');
     p.setDefaultTimeout(35000);
@@ -52,6 +52,15 @@ assert.equal(process.env.PILOT_FIXTURE, 'isolated-sales-fixture');
     stage = 'select in quote builder';
     await p.goto('/quotes/new');
     const select = p.getByLabel(/Quote template/).first();
+    const deals = p.getByLabel('Select deal', { exact: true });
+    await deals.locator('option').nth(1).waitFor({ state: 'attached' });
+    const options = deals.locator('option');
+    const count = await options.count();
+    for (let i = 1; i < count; i++) {
+      if (await options.nth(i).isDisabled()) continue;
+      await deals.selectOption({ index: i });
+      if (await select.count()) break;
+    }
     const option = select.locator('option').filter({ hasText: name });
     const id = await option.getAttribute('value');
     assert(id);
@@ -61,7 +70,7 @@ assert.equal(process.env.PILOT_FIXTURE, 'isolated-sales-fixture');
   } finally {
     await browser.close();
   }
-})().catch(() => {
-  console.error('Pilot PDF failed at ' + stage);
+})().catch((err) => {
+  console.error('Pilot PDF failed at ' + stage, err.name, err.stack?.split('\n').filter(line => line.includes('pilot-pdf.cjs:')));
   process.exitCode = 1;
 });

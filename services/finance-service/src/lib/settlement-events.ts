@@ -4,7 +4,7 @@ import type { Prisma } from '../../../../node_modules/.prisma/finance-client/ind
 
 export type SettlementTx = Prisma.TransactionClient;
 type Event = 'order.updated' | 'quote.updated' | 'invoice.created' | 'milestone.due' |
-  'contract.updated' | 'contract.renewing' | 'quote.created';
+  'contract.created' | 'contract.signed' | 'contract.updated' | 'contract.renewing' | 'quote.created';
 
 export async function recordSettlement(
   tx: SettlementTx, tenantId: string, actorId: string, type: Event, aggregateId: string,
@@ -22,6 +22,12 @@ export async function recordSettlement(
     payload: event, correlationId: eventId, headers: { eventType: type, source: 'finance-service', tenantId },
   };
   switch (type) {
+    case 'contract.created':
+      await tx.outboxMessage.create({ data: { ...record, eventType: 'contract.created', topic: TOPICS.CONTRACTS, } });
+      break;
+    case 'contract.signed':
+      await tx.outboxMessage.create({ data: { ...record, eventType: 'contract.signed', topic: TOPICS.CONTRACTS, } });
+      break;
     case 'order.updated':
       await tx.outboxMessage.create({ data: { ...record, eventType: 'order.updated', topic: TOPICS.QUOTES, } });
       break;

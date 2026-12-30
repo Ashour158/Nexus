@@ -20,6 +20,7 @@ import type {
 } from '@nexus/validation';
 import {
   Prisma,
+  type Quote,
   type QuoteTemplate,
   type SalesOrder,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -774,6 +775,34 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     // transaction later rolled back, emitting a phantom event for a record that
     // does not exist. Relay-only delivery is the whole point of an outbox.
     // Verified on prod: relay drains this table (150/150 SENT, 0 PENDING).
+  }
+
+  // A buyer signature and a plain acceptance both close the offer. The CRM,
+  // notification and order consumers all subscribe to this canonical event.
+  async function emitAcceptedQuote(
+    tx: Prisma.TransactionClient, ctx: EngineContext, quote: Quote, meta: CpqTransitionMeta,
+    transitionLedgerId?: string,
+  ) {
+    const milestones = await policyFor(tx as FinancePrisma, actor(ctx).tenantId);
+    await emitCommercialEvent(ctx, {
+      type: 'quote.accepted',
+      aggregateType: 'quote',
+      aggregateId: quote.id,
+      payload: {
+        milestones,
+        acceptedVersion: quote.version,
+        quoteId: quote.id,
+        quoteNumber: quote.quoteNumber,
+        accountId: quote.accountId,
+        contactId: quote.contactId,
+        dealId: quote.dealId,
+        status: quote.status,
+        netAmount: Number(new Prisma.Decimal(quote.total).minus(quote.taxAmount ?? 0).toFixed(precision(quote.currency))),
+        total: Number(quote.total.toFixed(precision(quote.currency))),
+        currency: quote.currency,
+        metadata: transitionMetadata(meta, transitionLedgerId),
+      },
+    }, tx);
   }
 
   // An order, its subscription lines and all related events must commit together.
@@ -2280,28 +2309,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId,
           payload: { now: ctx.now },
         });
-        const milestones = await policyFor(prisma, actor(ctx).tenantId);
-        const quote = await quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion);
-        await emitCommercialEvent(ctx, {
-          type: 'quote.accepted',
-          aggregateType: 'quote',
-          aggregateId: quote.id,
-          payload: {
-            milestones,
-            acceptedVersion: quote.version,
-            quoteId: quote.id,
-            quoteNumber: quote.quoteNumber,
-            accountId: quote.accountId,
-            contactId: quote.contactId,
-            dealId: quote.dealId,
-            status: quote.status,
-            netAmount: Number(new Prisma.Decimal(quote.total).minus(quote.taxAmount ?? 0).toFixed(precision(quote.currency))),
-            total: Number(quote.total.toFixed(precision(quote.currency))),
-            currency: quote.currency,
-            metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId),
-          },
-        });
-        return quote;
+        return quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion, (tx, quote) =>
+          emitAcceptedQuote(tx, ctx, quote, { ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId));
       });
     },
 
@@ -3474,7 +3483,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           }
           // Only commit the signature if the same approved quote is still current.
           // The new revision is also the prerequisite for CONVERT_TO_ORDER.
-          const updated = await prisma.$transaction(async tx => {
+          return prisma.$transaction(async tx => {
             await guardDealAcceptance(tx, quote);
             const accepted = await tx.quote.update({
               where: {
@@ -3488,7 +3497,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               status: 'ACCEPTED', reason: 'quote.signed', createdById: buyer.acceptedBy,
               snapshot: quoteRevisionSnapshot(accepted as unknown as Record<string, unknown>, { envelopeId, signature: { ...evidence, recipientEmail: existing.recipientEmail } }),
             } });
-            return tx.quoteESignEnvelope.update({
+            const updated = await tx.quoteESignEnvelope.update({
               where: { id: envelopeId, tenantId, quoteId: quote.id, status: existing.status },
               data: {
                 status: input.status,
@@ -3500,24 +3509,26 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
                 ] as Prisma.InputJsonValue,
               },
             });
+            const signedMeta = { ...meta, idempotencyKey: meta.idempotencyKey ?? `${envelopeId}.SIGNED` };
+            await emitCommercialEvent(ctx, {
+              type: 'quote.signed',
+              aggregateType: 'quote',
+              aggregateId: existing.quoteId,
+              payload: {
+                envelopeId: updated.id,
+                quoteId: existing.quoteId,
+                quoteNumber: quote.quoteNumber,
+                accountId: quote.accountId,
+                contactId: quote.contactId,
+                dealId: quote.dealId,
+                status: 'ACCEPTED',
+                declinedReason: updated.declinedReason,
+                metadata: transitionMetadata(signedMeta, transitionLedgerId),
+              },
+            }, tx);
+            await emitAcceptedQuote(tx, ctx, accepted, signedMeta, transitionLedgerId);
+            return updated;
           });
-          await emitCommercialEvent(ctx, {
-            type: 'quote.signed',
-            aggregateType: 'quote',
-            aggregateId: existing.quoteId,
-            payload: {
-              envelopeId: updated.id,
-              quoteId: existing.quoteId,
-              quoteNumber: quote.quoteNumber,
-              accountId: quote.accountId,
-              contactId: quote.contactId,
-              dealId: quote.dealId,
-              status: 'ACCEPTED',
-              declinedReason: updated.declinedReason,
-              metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? `${envelopeId}.SIGNED` }, transitionLedgerId),
-            },
-          });
-          return updated;
         });
       }
       if (!['SENT', 'VIEWED'].includes(existing.status)) throw new BusinessRuleError('Signature envelope is closed');

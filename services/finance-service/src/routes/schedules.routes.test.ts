@@ -103,6 +103,18 @@ describe('schedule authorization and validation', () => {
     }
   });
 
+  it('requires contract review, edit and creation plus quote access before a renewal handoff', async () => {
+    const grants = ['quotes:read', 'contracts:update', 'contracts:read', 'contracts:create'];
+    for (const missing of grants) {
+      const { app, db } = await fixture(grants.filter(grant => grant !== missing));
+      try {
+        const res = await app.inject({ method: 'POST', url: '/api/v1/contracts/c/renewal-handoff', payload: {} });
+        expect(res.statusCode).toBe(403);
+        expect(db.$transaction).not.toHaveBeenCalled();
+      } finally { await app.close(); }
+    }
+  });
+
   it('rejects supplied tenant fields and malformed amounts before opening a transaction', async () => {
     const { app, db } = await fixture(['quotes:update']);
     try {

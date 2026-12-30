@@ -873,7 +873,7 @@ describe('commercial records use case', () => {
         quote: {
           updateMany: vi.fn(async () => ({ count: 1 })),
           findFirst: vi.fn(async ({ where }) => where.dealId ? null : makeQuote({ tenantId: 'tenant_1', status: 'SENT' })),
-          update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
+          update: vi.fn(async ({ where, data }) => makeQuote({ id: where.id, ...data, version: 2 })),
         },
       },
     });
@@ -895,6 +895,12 @@ describe('commercial records use case', () => {
       where: expect.objectContaining({ tenantId:'tenant_1', id:{not:'quote_1'}, dealId:expect.any(String) }),
     }));
     expectOutboxEvent(prisma, 'quote.signed');
+    expectOutboxEvent(prisma, 'quote.accepted');
+    expect(prisma.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: 'quote.accepted', payload: expect.objectContaining({
+        quoteId: 'quote_1', acceptedVersion: 2, netAmount: 100, total: 100,
+      }) }),
+    }));
   });
 
   it('approves a pending quote through the CPQ transition authority', async () => {
@@ -1113,7 +1119,11 @@ describe('commercial records use case', () => {
         },
       },
       quotes: {
-        acceptQuote: vi.fn(async () => makeQuote({ id: 'quote_1', status: 'ACCEPTED' })),
+        acceptQuote: vi.fn(async (_tenant, _id, _version, onAccepted) => {
+          const accepted = makeQuote({ id: 'quote_1', status: 'ACCEPTED' });
+          await onAccepted(prisma, accepted);
+          return accepted;
+        }),
       },
     });
 

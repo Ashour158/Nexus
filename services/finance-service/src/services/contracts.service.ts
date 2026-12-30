@@ -1,4 +1,6 @@
 import { renewalDays } from '../lib/renewal-period.js';
+import { recordSettlement } from '../lib/settlement-events.js';
+import { prepareNextTerm, verifyTermForSigning, guardRenewalFields } from './renewal-handoff.js';
 import { assertStatusUpdate } from '../lib/revenue-state.js';
 import { checkDocumentCurrency, Money, storable } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
@@ -117,11 +119,12 @@ export function createContractsService(prisma: FinancePrisma) {
       data: CreateContractInput, actorId?: string
     ): Promise<Contract> {
       validateDates(data.startDate, data.endDate);
+      guardRenewalFields(data.customFields);
       checkContractValue(data.currency, data.totalValue, data.lineItems);
       await validateProducts(tenantId,data.lineItems);
-      const created = await prisma.$transaction(async tx => {
+      return prisma.$transaction(async tx => {
         const contractNumber = await generateContractNumber(tx, tenantId);
-        return tx.contract.create({ data: {
+        const created = await tx.contract.create({ data: {
           tenantId,
           accountId: data.accountId,
           ownerId: data.ownerId,
@@ -138,17 +141,20 @@ export function createContractsService(prisma: FinancePrisma) {
           lineItems: data.lineItems as unknown as Prisma.InputJsonValue,
           customFields: { ...data.customFields, preparedBy: actorId ?? data.ownerId } as Prisma.InputJsonValue,
         } });
+        await recordSettlement(tx, tenantId, actorId ?? data.ownerId, 'contract.created', created.id, {
+          contractId: created.id, contractNumber, accountId: created.accountId,
+          totalValue: created.totalValue.toString(), currency: created.currency,
+        });
+        return created;
       });
-      producer.publish(TOPICS.CONTRACTS, {
-        type: 'contract.created',
-        tenantId,
-        contractId: created.id,
-        contractNumber: created.contractNumber,
-        accountId: created.accountId,
-        totalValue: created.totalValue.toString(),
-        currency: created.currency,
-      }).catch((err: unknown) => console.error('[contracts.service] Kafka publish failed', err));
-      return created;
+    },
+
+    async prepareNextContract(
+      tenantId: string, actorId: string, id: string, quoteId: string, expectedVersion: number, owners?: string[],
+    ) {
+      return prisma.$transaction(tx => prepareNextTerm(tx, {
+        tenantId, actorId, id, quoteId, expectedVersion, owners,
+      }, generateContractNumber));
     },
 
     async updateContract(
@@ -157,6 +163,11 @@ export function createContractsService(prisma: FinancePrisma) {
       data: UpdateContractInput & { expectedVersion?: number }
     ): Promise<Contract> {
       const existing = await loadOrThrow(tenantId, id);
+      guardRenewalFields(data.customFields);
+      if ((existing.customFields as Record<string, unknown> | null)?.renewalHandoff &&
+          Object.keys(data).some(key => !['expectedVersion', 'ownerId'].includes(key))) {
+        throw new BusinessRuleError('A renewal carries the accepted order terms. Only its owner can change.');
+      }
       validateDates(data.startDate === undefined ? existing.startDate : data.startDate,
         data.endDate === undefined ? existing.endDate : data.endDate);
       assertStatusUpdate('contract', existing.status, data.status);
@@ -248,26 +259,24 @@ export function createContractsService(prisma: FinancePrisma) {
         throw new BusinessRuleError('A different authorized signer must review and activate this contract.');
       }
       checkContractValue(existing.currency, String(existing.totalValue), existing.lineItems);
-      const signed = await prisma.contract.update({
-        where: { id, tenantId, version: existing.version, deletedAt: null },
-        data: {
-          status: 'ACTIVE',
-          signedAt: new Date(),
-          signedById: data.signedById,
-          signatureData: (data.signatureData ?? {}) as Prisma.InputJsonValue,
-          version: { increment: 1 },
-        },
+      return prisma.$transaction(async tx => {
+        await verifyTermForSigning(tx, existing);
+        const signed = await tx.contract.update({
+          where: { id, tenantId, version: existing.version, deletedAt: null },
+          data: {
+            status: 'ACTIVE',
+            signedAt: new Date(),
+            signedById: data.signedById,
+            signatureData: (data.signatureData ?? {}) as Prisma.InputJsonValue,
+            version: { increment: 1 },
+          },
+        });
+        await recordSettlement(tx, tenantId, data.signedById, 'contract.signed', id, {
+          contractId: id, contractNumber: signed.contractNumber, accountId: signed.accountId,
+          signedById: signed.signedById, signedAt: signed.signedAt!.toISOString(),
+        });
+        return signed;
       });
-      producer.publish(TOPICS.CONTRACTS, {
-        type: 'contract.signed',
-        tenantId,
-        contractId: signed.id,
-        contractNumber: signed.contractNumber,
-        accountId: signed.accountId,
-        signedById: signed.signedById,
-        signedAt: signed.signedAt?.toISOString(),
-      }).catch((err: unknown) => console.error('[contracts.service] Kafka publish failed', err));
-      return signed;
     },
 
     /**

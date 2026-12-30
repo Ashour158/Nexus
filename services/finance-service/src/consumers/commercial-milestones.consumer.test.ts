@@ -32,6 +32,19 @@ describe('commercial milestones', () => {
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'q', tenantId: 'one', accountId: 'a' } }));
     expect(convert).toHaveBeenCalledExactlyOnceWith('q', 3);
   });
+  it.each(['FULFILLING', 'FULFILLED', 'CLOSED'])('handles delayed confirmation after the order advanced to %s', async status => {
+    const db = {
+      salesOrder: { findFirst: async () => ({ status, quoteId: 'q' }) },
+      invoice: { findFirst: async () => null },
+      serviceEstimate: { findFirst: vi.fn().mockResolvedValueOnce({ id: 'estimate' }).mockResolvedValue(null) },
+      paymentSchedule: { findFirst: async () => null },
+    } as unknown as FinancePrisma;
+    const draft = vi.fn();
+    await advanceMilestone(db, conversion, vi.fn(), draft);
+    expect(draft).not.toHaveBeenCalled();
+    await advanceMilestone(db, conversion, vi.fn(), draft);
+    expect(draft).toHaveBeenCalledExactlyOnceWith('o');
+  });
   it('drafts only confirmed orders and leaves void invoices and scheduled billing untouched', async () => {
     const db = {
       salesOrder: { findFirst: vi.fn().mockResolvedValueOnce({ status: 'CANCELLED' })

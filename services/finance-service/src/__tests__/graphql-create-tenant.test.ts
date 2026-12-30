@@ -33,13 +33,24 @@ describe.each([
 
   it('writes the verified tenant on a matching request', async () => {
     const create = vi.fn().mockResolvedValue({ id: 'new', totalValue: '10' });
-    const tx = { [model]: { create }, $queryRaw: async () => [{ nextSequence: 2 }] };
+    const tx = {
+      [model]: { create }, $queryRaw: async () => [{ nextSequence: 2 }],
+      cpqTransitionLedger: { create: vi.fn() }, outboxMessage: { create: vi.fn() },
+    };
     const prisma = { ...tx, $transaction: (callback: (value: typeof tx) => unknown) => callback(tx) };
     const data = model === 'contract' ? { ...input, accountId: 'c' + 'a'.repeat(24),
       ownerId: 'c' + 'b'.repeat(24), totalValue: 10, name: 'Test', contractNumber: 'ignored' } : input;
     await mutate(null, { input: data }, { prisma, tenantId: 'tenant-a', userId: 'user',
       quoteViewer: { permissions: ['contracts:create', 'invoices:update'], roles: [] } });
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'tenant-a' }) });
+    if (model === 'contract') {
+      expect(tx.cpqTransitionLedger.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        tenantId: 'tenant-a', entityId: 'new', actorId: 'user', action: 'contract.created',
+      }) });
+      expect(tx.outboxMessage.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        tenantId: 'tenant-a', aggregateId: 'new', eventType: 'contract.created',
+      }) });
+    }
   });
 });
 

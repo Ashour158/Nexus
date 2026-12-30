@@ -9,7 +9,8 @@ import { RenewalReview, renewalAgenda } from './renewal-review';
 import type { Quote } from '@/hooks/use-quotes';
 
 const client = vi.hoisted(() => ({
-  finance: { get: vi.fn() },
+  finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() },
+  crm: { get: vi.fn() },
   tickets: { get: vi.fn() },
   activities: { get: vi.fn(), post: vi.fn() },
   comms: { get: vi.fn(), post: vi.fn() },
@@ -38,6 +39,38 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Finance on a deal', () => {
+  it('finds buyers after page one and excludes contacts outside the quote account', async () => {
+    client.crm.get.mockImplementation(async (_path, { params }) => ({
+      page: params.page, total: 101, totalPages: 2,
+      data: params.page === 1 ? Array.from({ length: 100 }, (_, i) => ({ id: String(i), firstName: 'Other', accountId: 'wrong' })) :
+        [{ id: 'last', firstName: 'Elena', accountId: 'a', email: 'elena@example.test' }],
+    }));
+    mount(<QuoteHandoff quote={{ ...quote, status: 'DRAFT', contactId: null }} actions={actions} />);
+    const pick = await screen.findByLabelText('Quote buyer');
+    expect(screen.queryAllByRole('option', { name: /Other/ })).toHaveLength(0);
+    expect(await screen.findByRole('option', { name: /Elena/ })).toHaveValue('last');
+    fireEvent.change(screen.getByLabelText('Find quote buyer'), { target: { value: 'elena' } });
+    fireEvent.change(pick, { target: { value: 'last' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save buyer' }));
+    await waitFor(() => expect(client.finance.patch).toHaveBeenCalledWith('/quotes/q', { contactId: 'last' }));
+  });
+  it('only opens a follow-on contract after the server confirms the converted revision', async () => {
+    const contract = term('renew', 90, 60);
+    client.finance.get.mockResolvedValue({ page: 1, total: 1, totalPages: 1, data: [
+      { ...quote, status: 'CONVERTED', renewalContractId: 'renew', renewalFor: contract.endDate },
+    ] });
+    client.finance.post.mockRejectedValueOnce(new Error('Conflict')).mockResolvedValueOnce({
+      id: 'next', contractNumber: 'CTR-2', status: 'DRAFT',
+    });
+    mount(<RenewalReview contract={contract} now={now} />);
+    fireEvent.click(screen.getByRole('button', { name: /Show contact/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare or open next contract' }));
+    await screen.findByText(/Could not confirm the next contract/);
+    expect(screen.queryByRole('link', { name: /Review CTR/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare or open next contract' }));
+    expect(await screen.findByRole('link', { name: /Review CTR-2/ })).toHaveAttribute('href', '/contracts?contractId=next');
+    expect(client.finance.post).toHaveBeenCalledWith('/contracts/renew/renewal-handoff', { quoteId: 'q', expectedVersion: 2 });
+  });
   it.each(['quotes', 'orders'] as const)('warns about incomplete %s and retries the hierarchy', async kind => {
     const page = { data: [], total: 0, page: 1, totalPages: 0 };
     client.finance.get.mockResolvedValueOnce({ ...page, hierarchyUnavailable: true }).mockResolvedValueOnce(page);

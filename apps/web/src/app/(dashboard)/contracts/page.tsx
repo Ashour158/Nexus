@@ -43,7 +43,7 @@ const contractCurrencies = ['USD','EUR','GBP','EGP','AED','SAR','QAR','KWD'];
 interface Contract extends RenewalContract {
   terms?: string | null;
   lineItems?: {description?: string; quantity?: number}[];
-  customFields?: {importantClauses?: string};
+  customFields?: {importantClauses?: string; preparedBy?: string};
   ownerId: string;
   version: number;
   status: 'DRAFT' | 'PENDING_SIGNATURE' | 'ACTIVE' | 'EXPIRED' | 'TERMINATED' | 'RENEWED';
@@ -357,7 +357,9 @@ function ContractsRegister(): JSX.Element {
                     <RenewalReview contract={contract} now={now} />
                   </td>
                   <td className="space-y-2 pe-3 text-end">
-                    {canSign && contract.status === 'DRAFT' ? <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button> : null}
+                    {canSign && contract.status === 'DRAFT' && (userId === contract.ownerId || userId === contract.customFields?.preparedBy
+                      ? <p className="text-xs text-on-surface-variant">Another authorized signer must approve this contract.</p>
+                      : <Button variant="secondary" onClick={() => sign.mutate(contract.id)} disabled={sign.isPending}>Sign</Button>)}
                     {canAssign && contract.status === 'ACTIVE' && <ContractSettlementDialog contract={contract} />}
                     {canSign && contract.status === 'DRAFT' && <SendForSignature contractId={contract.id} documentName={contract.name} />}
                   </td>

@@ -4,6 +4,7 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import { z } from 'zod';
 import type { FinancePrisma } from '../prisma.js';
+import { createContractsService } from '../services/contracts.service.js';
 import { scheduleBody } from '../lib/settlement-engine.js';
 import { createSchedule, readSchedule, reviseQuoteSchedule, runDueMilestones } from '../services/payment-schedules.service.js';
 import { amendmentBody, coTermSubscription, generateRenewal, saveRenewalTerms, termsBody } from '../services/renewal-quotes.service.js';
@@ -56,6 +57,20 @@ export async function registerScheduleRoutes(app: FastifyInstance, db: FinancePr
     });
 
     const manage = { preHandler: requirePermission(PERMISSIONS.CONTRACTS.UPDATE) };
+    r.post('/contracts/:id/renewal-handoff', {
+      preHandler: [manage.preHandler, requirePermission(PERMISSIONS.CONTRACTS.CREATE),
+        requirePermission(PERMISSIONS.CONTRACTS.READ), requirePermission(PERMISSIONS.QUOTES.READ)],
+    }, async req => {
+      const { tenantId, id, actorId } = caller(req);
+      const { quoteId, expectedVersion } = parse(z.object({
+        quoteId: z.string().cuid(), expectedVersion: z.number().int().positive(),
+      }).strict(), req.body);
+      const owners = await orderOwners(req.user as JwtPayload, [
+        PERMISSIONS.CONTRACTS.READ, PERMISSIONS.CONTRACTS.CREATE, PERMISSIONS.CONTRACTS.UPDATE, PERMISSIONS.QUOTES.READ,
+      ]);
+      const data = await createContractsService(db).prepareNextContract(tenantId, actorId, id, quoteId, expectedVersion, owners);
+      return { success: true, data };
+    });
     r.patch('/contracts/:id/renewal-terms', manage, async req => {
       const { tenantId, id, actorId } = caller(req);
       return { success: true, data: await saveRenewalTerms(db, tenantId, actorId, id, parse(termsBody, req.body), req.headers.authorization) };

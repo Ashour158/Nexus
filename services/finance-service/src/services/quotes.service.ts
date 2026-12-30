@@ -735,7 +735,12 @@ export function createQuotesService(
       });
     },
 
-    async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
+    async acceptQuote(
+      tenantId: string,
+      id: string,
+      expectedVersion?: number,
+      onAccepted?: (tx: Prisma.TransactionClient, row: Quote) => Promise<void>,
+    ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
       await verifyQuoteRelease(prisma, tenantId, existing, new Date());
@@ -760,6 +765,7 @@ export function createQuotesService(
         });
         await tx.quoteRevision.create({ data: { tenantId, quoteId:id, version:row.version,
           status:row.status, reason:'quote.accepted', snapshot:quoteSnapshot(row),createdById:row.ownerId } });
+        await onAccepted?.(tx, row);
         return row;
       });
     },

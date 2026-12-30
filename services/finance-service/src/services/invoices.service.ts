@@ -32,6 +32,12 @@ import { withCreditGate } from '../use-cases/credit-gate.js';
 import { roundMoney as round } from '../lib/money.js';
 import { assertStatusUpdate, assertTransition } from '../lib/revenue-state.js';
 
+// Fulfillment can advance before the confirmation event reaches the relay.
+// Automation and manual drafting must agree on the current order state.
+export function canInvoiceOrder(status: string) {
+  return ['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(status);
+}
+
 // A foreign key alone does not establish that the customer owns this
 // subscription. Validate the binding both on intake and again on issuance.
 async function verifyInvoiceSource(
@@ -398,7 +404,7 @@ export function createInvoicesService(
         });
         if (existing) return existing;
 
-        if (!['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(order.status)) {
+        if (!canInvoiceOrder(order.status)) {
           throw new BusinessRuleError('Order must be confirmed before invoicing');
         }
         const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, order.customFields, order.subtotal, order.discountAmount, order.currency);
@@ -414,7 +420,7 @@ export function createInvoicesService(
         }, async tx => {
           await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE id = ${orderId} AND "tenantId" = ${tenantId} FOR UPDATE`;
           const current = await tx.salesOrder.findFirst({ where: { id: orderId, tenantId, updatedAt: order.updatedAt } });
-          if (!current || !['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(current.status)) {
+          if (!current || !canInvoiceOrder(current.status)) {
             throw new BusinessRuleError('The order changed. Refresh it before invoicing.');
           }
           assertServiceBilling(current, source?.serviceEstimate);

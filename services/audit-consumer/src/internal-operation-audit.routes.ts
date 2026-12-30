@@ -210,7 +210,11 @@ export function registerInternalOperationAuditRoutes(app: FastifyInstance, prism
       });
     }
 
-    const tenantId = parsed.data.tenantId ?? asString(request.headers['x-tenant-id']);
+    const headerTenant = asString(request.headers['x-tenant-id']);
+    if (headerTenant && parsed.data.tenantId && parsed.data.tenantId !== headerTenant) {
+      return reply.code(403).send({ success: false, error: { code: 'TENANT_MISMATCH', message: 'Invalid workspace' } });
+    }
+    const tenantId = parsed.data.tenantId ?? headerTenant;
     if (!tenantId) {
       return reply.code(400).send({
         success: false,

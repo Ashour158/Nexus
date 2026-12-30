@@ -424,6 +424,7 @@ jobs:
             docker exec "$container" redis-cli ping | grep -qx PONG
             timeout --kill-after=10s 120s pnpm exec tsx services/crm-service/scripts/desk-acceptance.ts
           )
+          node --test scripts/prod/restore-forecast-receipt.test.mjs
           node --test scripts/qa/desk-pair.test.mjs scripts/qa/desk-reconcile.test.mjs
           unset CRM_DATABASE_URL
           KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \

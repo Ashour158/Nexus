@@ -41,19 +41,27 @@ export async function ensureEnvironments(
 
   const has = (name: string) => existing.some((e) => e.name === name);
   const created: EnvironmentRow[] = [];
+  // Recover inside allocate so a racing insert cannot release the winner's quota.
+  async function ensureRow(name: string, kind: string, isDefault: boolean) {
+    try {
+      return await prisma.environment.create({ data: { tenantId, name, kind, isDefault } });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'P2002') throw error;
+      const winner = await prisma.environment.findFirst({ where: { tenantId, name } });
+      if (winner?.kind !== kind || winner.isDefault !== isDefault) throw error;
+      return winner;
+    }
+  }
 
   if (!has(PRODUCTION_ENV)) {
     created.push(
-      await prisma.environment.create({
-        data: { tenantId, name: PRODUCTION_ENV, kind: 'production', isDefault: true },
-      })
+      await ensureRow(PRODUCTION_ENV, 'production', true)
     );
   }
   if (!existing.some((e) => e.kind === 'non_production') && !has(DEFAULT_SANDBOX_ENV)) {
     created.push(
-      await usageGuard.allocate(tenantId, 'sandboxes', DEFAULT_SANDBOX_ENV, () => prisma.environment.create({
-        data: { tenantId, name: DEFAULT_SANDBOX_ENV, kind: 'non_production', isDefault: false },
-      }))
+      await usageGuard.allocate(tenantId, 'sandboxes', DEFAULT_SANDBOX_ENV,
+        () => ensureRow(DEFAULT_SANDBOX_ENV, 'non_production', false))
     );
   }
 

@@ -71,6 +71,17 @@ describe('internal operation audit read routes', () => {
     expect(findMany).not.toHaveBeenCalled();
   });
 
+  it('rejects a tenant conflict before reading any audit record', async () => {
+    const { app, findMany } = makeApp();
+    const res = await app.inject({
+      method: 'GET', url: '/api/v1/internal/audit/internal-operations?tenantId=tenant-1',
+      headers: { 'x-service-token': SERVICE_TOKEN, 'x-tenant-id': 'tenant-2' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(findMany).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it('queries replay and reconciliation audit records by operation type', async () => {
     const { app, findMany } = makeApp(vi.fn().mockResolvedValue([createAuditLog()]));
 

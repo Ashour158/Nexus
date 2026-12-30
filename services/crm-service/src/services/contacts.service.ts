@@ -501,7 +501,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         if (!row) throw new NotFoundError('Contact', id);
         await lockRestorableAccount(tx, tenantId, row.accountId);
         return tx.contact.updateMany({
-          where: { ...eligible, accountId: row.accountId },
+          where: { ...eligible, tenantId, accountId: row.accountId },
           data: { deletedAt: null, isActive: true, deletedBy: null, deletedByName: null },
         });
       });

@@ -46,7 +46,7 @@ export async function withIdempotency(
   // One database reservation across workers. An uncertain completion stays
   // reserved for reconciliation instead of starting another customer write.
   const claimed = await prisma.idempotencyKey.createMany({
-    data: [{...where,id,statusCode:102,response:{digest}}],skipDuplicates:true,
+    data: [{tenantId,key:where.key,id,statusCode:102,response:{digest}}],skipDuplicates:true,
   });
   if (!claimed.count) {
     const prior = await prisma.idempotencyKey.findFirst({where,select:{statusCode:true,response:true}});
@@ -65,7 +65,7 @@ export async function withIdempotency(
   } catch (error) {
     const status = (error as {statusCode?:number})?.statusCode;
     if (status && [400,401,403,404,409,412,422].includes(status)) {
-      await prisma.idempotencyKey.deleteMany({where:{...where,id,statusCode:102}});
+      await prisma.idempotencyKey.deleteMany({where:{tenantId,key:where.key,id,statusCode:102}});
     }
     throw error;
   }

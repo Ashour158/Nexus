@@ -20,8 +20,8 @@ export async function enqueueTimer(
   const upcoming = scheduleForGraph(tpl.trigger, tpl.triggerConditions, now);
   if (!upcoming) return null;
   return prisma.$transaction(async tx => {
-    const where = { tenantId, id: tpl.id, version: tpl.version, isActive: true, nextRunAt: tpl.nextRunAt };
-    const claim = await tx.workflowTemplate.updateMany({ where, data: { nextRunAt: upcoming } });
+    const revision = { id: tpl.id, version: tpl.version, isActive: true };
+    const claim = await tx.workflowTemplate.updateMany({ where: { ...revision, tenantId, nextRunAt: tpl.nextRunAt }, data: { nextRunAt: upcoming } });
     if (!tpl.nextRunAt || !claim.count) return null;
     const scheduledAt = tpl.nextRunAt.toISOString();
     const payload = { scheduledAt, workflowId: tpl.id, trigger: tpl.trigger };
@@ -37,7 +37,7 @@ export async function enqueueTimer(
       tenantId, tpl.id, tpl.trigger, payload, eventId, { tx, dueAt: now },
     );
     if (row) await tx.workflowTemplate.updateMany({
-      where: { ...where, nextRunAt: upcoming }, data: { lastRunAt: now },
+      where: { ...revision, tenantId, nextRunAt: upcoming }, data: { lastRunAt: now },
     });
     return row;
   }, { timeout: 15000 });

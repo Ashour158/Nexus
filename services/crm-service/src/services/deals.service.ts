@@ -1278,7 +1278,7 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         if (!row) throw new NotFoundError('Deal', id);
         await lockRestorableAccount(tx, tenantId, row.accountId);
         return tx.deal.updateMany({
-          where: { ...eligible, accountId: row.accountId },
+          where: { ...eligible, tenantId, accountId: row.accountId },
           data: { deletedAt: null, deletedBy: null, deletedByName: null, version: { increment: 1 } },
         });
       });

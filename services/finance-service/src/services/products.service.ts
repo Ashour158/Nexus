@@ -214,7 +214,7 @@ export function createProductsService(prisma: FinancePrisma) {
         // with createMany so the statements are the same statements as before.
         await prisma.$transaction(async (tx) => {
           await tx.product.update({ where: { id, tenantId }, data: update });
-          await tx.priceTier.deleteMany({ where: { productId: id } });
+          await tx.priceTier.deleteMany({ where: { tenantId, productId: id } });
           for (const t of priceTiers) {
             await tx.priceTier.create({
               data: {

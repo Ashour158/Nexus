@@ -31,10 +31,12 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (pending || submitting) return;
     setError(null);
     setFieldError(null);
 
@@ -69,6 +71,11 @@ export default function RegisterPage() {
       // Land the new SUPER_ADMIN in the first-run wizard.
       router.push('/onboarding');
     } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.data?.error?.code === 'WORKSPACE_PENDING') {
+        setPending(true);
+        setPassword('');
+        setConfirmPassword('');
+      }
       const message =
         axios.isAxiosError(err) && err.response?.data?.error
           ? registrationError(err.response.data.error)
@@ -209,9 +216,10 @@ export default function RegisterPage() {
           {' '}and <a className="underline" href="/legal/privacy" target="_blank" rel="noopener noreferrer">privacy notice</a>.
         </p>
         <div className="mt-6 flex justify-end">
+          {pending ? <a className="font-medium text-primary underline" href="/login">Sign in to resume setup</a> :
           <Button type="submit" disabled={submitting}>
             {submitting ? 'Creating workspace…' : 'Create workspace'}
-          </Button>
+          </Button>}
         </div>
 
         <p className="mt-6 text-center text-sm text-on-surface-variant">

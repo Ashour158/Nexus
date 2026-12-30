@@ -127,7 +127,7 @@ export async function registerAccountsRoutes(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional() }).safeParse(request.query);
+          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional(), customerKind: z.enum(['INDIVIDUAL', 'ORGANIZATION']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -138,10 +138,12 @@ export async function registerAccountsRoutes(
           const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
           const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'account', jwt.roles ?? []);
           if (['industry','tier','status','ownerId','type'].some(key => hidden.has(key) && q[key as keyof typeof q]) ||
+              (q.customerKind && (hidden.has('accountKind') || hidden.has('status'))) ||
               (q.sortBy && hidden.has(q.sortBy))) {
             return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'This filter or sort is unavailable.'}});
           }
           const result = await accounts.listAccounts(jwt.tenantId, {
+            customerKind: q.customerKind,
             ownerId: q.ownerId,
             type: q.type,
             tier: q.tier,

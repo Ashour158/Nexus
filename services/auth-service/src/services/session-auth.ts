@@ -3,7 +3,7 @@ import { signupPlan } from './usage.service.js';
 import type { FastifyRequest } from 'fastify';
 import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
 import type { JwtPayload } from '@nexus/shared-types';
-import { NotFoundError, RLS_SETTINGS, ROLE_PERMISSIONS, UnauthorizedError, ValidationError } from '@nexus/service-utils';
+import { NexusError, NotFoundError, RLS_SETTINGS, ROLE_PERMISSIONS, UnauthorizedError, ValidationError } from '@nexus/service-utils';
 import type { AuthPrisma } from '../prisma.js';
 import {
   withAuthEmail,
@@ -330,10 +330,13 @@ export async function registerWorkspace(
       const client = tx as unknown as AuthPrisma;
       const tenant = await client.tenant.create({
         data: { id: newTenantId, slug, name: companyName,
-          ...(input.organization && {settings:{
-            workspaceKind:input.organization.kind,
-            workspace:{businessTimezone:input.organization.timezone},
-          }}),
+          settings: {
+            signupPending: true,
+            ...(input.organization && {
+              workspaceKind:input.organization.kind,
+              workspace:{businessTimezone:input.organization.timezone},
+            }),
+          },
         },
       });
       if (input.organization) {
@@ -359,6 +362,7 @@ export async function registerWorkspace(
         where: { tenantId: tenant.id, name: 'SUPER_ADMIN' },
         select: { id: true },
       });
+      if (!superAdmin) throw new Error('Workspace administrator role was not created');
       return client.user.create({
         data: {
           tenantId: tenant.id,
@@ -382,17 +386,12 @@ export async function registerWorkspace(
     user.tenantId
   );
 
-  // Give the new workspace something to land in: a pipeline with its stages and
-  // required fields, plus tagged sample records. This never throws and never
-  // changes the signup outcome; a failure is logged with the tenant id and the
-  // tenant stays usable-but-empty, which is exactly the state it was in before.
-  await provisionWorkspaceRecords({ tenantId: user.tenantId, ownerId: user.id });
   // finalizeSession reads MFA configuration, roles and the session row, all of
   // which the person-keyed policies admit only with the scope entered. Setting
   // requestContext above does not enter it: the preHandler that does that has
   // already run.
   return runInTenantScope({ tenantId: user.tenantId, userId: user.id }, () =>
-    finalizeSession(keyStore, prisma, user, meta)
+    finalizeSession(keyStore, prisma, user, meta, true)
   );
 }
 
@@ -458,12 +457,60 @@ export async function issueSession(
   return finalizeSession(keyStore, prisma, user, meta);
 }
 
+function setupPending() {
+  return new NexusError('WORKSPACE_PENDING',
+    'Your workspace was saved. Setup is still pending. Sign in again in a minute to resume setup.', 503);
+}
+
 async function finalizeSession(
   keyStore: JwksKeyStore,
   prisma: AuthPrisma,
   user: { id: string; tenantId: string; email: string; mustChangePassword?: boolean },
-  meta: { userAgent?: string; ip?: string }
+  meta: { userAgent?: string; ip?: string },
+  registering = false
 ): Promise<AuthResult> {
+  const withRoles = await prisma.user.findUnique({
+    where: { id: user.id },
+    include: {
+      tenant: { select: { settings: true, isActive: true } },
+      userRoles: { include: { role: true } },
+    },
+  });
+  if (withRoles?.isActive === false || withRoles?.tenant?.isActive === false) throw new UnauthorizedError('Account suspended');
+  if (!withRoles) throw new NotFoundError('User', user.id);
+
+  // A pending signup survives a process restart. Claim a short lease atomically
+  // so simultaneous owner sign-ins cannot both seed the workspace. No database
+  // connection is held during the CRM request. A stale writer cannot clear a
+  // newer lease or overwrite another change to the workspace settings.
+  const settings = withRoles.tenant?.settings;
+  if (settings && typeof settings === 'object' && !Array.isArray(settings) && settings.signupPending === true) {
+    if (!withRoles.userRoles.some(grant => grant.role.name === 'SUPER_ADMIN') ||
+        Number(settings.signupLeaseUntil) > Date.now()) throw setupPending();
+    const lease = { ...settings, signupLeaseUntil: Date.now() + 30000, signupLease: randomUUID() };
+    try {
+      const claim = await prisma.tenant.updateMany({
+        where: { id: user.tenantId, isActive: true, settings: { equals: settings } },
+        data: { settings: lease },
+      });
+      if (claim.count !== 1) throw setupPending();
+      const result = await provisionWorkspaceRecords({ tenantId: user.tenantId, ownerId: user.id });
+      const next = { ...settings };
+      delete next.signupLease;
+      delete next.signupLeaseUntil;
+      if (result.ok) delete next.signupPending;
+      const saved = await prisma.tenant.updateMany({
+        where: { id: user.tenantId, isActive: true, settings: { equals: lease } },
+        data: { settings: next },
+      });
+      if (!result.ok || saved.count !== 1) throw setupPending();
+    } catch {
+      throw setupPending();
+    }
+  } else if (registering) {
+    throw setupPending();
+  }
+
   const mfaRequired = await isMfaEnabled(prisma, user.id);
   if (mfaRequired) {
     const mfaToken = await keyStore.sign(
@@ -472,13 +519,6 @@ async function finalizeSession(
     );
     return { mfaRequired: true, mfaToken };
   }
-
-  const withRoles = await prisma.user.findUnique({
-    where: { id: user.id },
-    include: { userRoles: { include: { role: true } } },
-  });
-  if (withRoles?.isActive === false) throw new UnauthorizedError('Account suspended');
-  if (!withRoles) throw new NotFoundError('User', user.id);
 
   // Never infer a role on sign-in. Provisioning or an administrator grants it.
   const roles = withRoles.userRoles.map(ur => ur.role);

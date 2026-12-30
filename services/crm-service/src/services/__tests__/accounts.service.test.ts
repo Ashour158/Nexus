@@ -150,6 +150,16 @@ describe('accounts service hardening', () => {
     expect(page.data.map(row => row.id)).toEqual(['second']);
   });
 
+  it('limits linked customer pages to current accounts of the requested kind before sharing and pagination', async () => {
+    ctx.prisma.account.findMany.mockResolvedValue([]);
+    await ctx.service.listAccounts(TENANT, {customerKind:'INDIVIDUAL'}, {page:1, limit:50, sortDir:'asc'},
+      undefined, async rows => rows);
+    expect(ctx.prisma.account.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {tenantId:TENANT, AND:[{tenantId:TENANT, accountKind:'INDIVIDUAL',
+        AND:[{status:{not:'INACTIVE'}},{deletedAt:null}]}, {}]},
+    }));
+  });
+
   it('persists deep account master data and publishes account.created', async () => {
     const account = makeAccount();
     ctx.prisma.account.create.mockResolvedValue(account);

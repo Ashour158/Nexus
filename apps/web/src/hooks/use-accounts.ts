@@ -43,6 +43,7 @@ interface AccountPortfolio {
 }
 type AccountPage = PaginatedResult<Account> & { portfolio?: AccountPortfolio };
 export interface AccountListFilters {
+  customerKind?: 'ORGANIZATION' | 'INDIVIDUAL';
   portfolio?: boolean;
   page?: number;
   limit?: number;

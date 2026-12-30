@@ -178,7 +178,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
     async createContact(tenantId: string, data: CreateContactInput & { emails?: Array<{ email: string; label?: string; isPrimary?: boolean }>; addresses?: Array<{ label?: string; street?: string; city?: string; state?: string; postalCode?: string; country?: string }> }, creatorId?: string, creatorName?: string): Promise<Contact> {
       if (!data.accountId) throw new NotFoundError('Account', 'required');
       const account = await prisma.account.findFirst({
-        where: { id: data.accountId, tenantId },
+        where: { id: data.accountId, tenantId, deletedAt: null, status: { not: 'INACTIVE' } },
       });
       if (!account) throw new NotFoundError('Account', data.accountId);
       // Dedup on the deterministic blind index, not the raw email: when field
@@ -289,7 +289,7 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
 
       if (data.accountId && data.accountId !== existing.accountId) {
         const account = await prisma.account.findFirst({
-          where: { id: data.accountId, tenantId },
+          where: { id: data.accountId, tenantId, deletedAt: null, status: { not: 'INACTIVE' } },
         });
         if (!account) throw new NotFoundError('Account', data.accountId);
       }

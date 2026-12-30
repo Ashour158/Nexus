@@ -32,7 +32,7 @@ function Choices({ kind, selected, onPick, suggestedName, write }: Props & {writ
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const rows = useAccounts({search, page, limit:50, sortBy:'name',sortDir:'asc'});
+  const rows = useAccounts({customerKind:kind, search, page, limit:50, sortBy:'name',sortDir:'asc'});
   const create = useCreateAccount();
   const available = rows.isPlaceholderData ? [] : (rows.data?.data ?? []).filter(a =>
     ContactFormSchema.shape.accountId.safeParse(a.id).success &&

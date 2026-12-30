@@ -40,7 +40,7 @@ import type { ReadAccessContext } from './deals.service.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-type AccountListFilters = Omit<AccountListQuery, 'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'>;
+type AccountListFilters = { customerKind?: 'INDIVIDUAL' | 'ORGANIZATION' } & Omit<AccountListQuery, 'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'>;
 
 interface ListPagination {
   page: number;
@@ -95,6 +95,10 @@ function buildWhere(
   if (filters.type) where.type = filters.type;
   if (filters.tier) where.tier = filters.tier;
   if (filters.status) where.status = filters.status;
+  if (filters.customerKind) {
+    where.accountKind = filters.customerKind;
+    where.AND = [{ status: { not: 'INACTIVE' } }, { deletedAt: null }];
+  }
   if (filters.industry) where.industry = filters.industry;
   if (filters.search?.trim()) {
     const q = filters.search.trim();

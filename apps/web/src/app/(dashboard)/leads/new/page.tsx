@@ -155,6 +155,9 @@ export default function NewLeadPage() {
 
   function validate() {
     const next: Record<string, string> = {};
+    if (draft.customerKind === 'ORGANIZATION' && !draft.linkedAccountId) {
+      next.linkedAccountId = 'Select or create a business account before saving this lead.';
+    }
     if (!draft.firstName.trim()) next.firstName = t('dailySales.Firstnameisrequired', undefined, 'First name is required');
     if (!draft.lastName.trim()) next.lastName = t('dailySales.Lastnameisrequired', undefined, 'Last name is required');
     if (!draft.ownerId.trim()) next.ownerId = t('dailySales.Ownerisrequired', undefined, 'Owner is required');
@@ -281,8 +284,8 @@ export default function NewLeadPage() {
                 selected={draft.linkedAccountId ? draft.company : ''} suggestedName={draft.company}
                 onPick={row=>setDraft(prev=>({...prev,linkedAccountId:row?.id ?? '',company:row?.name ?? '',
                   industry:row?.industry ?? '',website:row?.website ?? '',country:row?.country ?? '',city:row?.city ?? ''}))}/>}
-              {draft.customerKind==='ORGANIZATION' && !draft.linkedAccountId &&
-                <TextField label={t('dailySales.Company', undefined, 'Company')} hint="For an unlinked prospect only" value={draft.company} onChange={(value) => update('company', value)} />}
+              {draft.customerKind==='ORGANIZATION' && !draft.linkedAccountId && errors.linkedAccountId &&
+                <p role="alert" className="text-sm text-error">{errors.linkedAccountId}</p>}
               <TextField label={t('dailySales.Jobtitle', undefined, 'Job title')} value={draft.jobTitle} onChange={(value) => update('jobTitle', value)} />
               <SelectField label={t('dailySales.Source', undefined, 'Source')} value={draft.source} options={SOURCE_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('source', value as LeadSource)} />
               <SelectField label={t('dailySales.Rating', undefined, 'Rating')} value={draft.rating} options={RATING_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('rating', value as LeadRating)} />

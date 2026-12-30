@@ -27,22 +27,31 @@ vi.mock('../lib/workspace-provisioning.js', () => ({
 }));
 
 import { provisionWorkspaceRecords } from '../lib/workspace-provisioning.js';
-import { registerWorkspace } from './session-auth.js';
+import { loginWithPassword, registerWorkspace } from './session-auth.js';
 
 function createPrisma() {
+  let tenant: any;
+  let owner: any;
   const prisma: any = {
     company:{create:vi.fn(async()=>({}))},
     tenantEntitlement: { create: vi.fn(async () => ({})) },
     tenant: {
       findUnique: vi.fn(async () => null),
-      create: vi.fn(async ({ data }: any) => ({ id: data.id, slug: data.slug, name: data.name })),
+      create: vi.fn(async ({ data }: any) => (tenant = {...data, isActive:true})),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        if (where.id !== tenant.id || JSON.stringify(tenant.settings)!==JSON.stringify(where.settings.equals)) return { count:0 };
+        tenant = {...tenant,...data};
+        return { count:1 };
+      }),
     },
     role: {
       createMany: vi.fn(async () => ({ count: 3 })),
       findFirst: vi.fn(async () => ({ id: 'role_super' })),
     },
     user: {
-      create: vi.fn(async ({ data }: any) => ({
+      update: vi.fn(),
+      create: vi.fn(async ({ data }: any) => (owner = {
+        passwordHash:data.passwordHash,
         id: 'usr_new_admin',
         tenantId: data.tenantId,
         email: data.email,
@@ -50,13 +59,14 @@ function createPrisma() {
       })),
       findUnique: vi.fn(async () => ({
         id: 'usr_new_admin',
-        tenantId: 'ignored',
+        tenant, tenantId:tenant.id,
         email: 'owner@example.com',
         isActive: true,
         userRoles: [{ role: { name: 'SUPER_ADMIN', permissions: ['*'] } }],
       })),
-      findFirst: vi.fn(async () => null),
+      findFirst: vi.fn(async () => owner),
     },
+    auditLog: { create:vi.fn() },
     userRole: { create: vi.fn(async () => ({})) },
     session: { create: vi.fn(async () => ({ id: 'sess_1' })) },
     $executeRawUnsafe: vi.fn(async () => 1),
@@ -130,13 +140,39 @@ describe('registerWorkspace provisioning', () => {
     expect(order(provisionWorkspaceRecords)).toBeGreaterThan(order(prisma.user.create));
   });
 
-  it('returns a session even when provisioning reports a failure', async () => {
-    (provisionWorkspaceRecords as any).mockResolvedValueOnce({ ok: false, error: 'CRM down' });
+  it('keeps setup pending without a session and resumes on owner login without creating another tenant', async () => {
+    vi.mocked(provisionWorkspaceRecords).mockResolvedValueOnce({ ok:false, error:'CRM down' });
     const prisma = createPrisma();
+    await expect(registerWorkspace(keyStore, prisma, request, INPUT, {})).rejects.toMatchObject({
+      code:'WORKSPACE_PENDING', statusCode:503,
+    });
+    expect(prisma.session.create).not.toHaveBeenCalled();
+    expect(keyStore.sign).not.toHaveBeenCalled();
+    const login = () => loginWithPassword(keyStore, prisma, request, INPUT.email, INPUT.password, {});
+    await expect(login()).resolves.toMatchObject({accessToken:'signed-token'});
+    await expect(login()).resolves.toMatchObject({accessToken:'signed-token'});
+    expect(prisma.tenant.create).toHaveBeenCalledTimes(1);
+    expect(prisma.user.create).toHaveBeenCalledTimes(1);
+    expect(provisionWorkspaceRecords).toHaveBeenCalledTimes(2);
+    const calls = vi.mocked(provisionWorkspaceRecords).mock.calls;
+    expect(calls[1]).toEqual(calls[0]);
+  });
 
-    const result = await registerWorkspace(keyStore, prisma, request, INPUT, {});
+  it('does not seed or sign in if another caller claimed the workspace', async () => {
+    const prisma = createPrisma();
+    prisma.tenant.updateMany.mockResolvedValueOnce({count:0});
+    await expect(registerWorkspace(keyStore, prisma, request, INPUT, {})).rejects.toMatchObject({code:'WORKSPACE_PENDING'});
+    expect(provisionWorkspaceRecords).not.toHaveBeenCalled();
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
 
-    expect(result).toMatchObject({ accessToken: expect.any(String) });
-    expect(prisma.user.create).toHaveBeenCalled();
+  it('does not issue tokens if a concurrent settings change prevents completion', async () => {
+    const prisma = createPrisma();
+    vi.mocked(provisionWorkspaceRecords).mockImplementationOnce(async () => {
+      prisma.tenant.updateMany.mockResolvedValueOnce({count:0});
+      return {ok:true,status:201};
+    });
+    await expect(registerWorkspace(keyStore, prisma, request, INPUT, {})).rejects.toMatchObject({code:'WORKSPACE_PENDING'});
+    expect(prisma.session.create).not.toHaveBeenCalled();
   });
 });

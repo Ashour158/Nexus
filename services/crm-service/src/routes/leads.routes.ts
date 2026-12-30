@@ -219,13 +219,16 @@ export async function registerLeadsRoutes(
           }
           const force = (request.query as Record<string, string>)?.force === 'true';
           const linked = parsed.data.customFields?.linkedAccountId;
+          if (linked === undefined && parsed.data.customFields?.customerKind === 'ORGANIZATION') {
+            throw new ValidationError('Select or create a business account.');
+          }
           if (linked !== undefined) {
             if (typeof linked !== 'string' || !IdParamSchema.shape.id.safeParse(linked).success ||
               parsed.data.customFields.customerKind !== 'ORGANIZATION') throw new ValidationError('Choose a valid business account.');
             const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', linked]], request.headers.authorization);
             if (denied) return reply.code(denied.status).send(denied.body);
             const parent = await prisma.account.findFirst({
-              where:{id:linked,tenantId:jwt.tenantId,deletedAt:null,accountKind:'ORGANIZATION'},select:{name:true},
+              where:{id:linked,tenantId:jwt.tenantId,deletedAt:null,status:{not:'INACTIVE'},accountKind:'ORGANIZATION'},select:{name:true},
             });
             if (!parent) throw new ValidationError('Choose a current business account.');
             parsed.data.company = parent.name;

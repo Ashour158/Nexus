@@ -71,3 +71,14 @@ The [disaster recovery runbook](../runbooks/DISASTER_RECOVERY.md) contains histo
 Use [enterprise-capacity.cjs](../../scripts/qa/enterprise-capacity.cjs) in a disposable driver on an internal Docker network with its own web, service, broker and database containers. Never mount production data. This test edits and restores the description of each synthetic account. It requires a private, transient `/tmp/sessions.json` array containing each login's `i` (1 to 500), `tenantId`, `userId`, `accountId`, `activityId`, `accessToken` and `exp` (epoch seconds). Only use synthetic sellers with the fixture IDs checked in the script. Keep the session file out of artifacts. Destroy the driver after the run.
 
 Run `node enterprise-capacity.cjs` after confirming that the BFF resolves `crm-service:3001` to the chosen topology. Verify actual traffic on every worker. The test ramps for 30 seconds, warms up for 30 and measures five minutes with deterministic 8–12 second pauses between actions. Record the JSON summary, CPU limits, release, active backlog and paired database checks. A timed-out edit may have committed. Reconcile outstanding markers by revision before another run. A passing result covers account and activity reads, guarded account changes, snapshot totals and cross-tenant denials only. Verify the event destination and other release gates independently.
+
+### Reconcile the disposable capacity run
+
+For a fresh two-tenant exercise with exactly 500 synthetic sellers, 100,000 accounts with initially null descriptions, one million activities and 25,000 opportunities with one scheduled reminder each, retain the source and destination databases until the relay and consumers drain. Use the same fixture IDs as the driver. Keep external delivery disabled. Run these two checks using the authorized read-only verification profiles for the isolated databases.
+
+```sh
+PGSERVICE=capacity_crm psql -X -f scripts/qa/enterprise-reconcile-crm.sql
+PGSERVICE=capacity_notifications psql -X -f scripts/qa/enterprise-reconcile-notifications.sql
+```
+
+The first check requires one edit and one restoration in the published outbox per seller and confirms the restored descriptions. The second joins each expected deal to its recipient and tenant. Both return nonzero for incomplete results, including when the verifying role cannot see both synthetic tenants. Store the aggregate output with the browser and driver results. When an early check fails, investigate the queue and rerun only the read-only checks. Replaying the writes against the same fixture invalidates the exact event counts.

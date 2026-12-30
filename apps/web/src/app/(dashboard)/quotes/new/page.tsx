@@ -379,7 +379,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                 <span
                   className={cn(
                     'hidden text-xs sm:block',
-                    step === i ? 'text-outline' : 'text-on-surface-variant'
+                    step === i ? 'text-white' : 'text-on-surface-variant'
                   )}
                 >
                   {s.subtitle}
@@ -585,6 +585,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                       <Input
                         type="number"
                         min={1}
+                        aria-label={`Quantity for ${line.productName}`}
                         value={line.quantity}
                         onChange={(e) =>
                           setLineItems((prev) =>
@@ -612,6 +613,7 @@ function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: str
                         type="number"
                         min={0}
                         step={10 ** -currencyDigits(currency)}
+                        aria-label={`Unit price for ${line.productName}`}
                         value={line.unitPrice}
                         onChange={(e) =>
                           setLineItems((prev) =>

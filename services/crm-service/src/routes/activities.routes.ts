@@ -31,7 +31,10 @@ import { isActiveActivityOwner } from '../lib/activity-owner.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
-const activityOwner = z.union([z.string().cuid(), z.string().uuid()]);
+// Auth also issues imported directory keys. A valid key still requires
+// self-ownership or an active tenant member and explicit reassignment access.
+const activityOwner = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const CreateOwnedActivitySchema = CreateActivitySchema.safeExtend({ ownerId: activityOwner });
 const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: activityOwner.optional() });
 const ListQuery = ActivityListQuerySchema.extend({
   ownerId: activityOwner.optional(),
@@ -250,7 +253,7 @@ export async function registerActivitiesRoutes(
             }, customFields.requestId);
             return reply.code(201).send({ success: true, data: activity });
           }
-          const parsed = CreateActivitySchema.safeParse(request.body);
+          const parsed = CreateOwnedActivitySchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

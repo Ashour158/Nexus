@@ -20,7 +20,7 @@ const source = {
   customFields:{siteVisit:true, visitor:'Pat'}, reminderMinutes:10,
 };
 
-function fixture() {
+function fixture(initialActor = ownerId) {
   let record: Record<string, unknown>;
   const db = {
     activity: {
@@ -32,7 +32,7 @@ function fixture() {
     $transaction(run: (tx:unknown) => Promise<unknown>) { return run(this); },
   };
   const app = Fastify();
-  let actor = ownerId;
+  let actor = initialActor;
   app.addHook('preHandler', async request => {
     request.user = {tenantId:'tenant', sub:actor, roles:[], permissions:['activities:create','activities:read:own','activities:update:own']} as never;
   });
@@ -108,4 +108,23 @@ it('filters activities for the signed-in legacy staff key without accepting arbi
     expect(foreign.statusCode).toBeGreaterThanOrEqual(400);
     expect(findMany).toHaveBeenCalledTimes(1);
   } finally {await app.close();}
+});
+
+it('records visits for imported sellers and still checks links and other assignees', async () => {
+  const ownerId = 'crm-SALES_REP';
+  const { app, db } = fixture(ownerId);
+  try {
+    await registerActivitiesRoutes(app, db as never, {} as never);
+    const post = (overrides: Record<string,unknown>) => app.inject({
+      method: 'POST', url: '/api/v1/activities',
+      payload: { ...source, type: 'MEETING', ownerId, entityType: 'QUOTE', entityId: id, ...overrides },
+    });
+    expect((await post({ ownerId: 'a/b' })).statusCode).toBe(422);
+    expect((await post({ entityId: undefined })).statusCode).toBe(422);
+    expect((await post({ ownerId: 'crm-PEER' })).statusCode).toBe(403);
+    expect(db.activity.create).not.toHaveBeenCalled();
+    const saved = await post({});
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect(saved.json().data.ownerId).toBe(ownerId);
+  } finally { await app.close(); }
 });

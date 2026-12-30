@@ -41,9 +41,13 @@ export async function importWord(buffer: ArrayBuffer) {
   const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const body = doc.getElementsByTagNameNS(word, 'body')[0];
-  if (doc.querySelector('parsererror') || !body || doc.documentElement.localName !== 'document') {
+  if (doc.querySelector('parsererror') || !body || doc.documentElement.localName !== 'document' ||
+      doc.documentElement.namespaceURI !== word || body.parentElement !== doc.documentElement) {
     throw new Error('Invalid Word document.');
   }
+  if (['del', 'ins', 'moveFrom', 'moveTo', 'fldSimple', 'fldChar', 'instrText', 'txbxContent', 'altChunk'].some(
+    name => body.getElementsByTagNameNS(word, name).length,
+  )) throw new Error('Accept or reject tracked changes and convert Word fields and text boxes to plain text.');
   const sections: Section[] = [];
   const textOf = (node: Element) => Array.from(node.getElementsByTagNameNS(word, 't'), t => t.textContent).join('');
   for (const paragraph of Array.from(body.children)) {
@@ -69,8 +73,13 @@ export async function importWord(buffer: ArrayBuffer) {
     if (text === '{{lineItems}}') sections.push({ kind: 'products', text: '' });
     else sections.push({ kind: style === 'Heading1' || style === 'Title' ? 'h1' : style === 'Heading2' ? 'h2' : 'p', text });
   }
+  return importedLayout(sections);
+}
+
+export function importedLayout(sections: Section[]) {
   if (!sections.length) throw new Error('Add text to the main body of your document.');
   if (!serialize(sections).includes('{{quoteNumber}}')) sections.unshift({ kind: 'h1', text: 'Quote {{quoteNumber}}' });
+  if (sections.length > 100) throw new Error('Leave room for the quote number within 100 sections.');
   const layout = serialize(sections);
   if (new TextEncoder().encode(layout).length > 131072) throw new Error('Shorten the document to 128 KiB of text.');
   return layout;
@@ -130,6 +139,8 @@ export function exportWord(body: string, language: string) {
       new TextEncoder().encode(body).length > 131072) {
     throw new Error('Include a quote number and 1 to 100 visual sections within 128 KiB.');
   }
+  const issue = layoutError(body);
+  if (issue) throw new Error(issue);
   const paragraphs = sections.map(({ kind, text, rows }) => {
     if (kind === 'table' && rows) {
       const grid = rows[0]!.map(() => '<w:gridCol/>').join('');
@@ -152,6 +163,7 @@ const fields = new Set(['quoteNumber', 'name', 'currency', 'subtotal', 'discount
 
 export function layoutError(body: string) {
   if (new TextEncoder().encode(body).length > 131072) return 'Reduce the layout to 128 KiB before saving.';
+  if ((parseLayout(body)?.length ?? 0) > 100) return 'Use up to 100 sections.';
   if (!body.includes('{{quoteNumber}}')) return 'Add the quote number before saving.';
   const text = body.replace(/<\/?(?:h[1-4]|p|div|span|b|i|em|strong|small|table|thead|tbody|tr|th|td|ul|ol|li|hr|br)\s*\/?>/gi, '');
   if (text.includes('<') || body.includes('\0')) return 'Remove unsupported formatting, links or attributes from the layout.';

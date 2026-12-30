@@ -2,7 +2,8 @@
 
 import { CommercialMilestones } from './commercial-milestones';
 import { LayoutDesigner } from './layout-designer';
-import { importWord, layoutError } from './quote-layout';
+import { importLayout } from './import-layout';
+import { layoutError } from './quote-layout';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -53,6 +54,8 @@ export default function QuoteAutomationPage(): JSX.Element {
     actionType: 'create_quote',
     assignTo: 'deal_owner',
   });
+  const [reading, setReading] = useState(false);
+  const [candidate, setCandidate] = useState<{ file: string; body: string } | null>(null);
   const [templateForm, setTemplateForm] = useState({
     name: '',
     version: '1',
@@ -172,18 +175,16 @@ export default function QuoteAutomationPage(): JSX.Element {
     const file = event.target.files?.[0];
     if (!file) return;
     event.currentTarget.value = '';
-    const word = /\.docx$/i.test(file.name);
-    if ((!word && !/\.html?$/i.test(file.name)) || !file.size || file.size > (word ? 5_000_000 : 131072)) {
-      notify.error('Template rejected', 'Select a DOCX up to 5 MB or HTML up to 128 KiB.');
-      return;
-    }
+    setReading(true);
     try {
-      const buffer = await file.arrayBuffer();
-      const body = word ? await importWord(buffer) : new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+      const body = await importLayout(file);
       if (!body.includes('{{quoteNumber}}')) throw new Error('Include {{quoteNumber}}.');
-      setTemplateForm(s => ({ ...s, fileName: file.name, body }));
+      if (/\.pdf$/i.test(file.name)) setCandidate({ file: file.name, body });
+      else setTemplateForm(s => ({ ...s, fileName: file.name, body }));
     } catch (error) {
       notify.error('Template rejected', error instanceof Error ? error.message : 'Check the file format.');
+    } finally {
+      setReading(false);
     }
   }
   function submitRule(event: FormEvent) {
@@ -194,7 +195,7 @@ export default function QuoteAutomationPage(): JSX.Element {
   const layoutIssue = layoutError(templateForm.body);
   function submitTemplate(event: FormEvent) {
     event.preventDefault();
-    if (!layoutIssue && !createTemplate.isPending) createTemplate.mutate();
+    if (!reading && !candidate && !layoutIssue && !createTemplate.isPending) createTemplate.mutate();
   }
 
   return (
@@ -277,12 +278,29 @@ export default function QuoteAutomationPage(): JSX.Element {
               The standard layout includes the quote number, products, total, validity, payment terms, conditions and notes.
               You can adjust the terms before saving each quote.
             </p>
-            <label className="block text-sm font-semibold">Import Word or HTML layout
-              <input type="file" accept=".docx,.html,.htm" onChange={onTemplateFile} className="mt-2 block max-w-full text-xs" />
+            <label className="block text-sm font-semibold">Import Word, PDF or HTML layout
+              <input type="file" disabled={reading || Boolean(candidate) || createTemplate.isPending} accept=".docx,.pdf,.html,.htm" onChange={onTemplateFile} className="mt-2 block max-w-full text-xs" />
             </label>
-            <p className="text-xs text-on-surface-variant">Import DOCX up to 5 MB or HTML up to 128 KiB. Word imports body text, headings and simple tables up to 30 rows by 8 columns.
-              Images, headers and footers are omitted. Use {'{{lineItems}}'} on its own line for products.
+            <p className="text-xs text-on-surface-variant">Import DOCX or PDF up to 5 MB, or HTML up to 128 KiB. Word imports body text, headings and simple tables up to 30 rows by 8 columns.
+              Word images, headers and footers are omitted. From PDFs we import selectable text only, up to 20 pages and 100 sections. Use {'{{lineItems}}'} on its own line for products.
               Review the layout before saving.</p>
+            {reading && <p role="status">Reading layout�</p>}
+            {candidate && <section aria-label="Review PDF text" className="space-y-2 rounded-lg border border-outline-variant p-3 text-sm">
+              <h3 className="font-bold">Review text from {candidate.file}</h3>
+              <p>Check the reading order, replace any fixed prices or customer details with quote fields and add a product list.
+                Graphics, page breaks and table formatting are omitted. Your current layout stays unchanged until you accept.</p>
+              <LayoutDesigner body={candidate.body} language={templateForm.language} change={body => setCandidate({ ...candidate, body })} />
+              {layoutError(candidate.body) && <p role="alert">{layoutError(candidate.body)}</p>}
+              <div className="flex gap-3">
+                <button className="font-semibold text-primary disabled:opacity-50" type="button" disabled={Boolean(layoutError(candidate.body))}
+                  onClick={() => {
+                    setTemplateForm(s => ({ ...s, fileName: candidate.file, body: candidate.body }));
+                    setCandidate(null);
+                  }}>Use PDF text</button>
+                <button type="button" onClick={() => setCandidate(null)}>Keep previous layout</button>
+              </div>
+            </section>}
+            <fieldset hidden={Boolean(candidate)} disabled={reading || Boolean(candidate)} className="min-w-0 space-y-3">
             {templateForm.fileName && <p role="status" className="text-sm">Imported for review: {templateForm.fileName}</p>}
             <LayoutDesigner body={templateForm.body} language={templateForm.language} change={body => setTemplateForm(s => ({ ...s, body }))} />
             <details className="rounded-lg border border-outline-variant p-3 text-sm">
@@ -295,7 +313,8 @@ export default function QuoteAutomationPage(): JSX.Element {
             </details>
             {layoutIssue && <p role="alert" className="text-sm text-error">{layoutIssue}</p>}
             {createTemplate.isError && <p role="alert" className="text-sm text-error">{createTemplate.error.message}</p>}
-            <Button type="submit" variant="secondary" disabled={Boolean(layoutIssue)} isLoading={createTemplate.isPending}>Validate & save template</Button>
+            </fieldset>
+            <Button type="submit" variant="secondary" disabled={reading || Boolean(candidate) || Boolean(layoutIssue)} isLoading={createTemplate.isPending}>Validate & save template</Button>
           </div>
         </form>
       </section>
@@ -324,7 +343,7 @@ export default function QuoteAutomationPage(): JSX.Element {
                   <p className="font-bold text-on-surface">{template.name} v{template.version}</p>
                   <p className="text-xs text-on-surface-variant">{template.contentType === 'text/html' ? 'Editable layout' : 'Legacy document'} · {template.status}</p>
                 </div>
-                {template.body && template.contentType === 'text/html' && <button type="button" className="text-primary underline" onClick={() => {
+                {template.body && template.contentType === 'text/html' && <button type="button" disabled={reading || Boolean(candidate) || createTemplate.isPending} className="text-primary underline" onClick={() => {
                   const field = (key: string) => Array.isArray(template.variables)
                     ? template.variables.find(v => v?.key === key)?.value : undefined;
                   const latest = (templates.data ?? []).reduce((version, item) =>

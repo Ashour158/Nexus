@@ -91,3 +91,25 @@ it('edits, previews and removes financial table rows', () => {
   expect(screen.getByText('USD 1,050')).toBeTruthy();
   expect(screen.queryByText('Tax')).toBeNull();
 });
+
+it('ignores PDF reader readiness messages and terminates after receiving the layout', async () => {
+  const { importLayout } = await import('./import-layout');
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class {
+    terminate = terminate;
+    onmessage!: (event: { data: unknown }) => void;
+    postMessage() {
+      this.onmessage({ data: { action: 'ready' } });
+      this.onmessage({ data: { body: '<p>{{quoteNumber}}</p>' } });
+    }
+  });
+  expect(await importLayout(new (await import('node:buffer')).File(['pdf'], 'test.pdf') as unknown as File))
+    .toBe('<p>{{quoteNumber}}</p>');
+  expect(terminate).toHaveBeenCalledOnce();
+});
+
+it('leaves room for the automatic quote reference and refuses invalid Word fields', async () => {
+  const { importedLayout } = await import('./quote-layout');
+  expect(() => importedLayout(Array(100).fill({ kind: 'p', text: 'Body' }))).toThrow(/100 sections/);
+  expect(() => exportWord('<p>{{quoteNumber}} {{unknown}}</p>', 'en')).toThrow(/unknown/);
+});

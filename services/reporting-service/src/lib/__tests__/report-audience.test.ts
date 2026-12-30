@@ -25,13 +25,13 @@ describe('scheduled report membership at delivery time', () => {
   });
 });
 
-it('binds the scheduled format and expires a download exactly at seven days', async () => {
+it('accepts canonical run times and expires a download exactly at seven days', async () => {
   vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'test');
   const now = Date.UTC(2026, 0, 8);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-  const findFirst = vi.fn().mockResolvedValue({ format: 'xlsx' });
+  const findFirst = vi.fn().mockResolvedValue(null);
   const db = { reportSchedule: { findFirst } } as unknown as Parameters<typeof loadScheduledDownload>[0];
-  const download = (run: string) => loadScheduledDownload(db, 'workspace', 'a', 'saved', 'id', run, 'csv');
+  const download = (run: string) => loadScheduledDownload(db, 'workspace', 'a', 'saved', 'id', run);
   try {
     for (const run of ['2026-01-08', new Date(now + 1).toISOString(), new Date(now - 7 * 86400000).toISOString()]) {
       expect(await download(run)).toBeNull();

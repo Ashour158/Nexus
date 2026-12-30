@@ -49,7 +49,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const { model, run, format } = req.query as { model:'saved'|'bi'|'definition'; run:string; format:string };
     reply.header('Cache-Control', 'private, no-store');
     if (format !== 'csv' && format !== 'xlsx') return reply.code(400).send({ success:false });
-    const result = await loadScheduledDownload(prisma, jwt.tenantId, jwt.sub, model, id, run, format)
+    const result = await loadScheduledDownload(prisma, jwt.tenantId, jwt.sub, model, id, run)
       .catch(() => null);
     if (!result) return reply.code(403).send({ success:false, error:'Report unavailable or link expired' });
     const file = format === 'csv' ? toCsv(result.columns, result.rows) : toXlsx(result.columns, result.rows);

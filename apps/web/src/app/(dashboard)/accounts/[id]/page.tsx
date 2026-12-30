@@ -42,6 +42,7 @@ import {
   useAccountHealth,
   useAccountOrders,
   useAccountQuotes,
+  useDeleteAccount,
   useUpdateAccount,
 } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
@@ -57,6 +58,8 @@ import { api } from '@/lib/api-client';
 import { AccountRelations, loadAccountRelations } from './account-relations';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { useConfirm } from '@/hooks/use-confirm';
+import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { useRealtimeAccount } from '@/hooks/use-realtime';
 import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
@@ -143,7 +146,11 @@ function AccountDetailPageContent() {
   const handoff = actions.data?.data.find(task => task.customFields?.handoff && task.ownerId === accountQuery.data?.ownerId);
   const previous = usersQuery.data?.data.find(u => u.id === handoff?.customFields.previousOwnerId);
   const updateAccount = useUpdateAccount();
-  const saving = updateAccount.isPending || updateAccount.uncertain;
+  const archiveAccount = useDeleteAccount();
+  const { confirm, ConfirmDialog } = useConfirm();
+  const canArchive = useAuthStore(s => s.hasPermission('accounts:delete') &&
+    (s.hasPermission('accounts:delete:all') || s.userId === accountQuery.data?.ownerId));
+  const saving = updateAccount.isPending || updateAccount.uncertain || archiveAccount.isPending;
   useRealtimeAccount(accountId);
 
   const timelineQuery = useQuery<PaginatedResult<TimelineEvent>>({
@@ -259,6 +266,25 @@ function AccountDetailPageContent() {
             </button>
             <div className="relative flex flex-wrap items-center gap-2">
               <FollowButton entityType="account" entityId={account.id} />
+              {ConfirmDialog}
+              {canArchive && (
+                <Button variant="secondary" disabled={saving || editOpen} onClick={async () => {
+                  if (!await confirm({
+                    title: 'Archive account',
+                    message: `Move “${account.name}” to the recycle bin? The account will leave active lists. Authorized users can restore it until permanent deletion.`,
+                    confirmLabel: 'Archive',
+                  })) return;
+                  archiveAccount.mutate(account.id, {
+                    onSuccess: () => {
+                      notify.success('Account archived');
+                      router.replace('/accounts');
+                    },
+                    onError: (error) => notify.error('Account could not be archived', error.message),
+                  });
+                }}>
+                  {archiveAccount.isPending ? 'Archiving…' : 'Archive account'}
+                </Button>
+              )}
               {canUpdate ? (
                 <>
                 <Button disabled={saving} variant="secondary" onClick={() => setEditOpen((open) => !open)}>

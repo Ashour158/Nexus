@@ -174,7 +174,6 @@ describe('users routes', () => {
 
   it('GET /api/v1/users/:id returns user', async () => {
     const app = await createTestApp(prisma);
-    // IdParamSchema requires a cuid — an id like 'usr_123' fails validation.
     const user = userFactory({ id: 'clw0000000000000000000000' });
     prisma.user.findFirst.mockResolvedValue(user);
 

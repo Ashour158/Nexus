@@ -1,3 +1,4 @@
+import { DirectoryUserParam } from '../lib/directory-user-id.js';
 import { validTimeZone } from '../lib/time-zone.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -51,7 +52,7 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
 
     r.get('/profile/users/:id', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
-      const { id } = req.params as { id: string };
+      const { id } = DirectoryUserParam.parse(req.params);
       if (!isAdmin(jwt) && jwt.sub !== id) {
         return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
       }
@@ -130,7 +131,7 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
     r.put('/profile/users/:id', async (req, reply) => {
       const jwt = (req as any).user as JwtPayload;
       if (!isAdmin(jwt)) return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden', requestId: req.id } });
-      const { id } = req.params as { id: string };
+      const { id } = DirectoryUserParam.parse(req.params);
       const body = AdminProfileUpdateSchema.parse(req.body);
       const userFields = ['firstName', 'lastName', 'phone', 'locale', 'timezone', 'avatarUrl'];
       const userUpdates: Record<string, unknown> = {};

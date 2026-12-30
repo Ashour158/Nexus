@@ -1,3 +1,4 @@
+import { DirectoryUserParam } from '../lib/directory-user-id.js';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import { usageService, commandInput, planInput } from '../services/usage.service.js';
 import { checkPermission, PERMISSIONS, runInTenantScope } from '@nexus/service-utils';
@@ -63,8 +64,6 @@ export function verifyServiceToken(req: FastifyRequest): boolean {
   return verifyInternalServiceToken(req.headers['x-service-token']);
 }
 
-const IdParam = z.object({ id: z.string().min(1) });
-
 export async function registerInternalRoutes(
   app: FastifyInstance,
   prisma: AuthPrisma
@@ -114,7 +113,7 @@ export async function registerInternalRoutes(
       r.get('/internal/users/:id/manager', async (req, reply) => {
         const tenantId = tenant(req);
         if (!tenantId) return reply.code(403).send({ success: false });
-        const { id } = IdParam.parse(req.params);
+        const { id } = DirectoryUserParam.parse(req.params);
         const managerId = await runInTenantScope({ tenantId }, async () => {
           const profile = await prisma.userProfile.findFirst({ where: { tenantId, userId: id }, select: { managerId: true } });
           if (!profile?.managerId || profile.managerId === id) return null;
@@ -225,7 +224,7 @@ export async function registerInternalRoutes(
           });
         }
 
-        const parsed = IdParam.safeParse(req.params);
+        const parsed = DirectoryUserParam.safeParse(req.params);
         if (!parsed.success) {
           return reply.code(400).send({
             success: false,

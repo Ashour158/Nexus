@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { DirectoryUserId, DirectoryUserParam } from '../lib/directory-user-id.js';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, requireAnyPermission, checkPermission } from '@nexus/service-utils';
@@ -29,12 +30,10 @@ export async function registerOrgRoutes(
   app: FastifyInstance,
   prisma: AuthPrisma
 ): Promise<void> {
-  const IdParam = z.object({ id: z.string().min(1) });
-
   const OrgUpdateSchema = z
     .object({
       // `null` clears the assignment; omitting a key leaves it unchanged.
-      managerId: z.string().min(1).nullish(),
+      managerId: DirectoryUserId.nullish(),
       departmentId: z.string().min(1).nullish(),
       levelId: z.string().min(1).nullish(),
       jobTitle: z.string().max(200).nullish(),
@@ -69,14 +68,18 @@ export async function registerOrgRoutes(
 
   await app.register(
     async (r) => {
-      r.get('/users/:id/org', { preHandler: requirePermission(PERMISSIONS.USERS.READ) }, async (req) => {
+      r.get('/users/:id/org', { preHandler: requirePermission(PERMISSIONS.USERS.READ) }, async (req, reply) => {
         const { tenantId } = req.user as JwtPayload;
-        const { id: userId } = IdParam.parse(req.params);
-        const data = await prisma.userProfile.findFirst({
-          where: { tenantId, userId },
-          select: { managerId: true, departmentId: true, levelId: true, jobTitle: true },
+        const { id } = DirectoryUserParam.parse(req.params);
+        const user = await prisma.user.findFirst({
+          where: { tenantId, id },
+          select: { profile: { select: { tenantId: true, managerId: true, departmentId: true, levelId: true, jobTitle: true } } },
         });
-        return { success: true, data: data ?? {} };
+        if (!user || (user.profile && user.profile.tenantId !== tenantId)) {
+          return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'User not found', requestId: req.id } });
+        }
+        const { tenantId: _tenant, ...assignment } = user.profile ?? { tenantId };
+        return { success: true, data: assignment };
       });
 
       // PATCH /api/v1/users/:id/org
@@ -85,16 +88,16 @@ export async function registerOrgRoutes(
         { preHandler: requirePermission(PERMISSIONS.USERS.UPDATE) },
         async (req, reply) => {
           const jwt = req.user as JwtPayload;
-          const { id } = IdParam.parse(req.params);
+          const { id } = DirectoryUserParam.parse(req.params);
           const body = OrgUpdateSchema.parse(req.body);
 
           // Target user must exist in this tenant.
           const target = await (prisma as any).user.findFirst({
             where: { id, tenantId: jwt.tenantId },
             select: { id: true, firstName: true, lastName: true,
-              profile: { select: { managerId: true, departmentId: true, levelId: true, jobTitle: true } } },
+              profile: { select: { tenantId: true, managerId: true, departmentId: true, levelId: true, jobTitle: true } } },
           });
-          if (!target) {
+          if (!target || (target.profile && target.profile.tenantId !== jwt.tenantId)) {
             return reply.code(404).send({
               success: false,
               error: { code: 'NOT_FOUND', message: 'User not found', requestId: req.id },
@@ -118,13 +121,13 @@ export async function registerOrgRoutes(
               });
             }
             const manager = await (prisma as any).user.findFirst({
-              where: { id: body.managerId, tenantId: jwt.tenantId },
+              where: { id: body.managerId, tenantId: jwt.tenantId, isActive: true, identitySyncPending: false },
               select: { id: true, firstName: true, lastName: true },
             });
             if (!manager) {
               return reply.code(400).send({
                 success: false,
-                error: { code: 'VALIDATION_ERROR', message: 'managerId not found in tenant', requestId: req.id },
+                error: { code: 'VALIDATION_ERROR', message: 'Manager must be an active member of this workspace', requestId: req.id },
               });
             }
             managerName = displayName(manager);
@@ -178,7 +181,10 @@ export async function registerOrgRoutes(
                 },
               },
             },
-            include: { profile: true },
+            select: {
+              id: true,
+              profile: { select: { managerId: true, departmentId: true, levelId: true, jobTitle: true } },
+            },
           });
 
           await (prisma as any).auditLog.create({
@@ -199,9 +205,7 @@ export async function registerOrgRoutes(
             },
           });
 
-          // SECURITY: strip the credential hash before returning the user row.
-          const { passwordHash: _pw, mfaSecret: _mfa, ...safeUser } = user as Record<string, unknown>;
-          return reply.send({ success: true, data: safeUser });
+          return reply.send({ success: true, data: user });
         }
       );
 

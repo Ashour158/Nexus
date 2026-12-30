@@ -50,7 +50,6 @@ describe('permissions routes', () => {
 
   it('GET /api/v1/users/:id/permissions returns permissions', async () => {
     const app = await createTestApp(prisma);
-    // IdParamSchema requires a cuid — an id like 'usr_test' fails validation.
     const userId = 'clw0000000000000000000001';
     prisma.user.findFirst.mockResolvedValue({
       id: userId,

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { DirectoryUserId } from '../lib/directory-user-id.js';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
@@ -50,7 +51,7 @@ export async function registerDepartmentsRoutes(
       code: z.string().max(60).nullish(),
       description: z.string().max(2000).nullish(),
       parentDepartmentId: z.string().min(1).nullish(),
-      headUserId: z.string().min(1).nullish(),
+      headUserId: DirectoryUserId.nullish(),
     })
     .strict();
 

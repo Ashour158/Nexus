@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
-import { IdParamSchema } from '@nexus/validation';
+import { DirectoryUserParam } from '../lib/directory-user-id.js';
 import type { AuthPrisma } from '../prisma.js';
 import { createUsersService } from '../services/users.service.js';
 
@@ -22,7 +22,7 @@ export async function registerPermissionsRoutes(
         '/users/:id/permissions',
         { preHandler: requirePermission(PERMISSIONS.USERS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           const jwt = request.user as JwtPayload;
           const permissions = await users.getUserPermissions(jwt.tenantId, id);
           return reply.send({ success: true, data: permissions });

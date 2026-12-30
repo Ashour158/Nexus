@@ -123,6 +123,57 @@ const filingClients: Record<string, keyof typeof apiClients> = {
   RFQ:'finance',QUOTE:'finance',INVOICE:'finance',PRODUCT:'finance',ORDER:'finance',CONTRACT:'finance',
   TICKET:'tickets',SUBSCRIPTION:'billingRegister',WORKFLOW:'workflow',CAMPAIGN:'campaigns',
 };
+type CodeReview = {
+  entries:Array<{id:string;name:string;updatedAt:string;code:string|null;reason:'conflict'|'unavailable'|null}>;
+  after:string|null;
+};
+function AccountCodeReview() {
+  const tenant = useAuthStore(s=>s.tenantId);
+  const qc = useQueryClient();
+  const path = '/accounts/code-recovery';
+  const preview = useMutation({
+    mutationFn:async (after?:string)=>{
+      if (!tenant || useAuthStore.getState().tenantId!==tenant) throw new Error('Workspace changed');
+      return apiClients.crm.post<CodeReview>(path,{action:'preview',after});
+    },
+  });
+  const proposed = preview.data?.entries.filter(row=>row.code).map(({id,updatedAt,code})=>({id,updatedAt,code})) ?? [];
+  const apply = useMutation({
+    mutationFn:async ()=>{
+      if (!tenant || useAuthStore.getState().tenantId!==tenant) throw new Error('Workspace changed');
+      return apiClients.crm.post<{applied:number}>(path,{action:'apply',entries:proposed});
+    },
+    onSuccess:async ()=>{await qc.invalidateQueries({queryKey:['accounts']});},
+  });
+  const busy = preview.isPending || apply.isPending;
+  function inspect(after?:string) {
+    apply.reset();
+    preview.mutate(after);
+  }
+  return <div className="space-y-2 rounded border border-outline-variant p-3">
+    <h3 className="font-semibold">Missing account codes</h3>
+    <p>Review up to ten active accounts at a time. Only empty codes can be filled from the filing register. Accounts on hold are excluded.</p>
+    <Button type="button" variant="secondary" disabled={busy} onClick={()=>inspect()}>
+      {preview.isPending?'Checking accounts…':'Review missing codes'}
+    </Button>
+    {preview.isError && <p role="alert">Could not read account references. Retry the review.</p>}
+    {preview.data && !apply.isSuccess && (preview.data.entries.length ?
+      <ul className="divide-y divide-outline-variant">{preview.data.entries.map(row=>
+        <li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">
+          <Link href={'/accounts/'+encodeURIComponent(row.id)} className="underline">{row.name}</Link>
+          <span>{row.code ?? (row.reason==='conflict'?'Code already used':'No matching active reference. Check the filing register.')}</span>
+        </li>)}</ul> : <p role="status">No missing codes in eligible accounts.</p>)}
+    {apply.isError && <p role="alert">Could not confirm the update. Review missing codes again before retrying.</p>}
+    {apply.data && <p role="status">Account codes filled: {apply.data.applied}</p>}
+    {!!proposed.length && !apply.isSuccess && <Button type="button" disabled={busy || apply.isError} onClick={()=>apply.mutate()}>
+      {apply.isPending?'Saving…':'Fill reviewed codes ('+proposed.length+')'}
+    </Button>}
+    {preview.data?.after && <Button type="button" disabled={busy} variant="secondary" onClick={()=>inspect(preview.data?.after ?? undefined)}>
+      Next accounts
+    </Button>}
+  </div>;
+}
+
 function Register({entity}:{entity:string}) {
   const tenant = useAuthStore(s=>s.tenantId);
   const qc = useQueryClient();
@@ -186,6 +237,7 @@ function Register({entity}:{entity:string}) {
         {repair.isPending?'Checkingâ€¦':repair.isError?'Retry group':cursor?'Check next group':'Check references'}
       </Button>
     </div>
+    {entity==='ACCOUNT' && <AccountCodeReview />}
     <p>Archive a filing reference to take it out of the active register. The original record and its business status stay unchanged.</p>
     <div className="flex flex-wrap items-center gap-2">
       {[false,true].map(state=><Button key={String(state)} variant={state===archived?'primary':'secondary'} disabled={move.isPending} aria-pressed={state===archived} onClick={()=>{setArchived(state);setPage(1);}}>{state?'Archived':'Active'}</Button>)}

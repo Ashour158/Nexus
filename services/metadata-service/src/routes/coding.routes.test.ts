@@ -81,3 +81,26 @@ it('checks signed scope, preserves archived filings and rejects duplicate recove
     expect(findMany.mock.calls[0][0].where).toEqual({tenantId:'t',entityType:'CONTACT',registrationKey:{in:['archived','new']}});
   } finally {await app.close();}
 });
+
+it('previews only matching active account codes without allocating missing references',async()=>{
+  const app=Fastify();
+  const findMany=vi.fn().mockResolvedValue([
+    {registrationKey:'a',entityId:'a',code:'A1',sourceCode:null},
+    {registrationKey:'b',entityId:'b',code:'B1',sourceCode:'MANUAL'},
+    {registrationKey:'c',entityId:'x',code:'C1',sourceCode:null},
+  ]);
+  await registerCodingRoutes(app,{codingAllocationLog:{findMany}} as unknown as MetadataPrisma);
+  const token='test-register-token';
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN',token);
+  const post=(entity='ACCOUNT')=>app.inject({method:'POST',url:'/api/v1/internal/codes/'+entity+'/reconcile',
+    headers:{'x-service-token':token,'x-tenant-id':'t'},payload:{
+      tenantId:'t',inspectAccountCodes:true,records:['a','b','c','d'].map(entityId=>({entityId})),
+    }});
+  try {
+    expect((await post('QUOTE')).statusCode).toBe(400);
+    expect((await post()).json().data.entries).toEqual([{entityId:'a',code:'A1'}]);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{
+      tenantId:'t',entityType:'ACCOUNT',registrationKey:{in:['a','b','c','d']},archivedAt:null,
+    }}));
+  } finally { await app.close(); }
+});

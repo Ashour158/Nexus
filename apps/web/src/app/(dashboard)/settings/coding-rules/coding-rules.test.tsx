@@ -78,3 +78,21 @@ it('resumes a failed group without moving past the cursor', async()=>{
   expect(await screen.findByText(/12 checked/)).toBeInTheDocument();
   expect(fixture.post).toHaveBeenLastCalledWith('/settings/reference-repair',{entityType:'ACCOUNT',after:'a10'});
 });
+
+it('requires an explicit review and fills only verified account codes',async()=>{
+  fixture.write=true;
+  fixture.get.mockImplementation(async (url:string)=>url.endsWith('/records')?{rows:[],more:false}:[]);
+  const entry={id:'a',code:'ACC-1',updatedAt:'2026-12-01T00:00:00.000Z'};
+  fixture.post.mockResolvedValueOnce({entries:[
+    {...entry,name:'Pilot buyer'}, {...entry,id:'b',code:null,reason:'conflict',name:'Conflict'},
+  ]}).mockResolvedValueOnce({applied:1});
+  page();
+  fireEvent.click(await screen.findByText('Review missing codes'));
+  expect(await screen.findByText('Pilot buyer')).toBeInTheDocument();
+  expect(screen.getByText('Code already used')).toBeInTheDocument();
+  expect(fixture.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Fill reviewed codes (1)'));
+  expect(await screen.findByText('Account codes filled: 1')).toBeInTheDocument();
+  expect(fixture.post).toHaveBeenLastCalledWith('/accounts/code-recovery',{action:'apply',entries:[entry]});
+  expect(screen.queryByText('Fill reviewed codes (1)')).toBeNull();
+});

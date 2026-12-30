@@ -1,3 +1,4 @@
+import { registerAccountCodeRecovery } from './account-code-recovery.js';
 import { renewalAccountParams } from '../lib/desk-renewal.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { accountIdentityKeys } from '../services/dedup.service.js';
@@ -123,6 +124,7 @@ export async function registerAccountsRoutes(
 
   await app.register(
     async (r) => {
+      registerAccountCodeRecovery(r, prisma);
       r.get(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },

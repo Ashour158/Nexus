@@ -28,6 +28,7 @@ export async function registerCodingRoutes(
         const params = z.object({entityType:entity}).safeParse(request.params);
         const body = z.object({
           tenantId:key,
+          inspectAccountCodes:z.literal(true).optional(),
           records:z.array(z.object({entityId:key, sourceCode:z.string().max(200).nullish()}).strict()).min(1).max(50),
         }).strict().safeParse(request.body);
         if (!params.success || !body.success || body.data.tenantId !== request.headers['x-tenant-id']) {
@@ -37,6 +38,17 @@ export async function registerCodingRoutes(
         const { entityType } = params.data;
         const ids = new Set(records.map(row => row.entityId));
         if (ids.size !== records.length) return reply.code(400).send({success:false});
+        // An account recovery preview must not allocate or restore references.
+        if (body.data.inspectAccountCodes) {
+          if (entityType !== 'ACCOUNT') return reply.code(400).send({success:false});
+          const entries = await runInTenantScope({tenantId}, () => prisma.codingAllocationLog.findMany({
+            where:{tenantId,entityType,registrationKey:{in:[...ids]},archivedAt:null},
+            select:{registrationKey:true,entityId:true,code:true,sourceCode:true},
+          }));
+          return reply.send({success:true,data:{entries:entries.filter(item =>
+            item.registrationKey === item.entityId && (!item.sourceCode || item.sourceCode === item.code))
+            .map(({entityId, code}) => ({entityId, code}))}});
+        }
         await runInTenantScope({ tenantId }, async () => {
           const registered = await prisma.codingAllocationLog.findMany({
             where:{tenantId, entityType, registrationKey:{in:[...ids]}}, select:{registrationKey:true},

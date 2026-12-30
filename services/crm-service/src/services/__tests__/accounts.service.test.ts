@@ -169,7 +169,7 @@ describe('accounts service hardening', () => {
     } as never)).rejects.toThrow('already in use');
     expect(ctx.prisma.$executeRaw).toHaveBeenCalledBefore(ctx.prisma.account.findFirst);
     expect(ctx.prisma.account.findFirst).toHaveBeenCalledWith({
-      where:{tenantId:TENANT,code:{equals:'A-23',mode:'insensitive'}}, select:{id:true},
+      where:{tenantId:TENANT,deletedAt:{},code:{equals:'A-23',mode:'insensitive'}}, select:{id:true},
     });
     expect(ctx.prisma.account.create).not.toHaveBeenCalled();
     expect(ctx.producer.publish).not.toHaveBeenCalled();

@@ -54,7 +54,8 @@ export async function reserveAccountCode(
   const key = JSON.stringify(['account-code', tenantId, code.toLowerCase()]);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
   const clash = await tx.account.findFirst({
-    where: { tenantId, code: { equals: code, mode: 'insensitive' } }, select: { id:true },
+    // Explicitly include deleted rows. Their codes remain reserved on restore.
+    where: { tenantId, deletedAt: {}, code: { equals: code, mode: 'insensitive' } }, select: { id:true },
   });
   if (clash) throw new BusinessRuleError('This account code is already in use.');
   return code;

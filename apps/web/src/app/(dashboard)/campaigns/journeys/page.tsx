@@ -209,7 +209,7 @@ function JourneysPageContent() {
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                   <span>{journey.enrolledCount} {tr('enrolled')}</span>
                   {canLaunch && (ready ? <span>{audience?.lastMemberCount} {tr('saved members')}</span> :
-                    <a href="/campaigns/segments" className="underline">{tr('Evaluate this segment before launch.')}</a>)}
+                    <Link href="/campaigns/segments" className="underline">{tr('Evaluate this segment before launch.')}</Link>)}
                   {canLaunch && <button
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1"
                     onClick={() => evaluatedAt && launch.mutate({ id: journey.id, evaluatedAt })}

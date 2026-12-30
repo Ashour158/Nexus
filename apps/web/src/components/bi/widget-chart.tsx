@@ -35,7 +35,7 @@ import {
 } from 'recharts';
 import type { ChartType, QueryResult, ReportSpecMeasure } from '@/lib/bi-types';
 import { formatCurrency } from '@/lib/format';
-import { calculateSeries } from '@nexus/shared-types';
+import { calculateSeries } from '@nexus/shared-types/report-values';
 import { cn } from '@/lib/cn';
 
 /**

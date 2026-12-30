@@ -1,3 +1,4 @@
+import { calculateSeries } from '@nexus/shared-types';
 import type { Measure } from './report-spec.js';
 import * as XLSX from 'xlsx';
 
@@ -33,7 +34,7 @@ export function isExportFormat(v: unknown): v is ExportFormat {
  */
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
-  const risky = /^[=+\-@\t\r]/.test(s);
+  const risky = /^[\t\r\n]|^[\s\u0000-\u001f]*[=+\-@]/.test(s);
   const body = risky ? `'${s}` : s;
   return `"${body.replace(/"/g, '""')}"`;
 }
@@ -48,7 +49,7 @@ export function toCsv(columns: ExportColumn[], rows: Record<string, unknown>[]):
  * A real .xlsx workbook — not a CSV with an xlsx extension.
  * Numeric/money columns are written as numbers so Excel can sum them.
  */
-function worksheet(columns: ExportColumn[], rows: Record<string, unknown>[]) {
+export function worksheet(columns: ExportColumn[], rows: Record<string, unknown>[]) {
   const numeric = new Set(columns.filter((c) => c.type === 'number' || c.type === 'money').map((c) => c.key));
   const aoa: unknown[][] = [columns.map((c) => c.label)];
   for (const row of rows) {
@@ -56,11 +57,18 @@ function worksheet(columns: ExportColumn[], rows: Record<string, unknown>[]) {
       columns.map((c) => {
         const v = row[c.key];
         if (v === null || v === undefined) return '';
-        if (numeric.has(c.key)) {
+        if (typeof v === 'string' && !v.trim()) return '';
+        // SheetJS accepts object values as cell descriptors. Never let a
+        // record supply a formula, hyperlink or other workbook metadata.
+        if (v instanceof Date) return v.toISOString();
+        if (typeof v === 'object') return JSON.stringify(v);
+        if (numeric.has(c.key) && typeof v === 'string') {
           const n = Number(v);
-          return Number.isFinite(n) ? n : v;
+          // Excel retains only 15 significant decimal digits.
+          const digits = v.trim().split(/[eE]/)[0]!.replace(/[^0-9]/g, '').replace(/^0+/, '');
+          return Number.isFinite(n) && digits.length <= 15 ? n : v;
         }
-        return v;
+        return typeof v === 'number' && !Number.isFinite(v) ? '' : v;
       })
     );
   }
@@ -77,21 +85,8 @@ function widgetSheet(columns: ExportColumn[], rows: Record<string, unknown>[], m
     const key = column.key;
     const calc = measures.find(m => m.alias === key)?.quickCalc;
     if (!calc) return column;
-    const numbers = rows.map(row => row[key] == null ? NaN : Number(row[key]));
-    const total = numbers.reduce((sum, value) => sum + value, 0);
-    const ranks = new Map(numbers.map((value, i) => ({ value, i }))
-      .sort((a, b) => b.value - a.value).map(({ i }, rank) => [i, rank + 1]));
-    let running = 0;
-    values.forEach((row, i) => {
-      const value = numbers[i]!;
-      running += value;
-      const previous = numbers[i - 1];
-      if (!Number.isFinite(value)) row[key] = null;
-      else if (calc === 'growth') row[key] = previous ? 100 * (value - previous) / Math.abs(previous) : null;
-      else if (calc === 'running_total') row[key] = Number.isFinite(running) ? running : null;
-      else if (calc === 'percent_of_total') row[key] = total ? 100 * value / total : null;
-      else if (calc === 'rank') row[key] = Number.isFinite(total) ? ranks.get(i) : null;
-    });
+    const series = calculateSeries(rows.map(row => row[key]), calc);
+    values.forEach((row, index) => { row[key] = series[index]; });
     const suffix = { growth: 'growth %', running_total: 'running', percent_of_total: '% of total', rank: 'rank' };
     return { ...column, label: column.label + ' (' + suffix[calc] + ')', type: 'number' };
   });

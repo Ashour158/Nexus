@@ -9,7 +9,13 @@ type Schedule = {
 };
 
 export function selectAudience(schedule: Schedule, members: Member[], spec?: unknown) {
-  const owner = members.find(actor => actor.sub === schedule.report.ownerId);
+  if (!schedule.tenantId || schedule.report.tenantId !== schedule.tenantId || !schedule.report.ownerId) {
+    throw new Error('Report ownership could not be verified');
+  }
+  const owners = members.filter(actor => actor.sub === schedule.report.ownerId);
+  const owner = owners.length === 1 ? owners[0] : undefined;
+  const requested = new Set(schedule.recipients.map(email => email.trim().toLowerCase()));
+  if (!requested.size || requested.size > 100 || requested.has('')) throw new Error('Invalid report recipients');
   const datasets = spec ? validateReportSpec(spec).spec : null;
   const resources: Record<string, string> = {
     revenue: 'deals', orders: 'quotes', commissions: 'commission', subscriptions: 'billing',
@@ -25,14 +31,14 @@ export function selectAudience(schedule: Schedule, members: Member[], spec?: unk
   }
   if (!owner || !permitted(owner)) throw new Error('Report owner access revoked');
   const selected = new Map<string, Member>();
-  for (const email of schedule.recipients) {
-    const matches = members.filter(actor => actor.email?.toLowerCase() === email.trim().toLowerCase());
+  for (const email of requested) {
+    const matches = members.filter(actor => actor.email?.toLowerCase() === email);
     const user = matches[0];
     if (matches.length !== 1 || !user || !permitted(user)) continue;
     if (!schedule.report.isShared && user.sub !== owner.sub) continue;
     selected.set(user.sub, user);
   }
-  if (!selected.size) throw new Error('No eligible report recipients');
+  if (selected.size !== requested.size) throw new Error('Report recipient access revoked');
   const recipients = [...selected.values()].map(user => user.email!);
   const recipientIds = [...selected.keys()];
   selected.set(owner.sub, owner);

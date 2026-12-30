@@ -113,16 +113,18 @@ function buildHtmlBody(model: Model, schedule: { id: string; format: string }, n
 // Every download requires a live signed-in recipient. Re-run the same query
 // used at scheduling time so a revoked field never survives in a cached file.
 export async function loadScheduledDownload(
-  prisma: ReportingPrisma, tenantId: string, actorId: string, model: Model, id: string, run: string,
+  prisma: ReportingPrisma, tenantId: string, actorId: string, model: Model, id: string, run: string, format: 'csv' | 'xlsx',
 ) {
   const time = Date.parse(run);
   const svc = process.env.INTERNAL_SERVICE_TOKEN;
-  if (!svc || !Number.isFinite(time) || time > Date.now() || Date.now() - time > 7 * 86400000) return null;
+  const now = Date.now();
+  if (!svc || !Number.isFinite(time) || new Date(time).toISOString() !== run ||
+      time > now || now - time >= 7 * 86400000) return null;
   const selection = { where: { tenantId, id, isActive: true, lastRunAt: new Date(time) }, include: { report: true } } as const;
   const schedule = model === 'saved' ? await prisma.reportSchedule.findFirst(selection)
     : model === 'definition' ? await prisma.definitionReportSchedule.findFirst(selection)
     : model === 'bi' ? await prisma.biReportSchedule.findFirst(selection) : null;
-  if (!schedule || schedule.tenantId !== tenantId || schedule.lastRunAt?.getTime() !== time || !schedule.isActive ||
+  if (!schedule || schedule.format !== format || schedule.tenantId !== tenantId || schedule.lastRunAt?.getTime() !== time || !schedule.isActive ||
       schedule.report.updatedAt > new Date(time) || ('lastError' in schedule && schedule.lastError)) return null;
   const { report } = schedule;
   const resolved = await resolveAudience(schedule, 'spec' in report ? report.spec : undefined);

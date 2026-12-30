@@ -479,9 +479,9 @@ export function createContactsService(prisma: CrmPrisma, producer: NexusProducer
         .catch(() => undefined);
     },
 
-    async restoreContact(tenantId: string, id: string): Promise<Contact> {
+    async restoreContact(tenantId: string, id: string, ownerId?: string): Promise<Contact> {
       const result = await prisma.contact.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
+        where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) },
         data: { deletedAt: null, isActive: true, deletedBy: null, deletedByName: null },
       });
       if (result.count === 0) throw new NotFoundError('Contact', id);

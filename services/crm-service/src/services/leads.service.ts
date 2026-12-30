@@ -834,7 +834,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       const [rows, total] = await Promise.all([
         prisma.lead.findMany({
           where, orderBy: [{ deletedAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit,
-          select: { id: true, firstName: true, lastName: true, deletedByName: true, deletedAt: true },
+          select: { id: true, firstName: true, lastName: true, deletedByName: true, deletedAt: true, archiveHeldAt: true },
         }),
         prisma.lead.count({ where }),
       ]);
@@ -845,7 +845,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
     async restoreLead(tenantId: string, id: string, ownerId?: string): Promise<Lead> {
       const restored = await prisma.$transaction(async tx => {
         const row = await tx.lead.update({
-          where: { id, tenantId, deletedAt: { not: null }, ...(ownerId !== undefined ? { ownerId } : {}) },
+          where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined ? { ownerId } : {}) },
           data: { deletedAt: null, deletedBy: null, deletedByName: null },
         }).catch((err: unknown) => {
           if ((err as { code?: string })?.code === 'P2025') throw new NotFoundError('Lead', id);

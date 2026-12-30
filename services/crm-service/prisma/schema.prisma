@@ -55,6 +55,7 @@ model Lead {
   assignmentReason String?
   firstTouchDueAt  DateTime?
   priority         String?            @default("medium") // urgent, high, medium, low
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -158,6 +159,7 @@ model Contact {
   tags             String[]
   isActive         Boolean           @default(true)
   dataQualityScore Int?
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -338,6 +340,7 @@ model Account {
   lat              Float?
   lng              Float?
   tags             String[]
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -420,6 +423,7 @@ model Deal {
   /// Set by internal workspace provisioner only. User-editable tags are not evidence.
   isWorkspaceSample Boolean @default(false)
   version           Int               @default(1)
+  archiveHeldAt    DateTime?
   deletedAt         DateTime?
   deletedBy         String?
   deletedByName     String?

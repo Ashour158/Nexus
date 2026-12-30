@@ -1267,9 +1267,9 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       });
     },
 
-    async restoreDeal(tenantId: string, id: string): Promise<Deal> {
+    async restoreDeal(tenantId: string, id: string, ownerId?: string): Promise<Deal> {
       const result = await prisma.deal.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
+        where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) },
         data: { deletedAt: null, deletedBy: null, deletedByName: null, version: { increment: 1 } },
       });
       if (result.count === 0) throw new NotFoundError('Deal', id);

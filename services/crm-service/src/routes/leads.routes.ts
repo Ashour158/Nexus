@@ -676,7 +676,7 @@ export async function registerLeadsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

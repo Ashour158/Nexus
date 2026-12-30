@@ -1,4 +1,5 @@
 import { BusinessRuleError, NotFoundError } from '@nexus/service-utils';
+import { getReadBlockedFields } from '../lib/write-guards.js';
 import type { CrmPrisma } from '../prisma.js';
 
 /**
@@ -31,6 +32,8 @@ export interface RecycleBinItem {
   label: string;
   ownerId: string | null;
   deletedAt: Date;
+  archiveHeldAt: Date | null;
+  purgeAfter: Date;
   deletedBy: string | null;
   deletedByName: string | null;
 }
@@ -44,7 +47,7 @@ export interface RecycleBinPage {
 }
 
 /** A per-module restore delegate — the module service's own `restore*` method. */
-export type ModuleRestorer = (tenantId: string, id: string) => Promise<unknown>;
+export type ModuleRestorer = (tenantId: string, id: string, ownerId?: string) => Promise<unknown>;
 
 export interface RecycleServiceDeps {
   prisma: CrmPrisma;
@@ -55,13 +58,20 @@ export interface RecycleServiceDeps {
 // Each module maps to its Prisma delegate, the columns needed to build a preview
 // label, a label builder, and the free-text search fields for `q`.
 
+const DAY = 86_400_000;
+export function retentionDays(): number {
+  const days = Number(process.env.RECYCLE_BIN_RETENTION_DAYS);
+  return Number.isSafeInteger(days) && days > 0 && days <= 1_000_000 ? days : 30;
+}
+
 type RawRow = Record<string, unknown>;
 
 interface ModuleAdapter {
   delegate: (prisma: CrmPrisma) => {
     findMany: (args: unknown) => Promise<RawRow[]>;
     count: (args: unknown) => Promise<number>;
-    delete: (args: unknown) => Promise<unknown>;
+    deleteMany: (args: unknown) => Promise<{ count: number }>;
+    updateMany: (args: unknown) => Promise<{ count: number }>;
   };
   /** Columns to select for list rows (in addition to the shared soft-delete cols). */
   select: Record<string, true>;
@@ -75,6 +85,7 @@ const SHARED_SELECT = {
   id: true,
   ownerId: true,
   deletedAt: true,
+  archiveHeldAt: true,
   deletedBy: true,
   deletedByName: true,
 } as const;
@@ -114,11 +125,11 @@ const ADAPTERS: Record<RecycleModule, ModuleAdapter> = {
   },
 };
 
-function whereForModule(module: RecycleModule, tenantId: string, q?: string): Record<string, unknown> {
+function whereForModule(module: RecycleModule, tenantId: string, blocked: Set<string>, q?: string): Record<string, unknown> {
   const base: Record<string, unknown> = { tenantId, deletedAt: { not: null } };
   const query = q?.trim();
   if (query) {
-    base.OR = ADAPTERS[module].searchFields.map((f) => ({
+    base.OR = ADAPTERS[module].searchFields.filter(f => !blocked.has(f)).map((f) => ({
       [f]: { contains: query, mode: 'insensitive' },
     }));
   }
@@ -128,6 +139,8 @@ function whereForModule(module: RecycleModule, tenantId: string, q?: string): Re
 function toItem(module: RecycleModule, row: RawRow): RecycleBinItem {
   return {
     module,
+    archiveHeldAt: (row.archiveHeldAt as Date | null) ?? null,
+    purgeAfter: new Date((row.deletedAt as Date).getTime() + retentionDays() * DAY),
     id: str(row.id),
     label: ADAPTERS[module].label(row),
     ownerId: (row.ownerId as string | null) ?? null,
@@ -172,15 +185,36 @@ export function createRecycleService(deps: RecycleServiceDeps) {
    */
   async function list(
     tenantId: string,
-    opts: { ownerId?: string; module?: RecycleModule; q?: string; page?: number; pageSize?: number } = {}
+    opts: {
+      roles?: string[];
+      allowedModules?: RecycleModule[];
+      unrestrictedModules?: RecycleModule[];
+      ownerId?: string;
+      module?: RecycleModule;
+      q?: string;
+      page?: number;
+      pageSize?: number;
+    } = {}
   ): Promise<RecycleBinPage> {
     const page = Math.max(1, Math.floor(opts.page ?? 1));
     const pageSize = Math.min(100, Math.max(1, Math.floor(opts.pageSize ?? 25)));
-    const modules = opts.module ? [opts.module] : RECYCLE_MODULES;
+    const allowed = opts.allowedModules ?? RECYCLE_MODULES;
+    if (opts.module && !allowed.includes(opts.module)) throw new BusinessRuleError('Module unavailable');
+    const modules = opts.module ? [opts.module] : allowed;
 
+    const blocked = new Map(await Promise.all(modules.map(async m =>
+      [m, await getReadBlockedFields(prisma, tenantId, m.slice(0, -1), opts.roles)] as const)));
+    const visibleItem = (m: RecycleModule, row: RawRow) => {
+      const visible = { ...row };
+      for (const key of blocked.get(m) ?? []) {
+        if (key in ADAPTERS[m].select || key === 'deletedByName' || key === 'deletedBy' || key === 'ownerId') delete visible[key];
+      }
+      if (blocked.get(m)?.has('deletedByName')) delete visible.deletedBy;
+      return toItem(m, visible);
+    };
     const where = (m: RecycleModule) => ({
-      ...whereForModule(m, tenantId, opts.q),
-      ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
+      ...whereForModule(m, tenantId, blocked.get(m) ?? new Set(), opts.q),
+      ...(opts.ownerId && !opts.unrestrictedModules?.includes(m) ? { ownerId: opts.ownerId } : {}),
     });
     const counts = await Promise.all(
       modules.map((m) => ADAPTERS[m].delegate(prisma).count({ where: where(m) }))
@@ -199,23 +233,24 @@ export function createRecycleService(deps: RecycleServiceDeps) {
       const rows = await ADAPTERS[opts.module].delegate(prisma).findMany({
         where: where(opts.module),
         select: { ...SHARED_SELECT, ...ADAPTERS[opts.module].select },
-        orderBy: { deletedAt: 'desc' },
+        orderBy: [{ deletedAt: 'desc' }, { id: 'asc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       });
-      items = rows.map((r) => toItem(opts.module as RecycleModule, r));
+      items = rows.map((r) => visibleItem(opts.module as RecycleModule, r));
     } else {
       // Merge across modules: fetch enough from each to cover the requested page.
       const perTable = page * pageSize;
+      if (perTable > 10000) throw new BusinessRuleError('Choose a module or refine your search for more records.');
       const grouped = await Promise.all(
-        RECYCLE_MODULES.map(async (m) => {
+        modules.map(async (m) => {
           const rows = await ADAPTERS[m].delegate(prisma).findMany({
             where: where(m),
             select: { ...SHARED_SELECT, ...ADAPTERS[m].select },
-            orderBy: { deletedAt: 'desc' },
+            orderBy: [{ deletedAt: 'desc' }, { id: 'asc' }],
             take: perTable,
           });
-          return rows.map((r) => toItem(m, r));
+          return rows.map((r) => visibleItem(m, r));
         })
       );
       const merged = grouped.flat().sort((a, b) => b.deletedAt.getTime() - a.deletedAt.getTime());
@@ -237,53 +272,49 @@ export function createRecycleService(deps: RecycleServiceDeps) {
     return row[0] as RawRow;
   }
 
-  /**
-   * Restore (un-delete) a soft-deleted record by delegating to the module's own
-   * restore method, which clears `deletedAt`/`deletedBy`, re-emits the
-   * `*.restored` event, and keeps the record's relations intact. For accounts we
-   * additionally revive any child contacts/deals that are still soft-deleted, so
-   * a parent-with-children delete round-trips cleanly. Returns the restored
-   * record.
-   */
+  // Child records are archived independently. Restoring a parent never
+  // revives an unrelated deletion or bypasses a child hold.
   async function restore(module: RecycleModule, tenantId: string, id: string, ownerId?: string): Promise<unknown> {
-    await loadDeletedOrThrow(module, tenantId, id, ownerId);
-    const restored = await deps.restorers[module](tenantId, id);
-    if (module === 'accounts') {
-      await restoreReparentedChildren(tenantId, id).catch(() => undefined);
-    }
-    return restored;
+    const row = await loadDeletedOrThrow(module, tenantId, id, ownerId);
+    if (row.archiveHeldAt) throw new BusinessRuleError('Release the archive hold before restoring this record.');
+    return deps.restorers[module](tenantId, id, ownerId);
   }
 
-  /**
-   * Best-effort revival of an account's still-soft-deleted child contacts/deals
-   * when the account itself is restored. Scoped strictly to children of THIS
-   * account (never independently deleted rows elsewhere). Fail-open — a failure
-   * here never undoes the account restore.
-   */
-  async function restoreReparentedChildren(tenantId: string, accountId: string): Promise<void> {
-    const childWhere = { tenantId, accountId, deletedAt: { not: null } } as Record<string, unknown>;
-    await Promise.all([
-      prisma.contact.updateMany({ where: childWhere, data: { deletedAt: null, isActive: true, deletedBy: null, deletedByName: null } }),
-      prisma.deal.updateMany({ where: childWhere, data: { deletedAt: null, deletedBy: null, deletedByName: null } }),
-    ]);
+  /** A stale release cannot undo a newer hold, even after restoring and re-archiving. */
+  async function setHold(module: RecycleModule, tenantId: string, id: string, actor: string,
+    deletedAt: Date, previous: Date | null, reason: string) {
+    const archiveHeldAt = previous ? null : new Date();
+    return prisma.$transaction(async tx => {
+      const { count } = await ADAPTERS[module].delegate(tx as unknown as CrmPrisma).updateMany({
+        where: { tenantId, id, deletedAt, archiveHeldAt: previous },
+        data: { archiveHeldAt },
+      });
+      if (count !== 1) throw new BusinessRuleError('The archived record changed. Refresh the list and try again.');
+      await tx.fieldChangeLog.create({
+        data: {
+          tenantId, objectType: module.slice(0, -1), objectId: id,
+          fieldName: 'archiveHold', changedBy: actor,
+          oldValue: previous?.toISOString() ?? null,
+          newValue: (previous ? 'Released' : 'Placed') + ' (' + reason + ')',
+        },
+      });
+      return { id, archiveHeldAt };
+    });
   }
 
-  /**
-   * PERMANENT (hard) delete of a soft-deleted record. Admin-gated at the route.
-   * Refuses to hard-delete a record that is NOT already soft-deleted (the bin
-   * only ever exposes soft-deleted rows). On a foreign-key violation (dependent
-   * children still reference the row) we surface a clean 409 rather than a raw
-   * Prisma error.
-   */
   async function hardDelete(module: RecycleModule, tenantId: string, id: string): Promise<{ id: string; module: RecycleModule; purged: true }> {
-    await loadDeletedOrThrow(module, tenantId, id);
-    try {
-      await ADAPTERS[module].delegate(prisma).delete({ where: { id } });
-    } catch (err) {
-      throw new BusinessRuleError(
-        `Cannot permanently delete this ${module.slice(0, -1)} while dependent records still reference it. Remove or reassign them first.`
-      );
+    const row = await loadDeletedOrThrow(module, tenantId, id);
+    const cutoff = new Date(Date.now() - retentionDays() * DAY);
+    if (row.archiveHeldAt || (row.deletedAt as Date) >= cutoff) {
+      throw new BusinessRuleError('This record is under hold or still within the retention period.');
     }
+    const { count } = await ADAPTERS[module].delegate(prisma).deleteMany({
+      where: { tenantId, id, archiveHeldAt: null, deletedAt: { equals: row.deletedAt, lt: cutoff } },
+    }).catch((err: unknown) => {
+      if ((err as { code?: string })?.code !== 'P2003') throw err;
+      throw new BusinessRuleError('Cannot delete a record that has dependencies.');
+    });
+    if (!count) throw new BusinessRuleError('The archived record changed. Refresh the list and try again.');
     return { id, module, purged: true };
   }
 
@@ -298,7 +329,10 @@ export function createRecycleService(deps: RecycleServiceDeps) {
     tenantId: string,
     opts: { olderThanDays: number; module?: RecycleModule }
   ): Promise<{ cutoff: string; purged: number; skipped: number; byModule: Record<string, { purged: number; skipped: number }> }> {
-    const days = Math.max(0, Math.floor(opts.olderThanDays));
+    const days = opts.olderThanDays;
+    if (!Number.isSafeInteger(days) || days < retentionDays() || days > 1_000_000) {
+      throw new BusinessRuleError('Purge period must respect the current retention policy.');
+    }
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     // Children before parents to minimise avoidable FK skips.
     const order: RecycleModule[] = opts.module ? [opts.module] : ['deals', 'leads', 'contacts', 'accounts'];
@@ -309,17 +343,22 @@ export function createRecycleService(deps: RecycleServiceDeps) {
 
     for (const m of order) {
       const rows = await ADAPTERS[m].delegate(prisma).findMany({
-        where: { tenantId, deletedAt: { not: null, lt: cutoff } },
-        select: { id: true },
+        where: { tenantId, archiveHeldAt: null, deletedAt: { not: null, lt: cutoff } },
+        select: { id: true, deletedAt: true },
+        orderBy: [{ deletedAt: 'asc' }, { id: 'asc' }],
         take: 5000,
       });
       let p = 0;
       let s = 0;
       for (const row of rows) {
         try {
-          await ADAPTERS[m].delegate(prisma).delete({ where: { id: str(row.id) } });
-          p += 1;
-        } catch {
+          const { count } = await ADAPTERS[m].delegate(prisma).deleteMany({
+            where: { id: str(row.id), tenantId, archiveHeldAt: null, deletedAt: { equals: row.deletedAt, lt: cutoff } },
+          });
+          if (count === 1) p += 1;
+          else s += 1;
+        } catch (error) {
+          if ((error as { code?: string })?.code !== 'P2003') throw error;
           s += 1; // FK-blocked or already gone — skip, keep going.
         }
       }
@@ -331,7 +370,7 @@ export function createRecycleService(deps: RecycleServiceDeps) {
     return { cutoff: cutoff.toISOString(), purged, skipped, byModule };
   }
 
-  return { list, restore, hardDelete, purge };
+  return { list, restore, hardDelete, purge, setHold };
 }
 
 export type RecycleService = ReturnType<typeof createRecycleService>;

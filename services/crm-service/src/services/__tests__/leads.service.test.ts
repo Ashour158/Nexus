@@ -243,7 +243,7 @@ describe('leads service hardening', () => {
     ctx.prisma.lead.update.mockResolvedValue(makeLead());
     const restored = await ctx.service.restoreLead(TENANT, 'lead_1', 'user_1');
     expect(ctx.prisma.lead.update).toHaveBeenLastCalledWith({
-      where: { id: 'lead_1', tenantId: TENANT, ownerId: 'user_1', deletedAt: { not: null } },
+      where: { id: 'lead_1', tenantId: TENANT, ownerId: 'user_1', deletedAt: { not: null }, archiveHeldAt: null },
       data: { deletedAt: null, deletedBy: null, deletedByName: null },
     });
 

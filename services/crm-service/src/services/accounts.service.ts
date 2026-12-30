@@ -692,9 +692,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         .catch(() => undefined);
     },
 
-    async restoreAccount(tenantId: string, id: string): Promise<Account> {
+    async restoreAccount(tenantId: string, id: string, ownerId?: string): Promise<Account> {
       const result = await prisma.account.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
+        where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) },
         data: { deletedAt: null, deletedBy: null, deletedByName: null },
       });
       if (result.count === 0) throw new NotFoundError('Account', id);

@@ -1,3 +1,6 @@
+import { checkPermission, PERMISSIONS } from '@nexus/service-utils';
+import { createContactsService } from '../services/contacts.service.js';
+import { createLeadsService } from '../services/leads.service.js';
 import { getReadBlockedFields } from '../lib/write-guards.js';
 import { removeDealProjectionCopies } from '../lib/deal-projection.js';
 import { createAccountsService } from '../services/accounts.service.js';
@@ -162,8 +165,10 @@ export const resolvers = {
     },
     async deleteContact(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'contact', id);
-      const { count } = await ctx.prisma.contact.deleteMany({ where: { id, tenantId } });
-      if (count === 0) throw new Error('NOT_FOUND');
+      if (!ctx.jwt || !ctx.producer || !checkPermission(ctx.jwt.permissions ?? [], PERMISSIONS.CONTACTS.DELETE)) {
+        throw new GraphQLError('Archive permission required', { extensions: { code: 'FORBIDDEN' } });
+      }
+      await createContactsService(ctx.prisma, ctx.producer).deleteContact(tenantId, id, ctx.jwt.sub, ctx.jwt.email);
       return true;
     },
     async createAccount(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
@@ -183,8 +188,10 @@ export const resolvers = {
     },
     async deleteAccount(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'account', id);
-      const { count } = await ctx.prisma.account.deleteMany({ where: { id, tenantId } });
-      if (count === 0) throw new Error('NOT_FOUND');
+      if (!ctx.jwt || !ctx.producer || !checkPermission(ctx.jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.DELETE)) {
+        throw new GraphQLError('Archive permission required', { extensions: { code: 'FORBIDDEN' } });
+      }
+      await createAccountsService(ctx.prisma, ctx.producer).deleteAccount(tenantId, id, ctx.jwt.sub, ctx.jwt.email);
       return true;
     },
     async createDeal(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
@@ -211,8 +218,10 @@ export const resolvers = {
     },
     async deleteDeal(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'deal', id);
-      const { count } = await ctx.prisma.deal.deleteMany({ where: { id, tenantId } });
-      if (count === 0) throw new Error('NOT_FOUND');
+      if (!ctx.jwt || !ctx.producer || !checkPermission(ctx.jwt.permissions ?? [], PERMISSIONS.DEALS.DELETE)) {
+        throw new GraphQLError('Archive permission required', { extensions: { code: 'FORBIDDEN' } });
+      }
+      await createDealsService(ctx.prisma, ctx.producer).deleteDeal(tenantId, id, ctx.jwt.sub, ctx.jwt.email);
       return true;
     },
     async createActivity(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
@@ -309,8 +318,10 @@ export const resolvers = {
     },
     async deleteLead(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
       const tenantId = await assertWritableRecord(ctx, 'lead', id);
-      const { count } = await ctx.prisma.lead.deleteMany({ where: { id, tenantId } });
-      if (count === 0) throw new Error('NOT_FOUND');
+      if (!ctx.jwt || !ctx.producer || !checkPermission(ctx.jwt.permissions ?? [], PERMISSIONS.LEADS.DELETE)) {
+        throw new GraphQLError('Archive permission required', { extensions: { code: 'FORBIDDEN' } });
+      }
+      await createLeadsService(ctx.prisma, ctx.producer).deleteLead(tenantId, id, ctx.jwt.sub, ctx.jwt.email);
       return true;
     },
   },

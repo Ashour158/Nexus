@@ -58,7 +58,8 @@ export async function guardRecordWrite(
   jwt: JwtPayload,
   module: SharingModule,
   recordId: string,
-  token?: string
+  token?: string,
+  state: 'active' | 'archived' = 'active'
 ): Promise<WriteGuardResult> {
   // 1. Record lock.
   const lock = await lockBlockingWrite(prisma, jwt.tenantId, module, recordId, jwt);
@@ -67,7 +68,7 @@ export async function guardRecordWrite(
   }
 
   // 2. Sharing (fail-closed): always evaluated.
-  const record = await loadRecordForAccess(prisma, jwt.tenantId, module, recordId);
+  const record = await loadRecordForAccess(prisma, jwt.tenantId, module, recordId, state);
   // Record missing → let the downstream write path produce its own 404.
   if (record) {
     // Hierarchy access needs the caller's reporting sub-tree. Resolved only when
@@ -122,7 +123,7 @@ export async function guardRecordWrite(
     if (scope !== 'all') {
       const rec = await (prisma as unknown as Record<string, { findFirst: (a: unknown) => Promise<{ ownerId: string | null } | null> }>)[
         module
-      ].findFirst({ where: { id: recordId, tenantId: jwt.tenantId }, select: { ownerId: true } });
+      ].findFirst({ where: { id: recordId, tenantId: jwt.tenantId, ...(state === 'archived' && { deletedAt: { not: null } }) }, select: { ownerId: true } });
       // Missing record → let the write path 404; only enforce on records that exist.
       if (rec) {
         let inScope = rec.ownerId === jwt.sub;

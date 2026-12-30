@@ -364,7 +364,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       return duplicates;
     },
 
-    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; assignedBy?: string; directory?: ReadonlySet<string> }, force = false, creatorId?: string, creatorName?: string): Promise<Lead> {
+    async createLead(tenantId: string, data: CreateLeadInput & { assignmentMode?: 'auto' | 'manual'; assignedBy?: string; directory?: ReadonlySet<string>; verifyTerritoryOwner?: (id: string) => Promise<boolean> }, force = false, creatorId?: string, creatorName?: string): Promise<Lead> {
       await validateCustomFields(prisma,tenantId,'lead',data.customFields);
       if (!force) {
         const duplicates = await this.findDuplicateLeads(tenantId, {
@@ -538,11 +538,14 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           try {
             const externalId = routing.territoryId;
             const accepted = !!routing.ownerId && !ownerExplicitlySet;
+            if (accepted && data.verifyTerritoryOwner && !await data.verifyTerritoryOwner(nextOwnerId)) {
+              throw new Error('The matched territory owner could not be verified');
+            }
             const result = await prisma.$transaction(async tx => {
               const rep = accepted ? await tx.salesRep.findFirst({
                 where: { tenantId, userId: nextOwnerId, deletedAt: null, isActive: true },
               }) : null;
-              if (accepted && !await tx.user.findFirst({ where: { id: nextOwnerId, tenantId, isActive: true } })) return created;
+              if (accepted && !data.verifyTerritoryOwner && !await tx.user.findFirst({ where: { id: nextOwnerId, tenantId, isActive: true } })) return created;
               if (rep) {
                 await syncCapacity(tx, tenantId, rep.id);
                 const current = await tx.salesRep.findFirstOrThrow({ where: { id: rep.id, tenantId } });

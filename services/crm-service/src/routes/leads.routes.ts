@@ -234,6 +234,11 @@ export async function registerLeadsRoutes(
             parsed.data.company = parent.name;
           }
           const createData: Record<string, unknown> = { ...parsed.data, assignedBy: jwt.sub };
+          if (parsed.data.assignmentMode === 'auto') {
+            // Verify only the matched owner against Auth. Never persist the bearer.
+            createData.verifyTerritoryOwner = (id: string) =>
+              eligibleLeadOwner(id, '', request.headers.authorization);
+          }
           if (parsed.data.assignmentMode !== 'auto' && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
             throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }

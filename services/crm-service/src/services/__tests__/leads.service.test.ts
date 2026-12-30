@@ -128,7 +128,13 @@ describe('leads service hardening', () => {
     ctx.prisma.lead.create.mockResolvedValue(lead);
     ctx.prisma.lead.update.mockImplementation(async ({data})=>({...lead,...data}));
     try {
-      const result=await ctx.service.createLead(TENANT,{...lead,assignmentMode:'auto'} as never,true);
+      const verifyTerritoryOwner = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const input = {...lead, assignmentMode:'auto', verifyTerritoryOwner} as never;
+      await ctx.service.createLead(TENANT,input,true);
+      expect(createMany).not.toHaveBeenCalled();
+      const result=await ctx.service.createLead(TENANT,input,true);
+      expect(verifyTerritoryOwner).toHaveBeenCalledWith('staff2');
+      expect(ctx.prisma.user.findFirst).not.toHaveBeenCalled();
       expect(route).toHaveBeenCalledWith(TENANT,'lead',expect.objectContaining({
         city:'Cairo',country:'EG',region:'East',postalCode:'12345',
       }));

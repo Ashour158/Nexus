@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
+import { DirectoryUserId, DirectoryUserParam } from '../lib/directory-user-id.js';
 import { validTimeZone } from '../lib/time-zone.js';
 import { resolveUserPermissions } from '../lib/permissions.js';
 import { ForbiddenError, checkPermission, PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
 import {
   AssignRolesSchema,
-  IdParamSchema,
   InviteUserSchema,
   UpdateUserSchema,
   UserListQuerySchema,
@@ -34,7 +34,7 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forContact, forApproval, forLead, forTicket, forDeal, forTask, forMeeting } = UserListQuerySchema.extend({ forMeeting:z.literal('true').optional(), forContact:z.literal('true').optional(), forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/).optional() }).parse(request.query);
+        const { page, limit, search, userId, forContact, forApproval, forLead, forTicket, forDeal, forTask, forMeeting } = UserListQuerySchema.extend({ forMeeting:z.literal('true').optional(), forContact:z.literal('true').optional(), forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: DirectoryUserId.optional() }).parse(request.query);
         if (forMeeting && !meetingAccess.some(key => checkPermission(permissions ?? [], key))) {
           return reply.code(403).send({ success: false });
         }
@@ -196,13 +196,13 @@ export async function registerUsersRoutes(
       );
 
       // NOTE: GET /users/:id/permissions is registered in permissions.routes.ts
-      // (with Redis caching). Kept there to avoid a duplicate-route registration.
+      // Keep a single registration for the current membership lookup.
 
       r.patch(
         '/users/:id/roles',
         { preHandler: requirePermission(PERMISSIONS.USERS.MANAGE_ROLES) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           const parsed = AssignRolesSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
@@ -282,9 +282,10 @@ export async function registerUsersRoutes(
         '/users/:id',
         { preHandler: requirePermission(PERMISSIONS.USERS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           const jwt = request.user as JwtPayload;
-          const row = await users.getUserById(jwt.tenantId, id);
+          const { keycloakId: _providerId, bookingToken: _booking, ...row } =
+            await users.getUserById(jwt.tenantId, id);
           return reply.send({ success: true, data: row });
         }
       );
@@ -293,7 +294,7 @@ export async function registerUsersRoutes(
         '/users/:id',
         { preHandler: requirePermission(PERMISSIONS.USERS.UPDATE) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           if (z.object({isActive:z.literal(true)}).strict().safeParse(request.body).success) {
             const actor = request.user as JwtPayload;
             return reply.send({success:true,data:await users.activateUser(actor.tenantId,id,actor.sub)});
@@ -329,7 +330,7 @@ export async function registerUsersRoutes(
         '/users/:id',
         { preHandler: requirePermission(PERMISSIONS.USERS.DELETE) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           const jwt = request.user as JwtPayload;
           await users.deactivateUser(jwt.tenantId, id, jwt.sub);
           const member = await users.getUserById(jwt.tenantId,id);
@@ -341,7 +342,7 @@ export async function registerUsersRoutes(
         '/users/:id/reset-password',
         { preHandler: requirePermission(PERMISSIONS.USERS.UPDATE) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = DirectoryUserParam.parse(request.params);
           const jwt = request.user as JwtPayload;
           const { temporaryPassword } = await users.adminResetPassword(jwt.tenantId, id, jwt.sub);
           await prisma.auditLog.create({

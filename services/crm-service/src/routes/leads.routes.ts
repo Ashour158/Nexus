@@ -17,7 +17,6 @@ import {
   ConvertLeadSchema,
   CreateLeadSchema,
   IdParamSchema,
-  LeadListQuerySchema,
   PaginationSchema,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
@@ -30,6 +29,7 @@ import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-con
 import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
 import { maskFieldPermissions } from '../lib/write-guards.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
+import { leadListQuery } from '../lib/lead-list-query.js';
 import { leadDirectory } from '../lib/lead-routing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
@@ -173,7 +173,7 @@ export async function registerLeadsRoutes(
         '/leads',
         { preHandler: requirePermission(PERMISSIONS.LEADS.READ) },
         async (request, reply) => {
-          const parsed = LeadListQuerySchema.extend({ archived: z.enum(['true','false']).optional(), sla: z.enum(['true','false']).optional(), queue: z.enum(['unassigned','overdue']).optional() }).safeParse(request.query);
+          const parsed = leadListQuery((request.user as JwtPayload).sub).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }

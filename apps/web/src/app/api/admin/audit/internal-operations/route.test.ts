@@ -39,6 +39,43 @@ describe('/api/admin/audit/internal-operations', () => {
     delete process.env.INTERNAL_SERVICE_TOKEN;
   });
 
+  it.each([
+    ['?tenantId=other', {}],
+    ['?tenantId=tenant-1&tenantId=other', {}],
+    ['?tenantId=tenant-1', { 'x-tenant-id': 'other' }],
+    ['', { 'x-tenant-id': 'other' }],
+  ] as const)('refuses conflicting tenant input %s %j', async (query, headers) => {
+    process.env.INTERNAL_SERVICE_TOKEN = 'service-secret';
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { GET } = await import('./route');
+    expect((await GET(adminRequest('/audit' + query, headers))).status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('requires a tenant on the verified identity', async () => {
+    adminAuth.requireAdmin.mockResolvedValueOnce({ userId: 'admin', tenantId: '' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { GET } = await import('./route');
+    expect((await GET(adminRequest('/audit'))).status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('scopes implicit reads and rejects out-of-scope upstream responses', async () => {
+    process.env.INTERNAL_SERVICE_TOKEN = 'service-secret';
+    const fetchMock = vi.fn(async () => Response.json({ success: true,
+      data: { records: [{ tenantId: 'other', reason: 'private' }] },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { GET } = await import('./route');
+    const res = await GET(new NextRequest('http://localhost/audit'));
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('tenantId=tenant-1'),
+      expect.objectContaining({ headers: expect.objectContaining({ 'x-tenant-id': 'tenant-1' }) }));
+    expect(res.status).toBe(502);
+    expect(await res.text()).not.toContain('private');
+  });
+
   it('rejects unauthorized users before calling audit-consumer', async () => {
     adminAuth.requireAdmin.mockRejectedValue(new Error('Unauthorized'));
     const fetchMock = vi.fn();

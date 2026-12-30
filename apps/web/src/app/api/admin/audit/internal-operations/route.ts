@@ -137,19 +137,28 @@ export async function GET(req: NextRequest) {
   let admin;
   try {
     admin = await requireAdmin(req);
-  } catch {
+  } catch (error) {
+    if (asRecord(error).status === 403) {
+      return NextResponse.json({ success: false, error: { code: 'FORBIDDEN', message: 'Administrator access required' } }, { status: 403 });
+    }
     return NextResponse.json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, { status: 401 });
+  }
+
+  const { tenantId, userId } = admin;
+  const header = req.headers.get('x-tenant-id');
+  if (!tenantId?.trim() || !userId?.trim() || (header !== null && header !== tenantId) ||
+      req.nextUrl.searchParams.getAll('tenantId').some(value => value !== tenantId)) {
+    return NextResponse.json({ success: false, error: { code: 'TENANT_MISMATCH', message: 'Invalid workspace' } }, { status: 403 });
   }
 
   const serviceToken = process.env.INTERNAL_SERVICE_TOKEN;
   if (!serviceToken) {
     return NextResponse.json(
       { success: false, error: { code: 'AUDIT_PROXY_NOT_CONFIGURED', message: 'Audit proxy service token is not configured' } },
-      { status: 500 }
+      { status: 503 }
     );
   }
 
-  const tenantId = req.nextUrl.searchParams.get('tenantId') ?? req.headers.get('x-tenant-id') ?? 'default';
   const query = buildUpstreamQuery(req, tenantId);
   if (typeof query !== 'string') return query;
 
@@ -160,7 +169,11 @@ export async function GET(req: NextRequest) {
       'x-user-id': admin.userId,
     },
     cache: 'no-store',
-  });
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => null);
+  if (!res) {
+    return NextResponse.json({ success: false, error: { code: 'AUDIT_UNAVAILABLE', message: 'Audit service unavailable' } }, { status: 503 });
+  }
 
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -169,9 +182,7 @@ export async function GET(req: NextRequest) {
         success: false,
         error: {
           code: 'AUDIT_CONSUMER_ERROR',
-          message: asRecord(body).error && typeof asRecord(asRecord(body).error).message === 'string'
-            ? String(asRecord(asRecord(body).error).message)
-            : 'Audit consumer request failed',
+          message: 'Audit consumer request failed',
         },
       },
       { status: res.status }
@@ -179,7 +190,10 @@ export async function GET(req: NextRequest) {
   }
 
   const data = asRecord(asRecord(body).data);
-  const records = Array.isArray(data.records) ? data.records.map((record) => sanitizeRecord(record as AuditRecord)) : [];
+  if (!Array.isArray(data.records) || data.records.some(record => asRecord(record).tenantId !== tenantId)) {
+    return NextResponse.json({ success: false, error: { code: 'AUDIT_RESPONSE_INVALID', message: 'Audit service returned an invalid response' } }, { status: 502 });
+  }
+  const records = data.records.map(record => sanitizeRecord(record as AuditRecord));
   return NextResponse.json({
     success: true,
     data: {

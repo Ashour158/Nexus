@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, ValidationError } from '@nexus/service-utils';
+import { DirectoryUserId } from '../lib/directory-user-id.js';
 import { z } from 'zod';
 import type { AuthPrisma } from '../prisma.js';
 import type { JwksKeyStore } from '../lib/jwt.js';
@@ -16,7 +17,7 @@ const CreateInvitationSchema = z.object({
   lastName: z.string().min(1).max(100).optional(),
   roleIds: z.array(z.string().min(1)).max(20).optional(),
   departmentId: z.string().trim().min(1).max(160).optional(),
-  managerId: z.string().trim().min(1).max(160).optional(),
+  managerId: DirectoryUserId.optional(),
   levelId: z.string().trim().min(1).max(160).optional(),
   jobTitle: z.string().trim().min(1).max(128).optional(),
   expiresInDays: z.number().int().min(1).max(30).optional(),

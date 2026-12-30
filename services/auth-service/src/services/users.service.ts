@@ -125,7 +125,7 @@ export function createUsersService(prisma: AuthPrisma) {
   async function getUserById(tenantId: string, id: string): Promise<UserWithRoles> {
     const row = await prisma.user.findFirst({
       where: { id, tenantId },
-      ...SAFE_USER_ARGS,
+      include: { userRoles: { where: { role: { tenantId } }, include: { role: true } } },
     });
     if (!row) {
       throw new NotFoundError('User', id);
@@ -417,7 +417,9 @@ export function createUsersService(prisma: AuthPrisma) {
     async getUserPermissions(tenantId: string, userId: string): Promise<string[]> {
       const row = await prisma.user.findFirst({
         where: { id: userId, tenantId },
-        include: { userRoles: { include: { role: true } } },
+        select: { userRoles: { where: { role: { tenantId } }, select: { role: {
+          select: { name: true, permissions: true },
+        } } } },
       });
       if (!row) {
         throw new NotFoundError('User', userId);

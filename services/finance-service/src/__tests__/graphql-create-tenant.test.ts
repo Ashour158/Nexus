@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ForbiddenError } from '@nexus/service-utils';
 import { resolvers } from '../graphql/resolvers.js';
+vi.mock('@nexus/kafka', async importOriginal => ({
+  ...await importOriginal<typeof import('@nexus/kafka')>(),
+  NexusProducer: class { async publish() {} },
+}));
 
 describe.each([
   ['createProduct', 'product'],
@@ -28,9 +32,13 @@ describe.each([
   });
 
   it('writes the verified tenant on a matching request', async () => {
-    const create = vi.fn().mockResolvedValue({ id: 'new' });
-    const prisma = { [model]: { create } };
-    await mutate(null, { input }, { prisma, tenantId: 'tenant-a', userId: 'user' });
+    const create = vi.fn().mockResolvedValue({ id: 'new', totalValue: '10' });
+    const tx = { [model]: { create }, $queryRaw: async () => [{ nextSequence: 2 }] };
+    const prisma = { ...tx, $transaction: (callback: (value: typeof tx) => unknown) => callback(tx) };
+    const data = model === 'contract' ? { ...input, accountId: 'c' + 'a'.repeat(24),
+      ownerId: 'c' + 'b'.repeat(24), totalValue: 10, name: 'Test', contractNumber: 'ignored' } : input;
+    await mutate(null, { input: data }, { prisma, tenantId: 'tenant-a', userId: 'user',
+      quoteViewer: { permissions: ['contracts:create', 'invoices:update'], roles: [] } });
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'tenant-a' }) });
   });
 });
@@ -41,4 +49,15 @@ it('refuses a country-less tax zone even with matching tenant identity', async (
     prisma: { taxZone: { create } }, tenantId: 'tenant-a', userId: 'user',
   })).rejects.toThrow('VAT country is required');
   expect(create).not.toHaveBeenCalled();
+});
+
+
+it('keeps signed fields and contract numbers server-controlled on GraphQL', async () => {
+  const ctx = { tenantId: 't', userId: 'u', prisma: {}, quoteViewer: { roles: [], permissions: ['contracts:create'] } };
+  const { createContract, updateContract, deleteContract } = resolvers.Mutation;
+  await expect(createContract(null, { input: { tenantId: 't', status: 'ACTIVE' } }, ctx)).rejects.toThrow('drafts');
+  await expect(createContract(null, { input: { tenantId: 't', signedById: 'user' } }, ctx)).rejects.toThrow('signing');
+  await expect(deleteContract(null, { id: 'c' }, ctx)).rejects.toThrow(ForbiddenError);
+  ctx.quoteViewer.permissions.push('contracts:update');
+  await expect(updateContract(null, { id: 'c', input: { contractNumber: 'new' } }, ctx)).rejects.toThrow('reference');
 });

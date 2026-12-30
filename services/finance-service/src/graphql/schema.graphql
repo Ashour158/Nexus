@@ -513,7 +513,8 @@ input CreateContractInput {
   tenantId: ID!
   accountId: ID!
   ownerId: ID!
-  contractNumber: String!
+  # Server-assigned. Retained for compatibility with older clients.
+  contractNumber: String
   name: String!
   status: String
   startDate: DateTime

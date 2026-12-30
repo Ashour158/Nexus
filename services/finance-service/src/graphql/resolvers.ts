@@ -1,4 +1,5 @@
-import { renewalDays } from '../lib/renewal-period.js';
+import { CreateContractSchema, UpdateContractSchema } from '@nexus/validation';
+import { createContractsService } from '../services/contracts.service.js';
 import { commercialScope } from '../lib/order-access.js';
 import { checkPermission, ForbiddenError, PERMISSIONS } from '@nexus/service-utils';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
@@ -35,6 +36,15 @@ function createTenant(ctx: GraphQLContext, requested: unknown): string {
     throw new ForbiddenError();
   }
   return ctx.tenantId;
+}
+
+function contractCommand(ctx: GraphQLContext, input: Record<string, unknown>, grant: string) {
+  const tenantId = createTenant(ctx, input.tenantId);
+  if (!checkPermission(ctx.quoteViewer?.permissions ?? [], grant)) throw new ForbiddenError(grant);
+  if (input.signedById != null || input.signatureData != null) throw new Error('Use the contract signing command.');
+  const data = Object.fromEntries(Object.entries(input).map(([key, value]) =>
+    [key, value instanceof Date ? value.toISOString() : value]));
+  return { service: createContractsService(ctx.prisma), tenantId, data };
 }
 
 function mapRecord(record: any): any {
@@ -278,39 +288,42 @@ export const resolvers = {
     async updateInvoice() { throw new Error('Use the finance invoice commands'); },
     async deleteInvoice() { throw new Error('Use the finance void command'); },
     async createContract(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
-      const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
-      checkBillingCurrency(data.currency ?? 'USD');
-      const record = await ctx.prisma.contract.create({ data: { ...data, renewalTermDays: renewalDays(input) } });
-      return mapRecord(record);
+      const { tenantId, service, data } = contractCommand(ctx, input, PERMISSIONS.CONTRACTS.CREATE);
+      if (input.status && input.status !== 'DRAFT') throw new Error('Create contracts as drafts.');
+      return mapRecord(await service.createContract(tenantId, CreateContractSchema.parse(data), ctx.userId!));
     },
     async updateContract(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      if (input.currency !== undefined) checkBillingCurrency(input.currency);
-      const { count } = await ctx.prisma.contract.updateMany({ where, data: input });
-      if (count === 0) throw new Error('NOT_FOUND');
-      return mapRecord(await ctx.prisma.contract.findUnique({ where: { id } }));
+      const { tenantId, service, data } = contractCommand(ctx, input, PERMISSIONS.CONTRACTS.UPDATE);
+      if (input.contractNumber != null) throw new Error('An issued contract reference cannot be changed.');
+      return mapRecord(await service.updateContract(tenantId, id, UpdateContractSchema.parse(data)));
     },
     async deleteContract(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
-      const { count } = await ctx.prisma.contract.deleteMany({ where });
-      if (count === 0) throw new Error('NOT_FOUND');
+      const { tenantId, service } = contractCommand(ctx, {}, PERMISSIONS.CONTRACTS.DELETE);
+      await service.deleteContract(tenantId, id);
       return true;
     },
     async createSubscription(_parent: unknown, { input }: { input: any }, ctx: GraphQLContext) {
       const data = { ...input, tenantId: createTenant(ctx, input.tenantId) };
       checkBillingCurrency(data.currency ?? 'USD');
+      if (!checkPermission(ctx.quoteViewer?.permissions ?? [], PERMISSIONS.INVOICES.UPDATE)) throw new ForbiddenError();
+      if (input.contractId != null) throw new Error('Use the contract amendment command.');
       const record = await ctx.prisma.subscription.create({ data });
       return mapRecord(record);
     },
     async updateSubscription(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      const tenantId = createTenant(ctx, undefined);
+      if (!checkPermission(ctx.quoteViewer?.permissions ?? [], PERMISSIONS.INVOICES.UPDATE)) throw new ForbiddenError();
+      const where = { id, tenantId, contractId: null };
+      if (input.contractId != null) throw new Error('Use the contract amendment command.');
       if (input.currency !== undefined) checkBillingCurrency(input.currency);
       const { count } = await ctx.prisma.subscription.updateMany({ where, data: input });
       if (count === 0) throw new Error('NOT_FOUND');
       return mapRecord(await ctx.prisma.subscription.findUnique({ where: { id } }));
     },
     async deleteSubscription(_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) {
-      const where = ctx.tenantId ? { id, tenantId: ctx.tenantId } : { id };
+      const tenantId = createTenant(ctx, undefined);
+      if (!checkPermission(ctx.quoteViewer?.permissions ?? [], PERMISSIONS.INVOICES.UPDATE)) throw new ForbiddenError();
+      const where = { id, tenantId, contractId: null };
       const { count } = await ctx.prisma.subscription.deleteMany({ where });
       if (count === 0) throw new Error('NOT_FOUND');
       return true;

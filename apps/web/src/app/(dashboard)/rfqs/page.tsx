@@ -40,8 +40,10 @@ function RfqList() {
   const canCreate = useAuthStore(s => ['quotes:create','deals:read','products:read','contacts:read']
     .every(permission => s.hasPermission(permission)));
   const token = useAuthStore((s) => s.accessToken);
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
   const list = useQuery({
-    queryKey: ['rfqs', 'register'],
+    queryKey: ['rfqs', 'register', tenantId, userId],
     retry: false,
     queryFn: async () => {
       const res = await fetch('/api/finance/rfqs', {
@@ -51,7 +53,7 @@ function RfqList() {
       const json = await res.json();
       const rows = json.data?.data ?? json.data?.items ?? json.data;
       if (!Array.isArray(rows)) throw new Error('Invalid RFQ list');
-      return rows as RFQ[];
+      return { rows: rows as RFQ[], team: json.team };
     },
   });
 
@@ -69,6 +71,14 @@ function RfqList() {
         actions={<ExportButton module="rfqs" />}
       />
 
+      {list.data?.team === 'unavailable' && (
+        <div role="alert">Your requests are available. Team membership could not be verified.{' '}
+          <button type="button" className="underline" onClick={() => void list.refetch()}>Retry</button>
+        </div>
+      )}
+      {list.data?.team === 'empty' && (
+        <p role="status">Only your requests are shown. Ask an administrator to check the reporting hierarchy if you manage a sales team.</p>
+      )}
       {canCreate && <RfqForm />}
 
       <CRMTableShell>
@@ -83,7 +93,7 @@ function RfqList() {
             </tr>
           </thead>
           <tbody>
-            {(list.data ?? []).map((row) => (
+            {(list.data?.rows ?? []).map((row) => (
               <tr key={row.id} className="border-t border-outline-variant">
                 <td className="px-3 py-2">{row.rfqNumber}</td>
                 <td className="px-3 py-2">{row.title ?? row.name ?? 'Untitled RFQ'}</td>
@@ -96,7 +106,7 @@ function RfqList() {
                 </td>
               </tr>
             ))}
-            {(list.data ?? []).length === 0 ? (
+            {(list.data?.rows ?? []).length === 0 ? (
               <tr>
                 <td colSpan={5} className="py-8">
                   <CRMEmptyState

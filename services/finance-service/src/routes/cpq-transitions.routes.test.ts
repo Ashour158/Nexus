@@ -2,6 +2,7 @@ import { registerQuoteDocumentRoutes } from './quote-documents.routes.js';
 import { registerRFQRoutes } from './rfq.routes.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
+import { ROLE_PERMISSIONS } from '@nexus/service-utils';
 import { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import { registerCpqTransitionRoutes } from './cpq-transitions.routes.js';
 
@@ -530,6 +531,46 @@ describe('Seller handoff', () => {
     expect(findFirst).toHaveBeenCalledTimes(11);
     expect(findFirst).toHaveBeenCalledWith({ where: { ...where, id }, select: { id: true } });
     await app.close();
+  });
+
+  it('allows an RFQ manager handoff only to an in-tenant report and distinguishes directory outages', async () => {
+    const base = createMockPrisma();
+    const id = 'c' + 'a'.repeat(24);
+    const row = { ...await base.rFQ.findFirst(), id, ownerId: 'seller', status: 'SENT' };
+    const db = createMockPrisma({
+      rFQ: {
+        findFirst: async ({ where }: any) => where.id === id && where.tenantId === row.tenantId &&
+          (!where.ownerId || where.ownerId.in.includes(row.ownerId)) ? row : null,
+        findMany: async ({ where }: any) => where.ownerId.in.includes(row.ownerId) ? [row] : [],
+        updateMany: base.rFQ.updateMany, update: base.rFQ.update,
+      },
+      cpqTransitionLedger: { ...base.cpqTransitionLedger, findMany: async () => [] },
+    });
+    const app = createTestApp(db, ROLE_PERMISSIONS.SALES_MANAGER);
+    await registerRFQRoutes(app, db as never, makeProducer() as never);
+    vi.stubEnv('INTERNAL_SERVICE_TOKEN', 'fixture-only');
+    let data = [{ userId: 'seller', tenantId: 'other' }];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true, data })));
+    const detail = '/api/v1/rfqs/' + id;
+    const review = () => app.inject({ method: 'POST', url: detail + '/review' });
+    try {
+      expect((await app.inject({ url: detail })).statusCode).toBe(404);
+      expect((await review()).statusCode).toBe(404);
+      expect((await app.inject({ url: '/api/v1/rfqs' })).json()).toMatchObject({ team: 'empty', data: [] });
+      data = [{ userId: 'seller', tenantId: 'ten_test' }];
+      expect((await app.inject({ url: detail })).statusCode).toBe(200);
+      const result = await review();
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.json().data.status).toBe('REVIEWING');
+      vi.stubEnv('INTERNAL_SERVICE_TOKEN', '');
+      expect((await app.inject({ url: '/api/v1/rfqs' })).json()).toMatchObject({ team: 'unavailable', data: [] });
+      expect((await app.inject({ url: detail })).statusCode).toBe(503);
+      expect((await review()).statusCode).toBe(503);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      await app.close();
+    }
   });
 
   it('does not let quote update substitute for RFQ submission permission', async () => {

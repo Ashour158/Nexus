@@ -2,7 +2,7 @@ import { resolveAccountTax } from '../lib/account-tax.js';
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { checkBillingCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
 import { allocateDocumentNumber } from '../lib/document-sequence.js';
 
@@ -22,7 +22,7 @@ async function contractForUpdate(tx: SettlementTx, tenantId: string, id: string)
   await tx.$queryRaw`SELECT id FROM "Contract" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
   const row = await tx.contract.findFirst({ where: { tenantId, id, deletedAt: null } });
   if (!row) throw new NotFoundError('Contract', id);
-  checkBillingCurrency(row.currency);
+  checkDocumentCurrency(row.currency);
   return row;
 }
 
@@ -82,10 +82,11 @@ export async function coTermSubscription(
     const months = { MONTHLY: 1, QUARTERLY: 3, ANNUAL: 12 }[input.billingPeriod];
     const proration = recurringCharge(start, effective, master.endDate, months, difference.toString(), master.currency);
     const prior = fields(old?.customFields);
-    const renewalDelta = new Money(prior.renewalDelta ?? 0).plus(difference).toFixed(2);
+    const scale = precision(master.currency);
+    const renewalDelta = new Money(prior.renewalDelta ?? 0).plus(difference).toFixed(scale);
     const change = {
       planName: input.planName, quantity: input.quantity, unitPrice, endDate: master.endDate,
-      mrr: full.div(months).toFixed(2), arr: full.times(12).div(months).toFixed(2),
+      mrr: full.div(months).toFixed(scale), arr: full.times(12).div(months).toFixed(scale),
       customFields: { ...prior, renewalDelta, ...proration, effectiveDate: input.effectiveDate, billingPeriodStart: input.billingPeriodStart },
     };
     const subscription = old

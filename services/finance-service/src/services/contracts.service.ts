@@ -1,6 +1,6 @@
 import { renewalDays } from '../lib/renewal-period.js';
 import { assertStatusUpdate } from '../lib/revenue-state.js';
-import { checkBillingCurrency } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, Money, storable } from '../lib/settlement-engine.js';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { NexusError, callInternalService, BusinessRuleError, ConflictError, NotFoundError } from '@nexus/service-utils';
 import type {
@@ -29,18 +29,34 @@ interface ListPagination {
   sortDir: 'asc' | 'desc';
 }
 
-async function generateContractNumber(
-  prisma: FinancePrisma,
-  tenantId: string
-): Promise<string> {
-  const year = new Date().getFullYear();
-  const prefix = `CTR-${year}-`;
-  const last = await prisma.contract.findFirst({
-    where: { tenantId, contractNumber: { startsWith: prefix } },
-    orderBy: { createdAt: 'desc' },
-  });
-  const seq = last ? Number(last.contractNumber.slice(prefix.length)) + 1 : 1;
-  return `${prefix}${String(seq).padStart(6, '0')}`;
+// Seed from the highest legacy suffix (including archived contracts). The
+// upsert serializes concurrent writers, and a failed insert rolls it back.
+async function generateContractNumber(tx: Prisma.TransactionClient, tenantId: string): Promise<string> {
+  const year = String(new Date().getUTCFullYear());
+  const prefix = 'CTR-' + year + '-';
+  const suffixPattern = '^' + prefix + '[0-9]{6,9}$';
+  const [row] = await tx.$queryRaw<{ nextSequence: number }[]>`
+    INSERT INTO "DocumentSequence" ("tenantId", "entity", "period", "nextSequence", "updatedAt")
+    SELECT ${tenantId}, 'contract', ${year},
+           COALESCE(MAX(split_part("contractNumber", '-', 3)::integer), 0) + 2, now()
+    FROM "Contract" WHERE "tenantId" = ${tenantId} AND "contractNumber" ~ ${suffixPattern}
+    ON CONFLICT ("tenantId", "entity", "period") DO UPDATE
+    SET "nextSequence" = GREATEST("DocumentSequence"."nextSequence" + 1, EXCLUDED."nextSequence"),
+        "updatedAt" = now()
+    RETURNING "nextSequence"
+  `;
+  if (!row) throw new BusinessRuleError('Contract numbering is unavailable.');
+  return prefix + String(Number(row.nextSequence) - 1).padStart(6, '0');
+}
+
+function checkContractValue(currency: string, total: string | number, items: unknown) {
+  checkDocumentCurrency(currency);
+  storable(new Money(total), currency);
+  if (Array.isArray(items)) {
+    for (const line of items) {
+      if (line?.unitPrice != null) storable(new Money(line.unitPrice), currency);
+    }
+  }
 }
 
 function buildWhere(
@@ -101,11 +117,11 @@ export function createContractsService(prisma: FinancePrisma) {
       data: CreateContractInput, actorId?: string
     ): Promise<Contract> {
       validateDates(data.startDate, data.endDate);
-      checkBillingCurrency(data.currency);
+      checkContractValue(data.currency, data.totalValue, data.lineItems);
       await validateProducts(tenantId,data.lineItems);
-      const contractNumber = await generateContractNumber(prisma, tenantId);
-      const created = await prisma.contract.create({
-        data: {
+      const created = await prisma.$transaction(async tx => {
+        const contractNumber = await generateContractNumber(tx, tenantId);
+        return tx.contract.create({ data: {
           tenantId,
           accountId: data.accountId,
           ownerId: data.ownerId,
@@ -121,7 +137,7 @@ export function createContractsService(prisma: FinancePrisma) {
           terms: data.terms ?? null,
           lineItems: data.lineItems as unknown as Prisma.InputJsonValue,
           customFields: { ...data.customFields, preparedBy: actorId ?? data.ownerId } as Prisma.InputJsonValue,
-        },
+        } });
       });
       producer.publish(TOPICS.CONTRACTS, {
         type: 'contract.created',
@@ -144,14 +160,19 @@ export function createContractsService(prisma: FinancePrisma) {
       validateDates(data.startDate === undefined ? existing.startDate : data.startDate,
         data.endDate === undefined ? existing.endDate : data.endDate);
       assertStatusUpdate('contract', existing.status, data.status);
-      checkBillingCurrency(data.currency ?? existing.currency);
+      if (data.status === 'TERMINATED' && data.status !== existing.status) {
+        throw new BusinessRuleError('Use the contract termination action.');
+      }
       if (existing.status !== 'DRAFT' && (data.terms !== undefined || data.lineItems !== undefined ||
+          data.totalValue !== undefined || data.startDate !== undefined || data.endDate !== undefined ||
+          (data.accountId !== undefined && data.accountId !== existing.accountId) ||
           (data.currency !== undefined && data.currency !== existing.currency) || data.customFields?.importantClauses !== undefined)) {
         throw new BusinessRuleError('Changes to contract terms and products require a draft.');
       }
       if(data.lineItems) await validateProducts(tenantId,data.lineItems);
-      if (existing.status === 'ACTIVE' && data.totalValue !== undefined) {
-        throw new BusinessRuleError('Cannot change value of an active contract');
+      if (data.currency !== undefined || data.totalValue !== undefined || data.lineItems !== undefined) {
+        checkContractValue(data.currency ?? existing.currency, data.totalValue ?? String(existing.totalValue),
+          data.lineItems ?? existing.lineItems);
       }
       const update: Prisma.ContractUpdateInput = { version: { increment: 1 } };
       if (data.accountId !== undefined) {
@@ -218,14 +239,15 @@ export function createContractsService(prisma: FinancePrisma) {
       if (existing.status === 'ACTIVE') {
         throw new ConflictError('Contract', 'already signed');
       }
-      if (existing.status === 'EXPIRED' || existing.status === 'TERMINATED') {
+      if (!['DRAFT', 'PENDING_SIGNATURE'].includes(existing.status)) {
         throw new BusinessRuleError('Cannot sign a closed contract');
       }
-      checkBillingCurrency(existing.currency);
+      checkDocumentCurrency(existing.currency);
       const maker = (existing.customFields as Record<string, unknown> | null)?.preparedBy ?? existing.ownerId;
       if (maker === data.signedById || existing.ownerId === data.signedById) {
         throw new BusinessRuleError('A different authorized signer must review and activate this contract.');
       }
+      checkContractValue(existing.currency, String(existing.totalValue), existing.lineItems);
       const signed = await prisma.contract.update({
         where: { id, tenantId, version: existing.version, deletedAt: null },
         data: {
@@ -263,7 +285,10 @@ export function createContractsService(prisma: FinancePrisma) {
       }
       // Soft-delete: stamp instead of removing the row, so the draft stays
       // recoverable and referential history (numbering, audits) survives.
-      await prisma.contract.update({ where: { id }, data: { deletedAt: new Date() } });
+      await prisma.contract.update({
+        where: { id, tenantId, status: 'DRAFT', deletedAt: null, version: existing.version },
+        data: { deletedAt: new Date(), version: { increment: 1 } },
+      });
       producer.publish(TOPICS.CONTRACTS, {
         type: 'contract.deleted',
         tenantId,
@@ -275,12 +300,23 @@ export function createContractsService(prisma: FinancePrisma) {
     },
 
     async terminateContract(tenantId: string, id: string): Promise<Contract> {
-      const existing = await loadOrThrow(tenantId, id);
-      if (existing.status === 'TERMINATED') return existing;
-      const terminated = await prisma.contract.update({
-        where: { id },
-        data: { status: 'TERMINATED', version: { increment: 1 } },
+      // Serialize against co-term amendments and renewal generation. Cancellation
+      // requires a separate invoice permission, so never silently cancel a plan.
+      const { terminated, replay } = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "Contract" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+        const current = await tx.contract.findFirst({ where: { id, tenantId, deletedAt: null } });
+        if (!current) throw new NotFoundError('Contract', id);
+        if (current.status === 'TERMINATED') return { terminated: current, replay: true };
+        if (await tx.subscription.findFirst({
+          where: { tenantId, contractId: id, status: { notIn: ['CANCELLED', 'EXPIRED'] } }, select: { id: true },
+        })) throw new BusinessRuleError('Cancel the remaining subscriptions before terminating this contract.');
+        const terminated = await tx.contract.update({
+          where: { id, tenantId, deletedAt: null, version: current.version },
+          data: { status: 'TERMINATED', autoRenew: false, version: { increment: 1 } },
+        });
+        return { terminated, replay: false };
       });
+      if (replay) return terminated;
       producer.publish(TOPICS.CONTRACTS, {
         type: 'contract.terminated',
         tenantId,

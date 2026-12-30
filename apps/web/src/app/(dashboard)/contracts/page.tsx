@@ -39,7 +39,7 @@ import SendForSignature from '@/components/esign/SendForSignature';
 import { ContractSettlementDialog, type RenewalContract } from '@/components/finance/ContractSettlementDialog';
 import { ExportButton } from '@/components/export/ExportButton';
 
-const contractCurrencies = ['USD','EUR','GBP','EGP','AED','SAR','QAR'];
+const contractCurrencies = ['USD','EUR','GBP','EGP','AED','SAR','QAR','KWD'];
 interface Contract extends RenewalContract {
   terms?: string | null;
   lineItems?: {description?: string; quantity?: number}[];
@@ -120,6 +120,9 @@ function ContractsRegister(): JSX.Element {
     endDate: '',
     renewalDays: '',
   });
+  const validValue = (form.currency === 'KWD'
+    ? /^\d{1,12}(?:\.\d{1,3})?$/
+    : /^\d{1,13}(?:\.\d{1,2}0?)?$/).test(form.totalValue);
   const [terms,setTerms]=useState('');
   const [important,setImportant]=useState('');
   const [productId,setProductId]=useState('');
@@ -252,13 +255,15 @@ function ContractsRegister(): JSX.Element {
           <Input placeholder="Title" value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} />
           <RecordPicker field="accountId" value={form.accountId} onChange={(accountId) => setForm((p) => ({ ...p, accountId }))} />
           <RecordPicker field="ownerId" value={ownerId} onChange={(id) => setForm((p) => ({ ...p, ownerId: id }))} />
-          <Input placeholder="Value" type="number" value={form.totalValue} onChange={(e) => setForm((p) => ({ ...p, totalValue: e.target.value }))} />
+          <Input aria-label="Contract value" placeholder="Value" type="number" min="0" step={form.currency === 'KWD' ? '0.001' : '0.01'} value={form.totalValue} onChange={(e) => setForm((p) => ({ ...p, totalValue: e.target.value }))} />
           <label className="text-sm">Contract currency
             <select className="block h-10 w-full rounded border bg-surface p-2" value={form.currency}
               onChange={e=>setForm(p=>({...p,currency:e.target.value,totalValue:''}))}>
               {contractCurrencies.map(code=><option key={code}>{code}</option>)}
             </select>
           </label>
+          {form.totalValue && !validValue && <p role="alert">Enter a nonnegative {form.currency} value with up to {form.currency === 'KWD' ? 3 : 2} decimal places.</p>}
+          {form.currency === 'KWD' && <p>Use manual settlement for KWD. External billing and electronic clearance are unavailable.</p>}
           {canSeeProducts && <RecordPicker field="productId" label="Covered product or service" value={productId} onChange={id=>{setProductId(id);setForm(p=>({...p,totalValue:''}));}}/>}
           {productId && <div className="text-sm">
             {linked ? <>
@@ -280,7 +285,7 @@ function ContractsRegister(): JSX.Element {
             <Input type="number" min={1} max={36500} value={form.renewalDays} placeholder={String(termDays)}
               onChange={e => setForm(p => ({ ...p, renewalDays: e.target.value }))} />
           </label>
-          <Button onClick={() => create.mutate()} disabled={(!!productId && !linked) || !/^\d{1,13}(?:\.\d{1,2}0?)?$/.test(form.totalValue) || !Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
+          <Button onClick={() => create.mutate()} disabled={(!!productId && !linked) || !validValue || !Number.isInteger(termDays) || termDays < 1 || termDays > 36500 || reversedDates || create.isPending || !form.accountId || !ownerId || !form.name.trim()}>Create</Button>
         </div>
       </CRMCard>}
 

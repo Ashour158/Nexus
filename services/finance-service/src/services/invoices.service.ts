@@ -32,6 +32,32 @@ import { withCreditGate } from '../use-cases/credit-gate.js';
 import { roundMoney as round } from '../lib/money.js';
 import { assertStatusUpdate, assertTransition } from '../lib/revenue-state.js';
 
+// A foreign key alone does not establish that the customer owns this
+// subscription. Validate the binding both on intake and again on issuance.
+async function verifyInvoiceSource(
+  tx: Prisma.TransactionClient, tenantId: string,
+  source: { accountId: string; currency: string; subscriptionId?: string | null; contractId?: string | null },
+) {
+  const scope = { tenantId, accountId: source.accountId, currency: source.currency };
+  let contractId = source.contractId ?? null;
+  if (source.subscriptionId) {
+    const sub = await tx.subscription.findFirst({
+      where: { ...scope, id: source.subscriptionId, status: 'ACTIVE' },
+      select: { contractId: true },
+    });
+    if (!sub || (contractId && contractId !== sub.contractId)) {
+      throw new BusinessRuleError('Choose an active subscription for this customer, currency and contract.');
+    }
+    contractId = sub.contractId;
+  }
+  if (contractId && !await tx.contract.findFirst({
+    where: { ...scope, id: contractId, status: 'ACTIVE', deletedAt: null }, select: { id: true },
+  })) {
+    throw new BusinessRuleError('Choose an active contract for this customer and currency.');
+  }
+  return contractId;
+}
+
 type InvoiceListFilters = Omit<
   InvoiceListQuery,
   'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'
@@ -303,13 +329,14 @@ export function createInvoicesService(
         tenantId, accountId: data.accountId, actorId, entityType: 'INVOICE', currency: data.currency,
         amount: totals.total.minus(wht.withholdingAmount.toString()).toFixed(precision(data.currency)),
       }, async tx => {
+        const contractId = await verifyInvoiceSource(tx, tenantId, data);
         const invoiceNumber = await generateInvoiceNumber(tx, tenantId);
         const invoice = await tx.invoice.create({
           data: {
             tenantId,
             accountId: data.accountId,
             subscriptionId: data.subscriptionId ?? null,
-            contractId: data.contractId ?? null,
+            contractId,
             invoiceNumber,
             status: 'DRAFT',
             currency: data.currency,
@@ -539,6 +566,7 @@ export function createInvoicesService(
             existing.total.toString() !== snapshot.total.toString() || existing.orderId !== snapshot.orderId) {
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
+        await verifyInvoiceSource(tx, tenantId, existing);
         let applyDeposits = false;
         if (existing.quoteId) {
           const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });

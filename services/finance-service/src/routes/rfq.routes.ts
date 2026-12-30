@@ -1,4 +1,4 @@
-import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
+import { guardOrderRecord, commercialScope } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -85,8 +85,11 @@ export async function registerRFQRoutes(
       r.get('/rfqs', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const filters = RFQSchema.pick({ accountId: true, dealId: true, contactId: true }).partial().parse(request.query);
-        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt), filters, await orderOwners(jwt, PERMISSIONS.QUOTES.READ));
-        return reply.send({ success: true, data: rows });
+        const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt), filters, owners);
+        const team = hierarchyUnavailable ? 'unavailable' : owners?.length === 1 &&
+          jwt.permissions?.includes('deals:read:team') ? 'empty' : undefined;
+        return reply.header('cache-control', 'private, no-store').send({ success: true, data: rows, team });
       });
 
       r.post('/rfqs', { preHandler: requirePermission(PERMISSIONS.QUOTES.CREATE) }, async (request, reply) => {

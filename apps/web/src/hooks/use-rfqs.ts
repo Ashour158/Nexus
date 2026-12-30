@@ -74,6 +74,7 @@ async function getRfqRelative<T>(path: string, params?: Record<string, unknown>)
     headers: authHeaders(),
   });
   const body = (await res.json()) as { success?: boolean; data?: T; error?: { message?: string } };
+  if (res.status === 404) throw new Error('This RFQ is missing or outside your team. Check the record link and reporting hierarchy.');
   if (!res.ok || !body.success || body.data === undefined) throw new Error(body.error?.message ?? 'Request failed');
   return body.data;
 }
@@ -90,12 +91,14 @@ async function postRfqRelative<T>(path: string, payload?: unknown): Promise<T> {
 }
 
 export function useRFQs(filters: RFQListFilters = {}) {
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
   const normalized: Record<string, unknown> = {
     search: filters.search?.trim() || undefined,
     status: filters.status,
   };
   return useQuery<RFQ[]>({
-    queryKey: rfqKeys.list(normalized),
+    queryKey: [...rfqKeys.list(normalized), tenantId, userId],
     queryFn: async () => {
       const result = await getRfqRelative<RFQ[] | { data?: RFQ[] }>('/rfqs', normalized);
       return Array.isArray(result) ? result : result.data ?? [];
@@ -105,8 +108,10 @@ export function useRFQs(filters: RFQListFilters = {}) {
 }
 
 export function useRFQ(id: string) {
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
   return useQuery<RFQ>({
-    queryKey: rfqKeys.detail(id),
+    queryKey: [...rfqKeys.detail(id), tenantId, userId],
     queryFn: () => getRfqRelative<RFQ>(`/rfqs/${id}`),
     enabled: Boolean(id),
   });

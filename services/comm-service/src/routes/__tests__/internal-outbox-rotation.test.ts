@@ -165,3 +165,22 @@ describe('internal outbox broadcast routes during a rotation window', () => {
     expect(o.sms).toEqual([]);
   });
 });
+
+it('restricts report receipt lookup to the authenticated tenant and rejects ambiguous broadcasts', async () => {
+  const test = outbox();
+  const server = await app({ ...test.service, reportReceipts: async (tenantId: string, runs: string[]) => [{ tenantId, runs }] });
+  const reportRun = 'saved:report:12345';
+  const headers = { 'x-service-token': CURRENT, 'x-tenant-id': 'tenant-1' };
+  const url = '/api/v1/internal/outbox/report-receipts';
+  const payload = { runs: [reportRun] };
+  try {
+    expect((await server.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
+    expect((await server.inject({ method: 'POST', url, headers, payload: { ...payload, tenantId: 'other' } })).statusCode).toBe(400);
+    const result = await server.inject({ method: 'POST', url, headers, payload });
+    expect(result.json().data).toEqual([{ tenantId: 'tenant-1', runs: [reportRun] }]);
+    const send = await server.inject({ method: 'POST', url: '/api/v1/internal/outbox/email-broadcast',
+      headers, payload: { ...emailBody, tenantId: 'other', reportRun } });
+    expect(send.statusCode).toBe(400);
+    expect(test.emails).toEqual([]);
+  } finally { await server.close(); }
+});

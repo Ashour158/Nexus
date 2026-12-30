@@ -4,7 +4,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {useAuthStore} from '@/stores/auth.store';
 
 type Report={id:string;ownerId?:string;isShared?:boolean;objectType?:string};
-type Schedule={id:string;recipients:string[];cron:string;format:string;isActive:boolean;nextRunAt:string;lastRunAt:string|null;lastError:string|null};
+type Schedule={id:string;recipients:string[];cron:string;format:string;isActive:boolean;nextRunAt:string;lastRunAt:string|null;deliveryStatus?:string;lastError:string|null};
 const presets=[
   ['0 8 * * 1','Every Monday at 08:00 UTC'],
   ['0 8 * * 1-5','Weekdays at 08:00 UTC'],
@@ -74,7 +74,7 @@ function Manager({report}:{report:Report}){
         <strong>{presets.find(([key])=>key===s.cron)?.[1]??'Custom schedule'} · {s.format.toUpperCase()}</strong>
         <p>{s.recipients.join(', ')}</p>
         <p>{s.isActive&&s.nextRunAt?'Next run '+time(s.nextRunAt):'Paused'}</p>
-        {s.lastError?<p role="alert">{s.lastError}</p>:s.lastRunAt&&<p>Last queued {time(s.lastRunAt)}</p>}
+        {s.lastError?<p role="alert">{s.lastError}</p>:s.lastRunAt&&<p>Last queued {time(s.lastRunAt)}{s.deliveryStatus && <span className="block font-medium">{s.deliveryStatus}</span>}</p>}
       </div>
       {confirm===s.id?<div className="flex gap-2"><button disabled={busy} onClick={()=>change(s.id)}>Confirm removal</button><button onClick={()=>setConfirm('')}>Keep</button></div>:
         <button className="text-primary underline" disabled={busy} onClick={()=>setConfirm(s.id)}>Remove</button>}

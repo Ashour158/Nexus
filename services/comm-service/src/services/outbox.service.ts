@@ -108,6 +108,15 @@ export function createOutboxService(
   }
 
   return {
+    async reportReceipts(tenantId: string, runs: string[]) {
+      const groups = await prisma.commOutbox.groupBy({
+        by: ['entityId', 'status'],
+        where: { tenantId, channel: 'EMAIL', entityType: 'REPORT_RUN', entityId: { in: runs } },
+        _count: { _all: true },
+      });
+      return groups.map(g => ({ run: g.entityId, status: g.status, count: g._count._all }));
+    },
+
     async cadenceReceipts(tenantId: string, executionIds: string[]) {
       const rows = await prisma.commOutbox.findMany({
         where: { tenantId, channel: 'EMAIL', id: { in: executionIds.map(id => 'cadence-' + id) } },

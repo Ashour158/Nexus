@@ -75,6 +75,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/cadence-receipts', capability: 'comm-service.outbox.cadence-receipts.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/cadence-outcome', capability: 'comm-service.outbox.cadence-outcome.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/email-broadcast', capability: 'comm-service.outbox.email-broadcast.write', issuers: [] },
+  { service: 'comm-service', method: 'POST', path: '/internal/outbox/report-receipts', capability: 'comm-service.outbox.report-receipts.write', issuers: [] },
   { service: 'comm-service', method: 'POST', path: '/internal/outbox/sms-broadcast', capability: 'comm-service.outbox.sms-broadcast.write', issuers: [] },
   { service: 'crm-service', method: 'POST', path: '/internal/contacts/resolve-sender', capability: 'crm-service.contacts.resolve-sender.write', issuers: [] },
   { service: 'crm-service', method: 'GET', path: '/internal/contacts/lookup', capability: 'crm-service.contacts.lookup.read', issuers: [] },

@@ -172,7 +172,8 @@ async function deliverReportEmail(
   tenantId: string,
   recipients: string[],
   subject: string,
-  htmlBody: string
+  htmlBody: string,
+  reportRun: string
 ): Promise<void> {
   if(!svc||!recipients.length)throw Error('Report queue unavailable');
   const root=comm.replace(/(?:\/api\/v1)?\/?$/, '');
@@ -184,7 +185,7 @@ async function deliverReportEmail(
       'x-service-token': svc,
       'x-tenant-id': tenantId,
     },
-    body: JSON.stringify({ tenantId, recipients, subject, htmlBody }),
+    body: JSON.stringify({ tenantId, recipients, subject, htmlBody, reportRun }),
   });
   const receipt = res.ok ? await res.json() as {success?:boolean;data?:{queued?:number}} : null;
   if (!receipt?.success || receipt.data?.queued!==recipients.length)throw new Error('Queue did not confirm every recipient');
@@ -316,7 +317,8 @@ async function processSavedReportSchedules(prisma: ReportingPrisma, ctx: TickCon
         schedule.tenantId,
         recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody('saved', schedule, ctx.now)
+        buildHtmlBody('saved', schedule, ctx.now),
+        'saved:' + schedule.id + ':' + ctx.now.getTime()
       );
     },
   );
@@ -348,7 +350,8 @@ async function processDefinitionSchedules(prisma: ReportingPrisma, ctx: TickCont
         schedule.tenantId,
         recipients,
         `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody('definition', schedule, ctx.now)
+        buildHtmlBody('definition', schedule, ctx.now),
+        'definition:' + schedule.id + ':' + ctx.now.getTime()
       );
     },
   );
@@ -383,7 +386,8 @@ async function processBiReportSchedules(prisma: ReportingPrisma, ctx: TickContex
         schedule.tenantId,
         recipients,
         schedule.subject ?? `Scheduled Report: ${schedule.report.name}`,
-        buildHtmlBody('bi', schedule, ctx.now)
+        buildHtmlBody('bi', schedule, ctx.now),
+        'bi:' + schedule.id + ':' + ctx.now.getTime()
       );
     },
   );

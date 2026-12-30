@@ -1,3 +1,4 @@
+import { withDeliveryStatus } from '../lib/report-delivery.js';
 /**
  * Self-serve BI — saved reports & dashboards CRUD (ReportSpec-based).
  *
@@ -260,7 +261,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       orderBy: { createdAt: 'desc' },
       take: 500,
     });
-    return reply.send({ success: true, data: schedules });
+    return reply.send({ success: true, data: await withDeliveryStatus(jwt.tenantId, 'bi', schedules) });
   });
 
   app.post('/api/v1/bi/reports/:id/schedules', WRITE, async (req, reply) => {

@@ -1,3 +1,4 @@
+import { withDeliveryStatus } from '../lib/report-delivery.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, requirePermission, checkPermission } from '@nexus/service-utils';
@@ -283,7 +284,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     if (!found) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
     const schedules = await prisma.reportSchedule.findMany({
       take:500,where:{tenantId:jwt.tenantId,reportId:id},orderBy:{createdAt:'desc'} });
-    return reply.send({ success: true, data: schedules });
+    return reply.send({ success: true, data: await withDeliveryStatus(jwt.tenantId, 'saved', schedules) });
   });
 
   app.post('/api/v1/saved-reports/:id/schedules', {preHandler:[WRITE.preHandler,READ.preHandler,

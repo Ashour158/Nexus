@@ -109,6 +109,7 @@ export function ScheduleDialog({
                       → {s.recipients.join(', ')}
                       {s.nextRunAt ? ` · next ${new Date(s.nextRunAt).toLocaleString()}` : ''}
                     </p>
+                    {!s.lastError && s.deliveryStatus && <p className="text-xs font-medium">{s.deliveryStatus}</p>}
                     {s.lastError && (
                       <p className="truncate text-xs text-error">Last run failed: {s.lastError}</p>
                     )}

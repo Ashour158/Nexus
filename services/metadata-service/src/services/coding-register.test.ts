@@ -34,3 +34,19 @@ it('applies the starting number on new and running scopes without reusing a numb
   expect((await issue()).code).toBe('Q-0207');
   expect(seq.updateMany).toHaveBeenCalledTimes(2);
 });
+
+it('reserves a default account reference once and never issues an invoice fallback', async () => {
+  const upsert = vi.fn().mockResolvedValue({ nextValue: 8 });
+  const db = {
+    codingRule: { findFirst: vi.fn().mockResolvedValue(null) },
+    codingSequence: { upsert },
+    codingAllocationLog: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn(async ({ data }) => data) },
+  };
+  const service = createCodingService(db as unknown as Parameters<typeof createCodingService>[0]);
+  const ctx = { tenantId: 't', ownerId: 'imported-agent' };
+  const { code } = await service.allocateCode('t', 'ACCOUNT', ctx);
+  expect(code).toBe('ACCOUNT-000007');
+  expect(await service.registerRecord('t', 'ACCOUNT', 'buyer', 'actor', code)).toMatchObject({ code });
+  await expect(service.allocateCode('t', 'INVOICE', ctx)).rejects.toThrow('NO_CODING_RULE');
+  expect(upsert).toHaveBeenCalledTimes(1);
+});

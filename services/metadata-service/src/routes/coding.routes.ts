@@ -215,7 +215,11 @@ export async function registerCodingRoutes(
             });
           }
           const { entityType } = request.params as { entityType: string };
-          const parsed = AllocateCodeSchema.safeParse(request.body);
+          // Imported staff identifiers use the same bounded keys as the register.
+          const parsed = AllocateCodeSchema.extend({ ownerId: key.optional() }).safeParse(request.body);
+          if (parsed.success && parsed.data.tenantId !== request.headers['x-tenant-id']) {
+            throw new ValidationError('Invalid allocation tenant scope');
+          }
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
 
           try {

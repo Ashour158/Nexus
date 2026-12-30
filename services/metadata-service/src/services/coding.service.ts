@@ -273,6 +273,13 @@ export function createCodingService(prisma: MetadataPrisma) {
     });
 
     if (!rule) {
+      // Reserve the same default account reference the register would issue.
+      // A configured sequence still takes precedence. Never apply this fallback
+      // to legal documents or manual overrides.
+      if (entityType === 'ACCOUNT' && !ctx.manualCode) {
+        const next = await allocateNextSequence(tenantId, entityType, 'register');
+        return { code: 'ACCOUNT-' + String(next).padStart(6, '0'), ruleId: 'default', scopeKey: 'register' };
+      }
       throw new Error(`NO_CODING_RULE: No active coding rule for ${entityType}`);
     }
 

@@ -200,6 +200,8 @@ export default function NewLeadPage() {
         .map((tag) => tag.trim())
         .filter(Boolean),
       customFields: { ...custom, ...(draft.notes.trim() && {notes:draft.notes.trim()}),
+        routingRegion: draft.routingRegion?.trim() || undefined,
+        routingPostalCode: draft.routingPostalCode?.trim() || undefined,
         customerKind: draft.customerKind, linkedAccountId:draft.linkedAccountId || undefined },
       gdprConsent: draft.gdprConsent,
       doNotContact: draft.doNotContact,

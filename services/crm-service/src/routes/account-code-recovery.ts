@@ -84,7 +84,7 @@ export function registerAccountCodeRecovery(app: FastifyInstance, prisma: CrmPri
         for (const row of group) {
           const code = await reserveAccountCode(tx,tenantId,codes.get(row.id)!);
           // Queue the event in this transaction, not in the generic post-write hook.
-          const updated = await reviewedEdit.run({tenantId,module:'account',recordId:row.id},()=>tx.account.update({
+          const updated = await reviewedEdit.run({tenantId,module:'account',recordId:row.id},async()=>await tx.account.update({
             where:{id:row.id,tenantId,deletedAt:null,archiveHeldAt:null,code:row.code,updatedAt:row.updatedAt},
             data:{code},
           }));

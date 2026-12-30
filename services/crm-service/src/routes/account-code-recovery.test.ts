@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import {it,expect,vi,afterEach} from 'vitest';
+import {reviewedEdit} from '../lib/review-events.js';
 import {registerAccountCodeRecovery} from './account-code-recovery.js';
 
 const at = new Date('2026-12-01T00:00:00Z');
@@ -61,6 +62,13 @@ it('revalidates the approved code and writes history with a single account event
   const {app,findMany,post,tx,$transaction}=setup();
   findMany.mockResolvedValueOnce([row]).mockResolvedValueOnce([]);
   register({entityId:'account',code:'ACC-17'});
+  // Prisma operations are thenables. Suppression must still be active during execution.
+  tx.account.update.mockImplementationOnce(()=>({
+    then(finish:(result:object)=>void){
+      expect(reviewedEdit.getStore()).toEqual({tenantId:'workspace',module:'account',recordId:'account'});
+      finish({...row,ownerId:'owner'});
+    },
+  }));
   const applied=await post({action:'apply',entries:[reviewed]});
   expect(applied.json().data).toEqual({applied:1});
   expect(tx.$executeRaw).toHaveBeenCalledOnce();

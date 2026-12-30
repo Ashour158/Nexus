@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext, useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
@@ -46,6 +47,17 @@ export default function AiModelsPage() {
 }
 
 function Metrics({ values }: { values?: AiModel['metrics'] }) {
+  const ar = useContext(NavigationLocale) === 'ar';
+  if (ar && values) return <>
+    <p>مساحة منحنى التدريب {typeof values.auc === 'number' ? values.auc.toFixed(3) : '—'}</p>
+    {typeof values.holdout === 'number' && values.holdout > 0 ? <>
+      <p>عينة الاختبار {values.holdout} · الدقة {values.holdoutAccuracy ?? '—'}</p>
+      <p>خطأ براير {values.holdoutBrier ?? '—'} · المرجع {values.baselineBrier ?? '—'}</p>
+      <p>نسبة النجاح في التدريب {values.positiveRate ?? '—'} وفي الاختبار {values.holdoutPositiveRate ?? '—'}</p>
+      {(values.activationBlock || values.holdoutPositiveRate === 1 || values.holdoutPositiveRate === 0) &&
+        <p className="text-warning">تحقق من تنوع النتائج وتحسن الدقة مقارنة بالمرجع قبل التفعيل.</p>}
+    </> : <p>لا توجد نتائج لاختبار مستقل.</p>}
+  </>;
   if (!values) return <>—</>;
   const metric = (name: string) => {
     const value = values[name];
@@ -73,6 +85,16 @@ type Drift = { previousSample: number; recentSample: number } & (
 );
 
 function DriftReview({ drift }: { drift: Drift }) {
+  const ar = useContext(NavigationLocale) === 'ar';
+  if (ar) {
+    if (drift.status === 'limited') return <p>تعذرت المقارنة بسبب بلوغ الحد الأقصى للسجلات.</p>;
+    if (drift.status !== 'measured') return <p>نحتاج إلى نتائج إضافية. الفترة السابقة {drift.previousSample} والأخيرة {drift.recentSample}.</p>;
+    return <div>
+      <p>خطأ براير السابق {drift.previous.brier.toFixed(3)} والأخير {drift.recent.brier.toFixed(3)}.</p>
+      <p>التغير بالنقاط المئوية · التوقعات <bdi>{(drift.predictionChange * 100).toFixed(1)}</bdi> والنتائج الفعلية <bdi>{(drift.winRateChange * 100).toFixed(1)}</bdi></p>
+      {Number(drift.brierChange.toFixed(3)) > 0 && <p className="text-warning">ارتفع خطأ التوقع. راجع الصفقات والبيانات قبل إعادة التدريب.</p>}
+    </div>;
+  }
   if (drift.status === 'limited') return <p>Comparison withheld because the review reached its record limit.</p>;
   if (drift.status !== 'measured') return (
     <p>More outcomes needed. Earlier period {drift.previousSample} · Recent period {drift.recentSample}.</p>
@@ -99,6 +121,7 @@ type OutcomeSummary = {
 };
 
 function OutcomeReview({ token }: { token: string | null | undefined }) {
+  const ar = useContext(NavigationLocale) === 'ar';
   const [summary, setSummary] = useState<OutcomeSummary | null>(null);
   const [message, setMessage] = useState('Checking closed deals...');
   useEffect(() => {
@@ -122,31 +145,39 @@ function OutcomeReview({ token }: { token: string | null | undefined }) {
     return () => controller.abort();
   }, [token]);
   const percent = (value: number) => (value * 100).toFixed(1) + '%';
-  return <section className="mb-5 space-y-2 rounded-md border border-outline-variant p-4 text-sm" aria-label="Deal prediction results">
-    <h2 className="font-semibold">Predicted wins and actual outcomes</h2>
-    {!summary ? <p role="status">{message}</p> : <>
+  const verified = summary?.cohorts.reduce((n, row) => n + row.sample, 0) ?? 0;
+  return <section className="mb-5 space-y-2 rounded-md border border-outline-variant p-4 text-sm" aria-label={ar ? 'نتائج توقع الصفقات' : 'Deal prediction results'}>
+    <h2 className="font-semibold">{ar ? 'التوقعات والنتائج الفعلية للصفقات' : 'Predicted wins and actual outcomes'}</h2>
+    {!summary ? <p role="status">{ar ? (message.startsWith('Checking') ? 'جارٍ التحقق من الصفقات المغلقة…' : message.startsWith('Your') ? 'لا تملك صلاحية مراجعة النتائج.' : 'تعذر تحميل النتائج. تحقق من تسجيل الدخول وأعد المحاولة.') : message}</p> : <>
+      {summary.reviewed > 0 && <p className="font-semibold">{ar ? 'تغطية التوقعات الموثقة' : 'Verified prediction coverage'} · <bdi>{verified} / {summary.reviewed} ({percent(verified / summary.reviewed)})</bdi></p>}
+      {ar ? <p>تمت مراجعة ما يصل إلى ألف صفقة مغلقة من {summary.since.slice(0,10)} إلى {summary.asOf.slice(0,10)} باستخدام آخر توقع محفوظ قبل الإغلاق.</p> :
       <p>Reviewed {summary.reviewed} accessible deals from {summary.since.slice(0, 10)} to {summary.asOf.slice(0, 10)}.
-        {' '}The review checks up to 1,000 recent dated closures and uses the last saved score before close.</p>
+        {' '}The review checks up to 1,000 recent dated closures and uses the last saved score before close.</p>}
       {summary.comparison && summary.cohorts.some(row => row.drift) && (
+        ar ? <p>مقارنة فترتين مدة كل منهما {summary.comparison.days} يومًا. تبدأ الفترة الأخيرة في {summary.comparison.split.slice(0,10)}. تتطلب كل فترة {summary.comparison.minimumSample} صفقة على الأقل تشمل الربح والخسارة لنفس الإصدار.</p> :
         <p>Comparing two {summary.comparison.days}-day periods by close time. The recent period starts
           {' '}{summary.comparison.split.slice(0, 16).replace('T', ' ')} UTC.
           {' '}Each period needs at least {summary.comparison.minimumSample} deals with wins and losses for the same model version.
           {' '}Changes in rates use percentage points (pp). These comparisons are descriptive.</p>
       )}
       {summary.cohorts.map(row => <div key={row.modelVersion ?? 'default'}>
-        <strong>{row.modelVersion == null ? 'Default estimates' : 'Deal model v' + row.modelVersion}</strong>
+        <strong>{ar ? (row.modelVersion == null ? 'التوقعات الافتراضية' : 'إصدار النموذج ' + row.modelVersion) : row.modelVersion == null ? 'Default estimates' : 'Deal model v' + row.modelVersion}</strong>
+        {ar ? <> · ربح {row.wins} من {row.sample} · المتوقع {percent(row.predicted)} · الفعلي {percent(row.observed)} · خطأ براير {row.brier.toFixed(3)}</> : <>
         {' '}/ {row.wins} wins in {row.sample} / Predicted {percent(row.predicted)} / Actual {percent(row.observed)}
-        {' '}/ Brier {row.brier.toFixed(3)}
+        {' '}/ Brier {row.brier.toFixed(3)}</>}
+        <p>{ar ? 'الفرق بين النسبة المتوقعة والفعلية بالنقاط المئوية' : 'Predicted minus actual win rate in percentage points'} · <bdi>{((row.predicted - row.observed) * 100).toFixed(1)}</bdi></p>
         {row.drift && <DriftReview drift={row.drift} />}
       </div>)}
-      {!summary.cohorts.length && <p>No verified scores before close yet.</p>}
-      <p>Excluded {summary.excluded.timing} without a valid pre-close time and {summary.excluded.evidence} without matching score evidence.
-        {' '}These are observed outcomes. Small samples can change sharply with each close.</p>
+      {!summary.cohorts.length && <p>{ar ? 'لا توجد توقعات موثقة قبل الإغلاق.' : 'No verified scores before close yet.'}</p>}
+      {ar ? <p>استُبعدت {summary.excluded.timing} صفقة بسبب توقيت التوقع و{summary.excluded.evidence} لعدم كفاية الأدلة. قد تتغير نتائج العينات الصغيرة بسرعة.</p> : <p>Excluded {summary.excluded.timing} without a valid pre-close time and {summary.excluded.evidence} without matching score evidence.
+        {' '}These are observed outcomes. Small samples can change sharply with each close.</p>}
     </>}
   </section>;
 }
 
 function ModelList() {
+  const ar = useContext(NavigationLocale) === 'ar';
+  const modelName = (kind: string) => kind === 'deal_win' ? 'الفوز بالصفقة' : kind === 'lead_conversion' ? 'تحويل العملاء المحتملين' : kind;
   const canReview = useAuthStore(s => s.hasPermission('deals:read'));
   const canTrain = useAuthStore(s => s.hasPermission('settings:write'));
   const accessToken = useAuthStore((s) => s.accessToken);
@@ -235,18 +266,19 @@ function ModelList() {
   return (
     <div className="mx-auto max-w-3xl p-6">
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-on-surface">AI Models</h1>
+        <h1 className="text-xl font-semibold text-on-surface">{ar ? 'نماذج الذكاء الاصطناعي' : 'AI Models'}</h1>
         <p className="mt-0.5 text-sm text-on-surface-variant">
-          Manual retraining can replace the active model only when the evaluation includes both outcomes and beats the baseline. Scheduled candidates stay inactive.
+          {ar ? 'يُختبر النموذج على أحدث خُمس السجلات. يتطلب التفعيل اليدوي وجود النتيجتين وخطأ براير أقل من التقدير المرجعي. تظل النماذج المجدولة غير نشطة. لا يثبت هذا الاختبار التاريخي الأداء الفعلي.' : <>Manual retraining can replace the active model only when the evaluation includes both outcomes and beats the baseline. Scheduled candidates stay inactive.
           Evaluations use the newest fifth of labelled records by creation date.
           Lower Brier scores indicate smaller probability errors. The baseline predicts the training set’s positive rate.
-          These retrospective checks use current record values and cannot establish live performance.
+          These retrospective checks use current record values and cannot establish live performance.</>}
         </p>
       </div>
 
       {error ? (
         <div className="mb-4 rounded-lg border border-warning/30 bg-warning-container px-4 py-3 text-sm text-on-warning-container">
-          {error}
+          {ar ? 'تعذر تحميل النماذج.' : error}
+          <button type="button" className="ms-3 underline" onClick={() => void fetchModels()}>{ar ? 'إعادة المحاولة' : 'Retry'}</button>
         </div>
       ) : null}
 
@@ -260,16 +292,16 @@ function ModelList() {
           }`}
         >
           <p className="font-semibold">
-            {lastResult.activated
+            {ar ? (lastResult.activated ? 'تم تفعيل نموذج ' : 'لم يتغير نموذج ') + modelName(lastResult.kind) : lastResult.activated
               ? `Retrained the ${lastResult.kind} model.`
               : `No change to the ${lastResult.kind} model.`}
           </p>
           {lastResult.reason ? <p className="mt-0.5">{lastResult.reason}</p> : null}
           {typeof lastResult.sampleSize === 'number' ? (
             <p className="mt-0.5 text-xs">
-              Labelled samples: {lastResult.sampleSize}
+              {ar ? 'العينات المصنفة' : 'Labelled samples:'} {lastResult.sampleSize}
               {typeof lastResult.minSampleSize === 'number'
-                ? ` / ${lastResult.minSampleSize} required`
+                ? (ar ? ' / المطلوب ' + lastResult.minSampleSize : ` / ${lastResult.minSampleSize} required`)
                 : ''}
             </p>
           ) : null}
@@ -285,7 +317,7 @@ function ModelList() {
             disabled={retraining !== null || !!confirm}
             onClick={() => void retrain(kind)}
           >
-            {retraining === kind ? `Retraining ${kind}…` : `Retrain ${kind}`}
+            {ar ? (retraining === kind ? 'جارٍ التدريب…' : 'إعادة تدريب نموذج ' + modelName(kind)) : retraining === kind ? `Retraining ${kind}…` : `Retrain ${kind}`}
           </Button>
         ))}
       </div>
@@ -294,24 +326,24 @@ function ModelList() {
         <table className="w-full text-sm">
           <thead className="border-b border-outline-variant bg-surface-container-low">
             <tr>
-              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">Model</th>
-              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">Version</th>
-              <th className="px-4 py-3 text-end font-medium text-on-surface-variant">Samples</th>
-              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">Metrics</th>
-              <th className="px-4 py-3 text-center font-medium text-on-surface-variant">Active</th>
+              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">{ar ? 'النموذج' : 'Model'}</th>
+              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">{ar ? 'الإصدار' : 'Version'}</th>
+              <th className="px-4 py-3 text-end font-medium text-on-surface-variant">{ar ? 'العينات' : 'Samples'}</th>
+              <th className="px-4 py-3 text-start font-medium text-on-surface-variant">{ar ? 'المقاييس' : 'Metrics'}</th>
+              <th className="px-4 py-3 text-center font-medium text-on-surface-variant">{ar ? 'الحالة' : 'Active'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-outline-variant">
             {loading ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-on-surface-variant">
-                  Loading models…
+                  {ar ? 'جارٍ تحميل النماذج…' : 'Loading models…'}
                 </td>
               </tr>
             ) : error ? null : models.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-on-surface-variant">
-                  No models trained yet.
+                  {ar ? 'لم تُدرّب أي نماذج بعد.' : 'No models trained yet.'}
                 </td>
               </tr>
             ) : (
@@ -319,7 +351,7 @@ function ModelList() {
                 const active = model.isActive ?? model.active;
                 return <tr key={model.id}>
                   <td className="px-4 py-3 font-medium capitalize text-on-surface">
-                    {model.kind.replace(/[-_]/g, ' ')}
+                    {ar ? modelName(model.kind) : model.kind.replace(/[-_]/g, ' ')}
                     {model.trainedAt && <time className="block text-xs" dateTime={model.trainedAt}>{new Date(model.trainedAt).toLocaleString()}</time>}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">{model.version}</td>
@@ -335,14 +367,14 @@ function ModelList() {
                           : 'bg-success-container text-success'
                       }`}
                     >
-                      {active ? 'Active' : active === undefined ? 'Unknown' : model.metrics?.activationBlock ? 'Held back' : model.metrics?.mode === 'candidate' ? 'Candidate' : 'Inactive'}
+                      {ar ? (active ? 'نشط' : active === undefined ? 'غير معروف' : model.metrics?.activationBlock ? 'موقوف' : model.metrics?.mode === 'candidate' ? 'مرشح' : 'غير نشط') : active ? 'Active' : active === undefined ? 'Unknown' : model.metrics?.activationBlock ? 'Held back' : model.metrics?.mode === 'candidate' ? 'Candidate' : 'Inactive'}
                     </span>
                     {canTrain && active && model.metrics?.mode === 'manual' && 'previousActiveId' in model.metrics &&
                       (confirm === model.id ? <div className="space-y-1">
-                        <p>{model.metrics.previousActiveId ? 'Restore previous active model?' : 'Restore default estimates?'}</p>
-                        <button disabled={!!retraining} className="p-2 text-error" onClick={() => void restore(model.id)}>Confirm rollback</button>
-                        <button disabled={!!retraining} className="p-2" onClick={() => setConfirm('')}>Cancel</button>
-                      </div> : <button disabled={!!retraining || !!confirm} className="p-2 text-primary" onClick={() => setConfirm(model.id)}>Roll back</button>)}
+                        <p>{ar ? (model.metrics.previousActiveId ? 'استعادة النموذج النشط السابق؟' : 'استعادة التقديرات الافتراضية؟') : model.metrics.previousActiveId ? 'Restore previous active model?' : 'Restore default estimates?'}</p>
+                        <button disabled={!!retraining} className="p-2 text-error" onClick={() => void restore(model.id)}>{ar ? 'تأكيد الاستعادة' : 'Confirm rollback'}</button>
+                        <button disabled={!!retraining} className="p-2" onClick={() => setConfirm('')}>{ar ? 'إلغاء' : 'Cancel'}</button>
+                      </div> : <button disabled={!!retraining || !!confirm} className="p-2 text-primary" onClick={() => setConfirm(model.id)}>{ar ? 'استعادة' : 'Roll back'}</button>)}
                   </td>
                 </tr>;
               })

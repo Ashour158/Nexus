@@ -5,8 +5,7 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { NexusError, PERMISSIONS, requirePermission, checkPermission, ValidationError } from '@nexus/service-utils';
 import type { NexusProducer } from '@nexus/kafka';
 import { z } from 'zod';
-import { UpdateDealSchema } from '@nexus/validation';
-import { RecordAccountPatch, RecordContactPatch } from '../lib/record-patch.js';
+import { RecordDealPatch, RecordAccountPatch, RecordContactPatch } from '../lib/record-patch.js';
 import { submitForReview } from '../lib/review-process.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 import { requireEditableInput } from '../lib/write-guards.js';
@@ -92,7 +91,7 @@ export async function registerReviewRoutes(
       throw new NexusError('FORBIDDEN', 'You do not have permission to edit this module.', 403);
     }
     const schema = module === 'account' ? RecordAccountPatch
-      : module === 'contact' ? RecordContactPatch : UpdateDealSchema;
+      : module === 'contact' ? RecordContactPatch : RecordDealPatch;
     const parsed = schema.strict().safeParse(input);
     if (!parsed.success || !Object.keys(parsed.data).length) {
       throw new ValidationError('Invalid review changes', parsed.success ? {} : parsed.error.flatten());

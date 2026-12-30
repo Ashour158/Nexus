@@ -66,3 +66,25 @@ it('removes cached draft options and prevents submitting when quote access is re
   expect(screen.getByRole('button',{name:'Request approval'})).toBeDisabled();
   client.clear();
 });
+
+it('restricts requests to drafts for the selected deal and requires improvement over the existing rate',async()=>{
+  mock.get.mockResolvedValue({page:1,total:2,totalPages:1,data:[
+    {id:'quote1',name:'Linked',dealId:'d1',subtotal:'1000',discountAmount:'100',currency:'USD'},
+    {id:'quote2',name:'Unrelated',dealId:'d2',subtotal:'400'},
+  ]});
+  const client=new QueryClient();
+  render(<QueryClientProvider client={client}><DiscountRequestCard dealId="d1" initialQuoteId="quote1" onCreated={vi.fn()}/></QueryClientProvider>);
+  await screen.findByText(/Current discount 10.00/);
+  expect(screen.queryByRole('option',{name:/Unrelated/})).toBeNull();
+  const set=(label:string,value:string)=>fireEvent.change(screen.getByLabelText(label),{target:{value}});
+  set('Estimated win %','65');
+  set('Reason','BID');
+  set('Business reason','Pricing pressure');
+  set('Business impact','Secure the award');
+  set('Discount %','10');
+  expect(screen.getByRole('button',{name:'Request approval'})).toBeDisabled();
+  set('Discount %','15');
+  expect(screen.getByText(/Estimated net before tax USD 850/)).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Request approval'})).toBeEnabled();
+  client.clear();
+});

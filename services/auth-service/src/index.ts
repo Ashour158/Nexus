@@ -113,7 +113,8 @@ const app = await createService({
   // invitee surface is listed here - the admin surface at `/api/v1/invitations`
   // is authenticated and permission-gated, and deliberately NOT covered by this
   // prefix (note the singular `invite` vs plural `invitations`).
-  publicPrefixes: ['/api/v1/auth/invite/'],
+  // The Desk decision endpoint authenticates a separate server-only credential in its handler.
+  publicPrefixes: ['/api/v1/auth/invite/', '/api/v1/internal/desk/agent-access'],
 });
 
 registerHealthRoutes(app, 'auth-service', [() => checkDatabase(prismaHealth)]);

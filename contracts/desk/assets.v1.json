@@ -1,0 +1,80 @@
+[
+  {
+    "pairId": "pair-1",
+    "epoch": 1,
+    "actorId": "seller",
+    "requestId": "10000000-0000-4000-b000-000000000000",
+    "issuedAt": "2025-03-01T12:00:01.000Z",
+    "operation": "order.units.accepted",
+    "accountId": "account-1",
+    "payload": {
+      "eventId": "00000000-0000-4000-b000-000000000000",
+      "action": "ACCEPTED",
+      "unitId": "unit-1",
+      "accountId": "account-1",
+      "orderId": "order-1",
+      "fulfillmentId": "delivery-1",
+      "lineId": "line-1",
+      "manufacturer": "EXAMPLE",
+      "serialNumber": "SN01",
+      "productId": "sku-42",
+      "site": "Clinic A",
+      "acceptedAt": "2025-01-01T12:00:00.000Z",
+      "warrantyUntil": "2099-12-31T23:59:59.000Z",
+      "maintenanceIntervalDays": 90
+    }
+  },
+  {
+    "pairId": "pair-1",
+    "epoch": 1,
+    "actorId": "seller",
+    "requestId": "10000000-0000-4000-b000-000000000001",
+    "issuedAt": "2025-03-01T12:00:01.000Z",
+    "operation": "order.units.swapped",
+    "accountId": "account-1",
+    "payload": {
+      "eventId": "00000000-0000-4000-b000-000000000001",
+      "action": "SWAPPED",
+      "unitId": "unit-2",
+      "accountId": "account-1",
+      "orderId": "order-1",
+      "fulfillmentId": "delivery-1",
+      "lineId": "line-1",
+      "manufacturer": "EXAMPLE",
+      "serialNumber": "SN02",
+      "productId": "sku-42",
+      "site": "Clinic A",
+      "acceptedAt": "2025-02-01T12:00:00.000Z",
+      "warrantyUntil": "2099-12-31T23:59:59.000Z",
+      "maintenanceIntervalDays": 90,
+      "replacesUnitId": "unit-1",
+      "occurredAt": "2025-02-01T12:00:00.000Z"
+    }
+  },
+  {
+    "pairId": "pair-1",
+    "epoch": 1,
+    "actorId": "seller",
+    "requestId": "10000000-0000-4000-b000-000000000002",
+    "issuedAt": "2025-03-01T12:00:01.000Z",
+    "operation": "order.units.returned",
+    "accountId": "account-1",
+    "payload": {
+      "eventId": "00000000-0000-4000-b000-000000000002",
+      "action": "RETURNED",
+      "unitId": "unit-2",
+      "accountId": "account-1",
+      "orderId": "order-1",
+      "fulfillmentId": "delivery-1",
+      "lineId": "line-1",
+      "manufacturer": "EXAMPLE",
+      "serialNumber": "SN02",
+      "productId": "sku-42",
+      "site": "Clinic A",
+      "acceptedAt": "2025-02-01T12:00:00.000Z",
+      "warrantyUntil": "2099-12-31T23:59:59.000Z",
+      "maintenanceIntervalDays": 90,
+      "occurredAt": "2025-03-01T12:00:00.000Z"
+    }
+  }
+]

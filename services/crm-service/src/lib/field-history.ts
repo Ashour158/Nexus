@@ -77,7 +77,7 @@ export const TRACKED_FIELDS: Record<TrackedObject, string[]> = {
 };
 
 export async function recordFieldChanges(
-  prisma: CrmPrisma,
+  prisma: Pick<CrmPrisma, 'fieldChangeLog'>,
   tenantId: string,
   objectType: TrackedObject,
   objectId: string,

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import BillingPage from './page';
@@ -36,4 +36,8 @@ it('shows the actual unwrapped rows and hides cancellation for a reader', async 
   expect(await screen.findByText('Gold plan')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+  fixture.get.mockResolvedValueOnce({ invoices: [{ id: 'inv1', invoiceNumber: 'INV-005', status: 'PAID' }] });
+  fireEvent.click(screen.getByRole('button', { name: 'Recent invoices' }));
+  expect(await screen.findByRole('link', { name: 'INV-005' })).toHaveAttribute('href', '/invoices/inv1');
+  expect(fixture.get).toHaveBeenLastCalledWith('/subscriptions/sub1', expect.anything());
 });

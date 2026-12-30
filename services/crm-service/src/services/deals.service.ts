@@ -2,6 +2,7 @@ import { filterReadableRecords } from '../lib/sharing.js';
 import { regulated, requireRegulatedReview } from '../lib/regulated-review.js';
 import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
+import { lockRestorableAccount } from '../lib/archive-parent.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { effectiveProbability, deriveForecastCategory, forecastOpenWhere } from '../lib/forecast-rollup.service.js';
 import type { PaginatedResult, TimelineEvent } from '@nexus/shared-types';
@@ -627,7 +628,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         const routing = await assignTerritory(tenantId, 'deal', {
           amount: created.amount != null ? Number(created.amount) : undefined,
           currency: created.currency,
-          country: account.country ?? undefined,
+          country: account.country ?? account.billingCountry ?? undefined,
+          city: account.city ?? account.billingCity ?? undefined,
+          region: account.billingState ?? undefined,
+          postalCode: account.zipCode ?? account.billingPostalCode ?? undefined,
           industry: account.industry ?? undefined,
           source: created.source ?? undefined,
         });
@@ -1267,10 +1271,16 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
       });
     },
 
-    async restoreDeal(tenantId: string, id: string): Promise<Deal> {
-      const result = await prisma.deal.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
-        data: { deletedAt: null, deletedBy: null, deletedByName: null, version: { increment: 1 } },
+    async restoreDeal(tenantId: string, id: string, ownerId?: string): Promise<Deal> {
+      const result = await prisma.$transaction(async tx => {
+        const eligible = { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) };
+        const row = await tx.deal.findFirst({ where: eligible, select: { accountId: true } });
+        if (!row) throw new NotFoundError('Deal', id);
+        await lockRestorableAccount(tx, tenantId, row.accountId);
+        return tx.deal.updateMany({
+          where: { ...eligible, tenantId, accountId: row.accountId },
+          data: { deletedAt: null, deletedBy: null, deletedByName: null, version: { increment: 1 } },
+        });
       });
       if (result.count === 0) throw new NotFoundError('Deal', id);
       const restored = await prisma.deal.findFirstOrThrow({ where: { id, tenantId } });

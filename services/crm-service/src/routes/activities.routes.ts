@@ -1,3 +1,4 @@
+import { checkLegacyRenewal, renewalAccountId } from '../lib/desk-renewal.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -30,7 +31,10 @@ import { isActiveActivityOwner } from '../lib/activity-owner.js';
 import { guardRecordWrite } from '../lib/record-write-guard.js';
 
 const flag = z.enum(['true', 'false']).transform(v => v === 'true').optional();
-const activityOwner = z.union([z.string().cuid(), z.string().uuid()]);
+// Auth also issues imported directory keys. A valid key still requires
+// self-ownership or an active tenant member and explicit reassignment access.
+const activityOwner = z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const CreateOwnedActivitySchema = CreateActivitySchema.safeExtend({ ownerId: activityOwner });
 const UpdateActivityWithOwnerSchema = UpdateActivitySchema.extend({ ownerId: activityOwner.optional() });
 const ListQuery = ActivityListQuerySchema.extend({
   ownerId: activityOwner.optional(),
@@ -102,6 +106,20 @@ export async function mayReassignActivity(
   return inTeam(from) && inTeam(to);
 }
 
+export async function activityReader(prisma: CrmPrisma, jwt: JwtPayload, token?: string, ownerId?: string) {
+  const team = await resolveSubordinateIds(jwt, token);
+  const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
+  // An unavailable subtree must not look like zero activity on an appraisal.
+  if (ownerId && ownerId !== jwt.sub && scope !== 'all' && (scope !== 'team' || !team.has(ownerId))) {
+    throw Object.assign(new Error('Activity owner unavailable'), { statusCode: 403 });
+  }
+  return (rows: Awaited<ReturnType<ReturnType<typeof createActivitiesService>['getActivityById']>>[]) => filterReadableRecords(
+    prisma, jwt.tenantId, jwt, 'activity',
+    rows.filter(row => scope === 'all' || (scope === 'team' && team.has(row.ownerId)) ||
+      (scope !== null && row.ownerId === jwt.sub)), team
+  );
+}
+
 export async function registerActivitiesRoutes(
   app: FastifyInstance,
   prisma: CrmPrisma,
@@ -115,19 +133,8 @@ export async function registerActivitiesRoutes(
    */
   const mayReassign = (jwt: JwtPayload, from: string, to: string, token?: string) =>
     mayReassignActivity(jwt, from, to, () => resolveSubordinateIds(jwt, token));
-  async function visibleTo(jwt: JwtPayload, token?: string, ownerId?: string) {
-    const team = await resolveSubordinateIds(jwt, token);
-    const scope = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACTIVITIES.READ);
-    // An unavailable subtree must not look like zero activity on an appraisal.
-    if (ownerId && ownerId !== jwt.sub && scope !== 'all' && (scope !== 'team' || !team.has(ownerId))) {
-      throw Object.assign(new Error('Activity owner unavailable'), { statusCode: 403 });
-    }
-    return (rows: Awaited<ReturnType<typeof activities.getActivityById>>[]) => filterReadableRecords(
-      prisma, jwt.tenantId, jwt, 'activity',
-      rows.filter(row => scope === 'all' || (scope === 'team' && team.has(row.ownerId)) ||
-        (scope !== null && row.ownerId === jwt.sub)), team
-    );
-  }
+  const visibleTo = (jwt: JwtPayload, token?: string, ownerId?: string) =>
+    activityReader(prisma, jwt, token, ownerId);
 
   /**
    * Activities inherit their parent's access. An activity on a deal the caller
@@ -159,14 +166,20 @@ export async function registerActivitiesRoutes(
         '/activities',
         { preHandler: requirePermission(PERMISSIONS.ACTIVITIES.READ) },
         async (request, reply) => {
-          const parsed = ListQuery.refine(input => !input.dealId || !input.dealIds, {
+          const jwt = request.user as JwtPayload;
+          // Older imported staff IDs may not be UUIDs or CUIDs. Accept only the
+          // signed-in user's own legacy key, without changing assignment rules.
+          const parsed = ListQuery.extend({
+            accountId: renewalAccountId.optional(),
+            ownerId: activityOwner.or(z.literal(jwt.sub)).optional(),
+          }).refine(input => !input.dealId || !input.dealIds, {
             message: 'Choose either dealId or dealIds.',
           }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const q = parsed.data;
+          if (q.accountId) await checkLegacyRenewal(prisma, request, q.accountId);
           // Record-level sharing: a list filtered by a parent record the caller
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId], ['contact', q.contactId], ['deal', q.dealId], ['lead', q.leadId]], request.headers.authorization);
@@ -240,7 +253,7 @@ export async function registerActivitiesRoutes(
             }, customFields.requestId);
             return reply.code(201).send({ success: true, data: activity });
           }
-          const parsed = CreateActivitySchema.safeParse(request.body);
+          const parsed = CreateOwnedActivitySchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -354,6 +367,10 @@ export async function registerActivitiesRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
+          const { accountId, contactId, dealId, leadId } = parsed.data;
+          const denied = await parentSharingRefusal(prisma, jwt, request.id,
+            [['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId]], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
           let version = request.headers['if-match'];
           if (target !== undefined) {
             if (!snapshot) return reply.code(404).send({ success: false, error: {
@@ -422,6 +439,8 @@ export async function registerActivitiesRoutes(
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
           const parsed = CompleteActivitySchema.extend({
+            brief: z.string().trim().min(1).max(2000).optional(),
+            departure: z.string().trim().min(1).max(350).optional(),
             followUp: z.object({
               requestId: z.string().uuid(),
               subject: z.string().trim().min(1).max(200),
@@ -447,7 +466,8 @@ export async function registerActivitiesRoutes(
             jwt.tenantId,
             id,
             parsed.data.outcome,
-            parsed.data.followUp
+            parsed.data.followUp,
+            parsed.data.brief || parsed.data.departure ? { brief:parsed.data.brief,departure:parsed.data.departure } : undefined
           );
           return reply.send({ success: true, data: row });
         }

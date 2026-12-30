@@ -1,8 +1,11 @@
+import { advanceInput, decisionInput, serviceInvoice } from '../services/service-advances.js';
 import { deliverInvoice, deliveryConfig, deliveryView } from '../services/invoice-delivery.js';
 import { recordedIssuer, resolveIssuer, validZone } from '../lib/issuer.js';
 import { invoiceLabels } from '../services/commercial-labels.js';
 import { providerEnabled } from '../lib/external-providers.js';
-import { guardOrderRecord } from '../lib/order-access.js';
+import { verifyServiceClearance } from '../services/service-estimates.js';
+import { serviceMargin } from '../services/service-margin.js';
+import { guardOrderRecord, orderOwners } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { Decimal } from 'decimal.js';
 import { creditCommand } from '../services/invoice-credits.js';
@@ -12,6 +15,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  checkPermission,
   currentInternalServiceToken,
   requirePermission,
   ValidationError,
@@ -125,6 +129,48 @@ export async function registerInvoicesRoutes(
             });
           }
           const [detail] = await invoiceLabels(prisma, jwt.tenantId, [invoice]);
+          // A draft can predate a coverage revocation. Re-read the source
+          // for display only. Sending repeats the check under the invoice lock.
+          let serviceBillingHold: 'REVIEW' | 'UNAVAILABLE' | undefined;
+          if (invoice.status === 'DRAFT' && invoice.quoteId) {
+            const release = await prisma.serviceEstimate.findFirst({
+              where: { tenantId: jwt.tenantId, quoteId: invoice.quoteId },
+            });
+            if (release?.deskSource) {
+              if (!invoice.orderId || release.orderId !== invoice.orderId || release.accountId !== invoice.accountId ||
+                  !release.approvedAt) serviceBillingHold = 'REVIEW';
+              else {
+                try { await verifyServiceClearance(release); }
+                catch (error) {
+                  serviceBillingHold = (error as { statusCode?: number }).statusCode === 503 ? 'UNAVAILABLE' : 'REVIEW';
+                }
+              }
+            }
+          }
+          const serviceAdvances = checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.UPDATE) &&
+            await serviceInvoice(prisma,invoice) ? await prisma.serviceAdvance.findMany({
+              where:{tenantId:jwt.tenantId,invoiceId:id}, orderBy:{createdAt:'asc'},
+              select:{refundRecordedBy:true,refundAt:true,refundReference:true,refundReason:true,id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true},
+            }) : undefined;
+          let contribution: ReturnType<typeof serviceMargin> | undefined;
+          if (invoice.sentAt && invoice.status !== 'VOID' && invoice.orderId && invoice.quoteId &&
+              checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.READ) &&
+              checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.APPROVE)) {
+            const tenantId = jwt.tenantId;
+            const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.APPROVE);
+            const evidence = await prisma.serviceEstimate.findFirst({
+              where: { tenantId, accountId: invoice.accountId, orderId: invoice.orderId, quoteId: invoice.quoteId,
+                approvedAt: { not: null }, ...(owners && { quote: { ownerId: { in: owners } } }) },
+              select: { costSnapshot: true },
+            });
+            if (evidence) {
+              const corrections = await prisma.invoiceCredit.findMany({
+                where: { tenantId, invoiceId: id, currency: invoice.currency },
+                select: { netAmount: true, taxAmount: true },
+              });
+              contribution = serviceMargin(invoice, evidence.costSnapshot, corrections);
+            }
+          }
           // A broker acknowledgement proves publication only. Never infer an
           // email, portal delivery or buyer receipt from the SENT lifecycle state.
           const event = invoice.sentAt ? await prisma.outboxMessage.findFirst({
@@ -134,7 +180,7 @@ export async function registerInvoicesRoutes(
           const issueEvent = event?.status === 'SENT' ? 'PUBLISHED' :
             event?.status === 'FAILED' ? 'FAILED' :
             event?.status === 'PENDING' || event?.status === 'PROCESSING' ? 'QUEUED' : 'UNKNOWN';
-          return reply.send({ success: true, data: { ...detail, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
+          return reply.send({ success: true, data: { ...detail, serviceBillingHold, serviceAdvances, serviceContribution: contribution, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), issueEvent, deliveryConfigured: !!deliveryConfig(), enabledProviders: enabledProviders() } });
         }
       );
 
@@ -274,6 +320,44 @@ export async function registerInvoicesRoutes(
           return reply.send({ success: true, data: { ...invoice, customerDelivery:deliveryView(invoice.customerDelivery), ...balances(invoice), enabledProviders: enabledProviders() } });
         }
       );
+
+      r.post('/orders/:id/service-advances', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id } = IdParamSchema.parse(request.params);
+          await guardOrderRecord(prisma,request.user as JwtPayload,id,PERMISSIONS.QUOTES.READ);
+          const command = advanceInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check bank receipt details',command.error.flatten());
+          const data = await invoices.orderAdvance(tenantId,id,sub,command.data);
+          return reply.code(data.replayed ? 200 : 201).send({ success:true, data });
+        });
+      r.post('/orders/:id/service-advances/:advanceId/decision', { preHandler: requirePermission(PERMISSIONS.INVOICES.VOID) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id, advanceId } = z.object({id:z.string().cuid(),advanceId:z.string().cuid()}).parse(request.params);
+          await guardOrderRecord(prisma,request.user as JwtPayload,id,PERMISSIONS.QUOTES.READ);
+          const command = decisionInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check deposit decision',command.error.flatten());
+          return reply.send({ success:true, data:await invoices.orderDecision(tenantId,id,sub,advanceId,command.data) });
+        });
+
+      r.post('/invoices/:id/service-advances', { preHandler: requirePermission(PERMISSIONS.INVOICES.UPDATE) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id } = IdParamSchema.parse(request.params);
+          const command = advanceInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check bank receipt details',command.error.flatten());
+          const data = await invoices.recordAdvance(tenantId,id,sub,command.data);
+          return reply.code(data.replayed ? 200 : 201).send({ success:true, data });
+        });
+      r.post('/invoices/:id/service-advances/:advanceId/decision', { preHandler: requirePermission(PERMISSIONS.INVOICES.VOID) },
+        async (request, reply) => {
+          const { tenantId, sub } = request.user as JwtPayload;
+          const { id, advanceId } = z.object({id:z.string().cuid(),advanceId:z.string().cuid()}).parse(request.params);
+          const command = decisionInput.safeParse(request.body);
+          if (!command.success) throw new ValidationError('Check deposit decision',command.error.flatten());
+          return reply.send({ success:true, data:await invoices.decideAdvance(tenantId,id,sub,advanceId,command.data) });
+        });
 
       r.get('/invoices/:id/credits', { preHandler: requirePermission(PERMISSIONS.INVOICES.READ) },
         async (request, reply) => {

@@ -3,6 +3,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type QueryKey,
 } from '@tanstack/react-query';
 import type { Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
@@ -12,6 +13,7 @@ import type {
 } from '@nexus/validation';
 import { api, apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
+import { recordUnavailable } from '@/lib/finance-read';
 
 /**
  * React Query hooks for the Contacts domain.
@@ -41,6 +43,21 @@ export interface ContactListFilters {
 
 type ContactListResponse = PaginatedResult<Contact>;
 
+// Access can change while an editor is open. A failed refresh leaves the
+// previous data in React Query unless it is explicitly removed.
+export function forgetContact(client: QueryClient, id: string) {
+  client.removeQueries({ queryKey: contactKeys.detail(id) });
+  client.removeQueries({ queryKey: ['contacts', id] });
+  client.removeQueries({ queryKey: ['account-relations', 'related-accounts', id] });
+  client.removeQueries({ queryKey: ['activities', 'list', { contactId: id }] });
+  void client.cancelQueries({ queryKey: contactKeys.lists() });
+  client.setQueriesData<ContactListResponse>({ queryKey: contactKeys.lists() }, page => {
+    if (!page?.data?.some(row => row.id === id)) return page;
+    return { ...page, data: page.data.filter(row => row.id !== id), total: Math.max(0, page.total - 1) };
+  });
+  void client.invalidateQueries({ queryKey: contactKeys.lists() });
+}
+
 export function useContacts(filters: ContactListFilters = {}) {
   const normalized = {
     page: filters.page ?? 1,
@@ -63,8 +80,11 @@ export function useContacts(filters: ContactListFilters = {}) {
 export function useContact(id: string) {
   return useQuery<Contact>({
     queryKey: contactKeys.detail(id),
-    queryFn: () => apiClients.contacts.get<Contact>(`/contacts/${id}`),
+    queryFn: ({ signal }) => apiClients.contacts.get<Contact>(`/contacts/${id}`, { signal, quietAccessDenied: true }),
     enabled: Boolean(id),
+    retry: (count, error) => !recordUnavailable(error) && count < 2,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
   });
 }
 
@@ -87,15 +107,23 @@ export function useUpdateContact() {
   return useMutation<
     Contact,
     Error,
-    { id: string; data: UpdateContactInput }
+    { id: string; data: UpdateContactInput; revision?: string }
   >({
-    mutationFn: ({ id, data }) => apiClients.contacts.patch<Contact>(`/contacts/${id}`, data),
+    gcTime: 0,
+    mutationFn: ({ id, data, revision }) => apiClients.contacts.patch<Contact>(`/contacts/${id}`, data, {
+      quietAccessDenied: true,
+      ...(revision && { headers: { 'If-Match': JSON.stringify(revision) } }),
+    }),
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: contactKeys.detail(id) });
       qc.invalidateQueries({ queryKey: contactKeys.lists() });
-      notify.success('Contact updated');
+      notify.success(_d ? 'Contact updated' : 'Change submitted for review');
     },
-    onError: (err) => {
+    onError: (err, { id }) => {
+      if (recordUnavailable(err)) {
+        forgetContact(qc, id);
+        return;
+      }
       notify.error('Failed to update contact', err.message);
     },
   });

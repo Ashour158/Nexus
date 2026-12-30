@@ -1,6 +1,6 @@
 import type { JwtPayload } from '@nexus/shared-types';
 import {
-  checkPermission, createHttpClient, currentInternalServiceToken, ForbiddenError, NotFoundError, PERMISSIONS, resolveRecordScope,
+  checkPermission, createHttpClient, currentInternalServiceToken, ForbiddenError, NexusError, NotFoundError, PERMISSIONS, resolveRecordScope,
 } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
 
@@ -67,13 +67,18 @@ export async function guardOrderRecord(
   db: FinancePrisma, jwt: JwtPayload, id: string, permission: string | string[],
   kind: 'order' | 'fulfillment' | 'quote' | 'rfq' = 'order',
 ) {
-  const owners = await orderOwners(jwt, permission);
+  const { owners, hierarchyUnavailable } = await commercialScope(jwt, permission);
   if (!owners) return;
   const key = { tenantId: jwt.tenantId, id };
   const ownerId = { in: owners };
   const select = { id: true };
   if (kind === 'rfq') {
-    if (!await db.rFQ.findFirst({ where: { ...key, ownerId }, select })) throw new NotFoundError('RFQ', id);
+    if (!await db.rFQ.findFirst({ where: { ...key, ownerId, deletedAt: null }, select })) {
+      // A directory outage must not look like a missing handoff, or disclose
+      // whether a record exists outside the caller's scope.
+      if (hierarchyUnavailable) throw new NexusError('UNAVAILABLE', 'Team membership could not be verified. Try again.', 503);
+      throw new NotFoundError('RFQ', id);
+    }
     return;
   }
   const found = kind === 'fulfillment'

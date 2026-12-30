@@ -120,6 +120,8 @@ function tableRow(cells: unknown[]) {
 function layoutParagraphs(html: string): string {
   const parts: string[] = [];
   let style = '';
+  let row: string[] | undefined;
+  let cell = false;
   let text = '';
   function flush() {
     if (text.trim()) parts.push(paragraph(text.trim(), style));
@@ -134,8 +136,25 @@ function layoutParagraphs(html: string): string {
     }
     const tag = token.toLowerCase().replace(/[\s<>/]/g, '');
     if (['span','strong','small','b','i','em'].includes(tag)) continue;
-    if (tag === 'td' || tag === 'th') {
-      if (token.startsWith('</')) text += '   ';
+    const closing = token.startsWith('</');
+    if (tag === 'table') {
+      flush();
+      parts.push(closing ? '</w:tbl>' : '<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr>');
+      continue;
+    }
+    if (tag === 'tr') {
+      if (closing && row) parts.push(tableRow(row));
+      row = closing ? undefined : [];
+      continue;
+    }
+    if (row && (tag === 'td' || tag === 'th')) {
+      if (closing) row.push(text);
+      text = '';
+      cell = !closing;
+      continue;
+    }
+    if (cell) {
+      if (closing || tag === 'br') text += ' ';
       continue;
     }
     flush();

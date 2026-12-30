@@ -3,12 +3,15 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission, checkPermission } from '@nexus/service-utils';
 import { z } from 'zod';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
 import type { CrmPrisma } from '../prisma.js';
 import { createAccountsService } from '../services/accounts.service.js';
 import { createContactsService } from '../services/contacts.service.js';
 import { createDealsService } from '../services/deals.service.js';
 import { createLeadsService } from '../services/leads.service.js';
 import {
+  RECYCLE_MODULES,
+  retentionDays,
   createRecycleService,
   isRecycleModule,
   type RecycleModule,
@@ -27,11 +30,11 @@ const ModuleParam = z.object({
 });
 
 const PurgeQuery = z.object({
-  olderThanDays: z.coerce.number().int().min(0),
+  olderThanDays: z.coerce.number().int().min(1),
   module: z.string().optional(),
 });
 
-/** Per-module DELETE permission — recovery/permanent-delete rights track it. */
+/** Per-module DELETE permission for permanent deletions. */
 const MODULE_DELETE_PERM: Record<RecycleModule, string> = {
   leads: PERMISSIONS.LEADS.DELETE,
   contacts: PERMISSIONS.CONTACTS.DELETE,
@@ -39,9 +42,10 @@ const MODULE_DELETE_PERM: Record<RecycleModule, string> = {
   deals: PERMISSIONS.DEALS.DELETE,
 };
 
-function retentionDays(): number {
-  const raw = Number(process.env.RECYCLE_BIN_RETENTION_DAYS);
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 30;
+function canPurge(jwt: JwtPayload, module: RecycleModule) {
+  return jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN')
+    && checkPermission(jwt.permissions ?? [], MODULE_DELETE_PERM[module] + ':all')
+    && checkPermission(jwt.permissions ?? [], module + ':read:all');
 }
 
 /**
@@ -67,10 +71,10 @@ export async function registerRecycleBinRoutes(
   const recycle = createRecycleService({
     prisma,
     restorers: {
-      leads: (tenantId, id) => leads.restoreLead(tenantId, id),
-      contacts: (tenantId, id) => contacts.restoreContact(tenantId, id),
-      accounts: (tenantId, id) => accounts.restoreAccount(tenantId, id),
-      deals: (tenantId, id) => deals.restoreDeal(tenantId, id),
+      leads: (tenantId, id, ownerId) => leads.restoreLead(tenantId, id, ownerId),
+      contacts: (tenantId, id, ownerId) => contacts.restoreContact(tenantId, id, ownerId),
+      accounts: (tenantId, id, ownerId) => accounts.restoreAccount(tenantId, id, ownerId),
+      deals: (tenantId, id, ownerId) => deals.restoreDeal(tenantId, id, ownerId),
     },
   });
 
@@ -89,8 +93,16 @@ export async function registerRecycleBinRoutes(
               error: { code: 'VALIDATION_ERROR', message: `Unknown module '${q.module}'`, requestId: request.id },
             });
           }
+          const allowedModules = RECYCLE_MODULES.filter(m => checkPermission(jwt.permissions ?? [], m + ':read'));
+          if (!jwt.sub || (q.module && !allowedModules.includes(q.module as RecycleModule))) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Archive unavailable', requestId: request.id } });
+          }
           const data = await recycle.list(jwt.tenantId, {
-            ownerId: jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN') ? undefined : jwt.sub,
+            allowedModules,
+            roles: jwt.roles ?? [],
+            ownerId: jwt.sub,
+            unrestrictedModules: jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')
+              ? allowedModules.filter(m => checkPermission(jwt.permissions ?? [], m + ':read:all')) : [],
             module: q.module as RecycleModule | undefined,
             q: q.q,
             page: q.page,
@@ -128,17 +140,44 @@ export async function registerRecycleBinRoutes(
             error: { code: 'VALIDATION_ERROR', message: `Unknown module '${module}'`, requestId: request.id },
           });
         }
-        if (!checkPermission(jwt.permissions ?? [], MODULE_DELETE_PERM[module])) {
+        if (!jwt.sub || !checkPermission(jwt.permissions ?? [], module + ':read')
+          || !checkPermission(jwt.permissions ?? [], module + ':update')) {
           return reply.code(403).send({
             success: false,
             error: { code: 'FORBIDDEN', message: `Missing permission to restore ${module}`, requestId: request.id },
           });
         }
-        const unrestricted = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN');
+        const guard = await guardRecordWrite(prisma, jwt, module.slice(0, -1) as 'account' | 'contact' | 'lead' | 'deal', id, request.headers.authorization, 'archived');
+        if (!guard.ok) {
+          return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
+        }
+        const unrestricted = jwt.roles?.some(role => role === 'ADMIN' || role === 'SUPER_ADMIN')
+          && checkPermission(jwt.permissions ?? [], module + ':read:all')
+          && checkPermission(jwt.permissions ?? [], module + ':update:all');
         const restored = await recycle.restore(module, jwt.tenantId, id, unrestricted ? undefined : jwt.sub);
         const data = unrestricted ? restored : { id };
         return reply.send({ success: true, data });
       });
+
+      r.post(
+        '/recycle-bin/:module/:id/hold',
+        { preHandler: requirePermission(PERMISSIONS.DATA.ADMIN) },
+        async (request, reply) => {
+          const jwt = request.user as JwtPayload;
+          const { module, id } = ModuleParam.parse(request.params);
+          if (!jwt.sub || !jwt.roles?.includes('SUPER_ADMIN') || !isRecycleModule(module)
+            || !checkPermission(jwt.permissions ?? [], module + ':read:all')) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only super admins can manage archive holds', requestId: request.id } });
+          }
+          const body = z.union([
+            z.object({ deletedAt: z.string().datetime(), previous: z.null(), reason: z.enum(['Dispute', 'Regulatory review', 'Retention review']) }).strict(),
+            z.object({ deletedAt: z.string().datetime(), previous: z.string().datetime(), reason: z.literal('Review completed') }).strict(),
+          ]).parse(request.body);
+          const data = await recycle.setHold(module, jwt.tenantId, id, jwt.sub,
+            new Date(body.deletedAt), body.previous ? new Date(body.previous) : null, body.reason);
+          return reply.send({ success: true, data });
+        }
+      );
 
       // ── PERMANENT (HARD) DELETE — admin only ──────────────────────────────────
       r.delete(
@@ -152,6 +191,9 @@ export async function registerRecycleBinRoutes(
               success: false,
               error: { code: 'VALIDATION_ERROR', message: `Unknown module '${module}'`, requestId: request.id },
             });
+          }
+          if (!canPurge(jwt, module)) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Missing deletion rights', requestId: request.id } });
           }
           const data = await recycle.hardDelete(module, jwt.tenantId, id);
           return reply.send({ success: true, data });
@@ -170,6 +212,9 @@ export async function registerRecycleBinRoutes(
               success: false,
               error: { code: 'VALIDATION_ERROR', message: `Unknown module '${q.module}'`, requestId: request.id },
             });
+          }
+          if (!(q.module ? [q.module as RecycleModule] : RECYCLE_MODULES).every(m => canPurge(jwt, m))) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Missing deletion rights', requestId: request.id } });
           }
           const data = await recycle.purge(jwt.tenantId, {
             olderThanDays: q.olderThanDays,

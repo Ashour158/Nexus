@@ -1,57 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  DEV_PREVIEW_ENABLED,
-  apiSuccess,
-  createId,
-  getDevPreviewState,
-} from '@/lib/server/dev-preview-data';
+import { serviceApiBase } from '@/lib/server/service-url';
 
-const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
-
-export async function GET(req: NextRequest) {
-  const auth = req.headers.get('authorization');
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  if (DEV_PREVIEW_ENABLED) {
-    return NextResponse.json(apiSuccess(getDevPreviewState().productKits));
-  }
+async function proxy(req:NextRequest) {
+  const auth=req.headers.get('authorization');
+  if (!auth || !/^Bearer \S+$/i.test(auth)) return NextResponse.json({success:false},{status:401});
+  const item=['PATCH','DELETE'].includes(req.method);
+  const id=req.nextUrl.searchParams.get('id');
+  if (item && (!id || !/^[a-zA-Z0-9_-]+$/.test(id))) return NextResponse.json({success:false},{status:400});
+  const base=serviceApiBase(process.env.FINANCE_SERVICE_URL,'http://finance-service:3002');
   try {
-    const res = await fetch(`${FINANCE_URL}/product-kits`, {
-      headers: { Authorization: auth },
+    const res=await fetch(base+'/product-kits'+(item?'/'+id:''),{
+      method:req.method,headers:{Authorization:auth,...(['POST','PATCH'].includes(req.method)?{'Content-Type':'application/json'}:{})},
+      body:['POST','PATCH'].includes(req.method)?await req.text():undefined,
+      cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000),
     });
-    const data = await res.json().catch(() => ({}));
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(await res.json(),{status:res.status,headers:{'Cache-Control':'private, no-store'}});
   } catch {
-    return NextResponse.json(apiSuccess([]));
+    return NextResponse.json({success:false,error:{message:'Kit service unavailable. Refresh to verify before retrying.'}},{status:503});
   }
 }
-
-export async function POST(req: NextRequest) {
-  const auth = req.headers.get('authorization');
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const body = await req.text();
-  if (DEV_PREVIEW_ENABLED) {
-    const parsed = body ? JSON.parse(body) : {};
-    const kit = {
-      id: createId('kit'),
-      name: String(parsed.name ?? 'New Product Kit'),
-      sku: String(parsed.sku ?? createId('KIT').toUpperCase()),
-      currency: String(parsed.currency ?? 'USD'),
-      listPrice: Number(parsed.listPrice ?? 0),
-      items: Array.isArray(parsed.items) ? parsed.items : [],
-    };
-    getDevPreviewState().productKits.unshift(kit);
-    return NextResponse.json(apiSuccess(kit), { status: 201 });
-  }
-  try {
-    const res = await fetch(`${FINANCE_URL}/product-kits`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: auth },
-      body,
-    });
-    const data = await res.json().catch(() => ({}));
-    return NextResponse.json(data, { status: res.status });
-  } catch {
-    return NextResponse.json(apiSuccess(null), { status: 202 });
-  }
-}
-
+export {proxy as GET,proxy as POST,proxy as PATCH,proxy as DELETE};

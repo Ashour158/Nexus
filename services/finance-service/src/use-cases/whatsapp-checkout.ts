@@ -1,3 +1,4 @@
+import { bindTapCharge, requireConfirmedLink } from '../lib/payment-gateways/confirmed-link.js';
 import { Decimal } from 'decimal.js';
 import { providerEnabled } from '../lib/external-providers.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
@@ -75,11 +76,9 @@ export async function checkoutLink(
         ? process.env.FINANCE_PUBLIC_URL.replace(/\/$/, '') + '/api/v1/webhooks/' + receipt.provider.toLowerCase() : undefined,
     });
     if (link.simulated) uncertain = false;
-    if (link.simulated || link.status !== 'INITIATED' || !link.externalId || !link.paymentUrl.startsWith('https://') ||
-        link.provider !== receipt.provider || link.currency !== invoice.currency || !amount(link.amount).eq(due)) {
-      throw new NexusError('PAYMENT_LINK_UNVERIFIED', 'No live payment link was confirmed.', 422);
-    }
+    requireConfirmedLink(link, receipt.provider, invoice.currency, due);
     await prisma.$transaction(async tx => {
+      await bindTapCharge(tx, tenantId, invoice.id, link);
       const fields = invoice.customFields as Record<string, Prisma.InputJsonValue> | null;
       const existing = Array.isArray(fields?.paymentLinks) ? fields.paymentLinks : [];
       await tx.invoice.update({ where: { id: invoice.id, tenantId, updatedAt: invoice.updatedAt, status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] } }, data: {

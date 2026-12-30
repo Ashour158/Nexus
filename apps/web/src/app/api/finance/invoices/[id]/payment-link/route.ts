@@ -16,7 +16,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       cache: 'no-store',
     });
     const data = await res.json().catch(() => ({ success: false, error: 'Invalid upstream response' }));
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Finance service unreachable' },
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({ success: false, error: 'Invalid upstream response' }));
-    return NextResponse.json(data, { status: res.status });
+    return NextResponse.json(data, { status: res.status, headers: { 'Cache-Control': 'private, no-store' } });
   } catch (err) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Finance service unreachable' },

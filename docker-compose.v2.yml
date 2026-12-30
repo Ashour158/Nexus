@@ -1,7 +1,7 @@
 # Nexus CRM v2.0 — Lean Self-Hosted Single-Host Profile
 #
 # Designed for a 50–250 seat customer VPC / single Linux host (4 vCPU, 8–16 GiB RAM).
-# Cuts the legacy 50-container / 24.6 GiB stack down to 16 core containers (~6.5 GiB
+# Cuts the legacy 50-container / 24.6 GiB stack down to a core set of containers (~6.5 GiB
 # total limits):
 #   - Replaces JVM Zookeeper + Confluent Kafka (~2.5 GiB) with Redpanda (~512 MiB)
 #   - Drops heavy OpenSearch (2 GiB), Keycloak (1 GiB), and retired GraphQL/coprocessor
@@ -31,6 +31,7 @@ x-common-env: &common-env
   METADATA_SERVICE_URL: http://metadata-service:3005
   WORKFLOW_SERVICE_URL: http://workflow-service:3006
   COMM_SERVICE_URL: http://comm-service:3009
+  DATA_SERVICE_URL: http://data-service:3015
   ANALYTICS_SERVICE_URL: http://analytics-service:3008
   PLANNING_SERVICE_URL: http://planning-service:3020
   REPORTING_SERVICE_URL: http://reporting-service:3021
@@ -165,6 +166,8 @@ services:
     container_name: nexus-v2-auth
     restart: always
     environment:
+      NEXUS_DESK_WORKSPACES: ${NEXUS_DESK_WORKSPACES:-[]}
+      DESK_AGENT_ACCESS_TOKEN: ${DESK_AGENT_ACCESS_TOKEN:-}
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       <<: *common-env
       PORT: '3000'
@@ -194,11 +197,12 @@ services:
     container_name: nexus-v2-crm
     restart: always
     environment:
+      NEXUS_DESK_BRIDGE: ${NEXUS_DESK_BRIDGE:-}
       <<: *common-env
       PORT: '3001'
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_crm
     volumes: *mesh-mounts
-    depends_on: [pgbouncer, redis, redpanda, blueprint-service]
+    depends_on: [pgbouncer, redis, redpanda, blueprint-service, data-service]
     deploy:
       resources:
         limits: { cpus: '1.0', memory: 512M }
@@ -208,6 +212,7 @@ services:
     container_name: nexus-v2-finance
     restart: always
     environment:
+      NEXUS_DESK_ASSETS: ${NEXUS_DESK_ASSETS:-}
       INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
       INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
       <<: *common-env
@@ -281,6 +286,21 @@ services:
       resources:
         limits: { cpus: '0.5', memory: 320M }
 
+  data-service:
+    image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-data-service:${IMAGE_TAG:-latest}
+    container_name: nexus-v2-data
+    restart: always
+    environment:
+      <<: *common-env
+      PORT: '3015'
+      NEXUS_TENANT_ENFORCEMENT: "on"
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@pgbouncer:6432/nexus_data
+    volumes: *mesh-mounts
+    depends_on: [pgbouncer, redis, redpanda]
+    deploy:
+      resources:
+        limits: { cpus: '0.5', memory: 320M }
+
   integration-service:
     image: ${REGISTRY:-ghcr.io}/${GHCR_OWNER:-ashour158}/nexus-integration-service:${IMAGE_TAG:-latest}
     container_name: nexus-v2-integration
@@ -338,7 +358,7 @@ services:
       <<: *common-env
       PORT: '3000'
       NEXT_PUBLIC_APP_URL: https://${DOMAIN:?DOMAIN required}
-    depends_on: [auth-service, crm-service, finance-service]
+    depends_on: [auth-service, crm-service, finance-service, comm-service, data-service]
     deploy:
       resources:
         limits: { cpus: '0.75', memory: 512M }

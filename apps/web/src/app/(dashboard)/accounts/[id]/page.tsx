@@ -1,4 +1,5 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
 
 import type { AccountChange } from '@/hooks/account-save';
 import { AccountSaveFeedback } from '../account-save-feedback';
@@ -11,6 +12,8 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLinkedFiles } from '@/hooks/use-documents';
+import { useDeskLabels } from '@/components/accounts/desk-labels';
+import { DeskPanel } from '@/components/accounts/DeskPanel';
 import { useQuery } from '@tanstack/react-query';
 import type { Account, AccountHealthInsight, Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import type { UpdateAccountInput } from '@nexus/validation';
@@ -39,6 +42,7 @@ import {
   useAccountHealth,
   useAccountOrders,
   useAccountQuotes,
+  useDeleteAccount,
   useUpdateAccount,
 } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
@@ -54,6 +58,8 @@ import { api } from '@/lib/api-client';
 import { AccountRelations, loadAccountRelations } from './account-relations';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { useConfirm } from '@/hooks/use-confirm';
+import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { useRealtimeAccount } from '@/hooks/use-realtime';
 import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
@@ -118,6 +124,7 @@ export default function AccountDetailPage() {
 }
 
 function AccountDetailPageContent() {
+  const { t: deskLabel } = useDeskLabels();
   const params = useParams();
   const router = useRouter();
   const accountId = params.id as string;
@@ -139,7 +146,11 @@ function AccountDetailPageContent() {
   const handoff = actions.data?.data.find(task => task.customFields?.handoff && task.ownerId === accountQuery.data?.ownerId);
   const previous = usersQuery.data?.data.find(u => u.id === handoff?.customFields.previousOwnerId);
   const updateAccount = useUpdateAccount();
-  const saving = updateAccount.isPending || updateAccount.uncertain;
+  const archiveAccount = useDeleteAccount();
+  const { confirm, ConfirmDialog } = useConfirm();
+  const canArchive = useAuthStore(s => s.hasPermission('accounts:delete') &&
+    (s.hasPermission('accounts:delete:all') || s.userId === accountQuery.data?.ownerId));
+  const saving = updateAccount.isPending || updateAccount.uncertain || archiveAccount.isPending;
   useRealtimeAccount(accountId);
 
   const timelineQuery = useQuery<PaginatedResult<TimelineEvent>>({
@@ -182,6 +193,7 @@ function AccountDetailPageContent() {
     queryFn: ({ signal }) => loadAccountRelations(accountId, 'contracts', signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
+  const seller = useAuthStore(s => s.roles.includes('SALES_REP'));
   const canReadTickets = useAuthStore(s => s.hasPermission('tickets:read'));
   const ticketsQuery = useQuery({
     queryKey: ['accounts', accountId, 'tickets'],
@@ -225,7 +237,7 @@ function AccountDetailPageContent() {
     { id: 'quotes', label: 'Quotes' },
     { id: 'orders', label: 'Orders' },
     { id: 'contracts', label: 'Contracts' },
-    { id: 'tickets', label: 'Support Tickets' },
+    { id: 'tickets', label: deskLabel('Support Tickets') },
     { id: 'documents', label: 'Documents' },
     { id: 'contacts', label: 'Contacts' },
     { id: 'committee', label: 'Buying Committee' },
@@ -254,6 +266,25 @@ function AccountDetailPageContent() {
             </button>
             <div className="relative flex flex-wrap items-center gap-2">
               <FollowButton entityType="account" entityId={account.id} />
+              {ConfirmDialog}
+              {canArchive && (
+                <Button variant="secondary" disabled={saving || editOpen} onClick={async () => {
+                  if (!await confirm({
+                    title: 'Archive account',
+                    message: `Move “${account.name}” to the recycle bin? The account will leave active lists. Authorized users can restore it until permanent deletion.`,
+                    confirmLabel: 'Archive',
+                  })) return;
+                  archiveAccount.mutate(account.id, {
+                    onSuccess: () => {
+                      notify.success('Account archived');
+                      router.replace('/accounts');
+                    },
+                    onError: (error) => notify.error('Account could not be archived', error.message),
+                  });
+                }}>
+                  {archiveAccount.isPending ? 'Archiving…' : 'Archive account'}
+                </Button>
+              )}
               {canUpdate ? (
                 <>
                 <Button disabled={saving} variant="secondary" onClick={() => setEditOpen((open) => !open)}>
@@ -305,7 +336,7 @@ function AccountDetailPageContent() {
               </div>
             </div>
 
-            <InfoCard title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
+            <InfoCard as="div" title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
               <HealthBlock health={health} fallbackScore={account.healthScore} />
             </InfoCard>
 
@@ -317,7 +348,7 @@ function AccountDetailPageContent() {
               <DetailItem label="Territory" value={account.territoryId ?? 'Unassigned'} />
             </InfoCard>
 
-            <InfoCard title="Tags" icon={<Tag className="h-4 w-4" />}>
+            <InfoCard as="div" title="Tags" icon={<Tag className="h-4 w-4" />}>
               <TagCloud values={account.tags ?? []} />
             </InfoCard>
           </aside>
@@ -449,7 +480,9 @@ function AccountDetailPageContent() {
           {tab === 'quotes' && (quotesQuery.isError ? <button className="p-4 underline" onClick={() => void quotesQuery.refetch()}>Could not load quotes. Retry</button> : <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />)}
           {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
-          {tab === 'tickets' && !canReadTickets && <p>Ask your administrator for ticket access to view support history.</p>}
+          {tab === 'tickets' && !canReadTickets && seller && <DeskPanel intakeOnly accountId={accountId} deals={[]} />}
+          {tab === 'tickets' && !canReadTickets && !seller && <p>{deskLabel('Ask your administrator for ticket access to view support history.')}</p>}
+          {tab === 'tickets' && canReadTickets && <DeskPanel accountName={account.name} accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab
@@ -522,14 +555,14 @@ function OverviewTab({ account, health, ownerName }: { account: Account; health:
   );
 }
 
-function InfoCard({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
+function InfoCard({ title, icon, children, as: Body = 'dl' }: { as?: 'dl' | 'div'; title: string; icon: ReactNode; children: ReactNode }) {
   return (
     <div className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
       <div className="mb-4 flex items-center gap-2 text-sm font-bold text-on-surface">
         <span className="text-primary">{icon}</span>
         {title}
       </div>
-      <dl className="space-y-2 text-sm">{children}</dl>
+      <Body className="space-y-2 text-sm">{children}</Body>
     </div>
   );
 }
@@ -802,7 +835,7 @@ function DocumentsTab({
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(row.id))+'/content'}>{String(row.fileName)}</a> : String(row.fileName ?? row.name ?? 'Document')}</p>
+                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <DownloadDocument id={String(row.id)} filename={String(row.fileName)}/> : String(row.fileName ?? row.name ?? 'Document')}</p>
                   <p className="mt-1 text-xs text-on-surface-variant">
                     {String(row.mimeType ?? row.type ?? 'file')} · {formatFileSize(row.fileSize ?? row.size)}
                   </p>
@@ -889,7 +922,6 @@ function AccountEditPanel({
           accountKind: form.get('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION',
           legalName: text(form, 'legalName'),
           tradeName: text(form, 'tradeName'),
-          code: text(form, 'code'),
           industry: text(form, 'industry'),
           subIndustry: text(form, 'subIndustry'),
           lifecycleStage: text(form, 'lifecycleStage'),
@@ -968,7 +1000,7 @@ function AccountEditPanel({
             <option value="ORGANIZATION">Organization</option><option value="INDIVIDUAL">Individual</option>
           </select>
         </label>
-        <EditField label="Account code" name="code" value={account.code} />
+        <DetailItem label="Account code" value={account.code ?? "Assigned by numbering rules"} />
         <EditField label="Legal name" name="legalName" value={account.legalName} />
         <EditField label="Trade name" name="tradeName" value={account.tradeName} />
         <label>Owner<select name="ownerId" className="block w-full rounded border p-2" defaultValue="">

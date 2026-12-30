@@ -1,4 +1,5 @@
 'use client';
+import { ServiceWorkspace } from '@/components/layout/service-workspace';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Link from 'next/link';
@@ -188,6 +189,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {primary.filter(([path]) => path !== '/tasks' || !specialist || can?.('activities:read')).map(destination)}
           <h2>{specialist ? home.title : label('Sales')}</h2>
           {sales.map(destination)}
+          <ServiceWorkspace />
           {custom.map(destination)}
           <h2>{label('Workspace')}</h2>
           {destination(reports)}

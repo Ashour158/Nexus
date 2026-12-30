@@ -30,6 +30,12 @@ export async function POST(
     activity.status = 'COMPLETED';
     activity.completedAt = completedAt;
     activity.outcome = typeof body.outcome === 'string' ? body.outcome : 'Completed';
+    if (body.brief || body.departure) {
+      Object.assign(activity,{customFields:{...((activity as {customFields?:object}).customFields??{}),
+        ...(body.brief && {completionBrief:body.brief}),
+        ...(body.departure && {visitDeparture:body.departure,visitEnd:completedAt}),
+      }});
+    }
     activity.updatedAt = completedAt;
 
     return NextResponse.json(apiSuccess(activity));

@@ -62,7 +62,7 @@ async function readCrm(jwt: JwtPayload, period: string, authorization: string, w
     });
     if (response.status === 403 || response.status === 401) throw new LedgerError(response.status, 'No access to team forecast');
     const body = await response.json() as CrmSummary;
-    if (response.ok && Array.isArray(body?.data)) return body;
+    if (response.ok && Array.isArray(body?.data) && (body as {success?:boolean}).success !== false) return body;
   } catch (error) {
     if (error instanceof LedgerError) throw error;
   }
@@ -91,9 +91,9 @@ async function targetsFor(prisma: LedgerDb, tenantId: string, period: string, vi
   return targets;
 }
 
-async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roots: OrgNode[], crm: CrmSummary | null) {
+async function liveLedger(prisma: LedgerDb, jwt: JwtPayload, period: string, roots: OrgNode[], crm: CrmSummary | null, personal = false) {
   const { tenantId } = jwt;
-  const scoped = scopedChart(roots, jwt);
+  const scoped = personal ? { chart: [], owners: new Set([jwt.sub]) } : scopedChart(roots, jwt);
   const chart = scoped.chart;
   let owners = scoped.owners;
   const degradedReasons: string[] = [];
@@ -364,4 +364,23 @@ export async function freezeLedger(prisma: PlanningPrisma, jwt: JwtPayload, peri
     return tx.forecastFreeze.create({ data: { tenantId, period, actorId: jwt.sub,
       ledger: JSON.parse(JSON.stringify(ledger)) }, select: { id: true, period: true, createdAt: true } });
   });
+}
+
+
+// Personal progress is deliberately NOT the team ledger with a client-side filter.
+// Read only the authenticated owner's targets and never return other owners,
+// private overrides, manager notes, exceptions, chart or currency evidence.
+export async function personalProgress(prisma: PlanningPrisma, jwt: JwtPayload, key: string, auth: string) {
+  if (!jwt.sub || !resolveRecordScope(jwt.permissions ?? [], 'deals:read')) throw new LedgerError(403, 'Deal access required');
+  const period = canonicalPeriod(key);
+  const crm = await readCrm(jwt, period, auth);
+  if (crm.scopedOwners && !crm.scopedOwners.includes(jwt.sub)) throw new LedgerError(403,'Personal forecast unavailable');
+  const ledger = await liveLedger(prisma, jwt, period, [], crm, true);
+  const row = ledger.reps.find(r=>r.repId===jwt.sub);
+  const valid = Number.isFinite(Date.parse(crm.asOf)) && Math.abs(Date.now()-Date.parse(crm.asOf))<=300000;
+  if (!valid) throw new LedgerError(503,'Current deal figures unavailable');
+  return { period, asOf:ledger.asOf, baseCurrency:ledger.baseCurrency, quota:row?.quota??null,
+    quotaCurrency:row?.quotaCurrency??null, actual:row?.actual??null, attainment:row?.attainment??null,
+    openPipeline:row?.openPipeline??null, weighted:row?.weighted??null, reason:row?.reason??null,
+    excludedFx:row?.excludedFx??{open:0,won:0}, fxAsOf:ledger.fxAsOf, targetUpdatedAt:row?.quotaUpdatedAt??null };
 }

@@ -62,7 +62,8 @@ export async function advanceEnrollment(
   prisma: WorkflowPrisma,
   producer: NexusProducer,
   enrollmentId: string,
-  logger: Logger
+  logger: Logger,
+  claim?:Date
 ): Promise<void> {
   const enrollment = await prisma.commandJourneyEnrollment.findUnique({
     where: { id: enrollmentId },
@@ -78,7 +79,10 @@ export async function advanceEnrollment(
   const byId = stepMap(steps);
   const context = (enrollment.context ?? {}) as Record<string, unknown>;
 
+  const chain=context._workflowChain as {depth?:number;rootEventId?:string}|undefined;
   const exec: ExecutionContext = {
+    causationDepth:Number.isSafeInteger(chain?.depth) && Number(chain?.depth)>=0 ? chain?.depth : 0,
+    rootEventId:typeof chain?.rootEventId==='string'?chain.rootEventId:undefined,
     tenantId: enrollment.tenantId,
     producer,
     executionId: enrollment.id, // reuse enrollment id as the correlation id
@@ -94,18 +98,30 @@ export async function advanceEnrollment(
     // Early-exit: exitCriteria is evaluated before every step.
     for (let i = 0; i < MAX_STEPS_PER_PASS; i++) {
       if (!currentStepId) {
-        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'COMPLETED');
+        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'COMPLETED',claim);
         return;
       }
 
-      if (journey.exitCriteria && evaluateRuleSet(journey.exitCriteria, context)) {
-        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'EXITED');
+      const exit = journey.exitCriteria as {conditions?:unknown}|null;
+      if (Array.isArray(exit?.conditions) && exit.conditions.length && evaluateRuleSet(exit, context)) {
+        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'EXITED',claim);
         return;
       }
 
       const step = byId.get(currentStepId);
       if (!step) throw new Error('Journey step is missing');
 
+      // Recheck ownership and active status before every side effect. Keep a due time
+      // throughout intermediate transitions so a process exit cannot strand the record.
+      if (claim) {
+        const nextLease=new Date(Math.max(Date.now()+120000,claim.getTime()+1));
+        const renewed=await prisma.commandJourneyEnrollment.updateMany({
+          where:{id:enrollment.id,tenantId:enrollment.tenantId,status:'ACTIVE',resumeAt:claim,journey:{status:'ACTIVE'}},
+          data:{resumeAt:nextLease},
+        });
+        if(!renewed.count)return;
+        claim=nextLease;
+      }
       exec.currentNodeId = currentStepId;
       const result = await executeJourneyStep(step, context, exec);
       if (result.output?.skipped) throw new Error(String(result.output.reason || 'Journey action skipped'));
@@ -123,7 +139,7 @@ export async function advanceEnrollment(
       // WAIT — park the enrollment until resumeAt, pointing at the next step.
       if (result.resumeAt) {
         await prisma.commandJourneyEnrollment.update({
-          where: { id: enrollment.id },
+          where: { id: enrollment.id, tenantId: enrollment.tenantId, status:'ACTIVE', ...(claim && {resumeAt:claim}) },
           data: {
             currentStepId: result.nextStepId ?? null,
             resumeAt: result.resumeAt,
@@ -141,19 +157,19 @@ export async function advanceEnrollment(
           enrollment.id,
           enrollment.tenantId,
           journey.id,
-          result.terminal
+          result.terminal,claim
         );
         return;
       }
 
       const nextStepId = result.nextStepId ?? null;
       await prisma.commandJourneyEnrollment.update({
-        where: { id: enrollment.id },
-        data: { currentStepId: nextStepId, lastStepAt: new Date(), resumeAt: null },
+        where: { id: enrollment.id,tenantId:enrollment.tenantId,status:'ACTIVE',...(claim && {resumeAt:claim}) },
+        data: { currentStepId: nextStepId, lastStepAt: new Date(), resumeAt: claim??new Date() },
       });
 
       if (!nextStepId) {
-        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'COMPLETED');
+        await complete(prisma, producer, enrollment.id, enrollment.tenantId, journey.id, 'COMPLETED',claim);
         return;
       }
       currentStepId = nextStepId;
@@ -162,15 +178,15 @@ export async function advanceEnrollment(
     // Hit the per-pass cap — leave it ACTIVE with resumeAt=now so the next tick
     // continues it, rather than looping forever in this call.
     await prisma.commandJourneyEnrollment.update({
-      where: { id: enrollment.id },
+      where: { id: enrollment.id,tenantId:enrollment.tenantId,status:'ACTIVE',...(claim && {resumeAt:claim}) },
       data: { resumeAt: new Date(), lastStepAt: new Date() },
     });
   } catch (err) {
     // Fail-open: mark just this enrollment FAILED; never crash the scheduler.
     logger.warn({ err, enrollmentId: enrollment.id }, 'Journey enrollment step failed');
-    await prisma.commandJourneyEnrollment
-      .update({
-        where: { id: enrollment.id },
+    const failed=await prisma.commandJourneyEnrollment
+      .updateMany({
+        where: { id: enrollment.id,tenantId:enrollment.tenantId,status:'ACTIVE',...(claim && {resumeAt:claim}) },
         data: {
           status: 'FAILED',
           error: err instanceof Error ? err.message : String(err),
@@ -178,6 +194,7 @@ export async function advanceEnrollment(
         },
       })
       .catch(() => undefined);
+    if(!failed?.count)return;
     await emit(producer, 'journey.failed', enrollment.tenantId, {
       journeyId: journey.id,
       enrollmentId: enrollment.id,
@@ -194,10 +211,10 @@ async function complete(
   enrollmentId: string,
   tenantId: string,
   journeyId: string,
-  status: 'COMPLETED' | 'EXITED'
+  status: 'COMPLETED' | 'EXITED',claim?:Date
 ): Promise<void> {
   const updated = await prisma.commandJourneyEnrollment.updateMany({
-    where: { id: enrollmentId, status: 'ACTIVE' },
+    where: { id: enrollmentId, tenantId, status: 'ACTIVE', ...(claim && {resumeAt:claim}) },
     data: { status, currentStepId: null, resumeAt: null, lastStepAt: new Date() },
   });
   if (updated.count === 0) return; // already terminal — no duplicate event
@@ -245,26 +262,25 @@ export function startJourneyScheduler(
             where: {
               tenantId,
               status: 'ACTIVE',
-              resumeAt: { lte: now },
+              journey: { status:'ACTIVE' },
+              OR:[{resumeAt:{lte:now}},{resumeAt:null}],
             },
+            orderBy: [{resumeAt:'asc'},{id:'asc'}],
             select: { id: true, resumeAt: true },
-            take: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 50,
+            take: Number.isSafeInteger(batchSize) && batchSize>0 ? Math.min(batchSize,500):50,
           });
 
           for (const e of due) {
-            // Idempotent claim: push resumeAt forward only if it still equals the
-            // value we read. Whoever wins the claim advances the enrollment. This
-            // guards against overlapping ticks and multiple service instances.
+            const lease=new Date(Date.now()+120000);
             const claim = await prisma.commandJourneyEnrollment.updateMany({
-              where: { id: e.id, tenantId, status: 'ACTIVE', resumeAt: e.resumeAt },
-              data: { resumeAt: new Date(now.getTime() + tickMs) },
+              where: { id:e.id,tenantId,status:'ACTIVE',journey:{status:'ACTIVE'},resumeAt:e.resumeAt },
+              data:{resumeAt:lease},
             });
-            if (claim.count === 0) continue; // lost the race
-
+            if (!claim.count)continue;
             try {
-              await advanceEnrollment(prisma, producer, e.id, logger);
+              await advanceEnrollment(prisma,producer,e.id,logger,lease);
             } catch (err) {
-              logger.warn({ err, enrollmentId: e.id }, 'Journey advance failed');
+              logger.warn({err,enrollmentId:e.id},'Journey advance failed');
             }
           }
         });

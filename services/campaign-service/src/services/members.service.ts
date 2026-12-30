@@ -61,7 +61,7 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
     // Bulk-add members. Deduplicates against the composite unique
     // (tenantId, campaignId, entityType, entityId) via skipDuplicates and
     // returns how many rows were actually inserted.
-    async add(tenantId: string, campaignId: string, members: MemberInput[]) {
+    async add(tenantId: string, campaignId: string, members: MemberInput[], audience?: { id: string; updatedAt: Date }) {
       if (checkAudience) {
         await checkAudience(tenantId, members);
         const excluded = await prisma.campaignMember.findFirst({ where: {
@@ -72,6 +72,13 @@ export function createMembersService(prisma: CampaignPrisma, producer: NexusProd
       }
       const result = await prisma.$transaction(async tx => {
         if (!await editable(tx, tenantId, campaignId)) return null;
+        if (audience) {
+          await tx.$queryRaw`SELECT id FROM "Segment" WHERE id=${audience.id} AND "tenantId"=${tenantId} FOR UPDATE`;
+          if (!await tx.segment.findFirst({ where: { tenantId, id: audience.id, updatedAt: audience.updatedAt,
+            status: 'ACTIVE', lastEvaluatedAt: { not: null }, deletedAt: null } })) {
+            throw new NexusError('AUDIENCE_CHANGED', 'Review the new audience before attaching this segment.', 409);
+          }
+        }
         const current = await tx.campaignMember.findMany({ where: { tenantId, campaignId }, select: { email: true, entityType: true, entityId: true } });
         const emails = new Set(current.map(m => m.email.trim().toLowerCase()));
         const identities = new Set(current.map(m => m.entityType + '/' + m.entityId));

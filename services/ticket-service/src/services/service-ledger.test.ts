@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { entrySchema, serviceBreakdown, summarizeEntries } from './service-ledger.js';
+import { laborAllocation, reviewSchema, entrySchema, serviceBreakdown, summarizeEntries } from './service-ledger.js';
 
 it('accepts only supported currency precision, positive amounts and explicit source evidence', () => {
   const row = { requestId: randomUUID(), currency: 'OMR', amount: '0.001', category: 'PARTS', sourceLine: ' gl-21:1 ' };
@@ -9,6 +9,23 @@ it('accepts only supported currency precision, positive amounts and explicit sou
     { amount: '0.0000' }, { currency: 'ZZZ' }, { sourceLine: '' }, { reversalOfId: 'fake' }, { category: 'ESTIMATE' },
     { tenantId: 'foreign' }, { actorId: 'foreign' }]) {
     expect(entrySchema.safeParse({ ...row, ...changes }).success).toBe(false);
+  }
+});
+
+it('rounds direct labor then allocates overhead in the currency minor unit', () => {
+  const row = { minutes: 30, currency: 'USD', hourlyRate: '2.01', overheadBps: 5000 };
+  expect(laborAllocation(row)).toMatchObject({ labor: '1.01', overheadAmount: '0.51' });
+  expect(laborAllocation({ ...row, currency: 'KWD' })).toMatchObject({ labor: '1.005', overheadAmount: '0.503' });
+  expect(laborAllocation({ ...row, currency: 'JPY' })).toMatchObject({ labor: '1', overheadAmount: '1' });
+  expect(laborAllocation({ ...row, hourlyRate: '9999999999999999.99' })).toMatchObject({
+    labor: '5000000000000000.00', overheadAmount: '2500000000000000.00',
+  });
+  const record = { ...row, entryId: 'c111111111111111111111111', shiftLine: 'TIM-02', rateReference: 'R-1',
+    overheadPolicy: 'OH-2', verified: true, workDate: '2025-03-01' };
+  expect(reviewSchema.safeParse(record).success).toBe(true);
+  for (const invalid of [{ workDate: '2025-02-29' }, { workDate: '2999-01-01' }, { minutes: 0 },
+    { minutes: 1441 }, { overheadBps: -2 }, { reviewerId: 'forged' }, { hourlyRate: '1.0001' }]) {
+    expect(reviewSchema.safeParse({ ...record, ...invalid }).success).toBe(false);
   }
 });
 

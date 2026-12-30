@@ -1,6 +1,9 @@
 'use client';
+import { ServiceWorkspace } from '@/components/layout/service-workspace';
 
 import Link from 'next/link';
+import { useAuthStore } from '@/stores/auth.store';
+import { useDepartments, useLevels } from '@/hooks/use-org';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -116,9 +119,37 @@ function RoleMultiSelect({
   );
 }
 
+const blankPlacement = {departmentId:'', managerId:'', jobTitle:'', levelId:''};
+function PlacementFields({value,change}:{value:typeof blankPlacement;change:(next:typeof blankPlacement)=>void}) {
+  const departments=useDepartments(false);
+  const levels=useLevels();
+  const managers=useUsers({isActive:true, limit:100});
+  const fields = [
+    ['departmentId','Department',departments.data ?? []],
+    ['levelId','Job level',levels.data ?? []],
+    ['managerId','Reports to',(managers.data?.data ?? []).map(u=>({id:u.id,name:u.firstName+' '+u.lastName+' · '+u.email}))],
+  ] as const;
+  return <fieldset className="space-y-3 border-t border-outline-variant pt-3">
+    <legend className="font-semibold">Work assignment</legend>
+    <label className="block text-sm">Job title
+      <Input maxLength={128} value={value.jobTitle} onChange={e=>change({...value,jobTitle:e.target.value})}/>
+    </label>
+    {fields.map(([key,label,options])=><label className="block text-sm" key={key}>{label}
+      <select className="block w-full rounded border border-outline-variant bg-surface p-2" value={value[key]} onChange={e=>change({...value,[key]:e.target.value})}>
+        <option value="">Not assigned</option>
+        {options.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+      </select>
+    </label>)}
+    {(departments.isError || levels.isError || managers.isError) && <p role="alert">Some assignment choices could not be loaded.</p>}
+    <p className="text-xs">Service department membership does not grant Desk access. Invite agents separately after activation.</p>
+  </fieldset>;
+}
+
 export default function SettingsUsersPage(): JSX.Element {
   const [search, setSearch] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [placement,setPlacement]=useState(blankPlacement);
+  const canPlace = useAuthStore(s=>s.hasPermission('users:update'));
   const [inviteFirst, setInviteFirst] = useState('');
   const [inviteLast, setInviteLast] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
@@ -195,6 +226,7 @@ export default function SettingsUsersPage(): JSX.Element {
           + Invite User
         </Button>
       </header>
+      <ServiceWorkspace manage />
 
       <section className="rounded-lg border border-outline-variant bg-surface p-4">
         <div className="flex items-center gap-4 pb-3">
@@ -320,7 +352,7 @@ export default function SettingsUsersPage(): JSX.Element {
 
       {resetResult ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
-          <div className="w-full max-w-md rounded-lg bg-surface p-4 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-lg bg-surface p-5 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">Temporary password</h2>
             <p className="mt-2 text-sm text-on-surface-variant">
               Share this one-time password with <span className="font-medium">{resetResult.email}</span>. They
@@ -383,7 +415,7 @@ export default function SettingsUsersPage(): JSX.Element {
       {invitationNotice && <p role="status">{invitationNotice}</p>}
       {inviteOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
-          <div className="w-full max-w-md rounded-lg bg-surface p-4 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-lg bg-surface p-5 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">Invite User</h2>
             {inviteUser.isError && <p role="alert">Invitation failed. Check the email address, existing membership and role.</p>}
             <div className="mt-3 space-y-3">
@@ -391,6 +423,7 @@ export default function SettingsUsersPage(): JSX.Element {
               <Input placeholder="Last name" value={inviteLast} onChange={(e) => setInviteLast(e.target.value)} />
               <Input placeholder="Email" type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} />
               <select
+                aria-label="Role"
                 value={inviteRoleId}
                 onChange={(e) => setInviteRoleId(e.target.value)}
                 className="h-9 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm"
@@ -402,9 +435,10 @@ export default function SettingsUsersPage(): JSX.Element {
                   </option>
                 ))}
               </select>
+              {canPlace && <PlacementFields value={placement} change={setPlacement} />}
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setInviteOpen(false)}>
+              <Button type="button" variant="secondary" onClick={() => {setPlacement(blankPlacement);setInviteOpen(false);}}>
                 Cancel
               </Button>
               <Button
@@ -414,6 +448,12 @@ export default function SettingsUsersPage(): JSX.Element {
                 onClick={async () => {
                   try {
                     await inviteUser.mutateAsync({
+                    ...(canPlace && {
+                      jobTitle:placement.jobTitle.trim() || undefined,
+                      managerId:placement.managerId || undefined,
+                      levelId:placement.levelId || undefined,
+                      departmentId:placement.departmentId || undefined,
+                    }),
                     firstName: inviteFirst.trim() || undefined,
                     lastName: inviteLast.trim() || undefined,
                     email: inviteEmail.trim(),
@@ -424,6 +464,7 @@ export default function SettingsUsersPage(): JSX.Element {
                   }
                   setInvitationNotice('Invitation queued for ' + inviteEmail.trim() + '. Delivery depends on your mail connection.');
                   setInviteOpen(false);
+                  setPlacement(blankPlacement);
                   setInviteFirst('');
                   setInviteLast('');
                   setInviteEmail('');

@@ -388,30 +388,34 @@ export async function loadRecordForAccess(
   prisma: CrmPrisma,
   tenantId: string,
   module: SharingModule,
-  recordId: string
+  recordId: string,
+  state: 'active' | 'archived' = 'active'
 ): Promise<AccessibleRecord | null> {
+  // The soft-delete client hides archived rows by default. Restoration must
+  // still authorize against the owner and territory of the archived row.
+  const where = { id: recordId, tenantId, ...(state === 'archived' && { deletedAt: { not: null } }) };
   switch (module) {
     case 'lead': {
-      const r = await prisma.lead.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      const r = await prisma.lead.findFirst({ where, select: { id: true, ownerId: true, territoryId: true } });
       return r ?? null;
     }
     case 'deal': {
-      const r = await prisma.deal.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      const r = await prisma.deal.findFirst({ where, select: { id: true, ownerId: true, territoryId: true } });
       return r ?? null;
     }
     case 'account': {
-      const r = await prisma.account.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, territoryId: true } });
+      const r = await prisma.account.findFirst({ where, select: { id: true, ownerId: true, territoryId: true } });
       return r ?? null;
     }
     case 'contact': {
       // Contact has no territoryId column (prisma/schema.prisma, model Contact):
       // selecting one fails Prisma validation and turns every contact read
       // through this guard into a 500.
-      const r = await prisma.contact.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true } });
+      const r = await prisma.contact.findFirst({ where, select: { id: true, ownerId: true } });
       return r ?? null;
     }
     case 'activity': {
-      const r = await prisma.activity.findFirst({ where: { id: recordId, tenantId }, select: { id: true, ownerId: true, entityType: true } });
+      const r = await prisma.activity.findFirst({ where, select: { id: true, ownerId: true, entityType: true } });
       return r ?? null;
     }
     default:

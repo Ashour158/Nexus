@@ -1,3 +1,4 @@
+import { planBranches } from './branch-plan.js';
 import { ValidationError } from '@nexus/service-utils';
 import { evaluateConditions } from '../consumers/trigger.consumer.js';
 import { authorizeAction, type ExecutionActor } from './authorization.js';
@@ -28,6 +29,7 @@ export async function previewGraph(
   if (!evaluateConditions(graph.triggerConditions, payload)) return { steps, reason: 'Trigger filters did not match.' };
   const context = { tenantId, actor, triggerPayload: payload, simulate: true, executionId: 'preview', workflowId: 'preview' };
   let id: string | undefined = nodes[0]!.id;
+  const continuation = planBranches(nodes, edges);
   const seen = new Set<string>();
   while (id) {
     if (seen.has(id)) return { steps, reason: 'Stopped at a cycle on ' + id };
@@ -62,7 +64,7 @@ export async function previewGraph(
       detail = node.type;
     }
     steps.push({ nodeId: id, type: node.type, detail });
-    id = next;
+    id = next ?? continuation.get(node.id);
   }
   return { steps, reason: 'End of preview. No actions executed.' };
 }

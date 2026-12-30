@@ -1,6 +1,6 @@
 import { checkUserAccess } from './user-access.js';
 import { checkCommercialAccess } from './commercial-access.js';
-import { createdReference, recordSources, registerReference } from './record-reference.js';
+import { committedReferences, recordSources, registerReference } from './record-reference.js';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply, type RawServerDefault } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import fastifyCors from '@fastify/cors';
@@ -622,14 +622,14 @@ export async function createService(config: ServiceConfig): Promise<FastifyInsta
   if (process.env.METADATA_SERVICE_URL && recordSources.has(config.name)) {
     const baseUrl = process.env.METADATA_SERVICE_URL;
     app.addHook('preSerialization', async (request, reply, payload) => {
-      if (request.method === 'POST' && reply.statusCode === 201) {
+      if (request.method === 'POST' && (reply.statusCode === 201 || reply.statusCode === 200)) {
         const user = request.user as { tenantId?: string; sub?: string } | undefined;
-        const entry = createdReference(config.name, pathOnly(request.url), user, payload);
-        if (entry) {
+        const entries = committedReferences(config.name, reply.statusCode, pathOnly(request.url), user, payload);
+        await Promise.all(entries.map(async entry => {
           await registerReference(baseUrl, entry).catch(() => {
             request.log.warn({ entityType: entry.entityType, entityId: entry.entityId }, 'Record registration failed after retry');
           });
-        }
+        }));
       }
       return payload;
     });

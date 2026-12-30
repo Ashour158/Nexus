@@ -13,6 +13,7 @@ import { registerAccountHierarchyRoutes } from './account-hierarchy.routes.js';
 import { registerAccountContactRelationsRoutes } from './account-contact-relations.routes.js';
 import { registerStakeholderRoutes } from './stakeholders.routes.js';
 import { registerDealRoomRoutes } from './deal-room.routes.js';
+import { registerDeskBridge } from './desk-bridge.routes.js';
 import { registerAccountsRoutes } from './accounts.routes.js';
 import { registerContactsRoutes } from './contacts.routes.js';
 import { registerLeadsRoutes } from './leads.routes.js';
@@ -89,6 +90,7 @@ export async function registerAllRoutes(
   await registerDealLineItemsRoutes(app, prisma, producer);
   registerRecordVisibility(app, prisma);
   await registerAccountsRoutes(app, prisma, producer);
+  await registerDeskBridge(app, prisma);
   await registerContactsRoutes(app, prisma, producer);
   await registerLeadsRoutes(app, prisma, producer);
   await registerPipelinesRoutes(app, prisma);

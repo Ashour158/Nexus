@@ -231,8 +231,11 @@ describe('Registers', () => {
     fireEvent.change(screen.getByPlaceholderText('Title'), { target: { value: 'New agreement' } });
     await choose('Account', 'North Ltd');
     await choose('Owner', 'Ann Jain');
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '1500.25' } });
     click('Create');
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/contracts', expect.objectContaining({
+      totalValue: 1500.25,
       accountId: 'acct-n', ownerId: 'rep',
     })));
   });

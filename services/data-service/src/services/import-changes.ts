@@ -1,7 +1,6 @@
 import type { DataPrisma } from '../prisma.js';
 import { crmBase, prepareActivity, prepareDeal, readCrm, type CrmImport } from './import-crm.js';
 import { externalKey } from './import-identity.js';
-import { getModuleConfig, validateRow } from '../lib/import-modules.js';
 
 type Values = Record<string, unknown>;
 export type Review = { keyHash: string; updatedAt: string; fields: string[] };
@@ -27,6 +26,8 @@ async function plan(job: CrmImport, token: string | undefined, identity: Identit
   const before: Values = {};
   const patch: Values = {};
   for (const key of Object.keys(values)) {
+    // Older templates included a probability, but the deal stage controls it.
+    if (job.module === 'deals' && key === 'probability') continue;
     const next = proposed[key];
     if (next === undefined || next === '') continue;
     if (!Object.hasOwn(current, key) || (current[key] != null && !['string','number'].includes(typeof current[key]))) {
@@ -44,7 +45,7 @@ async function plan(job: CrmImport, token: string | undefined, identity: Identit
 }
 
 export async function reviewExternalRows(db: DataPrisma, job: CrmImport, token: string | undefined,
-  rows: Array<Record<string,string>>, mapping: Record<string,string>, identities: Map<string,number>) {
+  identities: Map<string, { row: number; values: Values }>) {
   const known = await db.crmImportIdentity.findMany({
     where: { tenantId: job.tenantId, module: family(job.module), keyHash: { in: [...identities.keys()] } },
     select: { keyHash: true, recordId: true },
@@ -52,14 +53,9 @@ export async function reviewExternalRows(db: DataPrisma, job: CrmImport, token: 
   const results: Array<{row: number; review?: Review; error?: string}> = [];
   for (let start=0; start<known.length; start+=5) {
     await Promise.all(known.slice(start,start+5).map(async item => {
-      const row = identities.get(item.keyHash)!;
-      const source = rows[row-2]!;
-      const mapped = Object.fromEntries(Object.entries(mapping).filter(([, key]) => key !== 'externalId')
-        .map(([column,key]) => [key, source[column] ?? '']));
+      const { row, values } = identities.get(item.keyHash)!;
       try {
-        const value = validateRow(getModuleConfig(job.module), mapped);
-        if (!value.ok) throw Error(value.error);
-        const { review } = await plan(job, token, item, value.value);
+        const { review } = await plan(job, token, item, values);
         results.push({ row, review });
       } catch (error) {
         results.push({ row, error: error instanceof Error ? error.message : 'Could not compare this record.' });

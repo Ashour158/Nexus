@@ -55,7 +55,10 @@ export function usageService(prisma: AuthPrisma) {
       const { metric, key: keyHash, operation } = commandInput.parse(command);
       const plan = await load(tenantId);
       const policy = plan?.limits[metric];
-      if (operation !== 'release' && (!plan?.enabled || !policy)) return deny;
+      if (operation !== 'release' && (!plan?.enabled || !policy)) {
+        const unavailable = { ...deny, reason: !plan ? 'missing_plan' : !plan.enabled ? 'disabled_plan' : 'missing_metric' };
+        return unavailable;
+      }
       const { limit, mode } = policy ?? { limit: 0, mode: 'hard' };
       const period = slots.has(metric) ? 'active' : now.toISOString().slice(0, 7);
       const identity = { tenantId, metric, period };

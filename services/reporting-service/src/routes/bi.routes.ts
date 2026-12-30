@@ -1,3 +1,4 @@
+import { withDeliveryStatus } from '../lib/report-delivery.js';
 /**
  * Self-serve BI — saved reports & dashboards CRUD (ReportSpec-based).
  *
@@ -8,6 +9,7 @@
  * Permissions: ANALYTICS.READ for reads, ANALYTICS.EXPORT for writes and downloads —
  * these are the closest BI/reporting grants exposed by @nexus/service-utils.
  */
+import { verifiedRecipients } from '../lib/report-audience.js';
 import type { FastifyInstance } from 'fastify';
 import { checkPermission, NexusError, PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -259,7 +261,7 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       orderBy: { createdAt: 'desc' },
       take: 500,
     });
-    return reply.send({ success: true, data: schedules });
+    return reply.send({ success: true, data: await withDeliveryStatus(jwt.tenantId, 'bi', schedules) });
   });
 
   app.post('/api/v1/bi/reports/:id/schedules', WRITE, async (req, reply) => {
@@ -303,12 +305,14 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
     if (!validation.valid) return unprocessable(reply, req.id, validation.errors);
     authorizeReport(jwt, validation.spec);
 
+    const recipients=await verifiedRecipients({tenantId:jwt.tenantId,report,recipients:body.recipients!},report.spec);
+    if(!recipients || (body.format!==undefined&&!['xlsx','csv'].includes(body.format)))return unprocessable(reply,req.id,['Check format, verified recipients and report access.']);
     const schedule = await prisma.biReportSchedule.create({
       data: {
         tenantId: jwt.tenantId,
         reportId: id,
         cron: cron as string,
-        recipients: body.recipients as string[],
+        recipients,
         format: body.format ?? 'csv',
         subject: body.subject,
         nextRunAt: computeNextRun(cron as string, new Date()),
@@ -357,7 +361,17 @@ export async function registerBiRoutes(app: FastifyInstance, prisma: ReportingPr
       // would still govern the next delivery.
       data.nextRunAt = computeNextRun(body.cron, new Date());
     }
-    if (body.recipients !== undefined) data.recipients = body.recipients;
+    if(body.isActive!==undefined&&typeof body.isActive!=='boolean'||body.format!==undefined&&!['xlsx','csv'].includes(body.format))return unprocessable(reply,req.id,['Check format and schedule status.']);
+    if (body.recipients !== undefined||body.isActive===true){
+      const addresses=body.recipients??schedule.recipients;
+      if(!Array.isArray(addresses)||addresses.some(item=>typeof item!=='string'))return unprocessable(reply,req.id,['Choose verified recipients.']);
+      const recipients=await verifiedRecipients({tenantId:jwt.tenantId,report:schedule.report,recipients:addresses},schedule.report.spec);
+      if(!recipients)return unprocessable(reply,req.id,['Check verified recipients and report access.']);
+      data.recipients=recipients;
+      data.lastRunAt=null;
+      data.lastError=null;
+      if(!body.cron)data.nextRunAt=computeNextRun(schedule.cron,new Date());
+    }
     if (body.format !== undefined) data.format = body.format;
     if (body.subject !== undefined) data.subject = body.subject;
     if (body.isActive !== undefined) data.isActive = body.isActive;

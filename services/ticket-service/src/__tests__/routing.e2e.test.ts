@@ -73,6 +73,15 @@ describeWithDb('omnichannel routing', TICKET_DB_URL, () => {
     };
   }
 
+  it('skips retired destinations and records only the rule that could actually route the ticket', async () => {
+    const retired = await createQueue({ name: 'Retired', memberIds:['former'] });
+    const live = await createQueue({ name: 'New queue', strategy:'ROUND_ROBIN', memberIds:['agent-1'] });
+    await createRule({ name:'Old routing', position:1, channel:'PHONE', queueId:retired.id });
+    await createRule({ name:'Live routing', position:2, channel:'PHONE', queueId:live.id });
+    await ctx.prisma.supportQueue.update({where:{id:retired.id},data:{active:false}});
+    expect(await createTicket({channel:'PHONE'})).toMatchObject({queueId:live.id,assigneeId:'agent-1'});
+  });
+
   it('serializes concurrent requests for the last slot and uses overflow', async () => {
     const first = await createQueue({ name: 'Primary', channel: 'EMAIL', capacity: 1, memberIds: ['first'] });
     const second = await createQueue({ name: 'Overflow', channel: 'EMAIL', capacity: 1, memberIds: ['second'] });

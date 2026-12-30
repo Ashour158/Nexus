@@ -151,7 +151,7 @@ function Amendment({ contract }: { contract: RenewalContract }) {
       {products.isSuccess && !choices.length && <p>No active products found in {contract.currency}.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className={labelStyle}><span>New total quantity</span><Input name="quantity" type="number" required min="1" defaultValue="1" /></label>
-        <label className={labelStyle}><span>Unit price per period</span><Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" value={price} onChange={e => setPrice(e.target.value)} /></label>
+        <label className={labelStyle}><span>Unit price per period</span><Input required inputMode="decimal" pattern={['KWD','BHD','OMR'].includes(contract.currency) ? '[0-9]+([.][0-9]{1,3})?' : '[0-9]+([.][0-9]{1,2}0?)?'} value={price} onChange={e => setPrice(e.target.value)} /></label>
         <label className={labelStyle}><span>Period starts</span><Input name="start" type="date" required min={start} max={end} defaultValue={start} /></label>
         <label className={labelStyle}><span>Change takes effect</span><Input name="effective" type="date" required min={start} max={end} /></label>
       </div>

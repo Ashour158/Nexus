@@ -34,12 +34,15 @@ export async function registerUsersRoutes(
       r.get('/me/directory', async (request, reply) => {
         const { tenantId, sub, permissions } = request.user as JwtPayload;
         if (!tenantId || !sub) return reply.code(401).send({ success: false });
-        const { page, limit, search, userId, forApproval, forLead, forTicket, forDeal, forTask } = UserListQuerySchema.extend({ forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().cuid().optional() }).parse(request.query);
-        const scope = { tenantId, isActive: true, ...(userId ? { id: userId } : {}) };
+        const { page, limit, search, userId, forContact, forApproval, forLead, forTicket, forDeal, forTask, forMeeting } = UserListQuerySchema.extend({ forMeeting:z.literal('true').optional(), forContact:z.literal('true').optional(), forDeal:z.literal('true').optional(),forTask:z.literal('true').optional(), forTicket: z.literal('true').optional(), forLead: z.literal('true').optional(), forApproval: z.literal('true').optional(), userId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/).optional() }).parse(request.query);
+        if (forMeeting && !meetingAccess.some(key => checkPermission(permissions ?? [], key))) {
+          return reply.code(403).send({ success: false });
+        }
+        const scope = { tenantId, isActive: true, ...(forMeeting && eligibleStaff(tenantId)), ...(userId ? { id: userId } : {}) };
         const where = search?.trim()
           ? { ...scope, id: { in: await matchingUserIds(prisma, tenantId, scope, search) } }
           : scope;
-        if ([forApproval, forLead, forTicket, forDeal, forTask].filter(Boolean).length > 1) {
+        if ([forContact, forApproval, forLead, forTicket, forDeal, forTask].filter(Boolean).length > 1) {
           return reply.code(400).send({ success: false });
         }
         if (forTicket) {
@@ -81,9 +84,9 @@ export async function registerUsersRoutes(
           id: user.id, firstName: user.firstName, lastName: user.lastName, isActive: user.isActive,
           ...(user.profile?.tenantId === tenantId && { directoryLabel: [user.profile.department, user.profile.jobTitle].filter(Boolean).join(' / ') }),
         });
-        if (forApproval || forLead || forDeal || forTask) {
-          const resource = forDeal ? PERMISSIONS.DEALS : forTask ? PERMISSIONS.ACTIVITIES : PERMISSIONS.LEADS;
-          if ((forTask || forDeal) && ![resource.CREATE,resource.UPDATE,PERMISSIONS.SETTINGS.UPDATE].some(
+        if (forContact || forApproval || forLead || forDeal || forTask) {
+          const resource = forContact ? PERMISSIONS.CONTACTS : forDeal ? PERMISSIONS.DEALS : forTask ? PERMISSIONS.ACTIVITIES : PERMISSIONS.LEADS;
+          if ((forContact || forTask || forDeal) && ![resource.CREATE,resource.UPDATE,PERMISSIONS.SETTINGS.UPDATE].some(
             p => checkPermission(permissions ?? [],p))) return reply.code(403).send({success:false});
           if (forLead && ![PERMISSIONS.LEADS.CREATE, PERMISSIONS.LEADS.UPDATE, PERMISSIONS.SETTINGS.READ, PERMISSIONS.SETTINGS.UPDATE]
             .some(permission => checkPermission(permissions ?? [], permission))) return reply.code(403).send({ success: false });
@@ -113,6 +116,41 @@ export async function registerUsersRoutes(
           prisma.user.count({ where }),
         ]);
         return reply.send({ success: true, data: { data: rows.map(directoryEntry), total, page, limit, totalPages: Math.ceil(total / limit) } });
+      });
+
+      // Meeting organizers may resolve selected recipients, never the admin
+      // directory. Do not include addresses or role membership in the picker.
+      const meetingAccess = [PERMISSIONS.ACTIVITIES.CREATE, PERMISSIONS.ACTIVITIES.UPDATE];
+      const eligibleStaff = (tenantId: string) => ({
+        tenantId, isActive: true, emailVerified: true, identitySyncPending: false,
+      });
+      r.get('/me/meeting-groups', async (request, reply) => {
+        const { tenantId, sub, permissions } = request.user as JwtPayload;
+        if (!tenantId || !sub) return reply.code(401).send({ success: false });
+        if (!meetingAccess.some(key => checkPermission(permissions ?? [], key))) return reply.code(403).send({ success: false });
+        const groups = await prisma.role.findMany({
+          where: { tenantId, userRoles: { some: { user: eligibleStaff(tenantId) } } },
+          select: { id: true, name: true }, orderBy: { name: 'asc' },
+        });
+        return reply.header('Cache-Control','private, no-store').send({ success: true, data: groups });
+      });
+      r.post('/me/meeting-recipients', async (request, reply) => {
+        const { tenantId, sub, permissions } = request.user as JwtPayload;
+        if (!tenantId || !sub) return reply.code(401).send({ success: false });
+        if (!meetingAccess.some(key => checkPermission(permissions ?? [], key))) return reply.code(403).send({ success: false });
+        const choice = z.object({ kind: z.enum(['person', 'group']), id: z.string().trim().min(1).max(128) }).strict().safeParse(request.body);
+        if (!choice.success) return reply.code(422).send({ success: false, error: { message: 'Choose a coworker or a group.' } });
+        const { kind, id } = choice.data;
+        const rows = await prisma.user.findMany({
+          where: { ...eligibleStaff(tenantId), ...(kind === 'person' ? { id } :
+            { userRoles: { some: { roleId: id, role: { tenantId } } } }) },
+          select: { email: true }, take: 501,
+        });
+        if (!rows.length || rows.length > 500) return reply.code(422).send({ success: false, error: {
+          message: rows.length ? 'This group has more than 500 recipients. Choose a smaller group.' : 'No eligible recipients. Refresh and choose again.',
+        } });
+        return reply.header('Cache-Control','private, no-store').send({ success: true,
+          data: [...new Set(rows.map(row => row.email.trim().toLowerCase()))] });
       });
 
       r.get(

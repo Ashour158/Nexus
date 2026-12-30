@@ -15,6 +15,10 @@ const CreateInvitationSchema = z.object({
   firstName: z.string().min(1).max(100).optional(),
   lastName: z.string().min(1).max(100).optional(),
   roleIds: z.array(z.string().min(1)).max(20).optional(),
+  departmentId: z.string().trim().min(1).max(160).optional(),
+  managerId: z.string().trim().min(1).max(160).optional(),
+  levelId: z.string().trim().min(1).max(160).optional(),
+  jobTitle: z.string().trim().min(1).max(128).optional(),
   expiresInDays: z.number().int().min(1).max(30).optional(),
 });
 

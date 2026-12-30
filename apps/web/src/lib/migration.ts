@@ -7,7 +7,7 @@ export const targets = {
   activities: ['type', ...activityFields],
   leads: ['firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle'],
   contacts: ['firstName', 'lastName', 'email', 'phone', 'accountId'],
-  deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability', 'pipelineId', 'stageId'],
+  deals: ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'pipelineId', 'stageId'],
   accounts: ['name', 'website', 'industry', 'phone','email','legalName','tradeName','subIndustry','country','city','address','zipCode','currency','annualRevenue','employeeCount','description'],
 };
 export type EntityType = keyof typeof targets;
@@ -62,6 +62,18 @@ export function selectedImportRows(file: ReturnType<typeof readCsv>, blocked: Se
     return true;
   });
   return { headers: file.headers, rows, sourceLine: (line: number) => lines[line - 2] ?? line };
+}
+
+// Excluded preview errors and service errors use different line numbers.
+// Merge them once for both the result screen and the repair file.
+export function reconcileImport(
+  job: ImportJob, pending: ReturnType<typeof selectedImportRows>, invalid: ImportJob['errors'],
+): ImportJob {
+  return {
+    ...job, totalRows: job.totalRows + invalid.length, failed: job.failed + invalid.length,
+    errors: [...invalid, ...job.errors.map(item => ({ ...item, row: pending.sourceLine(item.row) }))]
+      .sort((a, b) => a.row - b.row),
+  };
 }
 
 export function rejectedCsv(file: ReturnType<typeof readCsv> & { sourceLine?: (row: number) => number }, job: ImportJob) {
@@ -140,21 +152,20 @@ export const starters = [
 
 export function starterCsv(entity: EntityType, example: typeof starters[number]) {
   const accountId = 'REPLACE_WITH_ACCOUNT_ID';
+  const template = (headers: string[], row: string[]) => spreadsheetCsv([
+    [...headers, 'externalId'], [...row, 'REPLACE_WITH_EXTERNAL_ID'],
+  ]);
   if (entity === 'tasks' || entity === 'activities') {
     const exampleRow = ['Review ' + example.deal, accountId, '2027-12-01', 'NORMAL', 'Confirm next steps'];
-    return spreadsheetCsv([targets[entity], entity === 'tasks' ? exampleRow : ['CALL', ...exampleRow]]);
+    return template(targets[entity], entity === 'tasks' ? exampleRow : ['CALL', ...exampleRow]);
   }
-  if (entity === 'leads') return spreadsheetCsv([
-    targets.leads, ['Alex', 'Morgan', 'buyer@example.test', '0012345678', example.account, 'Buyer'],
-  ]);
-  if (entity === 'accounts') return spreadsheetCsv([
-    ['name', 'industry', 'website'], [example.account, example.industry, 'https://example.test'],
-  ]);
-  if (entity === 'contacts') return spreadsheetCsv([
+  if (entity === 'leads') return template(targets.leads, ['Alex', 'Morgan', 'buyer@example.test', '0012345678', example.account, 'Buyer']);
+  if (entity === 'accounts') return template(['name', 'industry', 'website'], [example.account, example.industry, 'https://example.test']);
+  if (entity === 'contacts') return template(
     ['firstName', 'lastName', 'email', 'accountId'], ['Alex', example.industry, 'buyer@example.test', accountId],
-  ]);
-  return spreadsheetCsv([
-    ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate', 'probability'],
-    [example.deal, accountId, example.amount, 'USD', '2027-12-01', '50'],
-  ]);
+  );
+  return template(
+    ['name', 'accountId', 'amount', 'currency', 'expectedCloseDate'],
+    [example.deal, accountId, example.amount, 'USD', '2027-12-01'],
+  );
 }

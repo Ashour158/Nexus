@@ -567,7 +567,7 @@ function useConnectionStatus(calendar: boolean) {
   const accessToken = useAuthStore(s => s.accessToken);
   const userId = useAuthStore(s => s.userId);
   const url = '/api/email/connection' + (calendar ? '?calendar=1' : '');
-  const headers = { Authorization: `Bearer ${accessToken}`, 'x-user-id': userId ?? '' };
+  const headers = { ...(accessToken?{Authorization: `Bearer ${accessToken}`}:{}), 'x-user-id': userId ?? '' };
   const query = useQuery({
     queryKey: ['integration-connection', userId, calendar],
     queryFn: async () => {
@@ -579,7 +579,7 @@ function useConnectionStatus(calendar: boolean) {
       }
       return data as { connected: boolean; provider: string | null };
     },
-    enabled: !!accessToken && !!userId,
+    enabled: !!userId,
     retry: false,
   });
   const disconnect = async () => {

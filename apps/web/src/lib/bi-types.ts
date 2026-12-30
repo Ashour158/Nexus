@@ -165,6 +165,7 @@ export interface BiReport {
 
 /** Recurring email delivery of a saved BI report (reporting-service cron runner). */
 export interface BiReportSchedule {
+  deliveryStatus?: string;
   id: string;
   reportId: string;
   cron: string;

@@ -1,3 +1,4 @@
+import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields } from '../lib/phone.js';
 import { ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import { checkPermission, NexusError } from '@nexus/service-utils';
@@ -5,6 +6,7 @@ import { checkPermission, NexusError } from '@nexus/service-utils';
 export type CustomerEntityType = 'contact' | 'account';
 
 type CustomerModuleService = {
+  assertArchivable?: (tenantId: string, id: string) => Promise<void>;
   create: (tenantId: string, data: Record<string, unknown>, userId?: string, userName?: string) => Promise<unknown>;
   get: (tenantId: string, id: string) => Promise<Record<string, unknown>>;
   update: (tenantId: string, id: string, updates: Record<string, unknown>, userId?: string, userName?: string, roles?: string[], ifMatch?: string) => Promise<unknown>;
@@ -138,6 +140,9 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
   }
 
   async function fileInBin(ctx: EngineContext, entityType: CustomerEntityType, row: CustomerRecordSnapshot): Promise<void> {
+    // Reject known-ineligible records before sending a recycle snapshot.
+    // The account service checks again under a row lock before archiving.
+    await deps.services[entityType].assertArchivable?.(actor(ctx).tenantId, row.id);
     try {
       await deps.recycle?.({
         tenantId: actor(ctx).tenantId,
@@ -219,7 +224,13 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
 
     if (input.email) {
       const matches = await repository.findMany({
-        where: { tenantId: actor(ctx).tenantId, email: { equals: input.email, mode: 'insensitive' } },
+        where: {
+          tenantId: actor(ctx).tenantId, deletedAt:null,
+          ...(input.type === 'contact' ? {OR:[
+            {emailHash:computeBlindIndex(input.email)},
+            {emailHash:null,email:{equals:input.email,mode:'insensitive'}},
+          ]} : {email:{equals:input.email,mode:'insensitive'}}),
+        },
         take: 5,
         select: { id: true, firstName: true, lastName: true, email: true },
       }) as Array<{ id: string; firstName: string; lastName: string; email: string | null }>;
@@ -261,7 +272,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     if (input.firstName && input.lastName && results.length < 3) {
       const matches = await repository.findMany({
         where: {
-          tenantId: actor(ctx).tenantId,
+          tenantId: actor(ctx).tenantId, deletedAt:null,
           firstName: { equals: input.firstName, mode: 'insensitive' },
           lastName: { equals: input.lastName, mode: 'insensitive' },
         },

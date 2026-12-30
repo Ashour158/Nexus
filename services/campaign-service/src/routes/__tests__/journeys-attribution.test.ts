@@ -131,7 +131,7 @@ beforeEach(async () => {
     data: { tenantId: TENANT, name: 'Quiet campaign', status: 'DRAFT', deletedAt: null, ownerId: 'u1' },
   });
   await prisma.segment.create({
-    data: { tenantId: TENANT, name: 'CTOs', module: 'CONTACT', definition: {}, ownerId: 'u1', deletedAt: null },
+    data: { tenantId: TENANT, name: 'CTOs', status: 'ACTIVE', lastEvaluatedAt: new Date('2026-01-01T00:00:00Z'), lastMemberCount: 3, module: 'CONTACT', definition: {}, ownerId: 'u1', deletedAt: null },
   });
   for (const entityId of ['c1', 'c2', 'c3']) {
     await prisma.segmentMember.create({
@@ -195,6 +195,27 @@ const createJourney = (overrides: Record<string, unknown> = {}) =>
   });
 
 describe('journeys: launch enrolls the audience into the workflow engine', () => {
+  it.each([
+    { lastEvaluatedAt: null, lastMemberCount: 0 },
+    { lastMemberCount: 2 },
+    { status: 'ARCHIVED' },
+  ])('blocks stale membership despite stored rows %o', async invalid => {
+    const created = await createJourney();
+    const id = created.json().data.id;
+    Object.assign(prisma.segment.rows[0], invalid);
+    const res = await app.inject({ method: 'POST', url: '/api/v1/marketing/journeys/'+id+'/launch' });
+    expect(res.statusCode).toBe(422);
+    expect(engineCalls).toHaveLength(0);
+  });
+
+  it('rejects a different evaluation than the one reviewed on screen', async () => {
+    const created = await createJourney();
+    const res = await app.inject({ method: 'POST', url: '/api/v1/marketing/journeys/'+created.json().data.id+'/launch',
+      payload: { evaluatedAt: '2025-01-01T00:00:00.000Z' } });
+    expect(res.statusCode).toBe(422);
+    expect(engineCalls).toHaveLength(0);
+  });
+
   it('enrolls every member of the segment and reads them back', async () => {
     const created = await createJourney();
     expect(created.statusCode).toBe(201);

@@ -1,3 +1,4 @@
+import {executeJourneyStep} from '../engine/journey-steps.js';
 import { advanceEnrollment } from './journey-engine.js';
 import { it, expect, vi } from 'vitest';
 import { createCommandJourneysService, validateJourney } from './command-journeys.service.js';
@@ -32,4 +33,27 @@ it.each(['notify','unknown'])('runs stored action %s without turning a skip into
     expect(emitted).toContain('journey.failed');
     expect(emitted).not.toContain('journey.completed');
   }
+});
+
+it('requires real forward branches and validates wait durations before activation',()=>{
+  const active=(branches:unknown[], delayHours=1)=>validateJourney('deal',{event:'deal.created'},[
+    {id:'a',type:'BRANCH',branches},{id:'b',type:'WAIT',config:{delayHours}},{id:'c',type:'EXIT'}
+  ],true);
+  const rule={condition:{field:'amount',operator:'gte',value:500},nextStepId:'b'};
+  const other={condition:'default',nextStepId:'c'};
+  expect(()=>active([rule,other])).not.toThrow();
+  expect(()=>active([])).toThrow(/branch/);
+  expect(()=>active([{...rule,nextStepId:'a'}])).toThrow(/later/);
+  expect(()=>active([{...rule,condition:{}}])).toThrow(/field/);
+  expect(()=>active([rule,other,other])).toThrow(/fallback/);
+  expect(()=>active([rule],0)).toThrow(/duration/);
+});
+
+it('routes numeric CRM fields from the form and uses the explicit fallback on missing data',async()=>{
+  const run=(context:Record<string,unknown>)=>executeJourneyStep({id:'start',type:'BRANCH',branches:[
+    {condition:{field:'amount',operator:'eq',value:'300'},nextStepId:'match'},
+    {condition:'default',nextStepId:'other'}]},context,{} as never);
+  expect((await run({amount:300})).nextStepId).toBe('match');
+  expect((await run({})).nextStepId).toBe('other');
+  expect((await run({amount:301})).nextStepId).toBe('other');
 });

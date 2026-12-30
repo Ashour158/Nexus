@@ -62,11 +62,31 @@ export interface ActivityListFilters {
 export interface ActivityListPagination {
   page: number;
   limit: number;
-  sortBy?: 'createdAt' | 'updatedAt' | 'dueDate';
+  sortBy?: 'createdAt' | 'updatedAt' | 'dueDate' | 'startDate';
   sortDir: 'asc' | 'desc';
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+const visitEvidence = ['visitStart','visitArrival','visitDeparture','visitEnd','completionBrief'];
+
+export function meetingAddresses(values: string[]): string[] {
+  const unique = new Set(values.map(value => value.trim().toLowerCase()));
+  if (unique.size > 500 || Array.from(unique).some(email =>
+      email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    throw new BusinessRuleError('Enter up to 500 valid attendee email addresses.');
+  }
+  return [...unique];
+}
+
+function scheduledMinutes(start: Date | null, end: Date | null): number | undefined {
+  if (!end) return undefined;
+  const minutes = start ? (end.getTime() - start.getTime()) / 60_000 : 0;
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
+    throw new BusinessRuleError('Schedule the meeting end after the start and within 24 hours.');
+  }
+  return Math.ceil(minutes);
+}
 
 function buildActivityWhere(
   tenantId: string,
@@ -109,6 +129,7 @@ function resolveSortField(
   s: ActivityListPagination['sortBy']
 ): keyof Prisma.ActivityOrderByWithRelationInput {
   switch (s) {
+    case 'startDate':
     case 'updatedAt':
     case 'dueDate':
       return s;
@@ -233,7 +254,9 @@ export function createActivitiesService(
     },
 
     async getActivityById(tenantId: string, id: string): Promise<Activity> {
-      return loadOrThrow(tenantId, id);
+      const row = await loadOrThrow(tenantId, id);
+      if (row.deletedAt) throw new NotFoundError('Activity', id);
+      return row;
     },
 
     async createActivity(
@@ -244,6 +267,16 @@ export function createActivitiesService(
       requestId?: string,
       actorId?: string
     ): Promise<Activity> {
+      if (data.customFields && visitEvidence.some(key => key in data.customFields)) {
+        throw new BusinessRuleError('Record arrival and results only through check-in and completion.');
+      }
+      const meeting = data.type === 'MEETING';
+      const minutes = meeting ? scheduledMinutes(data.startDate ? new Date(data.startDate) : null,
+        data.endDate ? new Date(data.endDate) : null) : undefined;
+      const attendees = meeting ? meetingAddresses(data.attendees ?? []) : data.attendees ?? [];
+      if (data.customFields?.siteVisit === true && (!meeting || !data.location?.trim() || !minutes)) {
+        throw new BusinessRuleError('A visit needs a site and a valid start and end within 24 hours.');
+      }
       // Validate that any referenced parent belongs to the tenant.
       const checks: Promise<void>[] = [];
       if (data.dealId) checks.push(assertDealExists(tenantId, data.dealId));
@@ -279,7 +312,7 @@ export function createActivitiesService(
             dueDate: data.dueDate ? new Date(data.dueDate) : null,
             startDate: data.startDate ? new Date(data.startDate) : null,
             endDate: data.endDate ? new Date(data.endDate) : null,
-            duration: data.duration ?? null,
+            duration: minutes ?? data.duration ?? null,
             dealId: data.dealId ?? null,
             contactId: data.contactId ?? null,
             leadId: data.leadId ?? null,
@@ -289,7 +322,7 @@ export function createActivitiesService(
             location: data.location ?? null,
             videoLink: data.videoLink ?? null,
             recurrence: data.recurrence ?? null,
-            attendees: data.attendees ?? [],
+            attendees,
             reminderMinutes: data.reminderMinutes ?? null,
             customFields: data.customFields as Prisma.InputJsonValue,
           },
@@ -310,6 +343,7 @@ export function createActivitiesService(
       ifMatch?: string,
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
+      if (existing.deletedAt) throw new NotFoundError('Activity', id);
       if (ifMatch !== undefined && ifMatch !== '"' + existing.updatedAt.toISOString() + '"') {
         throw new NexusError('STALE_ACTIVITY', 'This activity changed. Refresh before editing.', 412);
       }
@@ -351,7 +385,15 @@ export function createActivitiesService(
       if (data.location !== undefined) updateData.location = data.location;
       if (data.videoLink !== undefined) updateData.videoLink = data.videoLink;
       if (data.recurrence !== undefined) updateData.recurrence = data.recurrence;
-      if (data.attendees !== undefined) updateData.attendees = data.attendees;
+      const meeting = (data.type ?? existing.type) === 'MEETING';
+      if (data.attendees !== undefined) updateData.attendees = meeting ? meetingAddresses(data.attendees) : data.attendees;
+      const changedTime = data.startDate !== undefined || data.endDate !== undefined || data.duration !== undefined;
+      if (meeting && changedTime) {
+        const start = data.startDate === undefined ? existing.startDate : data.startDate ? new Date(data.startDate) : null;
+        const end = data.endDate === undefined ? existing.endDate : data.endDate ? new Date(data.endDate) : null;
+        const minutes = scheduledMinutes(start, end);
+        if (minutes !== undefined) updateData.duration = minutes;
+      }
       if (data.reminderMinutes !== undefined)
         updateData.reminderMinutes = data.reminderMinutes;
       if (data.dealId !== undefined)
@@ -370,8 +412,47 @@ export function createActivitiesService(
         updateData.account = data.accountId
           ? { connect: { id: data.accountId } }
           : { disconnect: true };
-      if (data.customFields !== undefined)
-        updateData.customFields = data.customFields as Prisma.InputJsonValue;
+      const details = (existing.customFields ?? {}) as Record<string, unknown>;
+      if (details.siteVisit === true) {
+        if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
+          throw new BusinessRuleError('A closed visit cannot be edited or reopened.');
+        }
+        if ((data.type && data.type !== 'MEETING') || data.startDate === null || data.endDate === null ||
+            (data.location !== undefined && !data.location?.trim())) {
+          throw new BusinessRuleError('Keep the meeting type, site and schedule of the visit.');
+        }
+        if (details.visitStart && (changedTime || data.location !== undefined ||
+          (data.ownerId && data.ownerId !== existing.ownerId) || (data.status && data.status !== 'IN_PROGRESS'))) {
+          throw new BusinessRuleError('Complete the checked-in visit before changing its schedule, owner or location.');
+        }
+        if (data.status === 'COMPLETED' || data.outcome !== undefined) {
+          throw new BusinessRuleError('Use visit completion to record the outcome.');
+        }
+        if (data.customFields !== undefined) {
+          const incoming = data.customFields;
+          const fields: Record<string, unknown> = {...details, ...incoming, siteVisit:true};
+          for (const key of visitEvidence) {
+            delete fields[key];
+            if (key in details) fields[key] = details[key];
+          }
+          if (!details.visitStart && incoming.visitArrival !== undefined) {
+            const arrival = incoming.visitArrival;
+            if (data.status !== 'IN_PROGRESS' || typeof arrival !== 'string' || !arrival.trim() || arrival.length>350) {
+              throw new BusinessRuleError('Check in to an open visit with a valid location.');
+            }
+            fields.visitStart = new Date().toISOString();
+            fields.visitArrival = arrival.trim();
+          }
+          updateData.customFields = fields as Prisma.InputJsonValue;
+        }
+      } else if (data.customFields !== undefined) {
+        if (data.customFields.siteVisit === true || visitEvidence.some(key => key in data.customFields! && data.customFields![key] !== details[key])) {
+          throw new BusinessRuleError('Use visit check-in and activity completion to record evidence.');
+        }
+        updateData.customFields = { ...data.customFields,
+          ...(typeof details.completionBrief === 'string' && { completionBrief: details.completionBrief }),
+        } as Prisma.InputJsonValue;
+      }
 
       return prisma.$transaction(async tx => {
         const updated = await tx.activity.update({ where: { id, tenantId, updatedAt: existing.updatedAt }, data: updateData });
@@ -412,15 +493,24 @@ export function createActivitiesService(
       tenantId: string,
       id: string,
       outcome: string,
-      followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string }
+      followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string },
+      result?: {brief?:string;departure?:string}
     ): Promise<Activity> {
       const existing = await loadOrThrow(tenantId, id);
       if (outcome === 'CALLBACK_REQUESTED' && !followUp) {
         throw new BusinessRuleError('Schedule the requested callback when completing the task.');
       }
+      const details = (existing.customFields ?? {}) as Record<string,unknown>;
+      outcome = outcome.trim();
+      if (!outcome) throw new BusinessRuleError('An activity result is required.');
+      if (result?.departure && !details.visitStart) throw new BusinessRuleError('Check in before recording a departure.');
+      if (result?.departure && details.siteVisit !== true) throw new BusinessRuleError('Only a visit has a check-out location.');
+      if (details.siteVisit === true && (outcome === 'FULFILLED' || details.visitStart) && (!details.visitStart || !result?.departure?.trim())) {
+        throw new BusinessRuleError('A fulfilled visit needs check-in and check-out details.');
+      }
       const key = 'task-completion/' + id + '/' + followUp?.requestId;
       const fingerprint = followUp ? createHash('sha256').update(JSON.stringify([
-        followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome,
+        followUp.subject, new Date(followUp.dueDate).toISOString(), followUp.timeZone ?? null, outcome, ...(result ? [result.brief ?? null,result.departure ?? null] : []),
       ])).digest('hex') : '';
       function replay(saved: { response: Prisma.JsonValue } | null) {
         if (!saved) return false;
@@ -445,7 +535,14 @@ export function createActivitiesService(
       }
 
       const completedAt = new Date();
-      const patch = { status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt };
+      const checkedIn = details.siteVisit === true && typeof details.visitStart === 'string' ? Date.parse(details.visitStart) : NaN;
+      const patch = { ...(Number.isFinite(checkedIn) && {duration: Math.max(1, Math.ceil((completedAt.getTime() - checkedIn) / 60_000))}),
+        status: 'COMPLETED' as const, outcome, completedAt, endDate: existing.endDate ?? completedAt,
+        ...(result && {customFields:{...details,
+          ...(result.brief && {completionBrief:result.brief}),
+          ...(result.departure && {visitDeparture:result.departure,visitEnd:completedAt.toISOString()})
+        } as Prisma.InputJsonValue}),
+      };
       if (followUp) {
         // A follow-up and its source task must advance together. Check the
         // stored request identifier after a lost response or concurrent retry.

@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAuthStore } from '@/stores/auth.store';
 
-type Workspace = { id: string; name: string; slug: string; isActive: boolean; createdAt: string };
+type Workspace = { kind?: 'business_line'|'company'; id: string; name: string; slug: string; isActive: boolean; createdAt: string };
 
 export default function WorkspacePage() {
   const id = useParams<{ id?: string }>()?.id;
@@ -49,7 +49,7 @@ function Overview({ id, token }: { id?: string; token?: string | null }) {
           <>
             <h2 className="text-xl font-semibold">{workspace.name}</h2>
             <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-3 border-y border-outline-variant py-4">
-              <dt>Workspace ID</dt><dd className="break-all">{workspace.id}</dd>
+              <dt>Workspace type</dt><dd>{workspace.kind==='business_line'?'Separate business line':workspace.kind==='company'?'Independent company':'Existing workspace'}</dd>
               <dt>Slug</dt><dd>{workspace.slug}</dd>
               <dt>Status</dt><dd>{workspace.isActive ? 'Active' : 'Inactive'}</dd>
               <dt>Created</dt><dd>{new Date(workspace.createdAt).toLocaleDateString()}</dd>
@@ -58,6 +58,10 @@ function Overview({ id, token }: { id?: string; token?: string | null }) {
               <Link href="/settings/company">Company settings</Link>
               <Link href="/settings/users">Manage users</Link>
               <Link href="/settings/roles">Manage roles</Link>
+              <Link href="/settings/org-structure">Departments and levels</Link>
+              <Link href="/settings/territories">Territory assignments</Link>
+              <Link href="/settings/currencies">Reporting currency</Link>
+              <Link href="/register">Create an independent workspace</Link>
             </nav>
           </>
         )}

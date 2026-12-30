@@ -96,11 +96,11 @@ export async function registerContractsRoutes(
         { preHandler: requirePermission(PERMISSIONS.CONTRACTS.SIGN) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
+          const jwt = request.user as JwtPayload;
           const parsed = SignContractSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const contract = await contracts.signContract(
             jwt.tenantId,
             id,

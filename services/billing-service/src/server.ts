@@ -1,3 +1,4 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import {
   createService,
   globalErrorHandler,
@@ -46,6 +47,7 @@ export async function buildServer(): Promise<{
       .map((s) => s.trim()),
   });
 
+  registerReferenceRepair(app, 'billing-service', prisma);
   registerHealthRoutes(app, 'billing-service', [() => checkDatabase(prismaHealth)]);
   app.setErrorHandler(globalErrorHandler);
 

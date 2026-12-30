@@ -104,7 +104,8 @@ export class TapPaymentAdapter implements RegionalPaymentGatewayAdapter {
         Authorization: `Bearer ${secretKey}`,
       },
       timeoutMs: 15_000,
-      maxRetries: 2,
+      // The provider may already have accepted a timed-out POST. Reconcile before replay.
+      maxRetries: 0,
       circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
     });
 
@@ -138,6 +139,9 @@ export class TapPaymentAdapter implements RegionalPaymentGatewayAdapter {
     });
 
     const paymentUrl = response.transaction?.url;
+    if (response.amount == null || !amountDec.eq(response.amount) || response.currency?.toUpperCase() !== currency) {
+      throw new Error('Tap returned a different or missing charge amount or currency');
+    }
     if (!paymentUrl) {
       throw new Error('Tap Payments charge response did not include a hosted checkout URL');
     }
@@ -186,7 +190,7 @@ export class TapPaymentAdapter implements RegionalPaymentGatewayAdapter {
       throw new Error('Missing Tap Payments hashstring header');
     }
 
-    const currency = (payload.currency ?? 'SAR').toUpperCase();
+    const currency = (payload.currency ?? '').toUpperCase();
     const expectedHash = computeTapHashstring(
       {
         id: payload.id ?? '',

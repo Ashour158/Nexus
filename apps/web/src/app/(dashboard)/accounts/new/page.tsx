@@ -11,7 +11,7 @@ import { useCreateAccount } from '@/hooks/use-accounts';
 import { useAuthStore } from '@/stores/auth.store';
 import { countries, currencies, industries } from '@/lib/profile-options';
 import { Button } from '@/components/ui/button';
-import { CreateAccountSchema } from '@nexus/validation';
+import { AccountFormSchema } from '@/lib/customer-input';
 
 const control = 'mt-1 block h-10 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm text-on-surface';
 function Options({ items }: { items: { value: string; label: string }[] }) {
@@ -21,6 +21,7 @@ function Options({ items }: { items: { value: string; label: string }[] }) {
 export default function NewAccountPage() {
   const itemName = useTerm('termAccounts', 'Accounts').replace(/s$/i, '').toLowerCase();
   const router = useRouter();
+  const maySetCode = useAuthStore(s => s.roles?.includes('SUPER_ADMIN'));
   const ownerId = useAuthStore(s => s.userId);
   const canRead = useAuthStore(s=>s.hasPermission('accounts:read'));
   const [checking,setChecking]=useState(false);
@@ -46,7 +47,7 @@ export default function NewAccountPage() {
     if (create.isPending || checking) return;
     const entries = Array.from(new FormData(event.currentTarget), ([key, value]) => [key, String(value).trim()]);
     const values = Object.fromEntries(entries.filter(([, value]) => value));
-    const result = CreateAccountSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
+    const result = AccountFormSchema.safeParse({ ...values, customFields, ownerId, accountKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
     if (!result.success) {
       const issue = result.error.issues[0];
       setError([issue?.path.join('.'), issue?.message].filter(Boolean).join(' — '));
@@ -91,7 +92,7 @@ export default function NewAccountPage() {
         </select></label>
         {!person && <><label>Industry<select name="industry" className={control}><option value="">Select industry</option><Options items={industries} /></select></label>
           <label>Website<input name="website" type="url" placeholder="https://" className={control} /></label></>}
-        <label>Account code<input name="code" maxLength={100} placeholder="Leave blank for automatic numbering if configured" className={control} /></label>
+        {maySetCode && <label>Account code<input name="code" maxLength={100} placeholder="Leave blank for automatic numbering if configured" className={control} /></label>}
         <label>Email<input name="email" type="email" className={control} /></label>
         <label>Phone<input name="phone" type="tel" maxLength={30} className={control} /></label>
       </div>

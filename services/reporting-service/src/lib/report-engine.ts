@@ -178,7 +178,7 @@ export async function executeReport(
     return executeAnalyticsReport(tenantId, query, limit, offset);
   }
 
-  const crm = process.env.CRM_SERVICE_URL ?? 'http://localhost:3001';
+  const crm = (process.env.CRM_SERVICE_URL ?? 'http://localhost:3001').replace(/(?:\/api\/v1)?\/?$/, '');
 
   if (opts.serviceToken && !opts.authorization) {
     return executeReportViaServiceToken(crm, tenantId, query, limit, offset, opts.audience);
@@ -190,6 +190,7 @@ export async function executeReport(
   }
 
   const res = await fetch(`${crm}/api/v1/reports/query`, {
+    signal: AbortSignal.timeout(14000), redirect: 'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -210,16 +211,19 @@ export async function executeReport(
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`CRM report query failed: ${res.status} ${err}`);
+    if (res.status === 403 || res.status === 401) throw new NexusError('FORBIDDEN', 'Dataset access required', 403);
+    throw new NexusError('REPORT_UNAVAILABLE', 'Report source unavailable', 503);
   }
 
   const body = (await res.json()) as {
     success?: boolean;
     data?: { columns?: string[]; rows?: Record<string, unknown>[]; total?: number };
   };
-  const rows = body.data?.rows ?? [];
-  const total = body.data?.total ?? rows.length;
+  if (body.success === false || !Array.isArray(body.data?.rows) || !Number.isSafeInteger(body.data.total) || body.data.total! < body.data.rows.length) {
+    throw new NexusError('REPORT_UNAVAILABLE','Incomplete source results',503);
+  }
+  const rows = body.data.rows;
+  const total = body.data.total!;
   return { rows: projectColumns(rows, query), total };
 }
 
@@ -351,8 +355,10 @@ async function executeReportViaServiceToken(
     },
   });
 
-  const rows = body.data?.rows ?? [];
-  return { rows: projectColumns(rows, query), total: body.data?.total ?? rows.length };
+  if (!Array.isArray(body?.data?.rows) || !Number.isSafeInteger(body.data.total) || body.data.total! < body.data.rows.length) {
+    throw new NexusError('REPORT_UNAVAILABLE','Scheduled source results incomplete',503);
+  }
+  return { rows: projectColumns(body.data.rows, query), total: body.data.total! };
 }
 
 function applyFiltersInMemory(

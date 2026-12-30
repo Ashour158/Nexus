@@ -1,5 +1,6 @@
 'use client';
 import { memberLabel } from '@/lib/member-label';
+import { recordUnavailable } from '@/lib/finance-read';
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import { RecordFields } from '@/components/crm/record-fields';
@@ -45,6 +46,7 @@ import {
   useUpdateContact,
   type ContactListFilters,
 } from '@/hooks/use-contacts';
+import { useRouter } from 'next/navigation';
 import { useUsers } from '@/hooks/use-users';
 import { useAccounts } from '@/hooks/use-accounts';
 import { ExportButton } from '@/components/export/ExportButton';
@@ -138,7 +140,6 @@ export default function ContactsPage(): ReactElement {
   const uiLabel = useWorkspaceLabel();
   const pluralName = useTerm('termContacts', 'Contacts');
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const currentUserId = useAuthStore((s) => s.userId);
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [search, setSearch] = useState('');
@@ -160,12 +161,22 @@ export default function ContactsPage(): ReactElement {
     page,
     limit: 25,
   });
+  const eligibleOwners = useUsers({ limit: 200, forContact: true });
   const usersQuery = useUsers({ limit: 200 });
   const accountsQuery = useAccounts({ limit: 200 });
   const creating = useRef(false);
   const createContact = useCreateContact();
   const updateContact = useUpdateContact();
   const deleteContact = useDeleteContact();
+  const accessChanged = recordUnavailable(updateContact.error);
+  useEffect(() => {
+    if (!accessChanged) return;
+    setActive(null);
+    setDrawerMode(null);
+    setDraft(EMPTY_DRAFT);
+    setFieldErrors({});
+    setSelectedIds([]);
+  }, [accessChanged]);
 
   const contacts = useMemo(() => contactsQuery.data?.data ?? [], [contactsQuery.data?.data]);
   const visibleIds = useMemo(() => new Set(contacts.map(row => row.id)), [contacts]);
@@ -254,17 +265,14 @@ export default function ContactsPage(): ReactElement {
       notify.error('Validation error', result.error.issues[0]?.message);
       return;
     }
-    await updateContact.mutateAsync({ id, data: result.data });
+    const row = contacts.find(contact => contact.id === id);
+    await updateContact.mutateAsync({ id, data: result.data, revision: row && String(row.updatedAt) });
   }
   const canDelete = hasPermission('contacts:delete');
 
+  const router = useRouter();
   function openCreate() {
-    // Default the owner to the signed-in user so creation isn't blocked by an
-    // empty required Owner field (mirrors the lead-intake form).
-    setDraft({ ...EMPTY_DRAFT, ownerId: currentUserId ?? '' });
-    setActive(null);
-    setFieldErrors({});
-    setDrawerMode('new');
+    router.push('/contacts/new');
   }
 
   function openEdit(contact: Contact) {
@@ -376,8 +384,12 @@ export default function ContactsPage(): ReactElement {
 
     if (drawerMode === 'edit' && active) {
       updateContact.mutate(
-        { id: active.id, data: mutationPayload },
-        { onSuccess: () => setDrawerMode(null) }
+        { id: active.id, data: mutationPayload, revision: String(active.updatedAt) },
+        { onSuccess: () => {
+          setDrawerMode(null);
+          setActive(null);
+          setDraft(EMPTY_DRAFT);
+        } }
       );
     } else {
       if (!accountId || !ownerId) {
@@ -405,6 +417,12 @@ export default function ContactsPage(): ReactElement {
 
   return (
     <CRMModuleShell className="space-y-6">
+      {accessChanged && <div role="alert" className="rounded-lg border border-outline-variant bg-surface p-4 text-sm">
+        {uiLabel("Contact access changed. The owner or sharing permissions may have changed. Your edit was not saved.")}
+        <button type="button" onClick={() => updateContact.reset()} className="ms-3 text-primary underline">
+          {uiLabel("Dismiss")}
+        </button>
+      </div>}
       <CRMPageHeader
         eyebrow={uiLabel("Relationships")}
         icon={Users}
@@ -660,7 +678,7 @@ export default function ContactsPage(): ReactElement {
                         <div className="flex h-6 w-6 items-center justify-center rounded-full bg-inverse-surface text-[10px] font-bold text-inverse-on-surface">
                           {(ownerMap.get(contact.ownerId) ?? 'NX').slice(0, 2).toUpperCase()}
                         </div>
-                        <span className="text-sm text-on-surface-variant">{ownerMap.get(contact.ownerId) ?? contact.ownerId}</span>
+                        <span className="text-sm text-on-surface-variant">{ownerMap.get(contact.ownerId) ?? 'Assigned teammate'}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -736,7 +754,9 @@ export default function ContactsPage(): ReactElement {
         <ContactFormPanel
           mode={drawerMode}
           draft={draft}
-          users={users}
+          users={(eligibleOwners.data?.data ?? []).concat(users.filter(user =>
+            user.id === active?.ownerId && !eligibleOwners.data?.data?.some(candidate => candidate.id === user.id)
+          ))}
           accounts={accounts.map((account) => ({ id: account.id, name: account.name }))}
           requiredFields={requiredFields}
           fieldErrors={fieldErrors}
@@ -753,7 +773,7 @@ export default function ContactsPage(): ReactElement {
         selectedIds={selectedIds}
         onClear={() => setSelectedIds([])}
         queryKey={[...contactKeys.lists()]}
-        ownerOptions={users.map((u) => ({ id: u.id, name: memberLabel(u) }))}
+        ownerOptions={users.filter(u=>u.isActive).map((u) => ({ id: u.id, name: memberLabel(u) }))}
       />
       {ConfirmDialog}
     </CRMModuleShell>

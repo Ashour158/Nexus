@@ -139,6 +139,8 @@ export async function registerTenantsRoutes(app: FastifyInstance, prisma: AuthPr
         // A generic settings replacement must never clear or overwrite setup.
         const settings = parsed.data.settings && { ...parsed.data.settings };
         if (settings) {
+          delete settings.workspaceKind;
+          if (current.workspaceKind !== undefined) settings.workspaceKind = current.workspaceKind;
           delete settings.workspace;
           if (current.workspace !== undefined) settings.workspace = current.workspace;
           delete settings.setupDismissals;

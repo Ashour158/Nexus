@@ -41,6 +41,19 @@ function orderDay(items: Work[], now: Date) {
     .map(row => row.item);
 }
 
+// Scope the drawer to the selected, still-authorized item. Switching items
+// or losing approval rights must discard an open review, even if access returns.
+function AgendaReview({ requestId, userId }: { requestId: string; userId: string }) {
+  const ar = useContext(NavigationLocale) === 'ar';
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="p-4 text-primary" onClick={() => setOpen(true)}>
+      {ar ? 'مراجعة الطلب' : 'Review request'}
+    </button>
+    {open && <ApprovalDetailDrawer requestId={requestId} currentUserId={userId} isAdmin={false} onClose={() => setOpen(false)} />}
+  </>;
+}
+
 function TaskHandoff({ task, disabled, assign }: {
   task: Activity; disabled: boolean; assign: (owner: string) => void;
 }) {
@@ -150,7 +163,6 @@ export function MyDay({ today: dealToday, workingDays, userId, now, stages, curr
   const late = open.filter(t => t.dueDate && dueDay(t) < today).length;
   const due = open.filter(t => t.dueDate && dueDay(t) === today).length;
   const ar = useContext(NavigationLocale) === 'ar';
-  const [review, setReview] = useState('');
   const kinds = ar
     ? { task: 'مهمة', meeting: 'اجتماع', call: 'مكالمة', step: 'خطوة متابعة', reply: 'رد غير مقروء', approval: 'طلب موافقة', lead: 'تأخر التواصل الأول', deal: 'إغلاق الصفقة' }
     : { task: 'Task', meeting: 'Meeting', call: 'Call', step: 'Cadence', reply: 'Unread reply', approval: 'Approval', lead: 'First touch overdue', deal: 'Deal close' };
@@ -335,10 +347,7 @@ export function MyDay({ today: dealToday, workingDays, userId, now, stages, curr
                 <Link className="end p-2 text-primary" href={extra.href} aria-label={uiLabel("Open original")}><ArrowUpRight size={18} /></Link>
               </div>
               {extra.detail && <p className="message">{extra.detail}</p>}
-              {extra.approvalId ? <>
-                <button className="p-4 text-primary" onClick={() => setReview(extra.approvalId!)}>{ar ? 'مراجعة الطلب' : 'Review request'}</button>
-                {review === extra.approvalId && <ApprovalDetailDrawer requestId={review} currentUserId={userId} isAdmin={false} onClose={() => setReview('')} />}
-              </> : <OutreachActions target={extra.target} />}
+              {extra.approvalId ? <AgendaReview requestId={extra.approvalId} userId={userId} /> : <OutreachActions target={extra.target} />}
             </>}
         </section>}
         {active && (

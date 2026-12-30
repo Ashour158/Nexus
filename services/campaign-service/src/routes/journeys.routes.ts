@@ -43,7 +43,8 @@ export async function registerJourneysRoutes(
 
   app.post('/api/v1/marketing/journeys/:id/launch', { preHandler: requirePermission(PERMISSIONS.CAMPAIGNS.UPDATE) }, async (request, reply) => {
     const { id } = Id.parse(request.params);
-    const data = await journeys.launch(tenantOf(request), id);
+    const { evaluatedAt } = z.object({ evaluatedAt: z.string().datetime().optional() }).parse(request.body ?? {});
+    const data = await journeys.launch(tenantOf(request), id, evaluatedAt);
     return reply.send({ success: true, data });
   });
 

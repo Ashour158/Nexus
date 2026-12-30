@@ -50,6 +50,8 @@ export async function createSchedule(
         'Only an unsent, active draft can have a new payment schedule.');
       check(!document.approvalStatus && !document.approvedAt && !pricing.approvalRequestId && !pricing.approvedDecision,
         'Create a new draft revision before changing reviewed payment terms.');
+      check(!await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: document.id } }),
+        'Service estimates require completion approval. Invoice the released service order.');
     }
     const orderId = order ? id : null;
     const quoteId = 'quoteId' in document ? document.quoteId : id;

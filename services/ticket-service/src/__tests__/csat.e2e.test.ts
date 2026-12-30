@@ -37,7 +37,12 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
   beforeEach(async () => {
     await resetTicketDb(ctx.prisma);
     ctx.producer.published.length = 0;
+
   });
+
+  async function eventsOfType(eventType: string) {
+    return ctx.prisma.outboxMessage.findMany({ where: { eventType }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  }
 
   async function createTicket(overrides: Record<string, unknown> = {}) {
     const response = await ctx.app.inject({
@@ -97,7 +102,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     expect(beforeResponse.json().data).toMatchObject({sent:0, pending:1, responded:0});
     expect(survey).not.toHaveProperty('token');
     expect(survey).not.toHaveProperty('requesterEmail');
-    const customerToken = (ctx.producer.eventsOfType('ticket.csat.requested')[0].payload as {token:string}).token;
+    const customerToken = ((await eventsOfType('ticket.csat.requested'))[0].payload as {token:string}).token;
     expect(customerToken).toMatch(/^[A-Za-z0-9_-]{40,}$/);
 
     // 2. The customer answers with no account at all: no Authorization header.
@@ -151,7 +156,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     const types = (history.json().data as Array<{ type: string }>).map((row) => row.type);
     expect(types).toContain('csat_requested');
 
-    const events = ctx.producer.eventsOfType('ticket.csat.requested');
+    const events = (await eventsOfType('ticket.csat.requested'));
     expect(events).toHaveLength(1);
     expect(events[0].payload).toMatchObject({
       ticketId: ticket.id,
@@ -171,7 +176,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     ).json().data;
 
     expect(survey).not.toHaveProperty('token');
-    const customerToken = (ctx.producer.eventsOfType('ticket.csat.requested')[0].payload as {token:string}).token;
+    const customerToken = ((await eventsOfType('ticket.csat.requested'))[0].payload as {token:string}).token;
     // Out of range: rejected before anything is stored.
     const bad = await ctx.app.inject({
       method: 'POST',
@@ -214,7 +219,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     });
     const expired = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${(ctx.producer.eventsOfType('ticket.csat.requested')[1].payload as {token:string}).token}`,
+      url: `/api/v1/csat/respond/${((await eventsOfType('ticket.csat.requested'))[1].payload as {token:string}).token}`,
       payload: { score: 3 },
     });
     expect(expired.statusCode).toBe(410);
@@ -267,8 +272,8 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
         disposition:'DUPLICATE',resolution:'Superseded ticket'},
     });
     expect(result.statusCode).toBe(409);
-    expect(ctx.producer.eventsOfType('ticket.status_changed')).toHaveLength(0);
-    expect(ctx.producer.eventsOfType('ticket.csat.requested')).toHaveLength(0);
+    expect((await eventsOfType('ticket.status_changed'))).toHaveLength(0);
+    expect((await eventsOfType('ticket.csat.requested'))).toHaveLength(0);
     const unchanged = await ctx.app.inject({
       method:'GET', url:`/api/v1/tickets/${ticket.id}`, headers:authHeader(ctx.app),
     });
@@ -283,7 +288,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     });
     expect((await finish('ANSWERED')).statusCode).toBe(422);
     expect((await finish('DUPLICATE')).statusCode).toBe(200);
-    expect(ctx.producer.eventsOfType('ticket.csat.requested')).toHaveLength(0);
+    expect((await eventsOfType('ticket.csat.requested'))).toHaveLength(0);
     expect(await ctx.prisma.csatSurvey.count({ where: { ticketId: ticket.id } })).toBe(0);
   });
 

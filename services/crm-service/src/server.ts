@@ -1,10 +1,11 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import { registerSetupAudit } from '@nexus/service-utils';
 import { weeklySampler } from './lib/weekly-pipeline.js';
 import { createService, globalErrorHandler, registerHealthRoutes, requireEnv, optionalEnv, checkDatabase } from '@nexus/service-utils';
 import { PrismaClient } from '../../../node_modules/.prisma/crm-client/index.js';
 import { buildDatabaseUrl } from '@nexus/service-utils/db';
 import { createCrmPrisma } from './prisma.js';
-import { createTenantScopedClient, enterTenantScope } from '@nexus/service-utils';
+import { isTenantScopedClient, rawClientOf, enterTenantScope } from '@nexus/service-utils';
 import { recordSharingGuard } from './lib/record-sharing-guard.js';
 import { registerAllRoutes } from './routes/index.js';
 import { registerGraphQL } from './graphql/index.js';
@@ -25,17 +26,18 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   });
   const producer = new NexusProducer('crm-service');
   const prisma = createCrmPrisma();
-  /**
-   * Request-path client: every query runs inside a transaction that binds
-   * `app.current_tenant_id`, so the Postgres policies have something to match.
-   * The consumers and pollers below keep the raw client on purpose — they are
-   * cross-tenant by design and declare it with runCrossTenant.
-   */
-  const scopedPrisma = createTenantScopedClient(prisma);
+  // createCrmPrisma already wraps the extension stack in the tenant proxy.
+  // A second wrapper prevents jobs from discovering tenants without a session.
+  // Only the tenant-ID discovery functions unwrap it. Record reads stay scoped.
+  if (!isTenantScopedClient(prisma) || isTenantScopedClient(rawClientOf(prisma))) {
+    throw new Error('CRM requires exactly one tenant scope around its Prisma client');
+  }
+  const scopedPrisma = prisma;
   const env = requireEnv(['DATABASE_URL', 'JWT_SECRET']);
   const jwtSecret = env.JWT_SECRET;
 
   const app = await createService({
+    publicPrefixes: ['/api/v1/desk-bridge/command'],
     name: 'crm-service',
     port: Number(optionalEnv('PORT', '3001')),
     jwtSecret,
@@ -45,6 +47,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; prismaHealt
   });
 
   registerSetupAudit(app, scopedPrisma);
+  registerReferenceRepair(app, 'crm-service', scopedPrisma);
   registerHealthRoutes(app, 'crm-service', [() => checkDatabase(prismaHealth)]);
   app.setErrorHandler(globalErrorHandler);
   // Rate limiting is provided once by createService() (shared, JWT-keyed per

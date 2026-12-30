@@ -26,8 +26,14 @@ async function forward(request: NextRequest, context: Context) {
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
+    const headers = new Headers({ 'Cache-Control': 'no-store' });
+    if (result.status === 429) {
+      const delay = result.headers.get('retry-after') ?? result.headers.get('retry-after-strict');
+      if (delay && (/^\d+$/.test(delay) || Number.isFinite(Date.parse(delay)))) headers.set('Retry-After', delay);
+      return NextResponse.json({ success: false, error: 'Too many sign-in attempts.' }, { status: 429, headers });
+    }
     return NextResponse.json(await result.json(), {
-      status: result.status, headers: { 'Cache-Control': 'no-store' },
+      status: result.status, headers,
     });
   } catch {
     return NextResponse.json({ success: false, error: 'Sign-in service unavailable. Please retry.' }, { status: 503 });

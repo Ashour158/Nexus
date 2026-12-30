@@ -1,4 +1,4 @@
-import { guardOrderRecord } from '../lib/order-access.js';
+import { guardOrderRecord, commercialScope } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -13,25 +13,25 @@ import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 
 const RFQSchema = z.object({
-  title: z.string().min(1),
+  title: z.string().trim().min(1).max(256),
   dealId: z.string().cuid(),
   accountId: z.string().cuid(),
   contactId: z.string().cuid().optional(),
-  currency: z.string().optional(),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional(),
   requiredByDate: z.coerce.date().optional(),
   lineItems: z.array(z.object({
     productId: z.string().min(1),
     quantity: z.number().positive(),
     unitPrice: z.number().nonnegative().optional(),
     listPrice: z.number().nonnegative().optional(),
-  }).passthrough()).min(1),
+  }).passthrough()).min(1).max(500),
   internalNotes: z.string().optional(),
 });
 
 const RFQResponseSchema = z.record(z.string(), z.unknown()).default({});
 
 const RFQReasonSchema = z.object({
-  reason: z.string().min(1),
+  reason: z.string().trim().min(1).max(4000),
 });
 
 export async function registerRFQRoutes(
@@ -84,8 +84,12 @@ export async function registerRFQRoutes(
     async (r) => {
       r.get('/rfqs', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt));
-        return reply.send({ success: true, data: rows });
+        const filters = RFQSchema.pick({ accountId: true, dealId: true, contactId: true }).partial().parse(request.query);
+        const { owners, hierarchyUnavailable } = await commercialScope(jwt, PERMISSIONS.QUOTES.READ);
+        const rows = await commercial.listRfqs(engineContextFromJwt(request.id, jwt), filters, owners);
+        const team = hierarchyUnavailable ? 'unavailable' : owners?.length === 1 &&
+          jwt.permissions?.includes('deals:read:team') ? 'empty' : undefined;
+        return reply.header('cache-control', 'private, no-store').send({ success: true, data: rows, team });
       });
 
       r.post('/rfqs', { preHandler: requirePermission(PERMISSIONS.QUOTES.CREATE) }, async (request, reply) => {
@@ -98,6 +102,7 @@ export async function registerRFQRoutes(
       r.get('/rfqs/:id', { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ, 'rfq');
         const row = await commercial.getRfq(engineContextFromJwt(request.id, jwt), id);
         const history = await prisma.cpqTransitionLedger.findMany({
           where: { tenantId: jwt.tenantId, entity: 'rfq', entityId: id, status: 'SUCCEEDED' },
@@ -114,6 +119,7 @@ export async function registerRFQRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = RFQSchema.partial().parse(request.body);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.updateRfq(engineContextFromJwt(request.id, jwt), id, parsed);
         return reply.send({ success: true, data: row });
       });
@@ -121,6 +127,7 @@ export async function registerRFQRoutes(
       r.delete('/rfqs/:id', { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.deleteRfq(engineContextFromJwt(request.id, jwt), id);
         return reply.send({ success: true, data: row });
       });
@@ -128,6 +135,7 @@ export async function registerRFQRoutes(
       r.post('/rfqs/:id/send', { preHandler: requirePermission(PERMISSIONS.QUOTES.SEND) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.SEND, 'rfq');
         const row = await commercial.sendRfq(engineContextFromJwt(request.id, jwt), id, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });
@@ -135,6 +143,7 @@ export async function registerRFQRoutes(
       r.post('/rfqs/:id/review', { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.startRfqReview(engineContextFromJwt(request.id, jwt), id, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });
@@ -143,6 +152,7 @@ export async function registerRFQRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const { reason } = RFQReasonSchema.parse(request.body);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.returnRfqForChanges(engineContextFromJwt(request.id, jwt), id, reason, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });
@@ -151,6 +161,7 @@ export async function registerRFQRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const parsed = RFQResponseSchema.parse(request.body);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.recordRfqResponse(engineContextFromJwt(request.id, jwt), id, parsed, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });
@@ -158,6 +169,7 @@ export async function registerRFQRoutes(
       r.post('/rfqs/:id/ready', { preHandler: requirePermission(PERMISSIONS.QUOTES.UPDATE) }, async (request, reply) => {
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.markRfqReadyForQuote(engineContextFromJwt(request.id, jwt), id, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });
@@ -166,6 +178,7 @@ export async function registerRFQRoutes(
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
         const { reason } = RFQReasonSchema.parse(request.body);
         const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE, 'rfq');
         const row = await commercial.cancelRfq(engineContextFromJwt(request.id, jwt), id, reason, transitionMeta(request));
         return reply.send({ success: true, data: row });
       });

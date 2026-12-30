@@ -1,3 +1,5 @@
+import { RecordDealPatch } from '../lib/record-patch.js';
+import { checkLegacyRenewal, renewalDealSchema } from '../lib/desk-renewal.js';
 import { ratesService } from '../lib/currency.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { requireEditableInput } from '../lib/write-guards.js';
@@ -17,14 +19,12 @@ import {
 import type { NexusProducer } from '@nexus/kafka';
 import {
   AddDealContactSchema,
-  CreateDealSchema,
   DealListQuerySchema,
   IdParamSchema,
   MarkDealLostSchema,
   MeddicicDataSchema,
   MoveDealStageSchema,
   PaginationSchema,
-  UpdateDealSchema,
 } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -530,11 +530,12 @@ export async function registerDealsRoutes(
         '/deals',
         { preHandler: requirePermission(PERMISSIONS.DEALS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateDealSchema.safeParse(request.body);
+          const parsed = renewalDealSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await checkLegacyRenewal(prisma, request, parsed.data.accountId, parsed.data.ownerId);
           await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
           // Assignment Rules (opt-in): when the caller did NOT explicitly supply
           // an ownerId and an active rule assigns one, auto-assign. An explicitly
@@ -1074,7 +1075,7 @@ export async function registerDealsRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateDealSchema.safeParse(request.body);
+          const parsed = RecordDealPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -1171,7 +1172,7 @@ export async function registerDealsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

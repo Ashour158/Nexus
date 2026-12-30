@@ -14,11 +14,13 @@ const descriptions: Record<string,string> = {
 
 export function RfqReview({ rfq }: { rfq: RFQ }) {
   const [note, setNote] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const [reason, setReason] = useState('');
   const [items, setItems] = useState(rfq.lineItems ?? []);
   const qc = useQueryClient();
   const canEdit = useAuthStore(s => s.hasPermission('quotes:update'));
   const change = useMutation({
-    mutationFn: async (action: 'review' | 'return' | 'respond' | 'revise') => {
+    mutationFn: async (action: 'review' | 'return' | 'respond' | 'revise' | 'ready' | 'cancel') => {
       const path = '/rfqs/' + rfq.id;
       if (action === 'revise') {
         await apiClients.finance.patch(path, {
@@ -26,11 +28,17 @@ export function RfqReview({ rfq }: { rfq: RFQ }) {
           internalNotes: [rfq.internalNotes, 'Revision · ' + note.trim()].filter(Boolean).join('\n'),
         });
       } else {
-        await apiClients.finance.post(path + '/' + action, action === 'return' ? { reason: note.trim() }
+        await apiClients.finance.post(path + '/' + action, action === 'cancel' ? { reason: reason.trim() }
+          : action === 'return' ? { reason: note.trim() }
           : action === 'respond' ? { summary: note.trim() } : {});
       }
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['rfqs'] }),
+    onSuccess: () => {
+      setCancelling(false);
+      setReason('');
+      setNote('');
+      return qc.invalidateQueries({ queryKey: ['rfqs'] });
+    },
   });
   const draft = rfq.status === 'DRAFT';
   const review = rfq.status === 'REVIEWING';
@@ -58,6 +66,21 @@ export function RfqReview({ rfq }: { rfq: RFQ }) {
             <Button disabled={!note.trim()} onClick={() => change.mutate('respond')}>Record response</Button></>}
       </div>
     </fieldset>}
+    {canEdit && review && <Button variant="secondary" disabled={change.isPending || !!note.trim()}
+      onClick={() => change.mutate('ready')}>Mark ready without supplier response</Button>}
+    {canEdit && ['DRAFT', 'SENT', 'REVIEWING', 'RESPONDED'].includes(rfq.status) && (
+      cancelling ? <fieldset className="space-y-2" disabled={change.isPending}>
+        <label className="block text-sm">Cancellation reason
+          <textarea className="block w-full rounded border p-2" maxLength={4000} value={reason}
+            onChange={event => setReason(event.target.value)}/>
+        </label>
+        <p>Cancelled requests cannot be submitted or converted into quotes.</p>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => { setCancelling(false); setReason(''); }}>Keep request</Button>
+          <Button disabled={!reason.trim()} onClick={() => change.mutate('cancel')}>Confirm cancellation</Button>
+        </div>
+      </fieldset> : <Button variant="secondary" disabled={change.isPending} onClick={() => setCancelling(true)}>Cancel request</Button>
+    )}
     {change.error && <p role="alert">{change.error.message}</p>}
   </section>;
 }

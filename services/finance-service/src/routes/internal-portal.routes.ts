@@ -550,18 +550,49 @@ export async function registerInternalPortalRoutes(
           });
           if (pending.length > 1) return reply.code(409).send({ success: false, error: 'Reconcile duplicate envelopes' });
           if (pending[0]) {
-            await commercial.updateQuoteSignature(ctx, pending[0].id, { status: 'SIGNED' }, {}, buyer.data);
+            // A rolled-back signature leaves the envelope open. Reuse the key
+            // while work is in flight and advance it only after a known failure.
+            const key = `portal:${pending[0].id}:${existing.version}:sign:`;
+            const failures = await prisma.cpqTransitionLedger.count({
+              where: { tenantId, entity: 'quote', entityId: id, action: 'MARK_SIGNED',
+                status: 'FAILED', idempotencyKey: { startsWith: key } },
+            });
+            await commercial.updateQuoteSignature(ctx, pending[0].id, { status: 'SIGNED' }, { idempotencyKey: key + failures }, buyer.data);
             status = 'ACCEPTED';
           } else {
             const accepted = await commercial.acceptQuote(ctx, id, { expectedQuoteVersion: buyer.data.version });
             status = String((accepted as { status?: unknown }).status ?? 'ACCEPTED');
           }
         }
-        // 2) convert-to-order (ACCEPTED → CONVERTED)
-        let order: { id?: unknown; orderNumber?: unknown } | null = null;
+        // A delayed checkout or retry can race the order automation. Only
+        // return a non-cancelled order belonging to this buyer and revision.
+        const findOrder = async (revision: number) => prisma.salesOrder.findFirst({
+          where: {
+            tenantId, quoteId: id, accountId: buyer.data.accountId, contactId: buyer.data.contactId,
+            status: { not: 'CANCELLED' },
+            customFields: { path: ['sourceQuoteVersion'], equals: revision },
+          },
+          select: { id: true, orderNumber: true },
+        });
+        let order;
         if (status === 'ACCEPTED') {
-          order = (await commercial.convertQuoteToOrder(ctx, id, { expectedQuoteVersion: acceptedVersion })) as { id?: unknown; orderNumber?: unknown };
+          const key = `portal:${id}:${acceptedVersion}:convert:`;
+          const failures = await prisma.cpqTransitionLedger.count({
+            where: { tenantId, entity: 'quote', entityId: id, action: 'CONVERT_TO_ORDER',
+              status: 'FAILED', idempotencyKey: { startsWith: key } },
+          });
+          try {
+            order = await commercial.convertQuoteToOrder(ctx, id, {
+              expectedQuoteVersion: acceptedVersion, idempotencyKey: key + failures,
+            });
+          } catch (error) {
+            order = await findOrder(acceptedVersion);
+            if (!order) throw error;
+          }
           status = 'CONVERTED';
+        } else {
+          order = await findOrder(existing.version - 1);
+          if (!order) return reply.code(409).send({ success: false, error: 'No active order for this revision' });
         }
 
         return reply.send({
@@ -569,8 +600,8 @@ export async function registerInternalPortalRoutes(
           data: {
             quoteId: id,
             status,
-            orderId: order?.id ?? null,
-            orderNumber: order?.orderNumber ?? null,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
           },
         });
       });

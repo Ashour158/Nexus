@@ -128,9 +128,9 @@ export function createReportsService(prisma: ReportingPrisma) {
       return SYSTEM_TEMPLATES.filter((tpl) => !category || tpl.category === category);
     },
 
-    async listCustomReports(tenantId: string, category?: string) {
+    async listCustomReports(tenantId: string, ownerId:string, category?: string) {
       return prisma.reportDefinition.findMany({
-        where: { tenantId, category },
+        where: { tenantId, category, OR:[{ownerId},{isShared:true}] },
         orderBy: { updatedAt: 'desc' },
       });
     },
@@ -156,8 +156,8 @@ export function createReportsService(prisma: ReportingPrisma) {
       return prisma.reportDefinition.findFirst({ where: { tenantId, id: reportId } });
     },
 
-    async deleteReport(tenantId: string, reportId: string) {
-      return prisma.reportDefinition.deleteMany({ where: { tenantId, id: reportId } });
+    async deleteReport(tenantId: string, reportId: string, ownerId:string) {
+      return prisma.reportDefinition.deleteMany({ where: { tenantId, id: reportId,ownerId } });
     },
 
     async runReport(tenantId: string, reportId: string, params: Record<string, unknown>, actor: Actor) {
@@ -197,15 +197,15 @@ export function createReportsService(prisma: ReportingPrisma) {
       });
     },
 
-    async listSchedules(tenantId: string, reportId: string) {
+    async listSchedules(tenantId: string, reportId: string, ownerId:string) {
       return prisma.definitionReportSchedule.findMany({
-        where: { tenantId, reportId },
+        where: { tenantId, reportId, report:{ownerId,tenantId} },
         orderBy: { createdAt: 'desc' },
       });
     },
 
-    async deleteSchedule(tenantId: string, scheduleId: string) {
-      return prisma.definitionReportSchedule.deleteMany({ where: { tenantId, id: scheduleId } });
+    async deleteSchedule(tenantId: string, scheduleId: string, ownerId:string) {
+      return prisma.definitionReportSchedule.deleteMany({ where: { tenantId, id: scheduleId, report:{ownerId,tenantId} } });
     },
 
     /**

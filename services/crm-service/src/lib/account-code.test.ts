@@ -26,7 +26,9 @@ describe('account numbers', () => {
     expect(request).toHaveBeenCalledWith('https://metadata.test/api/v1/internal/codes/ACCOUNT/allocate',
       expect.objectContaining({ headers: expect.objectContaining({ 'x-tenant-id': 't' }),
         body: JSON.stringify({ tenantId: 't', category: 'Healthcare' }) }));
-    expect(findFirst).toHaveBeenCalledWith({ where: { tenantId: 't', code: 'A-1' }, select: { id: true } });
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { tenantId: 't', deletedAt: {}, code: { equals: 'A-1', mode: 'insensitive' } }, select: { id: true },
+    });
   });
 
   it('allows ordinary creation without inventing numbers when configuration or metadata is absent', async () => {

@@ -1,16 +1,29 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { useState } from 'react';
 import { Download, FileJson, Upload } from 'lucide-react';
 import { notify } from '@/lib/toast';
 import { useBff } from '@/lib/use-bff';
 import { PrimaryButton, SetupHeader } from '@/components/settings/setup-ui';
 
+type Preview = {
+  mode: 'DRY_RUN' | 'APPLY';
+  totals: {created:number;updated:number;skipped:number};
+  diff: Record<string,{create:string[];update:string[];skip:string[]}>;
+};
+
 export default function ConfigExportImportPage() {
+  const viewer = useAuthStore(s=>[s.userId,s.tenantId].join('/'));
+  return <WorkspaceFiles key={viewer}/>;
+}
+
+function WorkspaceFiles() {
+  const writable=useAuthStore(s=>s.hasPermission('settings:update'));
   const { get, post } = useBff();
   const [exporting, setExporting] = useState(false);
-  const [bundleText, setBundleText] = useState('');
-  const [preview, setPreview] = useState<unknown | null>(null);
+  const [bundle, setBundle] = useState<Record<string,unknown> | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
 
   const doExport = async () => {
@@ -31,88 +44,82 @@ export default function ConfigExportImportPage() {
     notify.success('Configuration exported');
   };
 
-  const parseBundle = (): Record<string, unknown> | null => {
+  async function readFile(file?:File) {
+    setBundle(null);
+    setPreview(null);
+    if(!file)return;
+    setBusy(true);
     try {
-      const parsed = JSON.parse(bundleText);
-      if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
-      return parsed as Record<string, unknown>;
+      const value = JSON.parse(await file.text());
+      if(typeof value?.version !== 'string' || value.version.split('.')[0] !== '1' ||
+         !value.entities || Array.isArray(value.entities) || typeof value.entities !== 'object' ||
+         !Object.values(value.entities).every(Array.isArray)) throw Error();
+      setBundle(value);
     } catch {
-      notify.error('Bundle is not valid JSON');
-      return null;
-    }
-  };
+      notify.error('Choose an unmodified configuration file exported from Nexus.');
+    } finally { setBusy(false); }
+  }
 
   const runImport = async (mode: 'DRY_RUN' | 'APPLY') => {
-    const bundle = parseBundle();
-    if (!bundle) return;
+    if (!writable || busy || !bundle || (mode==='APPLY' && preview?.mode!=='DRY_RUN')) return;
     setBusy(true);
-    const res = await post('/bff/metadata/config/import', { bundle, mode, conflict: 'SKIP' });
-    setBusy(false);
-    if (!res.ok) return notify.error('Import failed', res.error);
-    setPreview(res.data);
-    notify.success(mode === 'DRY_RUN' ? 'Dry run complete — review the diff below' : 'Configuration imported');
+    setPreview(null);
+    try {
+      const res = await post<Preview>('/bff/metadata/config/import', { bundle, mode, conflict: 'SKIP' });
+      if (!res.ok || !res.data?.totals || !res.data.diff || res.data.mode!==mode) {
+        notify.error('Could not confirm the import. Review the configuration and preview again.', res.error);
+        return;
+      }
+      setPreview(res.data);
+      notify.success(mode === 'DRY_RUN' ? 'Review the changes below before applying them.' : 'Configuration imported');
+    } finally {setBusy(false);}
   };
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
       <SetupHeader
         icon={FileJson}
-        title="Config Export / Import"
-        description="Move your low-code customization (fields, modules, layouts, picklists, validation rules) between environments as a JSON bundle."
+        title="Move workspace settings"
+        description="Copy fields, modules, layouts, picklists and validation rules between workspaces."
       />
 
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-1 text-lg font-semibold text-on-surface">Export</h2>
         <p className="mb-4 text-sm text-on-surface-variant">
-          Download this workspace&apos;s customization bundle as a JSON file.
+          Download this workspace&apos;s configuration to use as the import file.
         </p>
         <PrimaryButton onClick={doExport} disabled={exporting}>
           <Download className="h-4 w-4" aria-hidden /> {exporting ? 'Exporting…' : 'Export configuration'}
         </PrimaryButton>
       </section>
 
-      <section className="space-y-4 rounded-xl border border-outline-variant bg-surface p-5">
-        <div>
-          <h2 className="text-lg font-semibold text-on-surface">Import</h2>
-          <p className="text-sm text-on-surface-variant">
-            Paste a bundle, run a dry run to preview the diff, then apply. Import always rebinds to this workspace.
-          </p>
-        </div>
-        <div>
-          <label htmlFor="cfg-bundle" className="mb-1 block text-sm font-medium text-on-surface">
-            Configuration bundle (JSON)
-          </label>
-          <textarea
-            id="cfg-bundle"
-            value={bundleText}
-            onChange={(e) => setBundleText(e.target.value)}
-            rows={10}
-            placeholder='{ "version": "1.0", "globalPicklistSets": [], ... }'
-            className="w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 font-mono text-xs text-on-surface placeholder:text-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          />
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={() => runImport('DRY_RUN')}
-            disabled={busy || !bundleText.trim()}
-            className="flex items-center gap-1.5 rounded-lg border border-outline-variant bg-surface px-4 py-2 text-sm font-medium text-on-surface transition-colors hover:bg-surface-container-low focus:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
-          >
-            <FileJson className="h-4 w-4" aria-hidden /> Dry run (preview)
-          </button>
-          <PrimaryButton onClick={() => runImport('APPLY')} disabled={busy || !bundleText.trim()}>
-            <Upload className="h-4 w-4" aria-hidden /> {busy ? 'Working…' : 'Apply import'}
-          </PrimaryButton>
-        </div>
-        {preview !== null ? (
-          <div>
-            <h3 className="mb-1 text-sm font-semibold text-on-surface">Result</h3>
-            <pre className="max-h-72 overflow-auto rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface">
-              {JSON.stringify(preview, null, 2)}
-            </pre>
-          </div>
-        ) : null}
-      </section>
+      {writable && <section className="space-y-4 rounded-xl border border-outline-variant bg-surface p-5">
+        <h2 className="text-lg font-semibold text-on-surface">Import</h2>
+        <p className="text-sm">Choose a configuration exported from Nexus. Review the changes first. Existing settings with the same names will be kept.</p>
+        <label className="block text-sm">Configuration file
+          <input type="file" accept=".json,application/json" disabled={busy} className="mt-2 block"
+            onChange={e=>void readFile(e.currentTarget.files?.[0])}/>
+        </label>
+        <button type="button" disabled={busy || !bundle} className="underline disabled:opacity-50"
+          onClick={()=>void runImport('DRY_RUN')}>Preview changes</button>
+        {busy && <p role="status">Checking configuration…</p>}
+        {preview && <div className="space-y-3">
+          <h3 className="font-semibold">{preview.mode==='DRY_RUN'?'Proposed changes':'Import result'}</h3>
+          <p role="status">{preview.totals.created} new · {preview.totals.updated} updated · {preview.totals.skipped} kept</p>
+          {Object.entries(preview.diff).map(([group,items])=>
+            <details key={group}>
+              <summary className="cursor-pointer capitalize">{group.replace(/([A-Z])/g,' $1')} · {items.create.length} new · {items.skip.length} kept</summary>
+              <ul className="ms-4 list-disc text-sm">
+                {(['create','update','skip'] as const).map(action=>items[action].map((name,index)=>
+                  <li key={action+index}>{action==='skip'?'Keep':action==='create'?'Add':'Update'} · {name}</li>))}
+              </ul>
+            </details>)}
+          {preview.mode==='DRY_RUN' && <PrimaryButton onClick={()=>void runImport('APPLY')}
+            disabled={busy || !(preview.totals.created+preview.totals.updated)}>
+            <Upload className="h-4 w-4" aria-hidden/> Apply import
+          </PrimaryButton>}
+        </div>}
+      </section>}
     </div>
   );
 }

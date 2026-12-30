@@ -1,4 +1,5 @@
 'use client';
+import { WorkflowFields, actionDefaults } from '@/components/workflow-fields';
 
 import { useMemo, useState } from 'react';
 import {
@@ -504,7 +505,7 @@ function RuleFormDrawer({
                       value={action.type}
                       onChange={(e) => {
                         const next = [...draft.actions];
-                        next[i] = { ...action, type: e.target.value };
+                        next[i] = { ...action, type: e.target.value, config: actionDefaults(e.target.value) };
                         set('actions', next);
                       }}
                       className={`${inputClass} flex-1`}
@@ -526,19 +527,10 @@ function RuleFormDrawer({
                       </button>
                     )}
                   </div>
-                  {'_raw' in action.config && <p className="text-sm text-error" role="alert">Enter a valid JSON object for this action.</p>}
-                  <textarea
-                    aria-invalid={'_raw' in action.config}
+                  <WorkflowFields key={action.type} legend={'Action '+(i+1)+' settings'} rawLabel="Action configuration"
                     value={configToInput(action.config)}
-                    onChange={(e) => {
-                      const next = [...draft.actions];
-                      next[i] = { ...action, config: parseConfig(e.target.value) };
-                      set('actions', next);
-                    }}
-                    rows={2}
-                    placeholder='config JSON, e.g. {"message":"High-value deal"}'
-                    className={`${inputClass} mt-2 font-mono text-xs`}
-                  />
+                    change={value=>set('actions',draft.actions.map((x,j)=>j===i?{...x,config:parseConfig(value)}:x))}/>
+                  {'_raw' in action.config && <p role="alert">Correct the action settings before saving.</p>}
                 </div>
               ))}
             </div>

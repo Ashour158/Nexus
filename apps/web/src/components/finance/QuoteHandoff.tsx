@@ -3,6 +3,8 @@ import { OfferFollowUp, deliveryAction, deliveryException } from './offer-follow
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import type { PaginatedResult } from '@nexus/shared-types';
+import { collectPages } from '@/lib/collect-pages';
 import { apiClients } from '@/lib/api-client';
 import type { Quote } from '@/hooks/use-quotes';
 import { useAuthStore } from '@/stores/auth.store';
@@ -10,12 +12,14 @@ import { Button } from '@/components/ui/button';
 
 type Actions = { allowed: string[]; blocked: Record<string,string>; signaturePending: boolean; version: number };
 type Receipt = { status: string; to?: string; errorMessage?: string };
-type Contact = { id: string; firstName?: string; lastName?: string; email?: string };
+type Contact = { id: string; accountId?: string; firstName?: string; lastName?: string; email?: string };
 
 export function useQuoteActions(quote?: Quote, document?: string, envelope?: string) {
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
   const query = useQuery({
-    queryKey: ['quotes', 'actions', quote?.id, quote?.version, document, envelope],
-    enabled: Boolean(quote),
+    queryKey: ['quotes', 'actions', tenant, actor, quote?.id, quote?.version, document, envelope],
+    enabled: !!actor && !!quote && tenant === quote.tenantId,
     queryFn: () => apiClients.finance.get<Actions>('/quotes/' + quote!.id + '/actions'),
     retry: false,
   });
@@ -28,12 +32,19 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
   const can = useAuthStore(s => s.hasPermission);
   const qc = useQueryClient();
   const actor = useAuthStore(s => s.userId);
+  const tenant = useAuthStore(s => s.tenantId);
   const [buyer, setBuyer] = useState('');
-  const missing = !quote.contactId && quote.status === 'DRAFT' && can('quotes:update');
+  const [filter, setFilter] = useState('');
+  const missing = !quote.contactId && quote.status === 'DRAFT' && can('quotes:update') && tenant === quote.tenantId && !!actor;
   const buyers = useQuery({
-    queryKey: ['quote-buyers', quote.accountId], enabled: !!quote.accountId && missing,
-    queryFn: () => apiClients.crm.get<{ data: Contact[] }>('/contacts', { params: { accountId: quote.accountId, limit: 100 } }),
+    queryKey: ['quote-buyers', tenant, actor, quote.accountId], enabled: !!quote.accountId && missing && can('contacts:read'),
+    retry: false,
+    queryFn: ({ signal }) => collectPages<Contact>(page => apiClients.crm.get<PaginatedResult<Contact>>(
+      '/contacts', { params: { accountId: quote.accountId, page, limit: 100 }, signal }), signal),
   });
+  const contacts = buyers.data?.data.filter(c => c.accountId === quote.accountId) ?? [];
+  const matches = contacts.filter(c => [c.firstName, c.lastName, c.email].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const selected = matches.find(c => c.id === buyer);
   const sent = ['SENT','VIEWED'].includes(quote.status);
   const track = quote.status !== 'SUPERSEDED' && (sent || Boolean(quote.sentAt));
   const path = '/quote-delivery/' + quote.id;
@@ -45,7 +56,10 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
   });
   const change = useMutation({
     mutationFn: async (action: 'assign' | 'submit' | 'retry') => {
-      if (action === 'assign') await apiClients.finance.patch('/quotes/' + quote.id, { contactId: buyer });
+      if (action === 'assign') {
+        if (!selected || !missing || !can('contacts:read') || buyers.isError) throw new Error('Choose a current buyer for this account.');
+        await apiClients.finance.patch('/quotes/' + quote.id, { contactId: selected.id });
+      }
       if (action === 'submit') await apiClients.finance.post('/cpq/transitions', {
         entity: 'quote', entityId: quote.id, action: 'SUBMIT_FOR_APPROVAL', idempotencyKey: crypto.randomUUID(), payload: {},
       });
@@ -61,12 +75,13 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     queryFn: () => apiClients.auth.get<{ firstName: string; lastName: string }>('/users/' + encodeURIComponent(quote.ownerId)),
     retry: false,
   });
-  const assignee = actor && actor === quote.ownerId ? 'You' : owner.data ? [owner.data.firstName, owner.data.lastName].join(' ') : quote.ownerId || 'Unassigned';
+  const assignee = actor && actor === quote.ownerId ? 'You' : owner.data ? [owner.data.firstName, owner.data.lastName].join(' ') : quote.ownerId ? 'Quote owner' : 'Unassigned';
   const next = quote.status === 'SUPERSEDED' ? 'This offer was superseded. Do not follow up on this version.'
     : sent ? (receipt.isLoading ? 'Checking delivery…' : deliveryAction(email?.status))
     : actions.signaturePending ? 'Complete or void the open signature request before conversion.'
     : quote.status === 'PENDING_APPROVAL' ? (quote.approvalStatus === 'REQUEST_FAILED' ? 'Approval routing failed. Retry submission.' : 'Waiting for a reviewer.')
     : quote.status === 'ACCEPTED' ? actions.blocked.CONVERT_TO_ORDER ?? 'Buyer accepted. Convert to an order.'
+    : missing ? 'Select the buyer before submitting this offer.'
     : quote.status === 'DRAFT' && quote.approvalRequired ? 'Submit this revision for approval.'
     : ['DRAFT','APPROVED'].includes(quote.status) ? actions.blocked.SEND_TO_CUSTOMER ?? 'Review the package and buyer before sending.'
     : 'No further sales action required.';
@@ -76,13 +91,20 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     {sent && actions.signaturePending && <p>Complete or void the open signature request before conversion.</p>}
     {actions.unavailable && <button className="underline" onClick={() => void qc.invalidateQueries({ queryKey: ['quotes'] })}>Refresh quote and available actions</button>}
     {quote.contactId && <Link className="block text-primary underline" href={'/contacts/' + quote.contactId}>Review buyer contact</Link>}
-    {missing && <div className="flex flex-wrap gap-2">
-      <select aria-label="Quote buyer" className="rounded border p-2" value={buyer} onChange={e => setBuyer(e.target.value)}>
+    {missing && (!can('contacts:read') ? <p role="status">Ask a teammate with contact access to assign the buyer.</p>
+      : buyers.isError ? <p role="alert">Unable to load all account contacts. <button type="button" className="underline" onClick={() => void buyers.refetch()}>Retry contacts</button></p>
+      : buyers.isLoading ? <p role="status">Loading account contacts…</p>
+      : !contacts.length ? <p role="status">No visible contacts on this account. {can('contacts:create') && <Link className="underline" href="/contacts/new">Create a contact</Link>}</p>
+      : <div className="flex flex-wrap gap-2">
+      <input type="search" className="rounded border p-2" aria-label="Find quote buyer" placeholder="Name or email"
+        value={filter} onChange={e => { setFilter(e.target.value); setBuyer(''); }} />
+      <select aria-label="Quote buyer" className="rounded border p-2" value={selected?.id ?? ''} onChange={e => setBuyer(e.target.value)}>
         <option value="">Choose an account contact</option>
-        {buyers.data?.data.map(c => <option value={c.id} key={c.id}>{c.firstName} {c.lastName} · {c.email ?? 'No email'}</option>)}
+        {matches.map(c => <option value={c.id} key={c.id}>{c.firstName} {c.lastName} · {c.email ?? 'No email'}</option>)}
       </select>
-      <Button disabled={!buyer || change.isPending} onClick={() => change.mutate('assign')}>Save buyer</Button>
-    </div>}
+      {!matches.length && <p role="status">No matching contacts.</p>}
+      <Button disabled={!selected || change.isPending || buyers.isFetching} onClick={() => change.mutate('assign')}>Save buyer</Button>
+    </div>)}
     {quote.contactId && can('quotes:update') && actions.allowed.includes('SUBMIT_FOR_APPROVAL') &&
       <Button disabled={change.isPending} onClick={() => change.mutate('submit')}>Submit for approval</Button>}
     {quote.status === 'PENDING_APPROVAL' && <Link className="block text-primary underline" href="/approvals">Open approvals</Link>}

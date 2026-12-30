@@ -1,4 +1,4 @@
-import { accountCode } from '../lib/account-code.js';
+import { accountCode, reserveAccountCode } from '../lib/account-code.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { JwtPayload } from '@nexus/shared-types';
@@ -77,11 +77,15 @@ export async function registerCompaniesRoutes(
           const customFields: Record<string, unknown> = { ...(data.customFields ?? {}) };
           if (data.size) customFields.size = data.size;
 
-          const company = await prisma.account.create({
+          if (data.code?.trim() && !jwt.roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Only a Super Admin can supply an account reference.'}});
+          }
+          const code = await accountCode(prisma, jwt.tenantId, data);
+          const company = await prisma.$transaction(async tx => tx.account.create({
             data: {
               tenantId: jwt.tenantId,
               ownerId: data.ownerId,
-              code: await accountCode(prisma, jwt.tenantId, data),
+              code: await reserveAccountCode(tx, jwt.tenantId, code),
               name: data.name,
               website: data.website ?? null,
               phone: data.phone ?? null,
@@ -99,7 +103,7 @@ export async function registerCompaniesRoutes(
               customFields: customFields as Prisma.InputJsonValue,
               tags: data.tags,
             },
-          });
+          }));
           return reply.code(201).send({ success: true, data: company });
         }
       );
@@ -157,18 +161,7 @@ export async function registerCompaniesRoutes(
         }
       );
 
-      r.delete(
-        '/companies/:id',
-        { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.DELETE) },
-        async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
-          const jwt = request.user as JwtPayload;
-          const existing = await prisma.account.findFirst({ where: { id, tenantId: jwt.tenantId } });
-          if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: request.id } });
-          await prisma.account.update({ where: { id }, data: { deletedAt: new Date() } });
-          return reply.send({ success: true, data: { id, deleted: true } });
-        }
-      );
+      // DELETE /companies/:id shares the account archive handler.
     },
     { prefix: '/api/v1' }
   );

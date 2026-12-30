@@ -43,6 +43,7 @@ interface AccountPortfolio {
 }
 type AccountPage = PaginatedResult<Account> & { portfolio?: AccountPortfolio };
 export interface AccountListFilters {
+  customerKind?: 'ORGANIZATION' | 'INDIVIDUAL';
   portfolio?: boolean;
   page?: number;
   limit?: number;
@@ -310,6 +311,7 @@ export function useDeleteAccount() {
     mutationFn: (id) => apiClients.accounts.delete<void>(`/accounts/${id}`),
     onSuccess: (_d, id) => {
       qc.removeQueries({ queryKey: accountKeys.detail(id) });
+      qc.invalidateQueries({ queryKey: ['recycle-bin'] });
       qc.invalidateQueries({ queryKey: accountKeys.lists() });
     },
   });

@@ -28,7 +28,7 @@ function db(cost: number) {
     quoteApprovalTier: { findMany: async () => [] }, approvalMatrixRule: { findMany: async () => [] },
     marginRule: { findMany: async () => [{ id: 'm', name: 'Entity floor', legalEntityId: 'entity',
       minMarginPct: 18, approverRole: 'Finance', priority: 1, isActive: true }] },
-    product: { findMany: async () => [{ id: 'p', cost: new Prisma.Decimal(cost) }] },
+    product: { findMany: async () => [{ id: 'p', currency: 'USD', cost: new Prisma.Decimal(cost) }] },
     vendorProduct: { findMany: async () => [] },
     $transaction: async (fn: (prisma: unknown) => Promise<unknown>): Promise<unknown> => fn(tx),
   };

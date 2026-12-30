@@ -5,6 +5,19 @@ import { createTenantScopedClient } from '@nexus/service-utils';
 
 export type TerritoryPrisma = PrismaClient & { $read: PrismaClient };
 
+// Prisma migrations target TERRITORY_DATABASE_URL. In a multi-service
+// environment DATABASE_URL can point at CRM, which has an unrelated
+// AssignmentRule table. Compose-only deployments still use DATABASE_URL.
+export function territoryDatabaseOptions(env: NodeJS.ProcessEnv) {
+  const dedicated = env.TERRITORY_DATABASE_URL?.trim();
+  const writeUrl = dedicated || env.DATABASE_URL?.trim();
+  if (!writeUrl) throw new Error('Set TERRITORY_DATABASE_URL or DATABASE_URL for territory-service');
+  // Empty string explicitly disables the shared helper's generic replica fallback.
+  const readReplicaUrl = env.TERRITORY_DATABASE_READ_REPLICA_URL?.trim() ||
+    (dedicated ? '' : env.DATABASE_READ_REPLICA_URL?.trim() || '');
+  return { writeUrl, readReplicaUrl, connectionLimit:5, poolTimeout:10 };
+}
+
 /** The production base client: one pool per process, URL from the environment. */
 function defaultCreateBase(): TerritoryPrisma {
   const base = createPrismaClientWithReplicas(
@@ -13,7 +26,7 @@ function defaultCreateBase(): TerritoryPrisma {
         datasources: { db: { url } },
         log: ['error'],
       }),
-    { connectionLimit: 5, poolTimeout: 10 }
+    territoryDatabaseOptions(process.env)
   );
   attachSlowQueryLog(base as any, 'territory-service');
   return base as unknown as TerritoryPrisma;

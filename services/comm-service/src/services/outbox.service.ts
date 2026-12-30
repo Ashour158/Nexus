@@ -108,6 +108,15 @@ export function createOutboxService(
   }
 
   return {
+    async reportReceipts(tenantId: string, runs: string[]) {
+      const groups = await prisma.commOutbox.groupBy({
+        by: ['entityId', 'status'],
+        where: { tenantId, channel: 'EMAIL', entityType: 'REPORT_RUN', entityId: { in: runs } },
+        _count: { _all: true },
+      });
+      return groups.map(g => ({ run: g.entityId, status: g.status, count: g._count._all }));
+    },
+
     async cadenceReceipts(tenantId: string, executionIds: string[]) {
       const rows = await prisma.commOutbox.findMany({
         where: { tenantId, channel: 'EMAIL', id: { in: executionIds.map(id => 'cadence-' + id) } },
@@ -201,6 +210,12 @@ export function createOutboxService(
               data: { status: 'PROCESSING' },
             });
             if (claim.count !== 1) return 'skipped';
+            if (row.channel !== 'EMAIL' && row.channel !== 'SMS') {
+              throw new Error('Unsupported delivery channel');
+            }
+            if (row.channel === 'EMAIL' && row.mailAccountId && !resolveAccountChannel) {
+              throw new Error('Mailbox transport unavailable');
+            }
             // Resolve account credentials before the final authorization check.
             const channel = row.channel === 'EMAIL' && row.mailAccountId && resolveAccountChannel
               ? await resolveAccountChannel(tenantId, row.mailAccountId) : email;

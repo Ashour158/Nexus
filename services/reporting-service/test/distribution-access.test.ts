@@ -13,7 +13,8 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   let recipientActive = true;
   const report = { id: 'r', name: 'Deal values', tenantId, ownerId: actor.sub, columns: ['id','value','name'],
     objectType: 'deals', isShared: true, filters: [], sortBy: 'name', sortDir: 'asc' };
-  const schedule = { id: 's', isActive: true, lastRunAt: new Date(), tenantId, report, recipients: ['active@example.org','departed@example.org'], cron: '0 0 * * *', format: 'csv' };
+  let acknowledged = true;
+  const schedule = { nextRunAt:new Date(0),lastError:null as string|null,id: 's', isActive: true, lastRunAt: new Date(), tenantId, report, recipients: ['active@example.org','departed@example.org'], cron: '0 0 * * *', format: 'csv' };
   const crm = Fastify();
   const reporting = Fastify();
   const queued: { recipients: string[]; htmlBody: string }[] = [];
@@ -27,7 +28,15 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   const db = {
     $queryRaw: async () => [{ tenant_id: tenantId }],
     savedReport: { findFirst: async () => report }, reportAuditLog: { create: vi.fn().mockResolvedValue({}) },
-    reportSchedule: { findMany: async () => [schedule], findFirst: async () => schedule, update: async ({data}: {data:{lastRunAt:Date}}) => Object.assign(schedule,data) },
+    reportSchedule: {
+      findMany: async () => schedule.nextRunAt<=new Date()?[{...schedule}]:[],
+      findFirst: async () => schedule,
+      updateMany: async ({where,data}:{where:Partial<typeof schedule>;data:Partial<typeof schedule>})=>{
+        if(where.id!==schedule.id||where.tenantId!==tenantId||!where.isActive||where.nextRunAt!==schedule.nextRunAt||
+          (where.lastRunAt&&where.lastRunAt!==schedule.lastRunAt))return {count:0};
+        Object.assign(schedule,data);return {count:1};
+      },
+    },
     biDashboard: { findMany: async () => [] },
     definitionReportSchedule: { findMany: async () => [] }, biReportSchedule: { findMany: async () => [] },
   };
@@ -41,7 +50,7 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
   ] }));
   crm.post('/api/v1/internal/outbox/email-broadcast', async req => {
     queued.push(req.body as typeof queued[number]);
-    return { success: true };
+    return {success:true,data:{queued:acknowledged?1:0}};
   });
   try {
     const base = await crm.listen({ host: '127.0.0.1', port: 0 });
@@ -58,7 +67,10 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     const xlsx = await reporting.inject({ url: prefix + 'export?format=xlsx', headers });
     const book = XLSX.read(xlsx.rawPayload, { type: 'buffer' });
     expect(XLSX.utils.sheet_to_json(book.Sheets.Report!, { header: 1 })).toEqual([report.columns,['A','','Visible']]);
-    await runDueSchedules(db as never);
+    const results=await Promise.all([runDueSchedules(db as never),runDueSchedules(db as never)]);
+    expect(results.reduce((total,s)=>total+s.savedProcessed,0)).toBe(1);
+    expect(schedule.lastError).toBeNull();
+    expect(schedule.nextRunAt.getTime()).toBeGreaterThan(Date.now());
     expect(queued).toHaveLength(1);
     expect(queued[0]?.recipients).toEqual(['active@example.org']);
     expect(queued[0]?.htmlBody).toContain('/reports/download');
@@ -75,6 +87,14 @@ it('rechecks recipient, field and owner visibility on a saved report across run,
     expect((await reporting.inject({ url:url+'xlsx', headers })).statusCode).toBe(403);
     expect((await reporting.inject({ url:url+'csv', headers })).statusCode).toBe(403);
     expect(queued[0]?.htmlBody).not.toMatch(/Denied|987,?654/);
+    recipientActive=true;
+    acknowledged=false;
+    schedule.nextRunAt=new Date(0);
+    await runDueSchedules(db as never);
+    expect(schedule.lastError).toContain('did not confirm');
+    const failedUrl='/api/v1/saved-reports/deliveries/s?model=saved&run='+encodeURIComponent(schedule.lastRunAt.toISOString())+'&format=csv';
+    expect((await reporting.inject({url:failedUrl,headers})).statusCode).toBe(403);
+    expect(schedule.nextRunAt.getTime()).toBeGreaterThan(Date.now());
   } finally {
     await crm.close();
     await reporting.close();

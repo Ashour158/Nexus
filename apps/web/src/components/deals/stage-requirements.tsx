@@ -1,5 +1,8 @@
 'use client';
 
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+
 import type { Deal, Stage } from '@nexus/shared-types';
 import { Input } from '@/components/ui/input';
 
@@ -50,10 +53,11 @@ export function StageRequirements({ stage, record, draft, change }: {
   stage: Stage; record: Deal & { contacts?: unknown[] }; draft: EvidenceDraft; change: (draft: EvidenceDraft) => void;
 }) {
   const names = requirements(stage);
+  const arabic = useContext(NavigationLocale) === 'ar';
   const current = { ...record, ...draft, contactIds: record.contacts };
-  return <section aria-label="Stage requirements" className="space-y-3 rounded-lg border border-outline-variant p-4 text-sm">
-    <h2 className="font-semibold">Before moving to {stage.name}</h2>
-    {names.length === 0 && <p>No additional fields configured for this stage.</p>}
+  return <section aria-label={arabic ? 'متطلبات المرحلة' : 'Stage requirements'} className="space-y-3 rounded-lg border border-outline-variant p-4 text-sm">
+    <h2 className="font-semibold">{arabic ? 'قبل الانتقال إلى' : 'Before moving to'} {stage.name}</h2>
+    {names.length === 0 && <p>{arabic ? 'لا توجد حقول إضافية مطلوبة لهذه المرحلة.' : 'No additional fields configured for this stage.'}</p>}
     {names.map(name => {
       const label = evidenceLabel(name);
       const path = inputPath(name);
@@ -67,7 +71,7 @@ export function StageRequirements({ stage, record, draft, change }: {
       const target = builtIn.includes(name) || inline ? 'evidence-' + name : undefined;
       return <div key={name} className="space-y-1">
         <div className={complete ? 'text-on-surface-variant' : 'font-medium text-warning'}>
-          {complete ? 'Provided' : 'Required'} · {target ? <a className="underline" href={'#' + target}>{label}</a> : label}
+          {complete ? (arabic ? 'متوفر' : 'Provided') : (arabic ? 'مطلوب' : 'Required')} · {target ? <a className="underline" href={'#' + target}>{label}</a> : label}
         </div>
         {editable && path && <Input id={target} aria-label={label} value={String(text ?? '')} required={!complete}
           onChange={event => {
@@ -84,8 +88,8 @@ export function StageRequirements({ stage, record, draft, change }: {
       </div>;
     })}
     <p className="text-xs text-on-surface-variant">
-      Nexus also checks linked contacts, completed activities and transition rules on save.
-      Only a pipeline administrator can revise the entry rules. Sellers cannot bypass them.
+      {arabic ? 'عند الحفظ، يتحقق النظام من جهات الاتصال المرتبطة والأنشطة المكتملة وشروط الانتقال. لا يمكن للمندوبين تجاوز هذه الشروط، ولا يعدّلها إلا مسؤول مسار المبيعات.' :
+        'Nexus also checks linked contacts, completed activities and transition rules on save. Only a pipeline administrator can revise the entry rules. Sellers cannot bypass them.'}
     </p>
   </section>;
 }

@@ -111,7 +111,7 @@ describe.skipIf(!qa)('Setup concurrency on local QA PostgreSQL', () => {
   it('merges writes from independent API workers alongside a settings replacement', async () => {
     const url = new URL(qa!);
     if (!['postgresql:', 'postgres:'].includes(url.protocol) || url.hostname !== '127.0.0.1' ||
-        url.port !== '55381' || url.pathname !== '/qa_r9_auth' || url.search || url.hash) {
+        !['55381','57937'].includes(url.port) || url.pathname !== '/qa_r9_auth' || url.search || url.hash) {
       throw new Error('Only the isolated QA auth database is supported.');
     }
     const options = { datasources: { db: { url: qa! } } };

@@ -10,15 +10,17 @@ import type { PaginatedResult } from '@nexus/shared-types';
 import { useQuoteRevisions } from '@/hooks/use-quotes';
 
 type DiscountReason = { code: string; label: string };
-type QuoteOption = { id: string; quoteNumber?: string; name: string; total?: string; currency?: string };
+type QuoteOption = { id: string; dealId?: string; subtotal?: string; discountAmount?: string; discountTotal?: string; quoteNumber?: string; name: string; total?: string; currency?: string };
 
 const blankRequest = {
   quoteId: '', requestedDiscountPercent: '', reasonCode: '',
   winningProbabilityIfApproved: '', reasonNotes: '', businessImpact: '',
 };
 
-export function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
-  const [form, setForm] = useState(blankRequest);
+export function DiscountRequestCard({ onCreated, dealId, initialQuoteId }: {
+  onCreated: () => void; dealId?: string; initialQuoteId?: string;
+}) {
+  const [form, setForm] = useState({ ...blankRequest, quoteId: initialQuoteId ?? '' });
   const [search, setSearch] = useState('');
   const tenant = useAuthStore(s => s.tenantId);
   const user = useAuthStore(s => s.userId);
@@ -34,18 +36,23 @@ export function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
     queryFn: ({signal}) => apiClients.finance.get<DiscountReason[]>('/discount-requests/reasons', {signal}),
   });
   const reasons = reasonQuery.isError ? [] : reasonQuery.data ?? [];
-  const revisionQuery = useQuoteRevisions(form.quoteId);
-  const revision = revisionQuery.data?.[0];
+
   const needle = search.toLowerCase().trim();
   const quoteOptions = drafts.isError ? [] : (drafts.data?.data ?? []).filter(q =>
-    !needle || [q.quoteNumber, q.name].some(label => label?.toLowerCase().includes(needle)));
+    (!dealId || q.dealId === dealId) && (!needle || [q.quoteNumber, q.name].some(label => label?.toLowerCase().includes(needle))));
+  const selected = quoteOptions.find(q => q.id === form.quoteId);
+  const revisionQuery = useQuoteRevisions(selected?.id ?? '');
+  const revision = revisionQuery.data?.[0];
+  const subtotal = Number(selected?.subtotal);
+  const current = Number(selected?.discountAmount ?? selected?.discountTotal ?? 0);
+  const prior = subtotal > 0 ? current / subtotal * 100 : 0;
   const quoteMessage = drafts.isError ? 'Quotes unavailable' : drafts.isLoading ? 'Loading draft quotes…'
     : needle ? 'No matching drafts' : 'No draft quotes available';
   const pct = Number(form.requestedDiscountPercent);
   const probability = Number(form.winningProbabilityIfApproved);
   const valid = !drafts.isError && !reasonQuery.isError && !revisionQuery.isError &&
     quoteOptions.some(q => q.id === form.quoteId) && reasons.some(r => r.code === form.reasonCode) &&
-    pct >= 0.01 && pct <= 80 && Number.isInteger(probability) && probability >= 1 && probability <= 100 &&
+    (selected?.subtotal === undefined || subtotal > 0) && pct > prior && pct >= 0.01 && pct <= 80 && Number.isInteger(probability) && probability >= 1 && probability <= 100 &&
     form.reasonNotes.trim().length >= 10 && form.businessImpact.trim().length > 0;
   const createDrq = useMutation({
     mutationFn: async () => {
@@ -90,12 +97,20 @@ export function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
             ) : null}
           </select>
         </label>
+        {selected && Number.isFinite(subtotal) && <div className="rounded-md bg-surface-container-low p-3 text-sm" role="status">
+          <p>Subtotal {selected.currency} {subtotal.toLocaleString(undefined, {maximumFractionDigits: 3})}</p>
+          <p>Current discount {prior.toFixed(2)}%</p>
+          {subtotal <= 0 ? <p>Price the quote before requesting a discount.</p>
+            : pct > prior && pct <= 80 ? <p>Estimated net before tax {selected.currency} {(subtotal * (1 - pct / 100)).toLocaleString(undefined, {maximumFractionDigits: 3})}</p>
+            : <p>Enter a discount above the current rate, up to 80%.</p>}
+        </div>}
+        {initialQuoteId && form.quoteId && !selected && drafts.isSuccess && <p role="alert">This quote is no longer a draft in your scope.</p>}
         <div className="grid grid-cols-2 gap-3">
           <label className="block text-xs font-bold uppercase tracking-wide text-on-surface-variant">
             Discount %
             <input
               value={form.requestedDiscountPercent}
-              min="0.01"
+              min="0.01" step="0.01"
               max="80"
               type="number"
               onChange={(e) => setForm((s) => ({ ...s, requestedDiscountPercent: e.target.value }))}

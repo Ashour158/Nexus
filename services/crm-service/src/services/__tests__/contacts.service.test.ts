@@ -40,6 +40,8 @@ function makeContact(overrides: Partial<Record<string, unknown>> = {}) {
 
 function buildPrismaMock() {
   return {
+    $transaction: async function<T>(run: (tx: unknown) => Promise<T>) { return run(this); },
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 'account_1' }]),
     lead: { findMany: vi.fn().mockResolvedValue([]) },
     account: { findFirst: vi.fn() },
     fieldPermission: { findMany: vi.fn() },

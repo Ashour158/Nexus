@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  createHttpClient,
   requirePermission,
   ValidationError,
 } from '@nexus/service-utils';
@@ -15,7 +16,12 @@ import {
   type CreateActivityInput,
 } from '@nexus/validation';
 import type { CrmPrisma } from '../prisma.js';
-import { createActivitiesService } from '../services/activities.service.js';
+import { guardRecordWrite } from '../lib/record-write-guard.js';
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
+import { resolveSubordinateIds } from '../lib/access-context.js';
+import { isActiveActivityOwner } from '../lib/activity-owner.js';
+import { activityReader, mayReassignActivity } from './activities.routes.js';
+import { createActivitiesService, meetingAddresses } from '../services/activities.service.js';
 import { pushCalendarEvent } from '../lib/calendar-client.js';
 
 const CreateMeetingSchema = z.object({
@@ -60,8 +66,7 @@ function rangeToWindow(range?: string): { start: Date; end: Date } {
 /**
  * Registers the first-class Meetings module (`/api/v1/meetings`) + calendar.
  * Meetings are an Activity subtype (`type=MEETING`). `/meetings/:id/sync`
- * performs a real 2-way calendar sync via integration-service (Google wired;
- * Microsoft is a documented follow-up).
+ * sends the selected meeting to the connected Google or Microsoft calendar.
  */
 export async function registerMeetingsRoutes(
   app: FastifyInstance,
@@ -69,6 +74,7 @@ export async function registerMeetingsRoutes(
   producer: NexusProducer
 ): Promise<void> {
   const activities = createActivitiesService(prisma, producer);
+  const auth = createHttpClient({ baseURL: process.env.AUTH_SERVICE_URL ?? 'http://localhost:3000' });
 
   await app.register(
     async (r) => {
@@ -80,9 +86,15 @@ export async function registerMeetingsRoutes(
         const jwt = request.user as JwtPayload;
         const row = await prisma.activity.findFirst({
           where: { tenantId: jwt.tenantId, id, type: 'MEETING', deletedAt: null, ...activityVisibility() },
-          select: { id: true },
         });
         if (!row) return reply.code(404).send({ success: false, error: 'Record not found' });
+        if (request.method === 'GET' || request.method === 'HEAD') {
+          const readable = await activityReader(prisma, jwt, request.headers.authorization);
+          if (!(await readable([row])).length) return reply.code(404).send({ success: false, error: 'Record not found' });
+        } else {
+          const guard = await guardRecordWrite(prisma, jwt, 'activity', id, request.headers.authorization);
+          if (!guard.ok) return reply.code(guard.status).send({ success:false, error:{ code:guard.code, message:guard.message } });
+        }
       });
       r.get(
         '/meetings',
@@ -90,11 +102,10 @@ export async function registerMeetingsRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const q = PaginationSchema.parse(request.query);
-          const where = { tenantId: jwt.tenantId, deletedAt: null, ...activityVisibility(), type: 'MEETING' as const };
-          const [total, rows] = await Promise.all([
-            prisma.activity.count({ where }),
-            prisma.activity.findMany({ where, skip: (q.page - 1) * q.limit, take: q.limit, orderBy: { startDate: 'asc' } }),
-          ]);
+          const readable = await activityReader(prisma, jwt, request.headers.authorization);
+          const { data: rows, total } = await activities.listActivities(jwt.tenantId, { type: 'MEETING' },
+            { page: q.page, limit: q.limit, sortBy: 'startDate', sortDir: 'asc' },
+            batch => readable(batch.filter(row => row.entityType !== 'COACHING')));
           return reply.send({ success: true, data: { rows, total, page: q.page, limit: q.limit } });
         }
       );
@@ -110,7 +121,8 @@ export async function registerMeetingsRoutes(
             orderBy: { startDate: 'asc' },
             take: 50,
           });
-          return reply.send({ success: true, data: rows });
+          const readable = await activityReader(prisma, jwt, request.headers.authorization);
+          return reply.send({ success: true, data: await readable(rows) });
         }
       );
 
@@ -145,7 +157,8 @@ export async function registerMeetingsRoutes(
             orderBy: { startDate: 'asc' },
             take: 500,
           });
-          const events = rows.map((a) => ({
+          const readable = await activityReader(prisma, jwt, request.headers.authorization);
+          const events = (await readable(rows)).map((a) => ({
             id: a.id,
             type: a.type,
             title: a.subject,
@@ -190,6 +203,15 @@ export async function registerMeetingsRoutes(
             type: 'MEETING',
             ownerId: parsed.data.ownerId ?? jwt.sub,
           };
+          const token = request.headers.authorization;
+          if (input.ownerId !== jwt.sub && (!token || !await mayReassignActivity(jwt, jwt.sub, input.ownerId,
+            () => resolveSubordinateIds(jwt, token)) || !await isActiveActivityOwner(auth, jwt.tenantId, input.ownerId, token))) {
+            return reply.code(403).send({ success: false, error: { code: 'REASSIGN_FORBIDDEN', message: 'Choose an active member of your team.' } });
+          }
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [
+            ['account', input.accountId], ['contact', input.contactId], ['deal', input.dealId], ['lead', input.leadId],
+          ], token);
+          if (denied) return reply.code(denied.status).send(denied.body);
           const meeting = await activities.createActivity(jwt.tenantId, input);
           return reply.code(201).send({ success: true, data: meeting });
         }
@@ -206,7 +228,13 @@ export async function registerMeetingsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data);
+          const { accountId, contactId, dealId, leadId, type } = parsed.data;
+          if (type && type !== 'MEETING') throw new ValidationError('A meeting must keep its original type.');
+          const denied = await parentSharingRefusal(prisma, jwt, request.id, [
+            ['account', accountId], ['contact', contactId], ['deal', dealId], ['lead', leadId],
+          ], request.headers.authorization);
+          if (denied) return reply.code(denied.status).send(denied.body);
+          const row = await activities.updateActivity(jwt.tenantId, id, parsed.data, request.headers['if-match']);
           return reply.send({ success: true, data: row });
         }
       );
@@ -230,7 +258,7 @@ export async function registerMeetingsRoutes(
         async (request, reply) => {
           const jwt = request.user as JwtPayload;
           const { id } = IdParamSchema.parse(request.params);
-          const meeting = await prisma.activity.findFirst({ where: { id, tenantId: jwt.tenantId } });
+          const meeting = await prisma.activity.findFirst({ where: { id, tenantId: jwt.tenantId, type: 'MEETING', deletedAt: null, ...activityVisibility() } });
           if (!meeting) {
             return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Meeting not found', requestId: request.id } });
           }
@@ -240,18 +268,31 @@ export async function registerMeetingsRoutes(
           }
           const end = meeting.endDate ?? new Date(start.getTime() + (meeting.duration ?? 30) * 60_000);
 
+          if (meeting.status === 'CANCELLED' || end <= start) {
+            throw new ValidationError('An active meeting with a valid end time is required.');
+          }
+          const attendees = meetingAddresses(meeting.attendees);
+          if (meeting.reminderMinutes !== null && meeting.reminderMinutes > 40320) {
+            throw new ValidationError('Select a reminder within four weeks of this meeting before syncing.');
+          }
           try {
             const result = await pushCalendarEvent(
               request.headers.authorization,
               {
                 activityId: meeting.id,
                 summary: meeting.subject,
+                eventType: 'meeting',
+                location: meeting.location ?? undefined,
+                videoLink: meeting.videoLink ?? undefined,
+                dealId: meeting.dealId ?? undefined,
+                reminderMinutes: meeting.reminderMinutes ?? undefined,
+                attendees: attendees.map(email => ({ email })),
                 start: start.toISOString(),
                 end: end.toISOString(),
               }
             );
             const updated = await prisma.activity.update({
-              where: { id },
+              where: { id, tenantId: jwt.tenantId, deletedAt: null, updatedAt: meeting.updatedAt },
               data: {
                 externalCalendarEventId: result.externalId,
                 externalCalendarProvider: result.provider,

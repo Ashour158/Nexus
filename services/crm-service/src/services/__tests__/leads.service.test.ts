@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ConflictError, NotFoundError, BusinessRuleError } from '@nexus/service-utils';
 import { Prisma } from '../../../../../node_modules/.prisma/crm-client/index.js';
+import * as external from '../../lib/territory-client.js';
 import { createLeadsService } from '../leads.service.js';
 
 vi.mock('../../lib/territory-router.js', () => ({
@@ -109,6 +110,45 @@ describe('leads service hardening', () => {
 
   beforeEach(() => {
     ctx = makeService();
+  });
+
+  it('materializes a tenant-scoped external territory before linking its routed lead', async () => {
+    const route = vi.spyOn(external, 'assignTerritory').mockResolvedValue({
+      territoryId:'east', territoryName:'Cairo East',ownerId:'staff2',
+    });
+    const enabled = vi.spyOn(external,'isTerritoryRoutingEnabled').mockReturnValue(true);
+    const createMany = vi.fn();
+    const findLocalUser = vi.fn().mockResolvedValue({ id: 'staff2' });
+    const mirror = {id:'east',tenantId:TENANT,assignmentMode:'manual',description:'Managed by territory-service',name:'Cairo East'};
+    Object.assign(ctx.prisma, {
+      salesRep:{findFirst:vi.fn().mockResolvedValue(null)},
+      user:{findFirst:findLocalUser},
+      territory:{createMany,findFirstOrThrow:vi.fn().mockResolvedValue(mirror)},
+    });
+    const lead = makeLead({city:'Cairo',country:'EG',customFields:{routingRegion:'East',routingPostalCode:'12345'}});
+    ctx.prisma.lead.create.mockResolvedValue(lead);
+    ctx.prisma.lead.update.mockImplementation(async ({data})=>({...lead,...data}));
+    try {
+      const verifyTerritoryOwner = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const input = {...lead, assignmentMode:'auto', verifyTerritoryOwner} as never;
+      await ctx.service.createLead(TENANT,input,true);
+      expect(createMany).not.toHaveBeenCalled();
+      const result=await ctx.service.createLead(TENANT,input,true);
+      expect(verifyTerritoryOwner).toHaveBeenCalledWith('staff2');
+      expect(findLocalUser).not.toHaveBeenCalled();
+      expect(route).toHaveBeenCalledWith(TENANT,'lead',expect.objectContaining({
+        city:'Cairo',country:'EG',region:'East',postalCode:'12345',
+      }));
+      expect(createMany).toHaveBeenCalledWith({data:[mirror],skipDuplicates:true});
+      expect(createMany).toHaveBeenCalledBefore(ctx.prisma.lead.update);
+      expect(result).toMatchObject({territoryId:'east',ownerId:'staff2',needsAssignment:false});
+      expect(ctx.producer.publish).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({
+        type:'lead.created',payload:expect.objectContaining({routingManagedByCrm:true}),
+      }));
+    } finally {
+      route.mockRestore();
+      enabled.mockRestore();
+    }
   });
 
   it('round robins across two eligible members and never spends a turn on a failed insert', async () => {
@@ -243,7 +283,7 @@ describe('leads service hardening', () => {
     ctx.prisma.lead.update.mockResolvedValue(makeLead());
     const restored = await ctx.service.restoreLead(TENANT, 'lead_1', 'user_1');
     expect(ctx.prisma.lead.update).toHaveBeenLastCalledWith({
-      where: { id: 'lead_1', tenantId: TENANT, ownerId: 'user_1', deletedAt: { not: null } },
+      where: { id: 'lead_1', tenantId: TENANT, ownerId: 'user_1', deletedAt: { not: null }, archiveHeldAt: null },
       data: { deletedAt: null, deletedBy: null, deletedByName: null },
     });
 

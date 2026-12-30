@@ -17,6 +17,23 @@ describe('buildDatabaseUrl', () => {
     expect(url).toContain('connection_limit=10');
   });
 
+  it('honors deployment budgets even for clients with explicit hints', () => {
+    process.env.DATABASE_CONNECTION_LIMIT = '2';
+    const build = (value: string) => new URL(buildDatabaseUrl({
+      databaseUrl: process.env.DATABASE_URL + '?schema=crm&connection_limit=' + value,
+      connectionLimit: 5,
+    })).searchParams;
+    expect(build('4').get('connection_limit')).toBe('2');
+    expect(build('1').get('connection_limit')).toBe('1');
+    expect(build('1').get('schema')).toBe('crm');
+    expect(build('4&connection_limit=1').getAll('connection_limit')).toEqual(['1']);
+  });
+
+  it.each(['0', '1.5', '-1', 'invalid'])('rejects an invalid deployment budget %s', value => {
+    process.env.DATABASE_CONNECTION_LIMIT = value;
+    expect(() => buildDatabaseUrl({ connectionLimit: 5 })).toThrow('positive integers');
+  });
+
   it('adds pgbouncer param', () => {
     const url = buildDatabaseUrl({ pgbouncer: true });
     expect(url).toContain('pgbouncer=true');

@@ -237,6 +237,8 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     environment:
+      NEXUS_DESK_WORKSPACES: ${NEXUS_DESK_WORKSPACES:-[]}
+      DESK_AGENT_ACCESS_TOKEN: ${DESK_AGENT_ACCESS_TOKEN:-}
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       CRM_SERVICE_URL: http://crm-service:3001
       <<: *proxy-trust
@@ -276,6 +278,7 @@ services:
     ports:
       - '127.0.0.1:3001:3001'
     environment:
+      NEXUS_DESK_BRIDGE: ${NEXUS_DESK_BRIDGE:-}
       NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       <<: *proxy-trust
       CRM_SALES_CALENDARS: ${CRM_SALES_CALENDARS:-}
@@ -313,7 +316,10 @@ services:
       # so EVERY deal stage move was blocked fail-closed. Share the internal
       # mesh token; blueprint-service compares against the same value.
       BLUEPRINT_SERVICE_URL: http://blueprint-service:3013
+      DATA_SERVICE_URL: http://data-service:3015
     depends_on:
+      data-service:
+        condition: service_started
       postgres:
         condition: service_healthy
       kafka:
@@ -328,6 +334,8 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      TICKET_SERVICE_URL: http://ticket-service:3029
+      NEXUS_DESK_ASSETS: ${NEXUS_DESK_ASSETS:-}
       INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
       INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
       NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
@@ -772,6 +780,8 @@ services:
       - auth-service
       - crm-service
       - finance-service
+      - comm-service
+      - data-service
 
   # graphql-gateway RETIRED (v2.0 REST + OpenAPI 3.1 architecture; see docs/architecture/SYSTEM_ARCHITECTURE_V2.md).
 
@@ -784,6 +794,7 @@ services:
     ports:
       - '127.0.0.1:3009:3009'
     environment:
+      PORT: '3009'
       <<: *proxy-trust
       NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
       TRANSCRIPTION_PROVIDER: ${TRANSCRIPTION_PROVIDER:-disabled}

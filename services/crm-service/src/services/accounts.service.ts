@@ -1,5 +1,5 @@
 import { activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
-import { accountCode } from '../lib/account-code.js';
+import { accountCode, reserveAccountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
   AccountHealthInsight,
@@ -40,7 +40,7 @@ import type { ReadAccessContext } from './deals.service.js';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-type AccountListFilters = Omit<AccountListQuery, 'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'>;
+type AccountListFilters = { customerKind?: 'INDIVIDUAL' | 'ORGANIZATION' } & Omit<AccountListQuery, 'page' | 'limit' | 'sortBy' | 'sortDir' | 'cursor'>;
 
 interface ListPagination {
   page: number;
@@ -95,6 +95,10 @@ function buildWhere(
   if (filters.type) where.type = filters.type;
   if (filters.tier) where.tier = filters.tier;
   if (filters.status) where.status = filters.status;
+  if (filters.customerKind) {
+    where.accountKind = filters.customerKind;
+    where.AND = [{ status: { not: 'INACTIVE' } }, { deletedAt: null }];
+  }
   if (filters.industry) where.industry = filters.industry;
   if (filters.search?.trim()) {
     const q = filters.search.trim();
@@ -252,7 +256,18 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     }
   }
 
+  async function assertArchivable(db: Pick<CrmPrisma, 'deal' | 'contact'>, tenantId: string, id: string) {
+    if (await db.deal.count({
+      where: { accountId: id, tenantId, deletedAt: null, status: { in: ['OPEN', 'WON'] } },
+    })) throw new BusinessRuleError('Account cannot be archived while open or won deals are linked');
+    if (await db.contact.count({
+      where: { accountId: id, tenantId, isActive: true, deletedAt: null },
+    })) throw new BusinessRuleError('Account cannot be archived while active contacts are linked');
+  }
+
   return {
+    assertArchivable: (tenantId: string, id: string) => assertArchivable(prisma, tenantId, id),
+
     async listAccounts(
       tenantId: string,
       filters: AccountListFilters,
@@ -368,13 +383,14 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       });
       // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation).
       await validateCustomFields(prisma, tenantId, 'account', data.customFields);
-      const created = await prisma.account.create({
+      const code = (await accountCode(prisma, tenantId, data))?.trim() || null;
+      const insert = (db: Pick<CrmPrisma, 'account'>) => db.account.create({
         data: {
           tenantId,
           ownerId: data.ownerId,
           accountKind: data.accountKind ?? 'ORGANIZATION',
           parentAccountId: data.parentAccountId ?? null,
-          code: await accountCode(prisma, tenantId, data),
+          code,
           name: data.name,
           legalName: data.legalName ?? null,
           tradeName: data.tradeName ?? null,
@@ -434,6 +450,12 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
           tags: data.tags,
         },
       });
+      // Legacy tenants may have duplicate historical codes. Serialize new
+      // reservations without rewriting their history or blocking other codes.
+      const created = code ? await prisma.$transaction(async tx => {
+        await reserveAccountCode(tx, tenantId, code);
+        return insert(tx);
+      }) : await insert(prisma);
       await producer
         .publish(TOPICS.ACCOUNTS, {
           type: 'account.created',
@@ -485,7 +507,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       const revision = recordRevision(existing.updatedAt, ifMatch);
       const oldValues: Record<string, unknown> = {};
       const update: Prisma.AccountUpdateInput = {};
-      if (data.code !== undefined) { update.code = data.code; oldValues.code = existing.code; }
+      if (data.code !== undefined && data.code !== existing.code) {
+        throw new BusinessRuleError('Issued account codes cannot be changed.');
+      }
       if (data.name !== undefined) { update.name = data.name; oldValues.name = existing.name; }
       if (data.accountKind !== undefined) { update.accountKind = data.accountKind; oldValues.accountKind = existing.accountKind; }
       if (data.ownerId !== undefined) { update.ownerId = data.ownerId; oldValues.ownerId = existing.ownerId; }
@@ -650,23 +674,15 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
     ): Promise<void> {
       const existing = await loadOrThrow(tenantId, id);
       if (existing.deletedAt) return;
-      const [openDealCount, activeContactCount] = await Promise.all([
-        prisma.deal.count({
-          where: { accountId: id, tenantId, status: { in: ['OPEN', 'WON'] } },
-        }),
-        prisma.contact.count({
-          where: { accountId: id, tenantId, isActive: true, deletedAt: null },
-        }),
-      ]);
-      if (openDealCount > 0) {
-        throw new BusinessRuleError('Account cannot be archived while open or won deals are linked');
-      }
-      if (activeContactCount > 0) {
-        throw new BusinessRuleError('Account cannot be archived while active contacts are linked');
-      }
-      await prisma.account.update({
-        where: { id },
-        data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
+      await prisma.$transaction(async tx => {
+        // A linked-record restore uses this same parent lock before it can
+        // reactivate a contact or deal. Check dependencies only after locking.
+        await tx.$executeRaw`SELECT id FROM "Account" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
+        await assertArchivable(tx, tenantId, id);
+        await tx.account.update({
+          where: { id, tenantId, ownerId: existing.ownerId, deletedAt: null, archiveHeldAt: null },
+          data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
+        });
       });
       await recordSingleChange(
         prisma,
@@ -692,9 +708,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
         .catch(() => undefined);
     },
 
-    async restoreAccount(tenantId: string, id: string): Promise<Account> {
+    async restoreAccount(tenantId: string, id: string, ownerId?: string): Promise<Account> {
       const result = await prisma.account.updateMany({
-        where: { id, tenantId, deletedAt: { not: null } },
+        where: { id, tenantId, deletedAt: { not: null }, archiveHeldAt: null, ...(ownerId !== undefined && { ownerId }) },
         data: { deletedAt: null, deletedBy: null, deletedByName: null },
       });
       if (result.count === 0) throw new NotFoundError('Account', id);

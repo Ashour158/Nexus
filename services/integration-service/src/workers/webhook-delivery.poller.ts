@@ -27,7 +27,6 @@ const DEFAULT_INTERVAL_MS = 5_000;
 
 export interface WebhookDeliveryPoller {
   stop(): void;
-  /** Exposed for tests: run a single delivery pass, returning rows processed. */
   /** One tenant's delivery pass, returning rows processed. */
   runOnce(tenantId: string): Promise<number>;
   /** One pass over every tenant with queued deliveries. */
@@ -44,18 +43,13 @@ export function startWebhookDeliveryPoller(
 
   let running = false;
 
-  const runOnce = async (tenantId: string): Promise<number> => {
-    // Reentrancy guard — never overlap delivery passes.
-    if (running) return 0;
-    running = true;
+  const deliver = async (tenantId: string): Promise<number> => {
     try {
       return await webhooks.processDeliveryQueue(batchSize, tenantId);
-    } catch (err) {
+    } catch {
       // eslint-disable-next-line no-console
-      console.warn('[webhook-delivery] tick failed; continuing', err);
+      console.warn('[webhook-delivery] Tenant delivery failed. Retrying on the next pass.');
       return 0;
-    } finally {
-      running = false;
     }
   };
 
@@ -66,17 +60,32 @@ export function startWebhookDeliveryPoller(
    * reported zero deliveries without raising. The ids come from
    * `nexus_active_tenants('WebhookDelivery')`; each tenant's drain runs bound.
    */
-  const sweep = async (): Promise<number> => {
+  // Reserve the entire pass before discovery, including gaps between tenants.
+  const exclusive = async (work: () => Promise<number>): Promise<number> => {
+    if (running) return 0;
+    running = true;
+    try {
+      return await work();
+    } finally {
+      running = false;
+    }
+  };
+  const runOnce = (tenantId: string) => exclusive(() => deliver(tenantId));
+  const sweep = () => exclusive(async () => {
     const tenants = await webhooks.activeTenantIds();
     let delivered = 0;
     for (const tenantId of tenants) {
-      delivered += await runInTenantScope({ tenantId }, () => runOnce(tenantId));
+      delivered += await runInTenantScope({ tenantId }, () => deliver(tenantId));
     }
     return delivered;
-  };
+  });
 
   const timer = setInterval(() => {
-    void sweep();
+    void sweep().catch(() => {
+      // Never log query text, webhook URLs or payloads from the original error.
+      // eslint-disable-next-line no-console
+      console.warn('[webhook-delivery] Sweep failed. Retrying on the next pass.');
+    });
   }, intervalMs);
   // Do not keep the event loop alive.
   if (typeof timer.unref === 'function') timer.unref();

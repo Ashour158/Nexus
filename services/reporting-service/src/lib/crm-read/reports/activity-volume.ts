@@ -78,19 +78,25 @@ function build(params: SalesReportParams): ReportQuery[] {
   const ownerWhere = scope(ownerParams, params);
   const byOwner: ReportQuery = {
     name: 'activity-volume.by-owner',
-    sql: `SELECT a."ownerId" AS "ownerId",
-        ${ownerNameExpr('u', 'a."ownerId"')} AS "ownerName",
-        COUNT(*)::int AS "total",
-        COUNT(*) FILTER (WHERE a."status" = 'COMPLETED')::int AS "completed",
-        COUNT(*) FILTER (WHERE a."type" = 'CALL')::int AS "calls",
-        COUNT(*) FILTER (WHERE a."type" = 'EMAIL')::int AS "emails",
-        COUNT(*) FILTER (WHERE a."type" = 'MEETING')::int AS "meetings",
-        COUNT(DISTINCT a."dealId")::int AS "dealsTouched"
-      FROM "Activity" a
-      LEFT JOIN "User" u ON u."id" = a."ownerId" AND u."tenantId" = a."tenantId"
-      WHERE ${ownerWhere.join(' AND ')}
-      GROUP BY a."ownerId", u."firstName", u."lastName"
-      ORDER BY COUNT(*) DESC`,
+    // Aggregate the narrow activity rows first. Joining user names before
+    // COUNT(DISTINCT) widened the sort and spilled to disk on large teams.
+    sql: `WITH counts AS (
+        SELECT a."tenantId", a."ownerId",
+          COUNT(*)::int AS "total",
+          COUNT(*) FILTER (WHERE a."status" = 'COMPLETED')::int AS "completed",
+          COUNT(*) FILTER (WHERE a."type" = 'CALL')::int AS "calls",
+          COUNT(*) FILTER (WHERE a."type" = 'EMAIL')::int AS "emails",
+          COUNT(*) FILTER (WHERE a."type" = 'MEETING')::int AS "meetings",
+          COUNT(DISTINCT a."dealId")::int AS "dealsTouched"
+        FROM "Activity" a
+        WHERE ${ownerWhere.join(' AND ')}
+        GROUP BY a."tenantId", a."ownerId"
+      )
+      SELECT c."ownerId", ${ownerNameExpr('u', 'c."ownerId"')} AS "ownerName",
+        c."total", c."completed", c."calls", c."emails", c."meetings", c."dealsTouched"
+      FROM counts c
+      LEFT JOIN "User" u ON u."id" = c."ownerId" AND u."tenantId" = c."tenantId"
+      ORDER BY c."total" DESC, c."ownerId"`,
     params: ownerParams.all,
   };
 

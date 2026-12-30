@@ -64,31 +64,38 @@ export interface EntitlementInput {
 
 /**
  * @param prisma    tenant-extended client (all request-scoped work).
- * @param producer  Kafka producer for domain + notification events.
+ * @param _producer  Retained for compatibility. Delivery belongs to the outbox relay.
  * @param pinClient non-tenant-extended client used ONLY by the cross-tenant SLA
  *                  breach sweep; defaults to `prisma` so tests can pass one arg.
  */
 export function createTicketsService(
   prisma: TicketPrisma,
-  producer: NexusProducer,
+  _producer: NexusProducer,
   pinClient: TicketPrisma = prisma
 ) {
   // CSAT capture needs the raw client for the public, token-keyed respond path.
   const csat = createCsatService(prisma, pinClient);
 
-  /** Fire-and-forget domain event. Never throws into the caller. */
-  async function emit(tenantId: string, type: string, payload: Record<string, unknown>) {
-    await producer
-      .publish(TICKET_TOPIC, { type, tenantId, payload })
-      .catch((err) => console.warn(`[tickets] event ${type} publish failed:`, (err as Error)?.message));
+  // The relay owns delivery. A failed enqueue rolls back the ticket and its history.
+  type OutboxWriter = Pick<TicketPrisma, 'outboxMessage'>;
+  async function emit(tx: OutboxWriter, type: string, tenantId: string, payload: Record<string, unknown>) {
+    const ticketId = String(payload.ticketId);
+    await tx.outboxMessage.create({
+      data: {
+        topic: TICKET_TOPIC, tenantId, eventType: type, key: ticketId, aggregateId: ticketId,
+        headers: { eventType: type, tenantId, source: 'ticket-service' },
+        payload: JSON.parse(JSON.stringify(payload)),
+      },
+    });
   }
 
   /**
    * Fire a `notification.requested` event on the platform notifications topic —
    * the same contract workflow-service uses — so notification-service persists an
-   * in-app row and fans out per the recipient's channel prefs. Never throws.
+   * in-app row and fans out per the recipient's channel prefs.
    */
   async function requestNotification(
+    tx: OutboxWriter,
     tenantId: string,
     recipientId: string,
     notificationType: string,
@@ -98,11 +105,12 @@ export function createTicketsService(
     metadata: Record<string, unknown> = {}
   ) {
     if (!recipientId) return;
-    await producer
-      .publish(TOPICS.NOTIFICATIONS, {
-        type: 'notification.requested',
-        tenantId,
-        payload: {
+    await tx.outboxMessage.create({
+      data: {
+        topic: TOPICS.NOTIFICATIONS, eventType: 'notification.requested', tenantId,
+        key: entityId, aggregateId: entityId,
+        headers: { eventType: 'notification.requested', tenantId, source: 'ticket-service' },
+        payload: JSON.parse(JSON.stringify({
           channel: 'in_app',
           recipientId,
           notificationType,
@@ -112,11 +120,9 @@ export function createTicketsService(
           entityType: 'ticket',
           entityId,
           metadata,
-        },
-      })
-      .catch((err) =>
-        console.warn(`[tickets] notification ${notificationType} publish failed:`, (err as Error)?.message)
-      );
+        })),
+      },
+    });
   }
 
   // Capture each deadline once, even if a reply or resolution beats the sweep.
@@ -134,7 +140,7 @@ export function createTicketsService(
   }
 
   type Miss = NonNullable<ReturnType<typeof missed>>;
-  async function recordMiss(tx: Pick<TicketPrisma, 'ticketEvent'>, t: Miss) {
+  async function recordMiss(tx: Pick<TicketPrisma, 'ticketEvent' | 'outboxMessage' | 'slaPolicy'>, t: Miss) {
     for (const [breachType, dueAt] of [
       ['first_response', t.firstResponseBreached && t.firstResponseDueAt],
       ['resolution', t.resolutionBreached && t.resolutionDueAt],
@@ -144,36 +150,30 @@ export function createTicketsService(
           data: { breachType, dueAt: dueAt.toISOString(), firstResponseBreached: t.firstResponseBreached, resolutionBreached: t.resolutionBreached } },
       });
     }
-  }
-
-  async function notifyMiss(tenantId: string, t: Miss) {
-    try {
-      await emit(tenantId, 'ticket.sla.breached', {
-        ticketId: t.id,
-        number: t.number,
-        breachType: t.breachType,
-        firstResponseBreached: t.firstResponseBreached,
-        resolutionBreached: t.resolutionBreached,
-        firstResponseDueAt: t.firstResponseDueAt,
-        resolutionDueAt: t.resolutionDueAt,
-        assigneeId: t.assigneeId,
-      });
-      // Unassigned tickets still belong to the owner of their SLA policy.
-      const recipient = t.assigneeId || (t.slaPolicyId
-        ? (await prisma.slaPolicy.findFirst({where:{tenantId,id:t.slaPolicyId},select:{ownerId:true}}))?.ownerId
-        : null);
-      await requestNotification(
-        tenantId,
-        recipient ?? '',
-        'ticket.sla.breached',
-        `SLA breached: ${t.number}`,
-        `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,
-        t.id,
-        { breachType: t.breachType, number: t.number, priority: t.priority }
-      );
-    } catch (err) {
-      console.warn('[tickets.sla] post-commit side effect failed:', (err as Error)?.message);
-    }
+    const tenantId = t.tenantId;
+    await emit(tx, 'ticket.sla.breached', tenantId, {
+      ticketId: t.id,
+      number: t.number,
+      breachType: t.breachType,
+      firstResponseBreached: t.firstResponseBreached,
+      resolutionBreached: t.resolutionBreached,
+      firstResponseDueAt: t.firstResponseDueAt,
+      resolutionDueAt: t.resolutionDueAt,
+      assigneeId: t.assigneeId,
+    });
+    // Unassigned tickets still belong to the owner of their SLA policy.
+    const recipient = t.assigneeId || (t.slaPolicyId
+      ? (await tx.slaPolicy.findFirst({where:{tenantId,id:t.slaPolicyId},select:{ownerId:true}}))?.ownerId
+      : null);
+    await requestNotification(tx,
+      tenantId,
+      recipient ?? '',
+      'ticket.sla.breached',
+      `SLA breached: ${t.number}`,
+      `Ticket ${t.number} (${t.priority}) breached its ${t.breachType.replace('_', ' ')} SLA.`,
+      t.id,
+      { breachType: t.breachType, number: t.number, priority: t.priority }
+    );
   }
 
   /** Append an immutable history row. */
@@ -312,6 +312,41 @@ export function createTicketsService(
       return open ? 'REVIEW' as const : 'NO_OPEN_CASES' as const;
     },
 
+    // Filter and rank the entire visible open queue before applying the page window.
+    // The projection deliberately excludes requester details, body and private notes.
+    async deadlineQueue(tenantId: string, page: number, limit: number) {
+      type Row = Pick<Ticket, 'id' | 'subject' | 'status' | 'priority' | 'assigneeId' |
+        'slaPausedAt' | 'firstRespondedAt' | 'firstResponseDueAt' | 'resolutionDueAt'> &
+        { urgency: number; total: number; attention: number };
+      const rows = await prisma.$queryRaw<Row[]>`
+        WITH active AS (
+          SELECT id, subject, status, priority, "assigneeId", "slaPausedAt", "firstRespondedAt",
+            "firstResponseDueAt", "resolutionDueAt",
+            CASE WHEN "slaPausedAt" IS NULL THEN
+              LEAST(CASE WHEN "firstRespondedAt" IS NULL THEN "firstResponseDueAt" END, "resolutionDueAt")
+            END AS deadline
+          FROM "Ticket"
+          WHERE "tenantId" = ${tenantId} AND "deletedAt" IS NULL AND status NOT IN ('CLOSED', 'RESOLVED')
+        ), ranked AS (
+          SELECT *, CASE
+            WHEN "slaPausedAt" IS NOT NULL THEN 1
+            WHEN deadline < CURRENT_TIMESTAMP AT TIME ZONE 'UTC' THEN 4
+            WHEN "assigneeId" IS NULL OR priority = 'URGENT'
+              OR deadline <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '1 hour' THEN 3
+            WHEN priority = 'HIGH' THEN 2 ELSE 1 END AS urgency
+          FROM active
+        )
+        SELECT *, (COUNT(*) OVER ())::int AS total,
+          (COUNT(*) FILTER (WHERE urgency >= 3) OVER ())::int AS attention
+        FROM ranked
+        ORDER BY urgency DESC, deadline ASC NULLS LAST, id
+        LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+      const total = rows[0]?.total ?? 0;
+      return { scope: 'tenant', total, attention: rows[0]?.attention ?? 0, page,
+        nextPage: page * limit < total ? page + 1 : null,
+        items: rows.map(({ total: _total, attention: _attention, ...item }) => item) };
+    },
+
     async listTickets(tenantId: string, f: TicketListFilters) {
       const where: Record<string, unknown> = { tenantId, deletedAt: null };
       if (f.status) where.status = f.status;
@@ -364,7 +399,7 @@ export function createTicketsService(
       // picks one. An explicit assignee on the request always wins over the
       // engine's choice; the queue is still recorded so the work is visible.
       const channel = (input.channel ?? 'WEB') as Channel;
-      const { ticket, routing, routedAssignee } = await prisma.$transaction(async (tx) => {
+      const ticket = await prisma.$transaction(async (tx) => {
         // Serialize the last-slot decision with the insert and rotation cursor.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'routing:'+tenantId}, 0))`;
         const routing = await resolveRoute(tx as unknown as TicketPrisma, tenantId, {
@@ -430,32 +465,31 @@ export function createTicketsService(
         if (routing.reason === 'capacity-exhausted') {
           await record(tx as any, tenantId, created.id, 'routed', actorId, { reason: routing.reason, ruleId: routing.ruleId });
         }
-        return { ticket: created, routing, routedAssignee };
-      });
-
-      await emit(tenantId, 'ticket.created', {
-        ticketId: ticket.id,
-        number: ticket.number,
-        priority: ticket.priority,
-        assigneeId: ticket.assigneeId,
-        accountId: ticket.accountId,
-        slaPolicyId: ticket.slaPolicyId,
-        entitlementId: ticket.entitlementId,
-        supportLevel: ticket.supportLevel,
-      });
-      if (ticket.assigneeId) {
-        await requestNotification(tenantId, ticket.assigneeId, 'ticket.assigned', 'Ticket assigned to you',
-          String(ticket.number), ticket.id);
-      }
-      if (routing.queueId) {
-        await emit(tenantId, 'ticket.routed', {
-          ticketId: ticket.id,
-          queueId: routing.queueId,
-          assigneeId: routedAssignee,
-          ruleId: routing.ruleId,
-          reason: routing.reason,
+        await emit(tx, 'ticket.created', tenantId, {
+          ticketId: created.id,
+          number: created.number,
+          priority: created.priority,
+          assigneeId: created.assigneeId,
+          accountId: created.accountId,
+          slaPolicyId: created.slaPolicyId,
+          entitlementId: created.entitlementId,
+          supportLevel: created.supportLevel,
         });
-      }
+        if (created.assigneeId) {
+          await requestNotification(tx, tenantId, created.assigneeId, 'ticket.assigned', 'Ticket assigned to you',
+            String(created.number), created.id);
+        }
+        if (routing.queueId) {
+          await emit(tx, 'ticket.routed', tenantId, {
+            ticketId: created.id,
+            queueId: routing.queueId,
+            assigneeId: routedAssignee,
+            ruleId: routing.ruleId,
+            reason: routing.reason,
+          });
+        }
+        return created;
+      });
       return ticket;
     },
 
@@ -473,10 +507,20 @@ export function createTicketsService(
         requesterContactId: string | null;
         requesterEmail: string | null;
         accountId: string | null;
-      }>
+      }>,
+      checkLinks: (links: { accountId: string | null; requesterContactId: string | null }) => Promise<void>,
     ) {
       const existing = await prisma.ticket.findFirst({ where: { tenantId, id, deletedAt: null } });
       if (!existing) return null;
+
+      // Verify the resulting pair, including the unchanged half of a partial edit.
+      // The write below is conditional on this same ticket version.
+      if (patch.accountId !== undefined || patch.requesterContactId !== undefined) {
+        await checkLinks({
+          accountId: patch.accountId === undefined ? existing.accountId : patch.accountId,
+          requesterContactId: patch.requesterContactId === undefined ? existing.requesterContactId : patch.requesterContactId,
+        });
+      }
 
       // A priority change re-derives SLA targets from the matching policy,
       // honouring the ticket's already-stamped entitlement tier and keeping
@@ -518,38 +562,40 @@ export function createTicketsService(
         });
         if (breach) await recordMiss(tx, breach);
         await record(tx as any, tenantId, id, 'updated', actorId, { fields: Object.keys(patch) });
+        await emit(tx, 'ticket.updated', tenantId, { ticketId: id, fields: Object.keys(patch) });
         return t;
       });
-
-      if (breach) await notifyMiss(tenantId, breach);
-      await emit(tenantId, 'ticket.updated', { ticketId: id, fields: Object.keys(patch) });
       return updated;
     },
 
     async softDelete(tenantId: string, id: string, actorId: string | undefined) {
-      const res = await prisma.ticket.updateMany({
-        where: { tenantId, id, deletedAt: null },
-        data: { deletedAt: new Date() },
+      return prisma.$transaction(async (tx) => {
+        const res = await tx.ticket.updateMany({
+          where: { tenantId, id, deletedAt: null },
+          data: { deletedAt: new Date() },
+        });
+        if (res.count === 0) return false;
+        await tx.ticketEvent.create({
+          data: { tenantId, ticketId: id, type: 'deleted', actorId: actorId ?? null, data: {} },
+        });
+        await emit(tx, 'ticket.updated', tenantId, { ticketId: id, deleted: true });
+        return true;
       });
-      if (res.count === 0) return false;
-      await prisma.ticketEvent.create({
-        data: { tenantId, ticketId: id, type: 'deleted', actorId: actorId ?? null, data: {} },
-      });
-      await emit(tenantId, 'ticket.updated', { ticketId: id, deleted: true });
-      return true;
     },
 
     async restore(tenantId: string, id: string, actorId: string | undefined) {
-      const res = await prisma.ticket.updateMany({
-        where: { tenantId, id, deletedAt: { not: null } },
-        data: { deletedAt: null },
+      return prisma.$transaction(async (tx) => {
+        const res = await tx.ticket.updateMany({
+          where: { tenantId, id, deletedAt: { not: null } },
+          data: { deletedAt: null },
+        });
+        if (res.count === 0) return false;
+        await tx.ticketEvent.create({
+          data: { tenantId, ticketId: id, type: 'restored', actorId: actorId ?? null, data: {} },
+        });
+        await emit(tx, 'ticket.updated', tenantId, { ticketId: id, restored: true });
+        return true;
       });
-      if (res.count === 0) return false;
-      await prisma.ticketEvent.create({
-        data: { tenantId, ticketId: id, type: 'restored', actorId: actorId ?? null, data: {} },
-      });
-      await emit(tenantId, 'ticket.updated', { ticketId: id, restored: true });
-      return true;
     },
 
     async assign(
@@ -580,16 +626,16 @@ export function createTicketsService(
           assigneeId: nextAssignee,
           teamId: nextTeam,
         });
+        await emit(tx, 'ticket.assigned', tenantId, {
+          ticketId: id,
+          assigneeId: t.assigneeId,
+          teamId: t.teamId,
+        });
+        if (nextAssignee && nextAssignee !== existing.assigneeId) {
+          await requestNotification(tx, tenantId, nextAssignee, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
+        }
         return t;
       });
-      await emit(tenantId, 'ticket.assigned', {
-        ticketId: id,
-        assigneeId: updated.assigneeId,
-        teamId: updated.teamId,
-      });
-      if (nextAssignee && nextAssignee !== existing.assigneeId) {
-        await requestNotification(tenantId, nextAssignee, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
-      }
       return updated;
     },
 
@@ -667,22 +713,20 @@ export function createTicketsService(
             data: { lastAssigneeId: assigneeId, lastAssignedAt: new Date() },
           });
         }
-        return { updated: t, decision, assigneeId };
+        if (assigneeId && assigneeId !== existing.assigneeId) {
+          await requestNotification(tx, tenantId, assigneeId, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
+        }
+        await emit(tx, 'ticket.routed', tenantId, {
+          ticketId: id,
+          queueId: decision.queueId,
+          assigneeId,
+          ruleId: decision.ruleId,
+          reason: decision.reason,
+          manual: Boolean(target.queueId || target.assigneeId),
+        });
+        return t;
       });
-      if (!result) return null;
-      const { updated, decision, assigneeId } = result;
-      if (assigneeId && assigneeId !== existing.assigneeId) {
-        await requestNotification(tenantId, assigneeId, 'ticket.assigned', 'Ticket assigned to you', String(existing.number), id);
-      }
-      await emit(tenantId, 'ticket.routed', {
-        ticketId: id,
-        queueId: decision.queueId,
-        assigneeId,
-        ruleId: decision.ruleId,
-        reason: decision.reason,
-        manual: Boolean(target.queueId || target.assigneeId),
-      });
-      return updated;
+      return result;
     },
 
     /** Survey state for a ticket (the ticket screen's satisfaction panel). */
@@ -800,21 +844,19 @@ export function createTicketsService(
             });
           }
         }
+        await emit(tx, 'ticket.status_changed', tenantId, { ticketId: id, from, to });
+        if (surveyToken) {
+          await emit(tx, 'ticket.csat.requested', tenantId, {
+            ticketId: id,
+            token: surveyToken,
+            requesterEmail: existing.requesterEmail ?? null,
+          });
+        }
+        if (reopen) await emit(tx, 'ticket.reopened', tenantId, { ticketId: id, reopenCount: t.reopenCount });
+        if (to === 'RESOLVED') await emit(tx, 'ticket.resolved', tenantId, { ticketId: id });
+        if (to === 'CLOSED') await emit(tx, 'ticket.closed', tenantId, { ticketId: id });
         return t;
       });
-
-      if (breach) await notifyMiss(tenantId, breach);
-      await emit(tenantId, 'ticket.status_changed', { ticketId: id, from, to });
-      if (surveyToken) {
-        await emit(tenantId, 'ticket.csat.requested', {
-          ticketId: id,
-          token: surveyToken,
-          requesterEmail: existing.requesterEmail ?? null,
-        });
-      }
-      if (reopen) await emit(tenantId, 'ticket.reopened', { ticketId: id, reopenCount: updated.reopenCount });
-      if (to === 'RESOLVED') await emit(tenantId, 'ticket.resolved', { ticketId: id });
-      if (to === 'CLOSED') await emit(tenantId, 'ticket.closed', { ticketId: id });
       return updated;
     },
 
@@ -859,27 +901,25 @@ export function createTicketsService(
           commentId: comment.id,
           isInternal,
         });
+        if (isInternal) {
+          for (const recipient of new Set(mentions)) {
+            if (recipient !== authorId) await requestNotification(tx, tenantId, recipient, 'ticket.mentioned',
+              'You were mentioned in a ticket', String(ticket.number), id);
+          }
+        }
+        if (ticket.assigneeId && ticket.assigneeId !== authorId && !(isInternal && mentions.includes(ticket.assigneeId))) {
+          await requestNotification(tx, tenantId, ticket.assigneeId, 'ticket.comment_added',
+            isInternal ? 'New internal note on your ticket' : 'New reply on your ticket', String(ticket.number), id);
+        }
+        // Only public replies may trigger customer-facing automation. Publishing
+        // metadata is not evidence that a delivery was queued or acknowledged.
+        if (!isInternal) {
+          await emit(tx, 'ticket.comment_added', tenantId, {
+            ticketId: id, commentId: comment.id, isInternal: false,
+          });
+        }
         return comment;
       });
-
-      if (breach) await notifyMiss(tenantId, breach);
-      if (isInternal) {
-        for (const recipient of new Set(mentions)) {
-          if (recipient !== authorId) await requestNotification(tenantId, recipient, 'ticket.mentioned',
-            'You were mentioned in a ticket', String(ticket.number), id);
-        }
-      }
-      if (ticket.assigneeId && ticket.assigneeId !== authorId && !(isInternal && mentions.includes(ticket.assigneeId))) {
-        await requestNotification(tenantId, ticket.assigneeId, 'ticket.comment_added',
-          isInternal ? 'New internal note on your ticket' : 'New reply on your ticket', String(ticket.number), id);
-      }
-      // Only public replies may trigger customer-facing automation. Publishing
-      // metadata is not evidence that a delivery was queued or acknowledged.
-      if (!isInternal) {
-        await emit(tenantId, 'ticket.comment_added', {
-          ticketId: id, commentId: saved.id, isInternal: false,
-        });
-      }
       return { ...saved, deliveryStatus: isInternal ? null : 'saved' };
     },
 
@@ -1083,12 +1123,6 @@ export function createTicketsService(
             })
         );
 
-        // After commit: a failed publish must not roll back a flag that is
-        // already durable and idempotent.
-        // The owner lookup for unassigned tickets is tenant scoped even after commit.
-        if (flaggedHere.length) await runInTenantScope({ tenantId }, async () => {
-          for (const t of flaggedHere) await notifyMiss(tenantId, t);
-        });
 
         flagged += flaggedHere.length;
       }

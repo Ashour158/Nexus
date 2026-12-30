@@ -41,7 +41,7 @@ function generationKey(entity: CachedEntity, tenantId: string): string {
 }
 
 function cacheAvailable(): boolean {
-  return typeof getSharedCache === 'function';
+  return Boolean(process.env.REDIS_URL?.trim()) && typeof getSharedCache === 'function';
 }
 
 /**

@@ -293,7 +293,7 @@ export const AUTOMATION_MODULES: Record<string, string[]> = {
   journey: ['journey.completed', 'journey.enrolled', 'journey.failed', 'journey.step'],
   kit: ['kit.created', 'kit.deleted', 'kit.updated'],
   note: ['note.created', 'note.deleted', 'note.updated'],
-  order: ['order.cancelled', 'order.fulfillment.created', 'order.fulfillment.progressed', 'order.fulfillment.updated'],
+  order: ['order.cancelled', 'order.fulfillment.created', 'order.fulfillment.progressed', 'order.fulfillment.updated', 'order.units.accepted'],
   pipeline: ['pipeline.created', 'pipeline.deleted', 'pipeline.updated'],
   portal: ['portal.case.commented', 'portal.case.submitted', 'portal.deal.registered'],
   pricebook: ['pricebook.created', 'pricebook.deleted', 'pricebook.updated'],

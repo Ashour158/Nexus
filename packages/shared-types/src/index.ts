@@ -1125,3 +1125,5 @@ export function publishedDocuments(env: Record<string, string | undefined>) {
   const [privacy, terms] = links;
   return privacy && terms && privacy !== terms ? { privacy, terms } : null;
 }
+
+export { calculateSeries } from './report-values.js';

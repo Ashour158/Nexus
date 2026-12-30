@@ -408,6 +408,24 @@ jobs:
           # found" and the step fails before a single table is created.
           CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
             pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          createdb desk_test
+          export CRM_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/desk_test
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          # The quota drill disposes of its own cache. The Desk exercise uses
+          # loopback Redis for account reads and awaits QUIT during cleanup.
+          (
+            image=$(grep -oE 'redis@sha256:[a-f0-9]{64}' docker-compose.yml | head -1)
+            container=$(docker run -d --rm -p 127.0.0.1:6379:6379 "$image")
+            trap 'docker rm -f "$container" >/dev/null' EXIT
+            for attempt in {1..20}; do
+              if docker exec "$container" redis-cli ping | grep -qx PONG; then break; fi
+              sleep 1
+            done
+            docker exec "$container" redis-cli ping | grep -qx PONG
+            timeout --kill-after=10s 120s pnpm exec tsx services/crm-service/scripts/desk-acceptance.ts
+          )
+          node --test scripts/qa/desk-pair.test.mjs scripts/qa/desk-reconcile.test.mjs
+          unset CRM_DATABASE_URL
           KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
           TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
@@ -418,6 +436,25 @@ jobs:
           # DATABASE_URL is not set" and the whole job failed at that line.
           FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance" \
             pnpm --filter @nexus/finance-service exec prisma db push --skip-generate
+      - name: Check Desk seats and reference recovery against disposable databases
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_crm
+          METADATA_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_metadata
+          AUTH_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa_nx37
+        run: |
+          set -euo pipefail
+          createdb qa40_crm
+          createdb qa40_metadata
+          createdb qa_nx37
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/metadata-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/auth-service exec prisma migrate deploy
+          psql -v ON_ERROR_STOP=1 -d qa40_crm -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql
+          timeout --kill-after=10s 120s pnpm exec tsx services/auth-service/scripts/desk-agent-acceptance.ts
+          INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" timeout --kill-after=10s 120s pnpm exec tsx services/metadata-service/scripts/reference-recovery.ts
       - name: Apply the auth schema and its policies
         env:
           PGHOST: 127.0.0.1

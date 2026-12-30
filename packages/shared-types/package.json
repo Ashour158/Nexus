@@ -10,6 +10,10 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
+    "./report-values": {
+      "types": "./dist/report-values.d.ts",
+      "import": "./dist/report-values.js"
+    },
     "./event-registry": {
       "import": "./dist/event-registry.generated.js",
       "types": "./dist/event-registry.generated.d.ts"

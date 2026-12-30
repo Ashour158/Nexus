@@ -36,6 +36,7 @@ async function cleanup(raw: PrismaClient, tenantId: string) {
       raw.invoice.deleteMany({ where }), raw.paymentMilestone.deleteMany({ where }),
       raw.paymentSchedule.deleteMany({ where }), raw.salesOrder.deleteMany({ where }),
       raw.quoteRevision.deleteMany({ where }), raw.quote.deleteMany({ where }),
+      raw.quoteNumberConfig.deleteMany({ where }),
       raw.subscription.deleteMany({ where }), raw.product.deleteMany({ where }),
       raw.contract.deleteMany({ where }), raw.documentSequence.deleteMany({ where }),
       raw.creditHoldRecord.deleteMany({ where }), raw.accountCreditProfile.deleteMany({ where }),

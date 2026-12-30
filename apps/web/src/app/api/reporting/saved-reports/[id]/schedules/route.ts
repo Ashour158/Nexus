@@ -1,31 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { scheduleRequest } from '../../schedule-api';
 
-const R = process.env.REPORTING_SERVICE_URL || 'http://localhost:3021';
-
-function fwd(req: NextRequest): HeadersInit {
-  return {
-    'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
-    authorization: req.headers.get('authorization') ?? '',
-    'Content-Type': 'application/json',
-  };
+export async function GET(req:NextRequest,{params}:{params:Promise<{id:string}>}){
+  return scheduleRequest(req,(await params).id,'list');
 }
 
-export async function GET(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
-  const params = await pendingParams;
-  const res = await fetch(`${R}/api/v1/saved-reports/${params.id}/schedules`, {
-    headers: fwd(req),
-    cache: 'no-store',
-  });
-  return NextResponse.json(await res.json(), { status: res.status });
-}
-
-export async function POST(req: NextRequest, { params: pendingParams }: { params: Promise<{ id: string }> }) {
-  const params = await pendingParams;
-  const body = await req.text();
-  const res = await fetch(`${R}/api/v1/saved-reports/${params.id}/schedules`, {
-    method: 'POST',
-    headers: fwd(req),
-    body,
-  });
-  return NextResponse.json(await res.json(), { status: res.status });
+export async function POST(req:NextRequest,{params}:{params:Promise<{id:string}>}){
+  return scheduleRequest(req,(await params).id,'create');
 }

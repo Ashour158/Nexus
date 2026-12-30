@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useAuthStore } from '@/stores/auth.store';
 
 import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
@@ -42,6 +43,7 @@ interface Subscription {
   cancelledAt: string | null;
   mrr: string;
   arr: string;
+  customFields?: { sourceOrderId?: string; sourceOrderNumber?: string };
   contract?: { id: string; contractNumber: string; name: string } | null;
 }
 
@@ -74,6 +76,8 @@ export default function BillingPage(): JSX.Element {
 }
 
 function AuthorizedBillingPage(): JSX.Element {
+  const canReadContract = useAuthStore(s => s.hasPermission('contracts:read'));
+  const canReadOrder = useAuthStore(s => s.hasPermission('quotes:read'));
   const canCancel = useAuthStore(s => s.hasPermission('invoices:update'));
   const tenant = useAuthStore(s => s.tenantId);
   const user = useAuthStore(s => s.userId);
@@ -178,7 +182,7 @@ function AuthorizedBillingPage(): JSX.Element {
             title="No subscriptions found"
             description={
               statusFilter === 'ALL'
-                ? 'Subscriptions are created automatically when a contract with recurring line items is activated.'
+                ? 'Convert an accepted quote with recurring products to an order. Check this list for the resulting subscription.'
                 : `No subscriptions with status ${statusFilter}. Try a different filter.`
             }
           />
@@ -187,7 +191,7 @@ function AuthorizedBillingPage(): JSX.Element {
             <thead className="bg-surface-container-low text-start text-xs uppercase tracking-wide text-on-surface-variant">
               <tr>
                 <th className="px-4 py-3">Plan</th>
-                <th className="px-4 py-3">Contract</th>
+                <th className="px-4 py-3">Source</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Qty</th>
                 <th className="px-4 py-3">Unit Price</th>
@@ -202,7 +206,14 @@ function AuthorizedBillingPage(): JSX.Element {
                 <tr key={s.id} className="hover:bg-surface-container-low">
                   <td className="px-4 py-3 font-medium text-on-surface">{s.planName}</td>
                   <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">
-                    {s.contract ? s.contract.contractNumber : '—'}
+                    {s.contract ? (canReadContract
+                      ? <Link className="text-primary underline" href={`/contracts?contractId=${encodeURIComponent(s.contract.id)}`}>{s.contract.contractNumber}</Link>
+                      : s.contract.contractNumber)
+                      : canReadOrder && typeof s.customFields?.sourceOrderId === 'string'
+                        ? <Link className="text-primary underline" href={`/orders/${encodeURIComponent(s.customFields.sourceOrderId)}`}>
+                          {typeof s.customFields.sourceOrderNumber === 'string' ? s.customFields.sourceOrderNumber : 'Open order'}
+                        </Link>
+                        : '—'}
                   </td>
                   <td className="px-4 py-3">
                     <CRMStatusBadge tone={STATUS_TONES[s.status] ?? 'slate'}>
@@ -221,6 +232,7 @@ function AuthorizedBillingPage(): JSX.Element {
                     {s.nextBillingDate ? formatDate(s.nextBillingDate) : '—'}
                   </td>
                   <td className="px-4 py-3 text-end">
+                    <SubscriptionInvoices key={JSON.stringify([tenant, user, s.id])} subscription={s} />
                     {canCancel && s.status !== 'CANCELLED' && s.status !== 'EXPIRED' && (
                       <Button
                         variant="secondary"
@@ -250,4 +262,33 @@ function AuthorizedBillingPage(): JSX.Element {
       )}
     </CRMModuleShell>
   );
+}
+
+function SubscriptionInvoices({ subscription }: { subscription: Subscription }) {
+  const [expanded, setExpanded] = useState(false);
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const detail = useQuery({
+    queryKey: ['subscriptions', tenant, user, 'detail', subscription.id],
+    enabled: expanded,
+    retry: false,
+    queryFn: ({ signal }) => apiClients.finance.get<{
+      invoices: Array<{ id: string; invoiceNumber: string; status: string; total: string; dueDate?: string | null }>;
+    }>(`/subscriptions/${encodeURIComponent(subscription.id)}`, { signal }),
+  });
+  return <>
+    <button className="me-2 text-primary underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      Recent invoices
+    </button>
+    {expanded && <div className="my-2 space-y-2 text-start" aria-live="polite">
+      {detail.isError ? <p role="alert">Invoice history unavailable. <button onClick={() => void detail.refetch()}>Retry</button></p>
+        : !detail.data ? <p>Loading invoices…</p>
+        : !Array.isArray(detail.data.invoices) ? <p role="alert">Invoice history unavailable.</p>
+        : !detail.data.invoices.length ? <p>No invoices linked yet.</p>
+        : detail.data.invoices.map(invoice => <p key={invoice.id}>
+          <Link className="text-primary underline" href={`/invoices/${encodeURIComponent(invoice.id)}`}>{invoice.invoiceNumber}</Link>
+          {' · '}{invoice.status}{invoice.dueDate && <> · Due {formatDate(invoice.dueDate)}</>}
+        </p>)}
+    </div>}
+  </>;
 }

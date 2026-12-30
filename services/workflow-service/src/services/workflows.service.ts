@@ -1,3 +1,5 @@
+import { planBranches } from '../engine/branch-plan.js';
+import { scheduleForGraph } from './graph-schedule.js';
 import { NotFoundError, ValidationError } from '@nexus/service-utils';
 import type { WorkflowPrisma } from '../prisma.js';
 import type { WorkflowEdge, WorkflowNode } from '../engine/types.js';
@@ -5,6 +7,7 @@ import type { WorkflowEdge, WorkflowNode } from '../engine/types.js';
 function validateWorkflowGraph(nodes: unknown[], edges: unknown[]) {
   const nodeList = Array.isArray(nodes) ? (nodes as WorkflowNode[]) : [];
   const edgeList = Array.isArray(edges) ? (edges as WorkflowEdge[]) : [];
+  planBranches(nodeList, edgeList);
   for (const node of nodeList) {
     if (node.type === 'CONDITION') {
       const outgoing = edgeList.filter((e) => e.from === node.id);
@@ -45,6 +48,7 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
         };
       }
       validateWorkflowGraph((patch.nodes ?? row.nodes) as unknown[], (patch.edges ?? row.edges) as unknown[]);
+      const nextRunAt = scheduleForGraph(patch.trigger ?? row.trigger, patch.triggerConditions ?? row.triggerConditions);
       const last = await tx.workflowVersion.findFirst({
         where: { tenantId, workflowId: id }, orderBy: { version: 'desc' }, select: { version: true },
       });
@@ -60,7 +64,7 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
       return tx.workflowTemplate.update({
         where: { tenantId, id }, data: {
           ...patch, version: version + 1,
-          ...(patch.trigger || patch.triggerConditions ? { nextRunAt: null } : {}),
+          ...(patch.trigger || patch.triggerConditions ? { nextRunAt: row.isActive ? nextRunAt : null } : {}),
         },
       });
     });
@@ -85,6 +89,7 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
       }
     ) {
       validateWorkflowGraph(data.nodes, data.edges);
+      scheduleForGraph(data.trigger, data.triggerConditions);
       return prisma.workflowTemplate.create({
         data: {
           tenantId,
@@ -117,13 +122,17 @@ export function createWorkflowsService(prisma: WorkflowPrisma) {
     async activateWorkflow(tenantId: string, id: string) {
       const row = await prisma.workflowTemplate.findFirst({ where: { id, tenantId } });
       if (!row) throw new NotFoundError('WorkflowTemplate', id);
-      return prisma.workflowTemplate.update({ where: { id }, data: { isActive: true } });
+      validateWorkflowGraph(row.nodes as unknown[], row.edges as unknown[]);
+      const nextRunAt = scheduleForGraph(row.trigger, row.triggerConditions);
+      return prisma.workflowTemplate.update({ where: { id, tenantId, version: row.version }, data: {
+        isActive: true, nextRunAt: row.isActive && row.nextRunAt ? row.nextRunAt : nextRunAt,
+      } });
     },
 
     async deactivateWorkflow(tenantId: string, id: string) {
       const row = await prisma.workflowTemplate.findFirst({ where: { id, tenantId } });
       if (!row) throw new NotFoundError('WorkflowTemplate', id);
-      return prisma.workflowTemplate.update({ where: { id }, data: { isActive: false } });
+      return prisma.workflowTemplate.update({ where: { id, tenantId }, data: { isActive: false, nextRunAt: null } });
     },
 
     async listWorkflows(tenantId: string, page: number, limit: number) {

@@ -16,6 +16,9 @@ export async function GET(req: NextRequest) {
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   if (DEV_PREVIEW_ENABLED) {
     let rows = [...getDevPreviewState().accounts];
+    const kind = req.nextUrl.searchParams.get('customerKind');
+    if (kind) rows = rows.filter(account =>
+      (('accountKind' in account && account.accountKind) || 'ORGANIZATION') === kind && account.status !== 'INACTIVE');
     const q = req.nextUrl.searchParams.get('search')?.trim().toLowerCase();
     if (q) {
       rows = rows.filter((account) =>
@@ -62,6 +65,7 @@ export async function POST(req: NextRequest) {
       tenantId: 'default',
       ownerId: String(body.ownerId ?? 'dev-admin'),
       code: String(body.code ?? `ACC-${new Date().getFullYear()}-${String(state.accounts.length + 1).padStart(6, '0')}`),
+      accountKind: body.accountKind ?? 'ORGANIZATION',
       name: String(body.name ?? 'New Account'),
       legalName: body.legalName ?? null,
       tradeName: body.tradeName ?? null,

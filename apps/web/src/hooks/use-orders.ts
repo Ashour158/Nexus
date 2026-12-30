@@ -60,6 +60,8 @@ export interface SalesOrder {
   quoteId?: string | null;
   ownerId: string;
   orderNumber: string;
+  serviceAdvances?: import('./use-invoices').Invoice['serviceAdvances'];
+  serviceEstimate?: { approvedAt: string | null; ticketId?: string; deskCase?: { number:string|number; status:string } | null; canRelease: boolean } | null;
   invoice?: { id: string; invoiceNumber: string } | null;
   name: string;
   status: SalesOrderStatus;
@@ -146,12 +148,19 @@ export function useCreateInvoiceFromOrder() {
 }
 
 type OrderCommand = { action: 'confirm' | 'close' } | { action: 'cancel'; reason: string; remainderOnly?: boolean } |
-  { action: 'deliver'; deliveredQtyByLine: Record<string, number> };
+  { action: 'release'; updatedAt: string } |
+  { action: 'return'; unitId: string; reason: string; replacementSerial?: string } |
+  { action: 'deliver'; deliveredQtyByLine: Record<string, number>; units?: DeliveryUnit[] };
+
+type DeliveryUnit = { lineId: string; serialNumber: string; manufacturer: string; site: string;
+  warrantyUntil?: string; maintenanceIntervalDays?: number };
 
 interface DeliveryProgress {
   percentDelivered: number;
   percentBilled: number;
-  fulfillments: { status: string; deliveredQtyByLine: Record<string, number> }[];
+  fulfillments: { status: string; deliveredQtyByLine: Record<string, number>;
+    units?: (DeliveryUnit & { id: string; acceptedAt: string; retiredAt?: string | null; retirementReason?: string;
+      replacesUnitId?: string | null; dispatches?: { status: string; action: string }[] })[] }[];
 }
 
 export function useOrderLifecycle(id: string) {
@@ -160,13 +169,18 @@ export function useOrderLifecycle(id: string) {
   const progress = useQuery<DeliveryProgress>({
     queryKey: [...orderKeys.detail(id), 'fulfillments'],
     queryFn: () => apiClients.finance.get<DeliveryProgress>(path + '/fulfillments'),
+    refetchInterval: q => q.state.data?.fulfillments.some(f => f.units?.some(unit =>
+      unit.dispatches?.some(job => job.status !== 'SENT'))) ? 30_000 : false,
     enabled: Boolean(id),
   });
   const command = useMutation<unknown, Error, OrderCommand>({
     mutationFn: input => {
       if (input.action === 'cancel') return apiClients.finance.post(path + '/cancel', { reason: input.reason, remainderOnly: input.remainderOnly });
+      if (input.action === 'release') return apiClients.finance.post(path + '/service-approval', { updatedAt: input.updatedAt });
+      if (input.action === 'return') return apiClients.finance.post(path + '/units/' + encodeURIComponent(input.unitId) + '/return',
+        { reason: input.reason, replacementSerial: input.replacementSerial });
       if (input.action === 'deliver') return apiClients.finance.post(path + '/fulfillments', {
-        deliveredQtyByLine: input.deliveredQtyByLine,
+        deliveredQtyByLine: input.deliveredQtyByLine, units: input.units,
       });
       return apiClients.finance.patch(path, { status: input.action === 'confirm' ? 'CONFIRMED' : 'CLOSED' });
     },

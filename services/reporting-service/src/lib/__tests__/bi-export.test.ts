@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { calculateSeries } from '@nexus/shared-types';
+import { toSalesWorkbook } from '../crm-read/export.js';
 import * as XLSX from 'xlsx';
 import { dashboardWorkbook, isExportFormat, toCsv, toPrintableHtml, toXlsx, type ExportColumn } from '../bi-export.js';
 
@@ -132,5 +134,39 @@ describe('toPrintableHtml', () => {
     expect(html).not.toMatch(/<link[^>]+href=/i);
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/https?:\/\//i);
+  });
+});
+
+describe('dashboard and workbook calculations', () => {
+  it('keeps gaps, zero and ties distinct and never silently fills a growth gap', () => {
+    const values = [5, null, '5', ' ', 0, -2];
+    expect(calculateSeries(values, 'rank')).toEqual([1, null, 1, null, 3, 4]);
+    expect(calculateSeries(values, 'running_total')).toEqual([5, null, 10, null, 10, 8]);
+    expect(calculateSeries(values, 'percent_of_total')).toEqual([62.5, null, 62.5, null, 0, -25]);
+    expect(calculateSeries(values, 'growth')).toEqual([null, null, null, null, null, null]);
+    expect(calculateSeries([1, -1], 'percent_of_total')).toEqual([null, null]);
+  });
+
+  it('keeps a missing measure blank without losing later observations in XLSX', () => {
+    const data = dashboardWorkbook([{ title: 'Revenue', columns: COLUMNS,
+      rows: [{ deals: 1 }, { deals: null }, { deals: 2 }],
+      measures: [{ alias: 'deals', quickCalc: 'running_total' }] }]);
+    const sheet = XLSX.read(data, { type: 'buffer' }).Sheets['1 Revenue']!;
+    expect(sheet.C3.v).toBe('');
+    expect(sheet.C4.v).toBe(3);
+  });
+
+  it('preserves precision, rejects embedded cell descriptors and resolves sheet name collisions', () => {
+    const rows = [{ industry: { f: '1+2', v: 3 }, pipeline: '123456789123456.789', deals: ' ' }];
+    const book = XLSX.read(toSalesWorkbook(['A/B', 'a:b'].map(title => ({
+      title, key: title, columns: COLUMNS, rows,
+    }))), { type: 'buffer' });
+    expect(book.SheetNames).toEqual(['A B', 'a b (2)']);
+    const sheet = book.Sheets['A B']!;
+    expect(sheet.A2.f).toBeUndefined();
+    expect(sheet.A2.t).toBe('s');
+    expect(sheet.B2.v).toBe('123456789123456.789');
+    expect(sheet.C2.v).toBe('');
+    expect(toCsv(COLUMNS, [{ industry: '   =1+2' }])).toContain("'   =1+2");
   });
 });

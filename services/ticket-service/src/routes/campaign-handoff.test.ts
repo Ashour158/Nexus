@@ -44,6 +44,11 @@ it('rejects blank subjects and unavailable CRM or directory references before cr
     const url = new URL(input);
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer agent');
     expect(new Headers(init.headers).get('x-tenant-id')).toBe('workspace');
+    if (url.pathname === '/api/v1/accounts/visible') return Response.json({ data: { id: 'visible' } });
+    if (url.pathname.startsWith('/api/v1/contacts/') && !url.pathname.endsWith('missing')) {
+      const id = url.pathname.split('/').pop();
+      return Response.json({ data: { id, accountId: id === 'other' ? 'elsewhere' : 'visible', isActive: id !== 'former' } });
+    }
     if(url.pathname === '/api/v1/me/directory'){
       expect(url.searchParams.get('forTicket')).toBe('true');
       return Response.json({data:{data:url.searchParams.get('userId') === 'qualified' ? [{id:'qualified'}] : []}});
@@ -58,9 +63,11 @@ it('rejects blank subjects and unavailable CRM or directory references before cr
     expect((await send({subject:'  '})).statusCode).toBe(422);
     expect((await send({accountId:'missing'})).statusCode).toBe(422);
     expect((await send({requesterContactId:'missing'})).statusCode).toBe(422);
+    expect((await send({accountId:'visible',requesterContactId:'other'})).statusCode).toBe(422);
+    expect((await send({accountId:'visible',requesterContactId:'former'})).statusCode).toBe(422);
     expect((await send({assigneeId:'readonly'})).statusCode).toBe(422);
     expect(createTicket).not.toHaveBeenCalled();
-    expect((await send({assigneeId:'qualified'})).statusCode).toBe(201);
+    expect((await send({accountId:'visible', requesterContactId:'current',assigneeId:'qualified'})).statusCode).toBe(201);
     expect(createTicket).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); await app.close(); }
 });

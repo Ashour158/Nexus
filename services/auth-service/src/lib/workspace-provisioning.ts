@@ -1,26 +1,6 @@
-/**
- * Fill a brand-new workspace, and never fail a signup doing it.
- *
- * auth-service creates the tenant row, its role catalogue and the first admin,
- * then asks crm-service to give that tenant a pipeline, its stages and the tagged
- * sample records. Without this a new customer signs up into an empty shell.
- *
- * THREE RULES, in order of importance:
- *   1. It never throws and never changes the signup outcome. A CRM that cannot
- *      create a pipeline must not cost a customer their account, so the call is
- *      time-bounded and every failure is swallowed here.
- *   2. A failure is logged with the tenant id, because the tenant is then in the
- *      state it would have been in anyway (usable, empty) and somebody has to be
- *      able to find it: grep the log for "[workspace-provision]" on deploy night.
- *      The user-facing stand-in is the onboarding checklist's first step,
- *      "Create your first pipeline", which the new admin sees regardless.
- *   3. It is safe to retry. crm-service converges: a second call for the same
- *      tenant adds whatever the first one did not reach and duplicates nothing.
- *
- * The tenant id is passed, not inherited, because at signup there is no session
- * yet; crm-service refuses a request whose body and header disagree.
+/** The caller gates session issuance on this bounded, idempotent CRM operation.
+ * The default pipeline and samples are owned by CRM. CRM checks both tenant IDs.
  */
-
 import { currentInternalServiceToken } from '@nexus/service-utils';
 
 const DEFAULT_TIMEOUT_MS = 3000;
@@ -33,7 +13,7 @@ export interface ProvisionWorkspaceResult {
 
 function timeoutMs(): number {
   const raw = Number(process.env.NEXUS_PROVISION_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TIMEOUT_MS;
+  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 10000) : DEFAULT_TIMEOUT_MS;
 }
 
 function crmBaseUrl(): string {
@@ -44,7 +24,7 @@ function logFailure(tenantId: string, reason: string): void {
   // eslint-disable-next-line no-console
   console.error(
     `[workspace-provision] tenant ${tenantId} was NOT provisioned: ${reason}. ` +
-      'The workspace is usable but empty; the onboarding checklist first-pipeline step is the stand-in.'
+      'Workspace setup is pending. The owner can retry by signing in.'
   );
 }
 

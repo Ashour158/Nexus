@@ -1,10 +1,9 @@
 import type { DataPrisma } from '../prisma.js';
 import { reviewExternalRows } from './import-changes.js';
 import { externalKey } from './import-identity.js';
-import { CreateContactSchema, CreateLeadSchema } from '@nexus/validation';
-import { getModuleConfig, validateRow } from '../lib/import-modules.js';
+import { applyTransform, getModuleConfig, validateRow } from '../lib/import-modules.js';
 import { parseCsv } from '../lib/csv.js';
-import { prepareActivity, readCrm, type CrmImport } from './import-crm.js';
+import { prepareCrmRow, readCrm, type CrmImport } from './import-crm.js';
 
 type Row = Record<string, unknown>;
 type Duplicate = { row: number; reason: string; originalRow?: number };
@@ -39,64 +38,37 @@ export async function previewCrm(
   job: CrmImport, authorization: string | undefined, buffer: Buffer, mapping: Record<string, string>,
   known?: (module: string, hashes: string[]) => Promise<string[]>,
   db?: DataPrisma,
+  transforms?: Record<string, string>,
 ) {
   const { rows, headers } = parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
   if (rows.length > 5000) throw new Error('Upload up to 5,000 rows at a time.');
-  const entries = Object.entries(mapping);
+  const entries = Object.keys(mapping).length ? Object.entries(mapping) : headers.map(name => [name, name] as const);
   if (!entries.length || entries.some(([name, field]) => !headers.includes(name) || !field) ||
-    new Set(Object.values(mapping)).size !== entries.length) throw new Error('Check each source and destination column.');
+    new Set(entries.map(([, target]) => target)).size !== entries.length) throw new Error('Check each source and destination column.');
   const invalid: { row: number; error: string }[] = [];
   const duplicates: Duplicate[] = [];
-  const identities = new Map<string, number>();
+  const identities = new Map<string, { row: number; values: Row }>();
   const first = new Map<string, number>();
   const pending = new Map<string, Duplicate>();
   rows.forEach((source, i) => {
-    let row: Row = Object.fromEntries(entries.map(([column, target]) => [target, source[column]]));
-    if ('externalId' in row) {
-      try {
-        const { keyHash } = externalKey(job.tenantId, job.module, row.externalId);
-        const originalRow = identities.get(keyHash);
-        if (originalRow) {
-          invalid.push({ row: i + 2, error: 'External ID repeats row ' + originalRow });
-          return;
-        }
-        identities.set(keyHash, i + 2);
-        delete row.externalId;
-      } catch (err) {
-        invalid.push({ row: i + 2, error: (err as Error).message });
-        return;
+    const mapped = Object.fromEntries(entries.map(([column, target]) =>
+      [target, applyTransform(source[column] ?? '', transforms?.[target])]));
+    let row: Row;
+    try {
+      const sourceId = mapped.externalId;
+      delete mapped.externalId;
+      const checked = validateRow(getModuleConfig(job.module), mapped);
+      if (!checked.ok) throw new Error(checked.error);
+      row = prepareCrmRow(job, checked.value);
+      if (sourceId !== undefined) {
+        const { keyHash } = externalKey(job.tenantId, job.module, sourceId);
+        const firstEntry = identities.get(keyHash);
+        if (firstEntry) throw new Error('External ID repeats row ' + firstEntry.row);
+        identities.set(keyHash, { row: i + 2, values: checked.value });
       }
-    }
-    if (job.module === 'activities' || job.module === 'tasks') {
-      const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
-      try {
-        if (!result.ok) throw new Error(result.error);
-        row = prepareActivity(job, result.value);
-      } catch (error) {
-        invalid.push({ row: i + 2, error: error instanceof Error ? error.message : 'Invalid activity.' });
-        return;
-      }
-    }
-    if (job.module === 'accounts' || (job.module === 'deals' && ('amount' in row || 'currency' in row))) {
-      const checked = validateRow(getModuleConfig(job.module), row as Record<string,string>);
-      if (!checked.ok) {
-        invalid.push({ row: i+2, error: checked.error });
-        return;
-      }
-    }
-    if ((job.module === 'contacts' || job.module === 'leads')) {
-      // Invalid rows cannot shadow valid rows with the same identifier.
-      const result = validateRow(getModuleConfig(job.module), row as Record<string, string>);
-      if (!result.ok) {
-        invalid.push({ row: i + 2, error: result.error });
-        return;
-      }
-      const schema = job.module === 'leads' ? CreateLeadSchema : CreateContactSchema;
-      const contact = schema.safeParse({ ...result.value, ownerId: job.createdBy });
-      if (!contact.success) {
-        invalid.push({ row: i + 2, error: contact.error.issues.map(issue => issue.path.join('.') + ' · ' + issue.message).join(', ') });
-        return;
-      }
+    } catch (error) {
+      invalid.push({ row: i + 2, error: error instanceof Error ? error.message : 'Invalid row.' });
+      return;
     }
     const id = identity(job.module, row);
     if (!id) return;
@@ -107,7 +79,7 @@ export async function previewCrm(
       pending.set(id.key, { row: i + 2, reason: id.reason });
     }
   });
-  const changes = identities.size && db ? await reviewExternalRows(db, job, authorization, rows, mapping, identities) : [];
+  const changes = identities.size && db ? await reviewExternalRows(db, job, authorization, identities) : [];
   for (const change of changes) {
     if (change.error && !invalid.some(item => item.row === change.row)) invalid.push({ row: change.row, error: change.error });
     duplicates.push({ row: change.row, reason: change.error || (change.review?.fields.length ? 'External ID with changes' : 'Already up to date') });
@@ -115,7 +87,7 @@ export async function previewCrm(
   if (identities.size && known && !db) {
     const previous = await known(job.module === 'tasks' ? 'activities' : job.module, [...identities.keys()]);
     for (const hash of previous) {
-      const row = identities.get(hash);
+      const row = identities.get(hash)?.row;
       if (row) duplicates.push({ row, reason: 'External ID already submitted' });
     }
   }

@@ -82,6 +82,11 @@ model Invitation {
   email         String
   firstName     String?
   lastName      String?
+  // Validated at issue and again at acceptance, independently of the invited roles.
+  departmentId  String?
+  levelId       String?
+  managerId     String?
+  jobTitle      String?
   /// Roles the invitee receives on acceptance. Resolved against this tenant's
   /// Role rows when the invitation is created, so a deleted role cannot grant
   /// anything later.
@@ -464,4 +469,20 @@ model CrmAdminJob {
   @@unique([id, tenantId])
   @@index([tenantId, createdAt])
   @@index([tenantId, status, updatedAt])
+}
+
+model ServiceAgentGrant {
+  id           String @id @default(cuid())
+  tenantId     String
+  userId       String
+  departmentId String
+  deskTenantId String
+  deskUserId   String
+  invitedBy    String
+  invitedAt    DateTime @default(now())
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  @@unique([tenantId, userId])
+  @@unique([tenantId, deskTenantId, deskUserId])
 }

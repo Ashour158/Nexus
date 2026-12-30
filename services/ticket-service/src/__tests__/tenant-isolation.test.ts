@@ -147,6 +147,22 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
     expect(statement.entries).toHaveLength(2);
     expect(statement.entries[0].actorId).toBe('controller');
     expect(await appClient.ticketServiceEntry.count()).toBe(0);
+    const reviewer = 'Bearer ' + jwt().sign({
+      sub: 'independent', tenantId: 'tenant-a', roles: ['FINANCE'], email: 'controller@example.invalid',
+      permissions: ['tickets:read', 'tickets:update', 'billing:read', 'billing:manage'],
+    });
+    const review = (authorization: string) => app.inject({
+      method: 'POST', url: url + '/labor-reviews', headers: { authorization },
+      payload: { entryId: original, shiftLine: 'PAY-1', rateReference: 'Q1-2025', overheadPolicy: 'OH-15',
+        minutes: 90, workDate: '2025-01-01', hourlyRate: '8.230', currency: 'KWD', overheadBps: 1500, verified: true },
+    });
+    expect((await review(writer)).statusCode).toBe(403);
+    expect((await review(foreign)).statusCode).toBe(404);
+    expect((await review(reviewer)).statusCode).toBe(201);
+    expect(await appClient.serviceLaborReview.count()).toBe(0);
+    expect((await read(reader)).json().data.allocations[0]).toMatchObject({
+      currency: 'KWD', reviewed: 1, lines: 1, overhead: '1.852', afterOverhead: '1.803',
+    });
     const reverse = { requestId: randomUUID(), reversalOfId: original, reason: 'Wrong cost center' };
     const attempts = await Promise.all([post(reverse), post({ ...reverse, requestId: randomUUID() })]);
     expect(attempts.map(res => res.statusCode).sort()).toEqual([201, 409]);
@@ -155,6 +171,8 @@ describeWithDb('ticket API under RLS', OWNER_URL && APP_URL, () => {
     const final = (await read(reader)).json().data;
     expect(final.totals[0]).toEqual({ currency: 'KWD', costs: '0.000', revenue: '16.000', contribution: null });
     expect(final.breakdown).toEqual([{ currency: 'KWD', marginPercent: null, costLines: [{ category: 'LABOR', amount: '0.000' }] }]);
+    expect(final.allocations[0]).toMatchObject({ reviewed: 0, lines: 0, overhead: null, afterOverhead: null });
+    expect((await review(reviewer)).statusCode).toBe(404);
     expect(final.entries).toHaveLength(3);
     expect(final.entries).toContainEqual(expect.objectContaining({ reason: reverse.reason, sourceLine: expense.sourceLine }));
     expect((await read(foreign)).statusCode).toBe(404);

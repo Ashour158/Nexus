@@ -21,8 +21,7 @@ import { onWithTenant } from './tenant.js';
  * Guards:
  *   - Runs in its own consumer group so it never steals the trigger consumer's
  *     offsets.
- *   - Every handler is wrapped in try/catch; a failure to correlate or resume
- *     is logged and swallowed so the Kafka run loop is never crashed.
+ *   - Failed lookups propagate to the bounded consumer retry and dead-letter path.
  *   - Resume itself is idempotent (see executor.resumeFromApproval): a duplicate
  *     or replayed event finds the execution already RUNNING and no-ops.
  *   - If no matching PAUSED execution is found, the event is ignored quietly.
@@ -32,25 +31,27 @@ export async function startApprovalConsumer(
   producer: NexusProducer,
   logger?: { warn: (obj: unknown, msg?: string) => void; info?: (obj: unknown, msg?: string) => void }
 ): Promise<NexusConsumer> {
-  const consumer = new NexusConsumer('workflow-service.approvals');
+  const consumer = new NexusConsumer({groupId:'workflow-service.approvals',dlqEnabled:true,maxRetries:3});
   const executions = createExecutionsService(prisma, producer);
 
   const handle = (outcome: 'approved' | 'rejected') =>
     async (event: { tenantId: string; payload: Record<string, unknown> }) => {
       try {
         const payload = (event.payload ?? {}) as Record<string, unknown>;
-        const executionId = await executions.findPausedExecutionForApproval(
+        const match = await executions.findPausedExecutionForApproval(
           event.tenantId,
           payload
         );
-        if (!executionId) {
+        if (!match) {
           // Not a workflow-driven approval, or already resumed — ignore quietly.
           return;
         }
-        const resumed = await executions.resumeFromApproval(executionId, outcome);
+        const {executionId,nodeId}=match;
+        const resumed = await executions.resumeFromApproval(executionId,outcome,nodeId);
         logger?.info?.({ executionId, outcome, resumed }, 'Approval resume processed');
       } catch (err) {
         logger?.warn({ err, outcome }, 'Approval resume handler failed');
+        throw err;
       }
     };
 

@@ -1,4 +1,8 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
+
+import { useContext } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 
 import { DeleteDocument } from '@/components/documents/DeleteDocument';
 import { memberLabel } from '@/lib/member-label';
@@ -102,12 +106,16 @@ export default function DealDetailPage() {
 }
 
 function DealDetailPageContent() {
+  const arabic = useContext(NavigationLocale) === 'ar';
   const params = useParams();
   const router = useRouter();
   const dealId = params.id as string;
   const [tab, setTab] = useState<DealTab>('journey');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const canRequestDiscount = useAuthStore(s => s.hasPermission('quotes:read') && s.hasPermission('quotes:update'));
+  const canReadQuotes = useAuthStore(s => s.hasPermission('quotes:read'));
+  const canCreateQuote = useAuthStore(s => s.hasPermission('quotes:create'));
   const canAudit=useAuthStore(s=>s.hasPermission('settings:read'));
   const canDelete = useAuthStore((s) => s.hasPermission('deals:delete'));
   const removeDeal = useDeleteDeal();
@@ -232,7 +240,7 @@ function DealDetailPageContent() {
             {canUpdate && !deal.isRenewal ? (
               <ConvertToRenewalButton dealId={dealId} />
             ) : null}
-            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>Edit deal or change stage</Button>}
+            {canUpdate && <Button onClick={() => router.push(`/deals/${dealId}/edit`)}>{arabic ? 'تعديل الصفقة أو تغيير المرحلة' : 'Edit deal or change stage'}</Button>}
             {canDelete && <Button variant="secondary" disabled={removeDeal.isPending} onClick={() => {
               if (window.confirm('Move this deal to the recycle bin?')) {
                 removeDeal.mutate(dealId, { onSuccess: () => router.replace('/deals') });
@@ -389,19 +397,23 @@ function DealDetailPageContent() {
           {tab === 'dealroom' && <DealRoomPanel dealId={dealId} />}
           {tab === 'cpq' && (
             <div className="space-y-3">
-              <div className="flex justify-end">
-                <Link
-                  href={`/quotes/new?dealId=${dealId}`}
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {canRequestDiscount && <Link className="text-sm text-primary underline" href={'/discount-requests?dealId=' + encodeURIComponent(dealId)}>Request discount</Link>}
+                {canCreateQuote && <Link
+                  href={`/quotes/new?dealId=${encodeURIComponent(dealId)}`}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-600 px-3 text-sm font-medium text-white transition hover:bg-brand-700"
                 >
                   + New Quote
-                </Link>
+                </Link>}
               </div>
               <CommercialTab kind="quotes" dealId={dealId} />
             </div>
           )}
           {tab === 'orders' && <CommercialTab kind="orders" dealId={dealId} />}
           {tab === 'documents' && (
+            <div className="space-y-4">
+            {canReadQuotes && <CommercialTab kind="quotes" dealId={dealId} />}
+            {(library.isError || documentsQuery.isError) && <p role="alert">Some linked files are unavailable. <button className="underline" onClick={()=>{void library.refetch();void documentsQuery.refetch();}}>Retry</button></p>}
             <DocumentsTab
               rows={[...storedFiles, ...unwrapRows<AnyRecord>(documentsQuery.data)]}
               isLoading={library.isLoading || documentsQuery.isLoading}
@@ -409,6 +421,7 @@ function DealDetailPageContent() {
               isUploading={uploadDocument.isPending}
               onPick={() => fileInputRef.current?.click()}
             />
+            </div>
           )}
           {tab === 'stakeholders' && <StakeholdersTab key={dealId} dealId={dealId} canUpdate={canUpdate} />}
           {tab === 'governance' && (
@@ -807,7 +820,7 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           {rows.map((doc, index) => (
             <div key={String(doc.id ?? index)} className="flex items-center justify-between p-4 text-sm">
               <div>
-                <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
+                <p className="font-medium text-on-surface">{doc.storageFile === true ? <DownloadDocument id={String(doc.id)} filename={String(doc.fileName)}/> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
               {doc.storageFile === true && <DeleteDocument file={{

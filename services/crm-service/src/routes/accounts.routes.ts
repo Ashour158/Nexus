@@ -1,3 +1,5 @@
+import { registerAccountCodeRecovery } from './account-code-recovery.js';
+import { renewalAccountParams } from '../lib/desk-renewal.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { accountIdentityKeys } from '../services/dedup.service.js';
 import { getReadBlockedFields, maskFieldPermissions } from '../lib/write-guards.js';
@@ -83,6 +85,7 @@ export async function registerAccountsRoutes(
         restore: async () => undefined,
       },
       account: {
+        assertArchivable: accounts.assertArchivable,
         create: (tenantId, data) => accounts.createAccount(tenantId, data as never),
         get: (tenantId, id) => accounts.getAccountById(tenantId, id) as Promise<Record<string, unknown>>,
         update: (tenantId, id, updates, userId, userName, roles, ifMatch) => accounts.updateAccount(tenantId, id, updates as never, userId, userName, roles, ifMatch),
@@ -122,11 +125,12 @@ export async function registerAccountsRoutes(
 
   await app.register(
     async (r) => {
+      registerAccountCodeRecovery(r, prisma);
       r.get(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional() }).safeParse(request.query);
+          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional(), customerKind: z.enum(['INDIVIDUAL', 'ORGANIZATION']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -137,10 +141,12 @@ export async function registerAccountsRoutes(
           const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
           const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'account', jwt.roles ?? []);
           if (['industry','tier','status','ownerId','type'].some(key => hidden.has(key) && q[key as keyof typeof q]) ||
+              (q.customerKind && (hidden.has('accountKind') || hidden.has('status'))) ||
               (q.sortBy && hidden.has(q.sortBy))) {
             return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'This filter or sort is unavailable.'}});
           }
           const result = await accounts.listAccounts(jwt.tenantId, {
+            customerKind: q.customerKind,
             ownerId: q.ownerId,
             type: q.type,
             tier: q.tier,
@@ -193,11 +199,19 @@ export async function registerAccountsRoutes(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateAccountSchema.safeParse(request.body);
+          // Preserve the existing owner contract for third parties. Accept a
+          // legacy key only when it matches the authenticated caller exactly.
+          const caller = (request.user as JwtPayload).sub;
+          const parsed = CreateAccountSchema.extend({
+            ownerId: z.union([CreateAccountSchema.shape.ownerId, z.literal(caller)]),
+          }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.code?.trim() && !jwt.roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Only a Super Admin can supply a reference when creating an account.'}});
+          }
           await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const account = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
@@ -229,7 +243,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/health',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
           const insight = await accounts.getAccountHealth(jwt.tenantId, id);
           return reply.send({ success: true, data: insight });
@@ -255,7 +269,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/contacts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = ContactsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.CONTACTS.READ)(request,reply);
@@ -276,7 +290,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/deals',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = DealsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.DEALS.READ)(request,reply);
@@ -436,7 +450,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
           const own = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own';
           const detail = async (db: CrmPrisma) => {
@@ -471,6 +485,7 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.code !== undefined) throw new ValidationError('Issued account codes cannot be changed.');
           const authorize = async (db: CrmPrisma) => {
             await requireEditableInput(db, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
             return guardRecordWrite(db, jwt, 'account', id, request.headers.authorization);
@@ -514,8 +529,10 @@ export async function registerAccountsRoutes(
         }
       );
 
-      r.delete(
-        '/accounts/:id',
+      // Both names address the same source. Always enforce sharing, archive
+      // eligibility, audit and recycling on the legacy company URL as well.
+      for (const path of ['/accounts/:id', '/companies/:id']) r.delete(
+        path,
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.DELETE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
@@ -574,7 +591,7 @@ export async function registerAccountsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

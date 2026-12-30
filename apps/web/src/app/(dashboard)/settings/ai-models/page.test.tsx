@@ -113,3 +113,15 @@ it('hides outcome results when deal permission is revoked', async () => {
   expect(screen.queryByText('Deal model v1')).toBeNull();
   expect(screen.queryByLabelText('Deal prediction results')).toBeNull();
 });
+
+it('explains verified coverage and overprediction in Arabic for accessible deals', async () => {
+  const { NavigationLocale } = await import('@/components/layout/navigation-locale');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json({data: url.includes('outcomes') ? {
+    since:'2026-09-01', asOf:'2026-12-01', reviewed:10, excluded:{timing:1,evidence:1},
+    cohorts:[{modelVersion:2, sample:8, wins:4, predicted:0.6, observed:0.5, brier:0.26}],
+  } : []})));
+  render(<NavigationLocale.Provider value="ar"><AiModelsPage /></NavigationLocale.Provider>);
+  expect(await screen.findByText(/تغطية التوقعات الموثقة/)).toHaveTextContent('8 / 10 (80.0%)');
+  expect(screen.getByText(/الفرق بين النسبة/)).toHaveTextContent('10.0');
+  expect(screen.getByRole('heading', {name:'نماذج الذكاء الاصطناعي'})).toBeInTheDocument();
+});

@@ -584,9 +584,13 @@ const ContractStatusEnum = z.enum([
   'RENEWED',
 ]);
 
+// Imported directory identities are opaque keys, while account and product IDs
+// still follow their own schemas. Match the auth directory's 160 character bound.
+const contractUserId = z.string().min(1).max(160).regex(/^\S+$/, 'Invalid directory identity');
+
 export const CreateContractSchema = z.object({
   accountId: z.string().cuid(),
-  ownerId: z.string().cuid(),
+  ownerId: contractUserId,
   name: z.string().min(1).max(200),
   startDate: z.string().datetime().optional(),
   endDate: z.string().datetime().optional(),
@@ -604,7 +608,10 @@ export const UpdateContractSchema = patchSchema(CreateContractSchema).extend({
 });
 
 export const SignContractSchema = z.object({
-  signedById: z.string().cuid(),
+  // Older clients may send a directory ID. Only the verified session can
+  // identify the actor who actually signs.
+  signedById: contractUserId.optional(),
+  expectedVersion: z.number().int().positive(),
   signatureData: z.record(z.string(), z.unknown()).optional(),
 });
 

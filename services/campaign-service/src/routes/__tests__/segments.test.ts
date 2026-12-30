@@ -49,9 +49,23 @@ function createFakePrisma() {
     });
 
   return {
+    async $transaction<T>(callback: (tx: unknown) => Promise<T>) {
+      const before = [segments.slice().map(row => ({...row})), members.slice()];
+      try { return await callback(this); }
+      catch (error) {
+        segments.splice(0,segments.length,...before[0]);
+        members.splice(0,members.length,...before[1]);
+        throw error;
+      }
+    },
     segment: {
+      async updateMany({ where, data }: any) {
+        const rows = segments.filter(s => matchesWhere(s, where));
+        for (const row of rows) Object.assign(row,data);
+        return {count: rows.length};
+      },
       async create({ data }: any) {
-        const row = { id: nextId('seg'), status: 'DRAFT', lastMemberCount: 0, createdAt: new Date(), ...data };
+        const row = { id: nextId('seg'), updatedAt: new Date(), status: 'DRAFT', lastMemberCount: 0, createdAt: new Date(), ...data };
         segments.push(row);
         return { ...row };
       },
@@ -73,6 +87,10 @@ function createFakePrisma() {
       },
     },
     segmentMember: {
+      async createMany({data}: any) {
+        for (const row of data) await this.create({data:row});
+        return { count:data.length };
+      },
       async create({ data }: any) {
         const row = { id: nextId('sm'), addedAt: new Date(), lastSeenAt: new Date(), ...data };
         members.push(row);

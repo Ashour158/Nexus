@@ -1,3 +1,4 @@
+import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import { activityVisibility } from '../lib/private-coaching.js';
 import { resolveRecordScope, NexusError } from '@nexus/service-utils';
 import { resolveTeamMemberIds } from '../lib/team-resolver.js';
@@ -36,7 +37,8 @@ function matchesFilter(
   row: Record<string, unknown>,
   filter: { field: string; operator: string; value: string }
 ): boolean {
-  const actual = row[filter.field];
+  const raw = Object.hasOwn(row,filter.field) ? row[filter.field] : null;
+  const actual = raw instanceof Date ? raw.toISOString() : raw;
   if (filter.operator === 'eq') return String(actual) === filter.value;
   if (filter.operator === 'in')
     return filter.value.split(',').map((v) => v.trim()).includes(String(actual));
@@ -59,22 +61,25 @@ function matchesFilter(
 function groupRows(rows: Record<string, unknown>[], groupBy?: string): Record<string, unknown>[] {
   if (!groupBy) return rows;
   const fields = groupBy.split(',').map((f) => f.trim()).filter(Boolean);
-  const groups = new Map<string, { row: Record<string, unknown>; count: number; amount: number }>();
+  const groups = new Map<string, { row: Record<string, unknown>; count: number; amount: Prisma.Decimal | null; currency: unknown }>();
   for (const row of rows) {
-    const key = fields.map((field) => String(row[field] ?? '')).join('|');
+    const values = fields.map(field => Object.hasOwn(row,field) ? row[field] ?? null : null);
+    const key = JSON.stringify(values);
     const existing = groups.get(key) ?? {
-      row: Object.fromEntries(fields.map((field) => [field, row[field] ?? null])),
+      row: Object.fromEntries(fields.map((field,i) => [field, values[i]])),
       count: 0,
-      amount: 0,
+      amount: new Prisma.Decimal(0), currency: row.currency,
     };
     existing.count += 1;
-    existing.amount += Number(row.amount ?? 0);
+    // Counts remain useful for mixed currencies. An unconverted sum would be misleading.
+    existing.amount = existing.amount && row.amount != null && row.currency && row.currency === existing.currency
+      ? existing.amount.plus(String(row.amount)) : null;
     groups.set(key, existing);
   }
   return Array.from(groups.values()).map((group) => ({
     ...group.row,
     count: group.count,
-    'sum(amount)': group.amount,
+    'sum(amount)': group.amount?.toNumber() ?? null,
   }));
 }
 
@@ -87,7 +92,7 @@ export async function runReportQuery(
 ): Promise<ReportQueryResult> {
   // Each recipient and the author must be able to see every returned row.
   // Apply field masks before predicates, grouping, sorting and projection.
-  const blocked = new Set<string>();
+  const blocked = new Set<string>(['tenantId','phoneHash','mobileHash','emailHash','customFields']);
   let allowedOwners: string[] | undefined;
   for (const actor of audience) {
     const module = querySpec.entity;
@@ -106,7 +111,7 @@ export async function runReportQuery(
     const readable = new Set(policy.filter(p => p.canRead).map(p => p.field));
     for (const rule of policy) if (!readable.has(rule.field)) blocked.add(rule.field);
   }
-  if (blocked.has('amount')) blocked.add('sum(amount)');
+  if (blocked.has('amount') || blocked.has('currency')) blocked.add('sum(amount)');
   const where = { tenantId, deletedAt: null, ...(allowedOwners && { ownerId: { in: allowedOwners } }) };
   const source =
     querySpec.entity === 'deal'

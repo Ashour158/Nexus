@@ -1,3 +1,4 @@
+import { queueExpiringQuotes } from '../services/quote-expiring.js';
 import { TOPICS } from '@nexus/kafka';
 import { commercialAuthority } from '../consumers/approval.consumer.js';
 import { balances } from '../services/withholding.service.js';
@@ -61,6 +62,8 @@ export async function sweepWorkspace(db: FinancePrisma, tenantId: string, log: L
     });
     if (result.failedCount) log.warn({ tenantId, failures: result.failures }, 'Quote expiry requires attention');
   } catch (err) { log.warn({ err, tenantId }, 'Quote expiry sweep failed'); }
+  try { await queueExpiringQuotes(db, tenantId, now); }
+  catch (err) { log.warn({ err, tenantId }, 'Quote reminder sweep failed'); }
   try { await sweepOverdue(db, tenantId, log, now); }
   catch (err) { log.warn({ err, tenantId }, 'Invoice overdue sweep failed'); }
   const pending = await db.paymentSchedule.findMany({

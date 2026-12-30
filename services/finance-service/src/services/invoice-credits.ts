@@ -16,7 +16,7 @@ export const creditCommand = z.union([
 // Rebuild each issued line using the invoice rounding convention. CPQ lines
 // already carry their discounted total and tax. Never infer a tax allocation
 // from the document average or trust an amount supplied by the operator.
-export function creditLines(invoice: Invoice) {
+export function creditLines(invoice: Pick<Invoice, 'currency' | 'lineItems' | 'total' | 'taxAmount'>) {
   check(Array.isArray(invoice.lineItems), 'Invoice lacks itemized charges.');
   const lines = invoice.lineItems.map(value => {
     check(value && typeof value === 'object' && !Array.isArray(value), 'Invalid invoice line.');

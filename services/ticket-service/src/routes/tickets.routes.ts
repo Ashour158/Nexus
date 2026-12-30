@@ -20,12 +20,17 @@ async function validateLinks(request: FastifyRequest, tenantId: string, input: {
     const res = await fetch(base + '/api/v1' + path + encodeURIComponent(id), {
       signal: AbortSignal.timeout(5000),
       headers: { authorization: request.headers.authorization ?? '', 'x-tenant-id': tenantId },
+      redirect: 'error',
     }).catch(() => null);
     if (!res || res.status >= 500) throw new NexusError('SERVICE_UNAVAILABLE', 'Cannot verify ticket details. Try again shortly.', 503);
     if (!res.ok) throw invalid();
-    const result = await res.json() as { data?: {id?: string; data?: Array<{id: string}>} };
+    const result = await res.json() as { data?: {id?: string; accountId?: string | null; isActive?: boolean; data?: Array<{id: string}>} };
     const data = field === 'assigneeId' ? result.data?.data : result.data;
     if (Array.isArray(data) ? !data.some(item => item.id === id) : data?.id !== id) throw invalid();
+    if (field === 'requesterContactId' && (result.data?.isActive === false ||
+        (input.accountId && result.data?.accountId !== input.accountId))) {
+      throw new ValidationError('Choose an active contact belonging to the selected account.');
+    }
   }
 }
 
@@ -178,6 +183,23 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
       return reply.code(201).send({ success: true, data: { number: ticket.number } });
     });
 
+  // Read-only, explicitly projected financial evidence. Never return the
+  // ticket, requester, comments or free-text reversal reasons on this route.
+  app.get('/api/v1/tickets/:id/service-contribution', {
+    preHandler: [requirePermission(PERMISSIONS.BILLING.READ), requirePermission(PERMISSIONS.INVOICES.READ)],
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { tenantId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const { page } = z.object({ page: z.coerce.number().int().min(1).max(1_000_000).default(1) }).parse(request.query);
+    const { bySource, allocations, totals, breakdown, hasMore, entries } = await tickets.serviceLedger(tenantId, id, page);
+    const lines = entries.map(({ id, actorId, createdAt, category, currency, amount, sourceLine, reversed, reason, laborReview, workAuthorization }) => ({
+      id, actorId, createdAt, category, currency, amount, sourceLine, reversed, isReversal: Boolean(reason),
+      laborReview, workAuthorization,
+    }));
+    return reply.send({ success: true, data: { bySource, allocations, totals, breakdown, hasMore, entries: lines } });
+  });
+
   const ledgerAccess = [requirePermission(R.READ), requirePermission(PERMISSIONS.BILLING.READ)];
   app.get('/api/v1/tickets/:id/service-ledger', { preHandler: ledgerAccess }, async (request, reply) => {
     const { tenantId } = ctx(request);
@@ -186,6 +208,24 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const data = await tickets.serviceLedger(tenantId, id, page);
     return reply.header('Cache-Control', 'private, no-store').send({ success: true, data });
   });
+  app.post('/api/v1/tickets/:id/service-ledger/authorizations', {
+    preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
+  }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const receipt = await tickets.authorizeServiceWork(tenantId, id, actorId, request.body);
+    return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
+  });
+
+  app.post('/api/v1/tickets/:id/service-ledger/labor-reviews', {
+    preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
+  }, async (request, reply) => {
+    const { tenantId, actorId } = ctx(request);
+    const { id } = Id.parse(request.params);
+    const receipt = await tickets.reviewServiceLabor(tenantId, id, actorId, request.body);
+    return reply.code(receipt.replay ? 200 : 201).send({ success: true, data: receipt });
+  });
+
   app.post('/api/v1/tickets/:id/service-ledger', {
     preHandler: [...ledgerAccess, requirePermission(R.UPDATE), requirePermission(PERMISSIONS.BILLING.MANAGE)],
   }, async (request, reply) => {
@@ -227,6 +267,15 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     return reply.send({ success: true, data: { risk } });
   });
 
+  app.get('/api/v1/tickets/deadline-queue', { preHandler: requirePermission(R.READ) }, async (request, reply) => {
+    const { tenantId } = ctx(request);
+    const { page, limit } = z.object({
+      page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }).parse(request.query);
+    return reply.send({ success: true, data: await tickets.deadlineQueue(tenantId, page, limit) });
+  });
+
   // SLA queue view. Registered before `/:id` so `sla-status` is not captured as
   // a ticket id. `status`=at_risk|breached selects the queue.
   app.get('/api/v1/tickets/sla-status', { preHandler: requirePermission(R.READ) }, async (request, reply) => {
@@ -250,8 +299,8 @@ export async function registerTicketRoutes(app: FastifyInstance, tickets: Ticket
     const parsed = PatchBody.safeParse(request.body);
     if (!parsed.success) throw new ValidationError('Check the ticket fields.', parsed.error.flatten());
     const body = parsed.data;
-    await validateLinks(request, tenantId, body);
-    const data = await tickets.updateTicket(tenantId, id, actorId, body);
+    const data = await tickets.updateTicket(tenantId, id, actorId, body,
+      links => validateLinks(request, tenantId, links));
     if (!data) return notFound(reply, request);
     return reply.send({ success: true, data });
   });

@@ -291,6 +291,7 @@ export default function QuoteDetailPage(): JSX.Element {
               {convertQuoteToOrder.isPending ? 'Converting...' : 'Convert to order'}
             </Button>
           )}
+          {canEdit && quote.status === 'DRAFT' && <Link className="text-sm text-primary underline" href={'/discount-requests?quoteId=' + encodeURIComponent(quote.id)}>Request discount</Link>}
           {canEdit && ['DRAFT','REJECTED'].includes(quote.status) && <Button type="button" variant="secondary" onClick={()=>setEditing(!editing)}>
             {quote.status==='REJECTED'?'Revise quote':'Edit quote'}
           </Button>}

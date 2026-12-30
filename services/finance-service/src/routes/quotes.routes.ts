@@ -1,3 +1,4 @@
+import { deskKey, deskSource, verifyDeskQuote, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, orderOwners, guardOrderRecord } from '../lib/order-access.js';
 import { visibleQuoteData } from '../services/quote-visibility.js';
 import type { FastifyInstance } from 'fastify';
@@ -22,6 +23,7 @@ import {
 import type { FinancePrisma } from '../prisma.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createQuotesService } from '../services/quotes.service.js';
+import { configureQuoteNumbering, numberingOverview } from '../services/quote-numbering.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
@@ -87,28 +89,25 @@ export async function registerQuotesRoutes(
       // ─── ADMIN: quote-number config (admin-controlled auto numbering) ────
       r.get('/quotes/config/numbering', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const cfg = await prisma.quoteNumberConfig.upsert({
-          where: { tenantId: jwt.tenantId },
-          update: {},
-          create: { tenantId: jwt.tenantId },
-        });
+        const cfg = await prisma.$transaction(tx => numberingOverview(tx, jwt.tenantId));
         return reply.send({ success: true, data: cfg });
       });
       r.put('/quotes/config/numbering', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
-        const b = (request.body ?? {}) as Record<string, unknown>;
-        const data: Record<string, unknown> = {};
-        if (typeof b.prefix === 'string') data.prefix = b.prefix.trim().slice(0, 12) || 'QUO';
-        if (typeof b.separator === 'string') data.separator = b.separator.slice(0, 3);
-        if (typeof b.includeYear === 'boolean') data.includeYear = b.includeYear;
-        if (typeof b.padding === 'number') data.padding = Math.min(10, Math.max(1, Math.floor(b.padding)));
-        if (typeof b.resetYearly === 'boolean') data.resetYearly = b.resetYearly;
-        if (typeof b.nextSequence === 'number' && b.nextSequence >= 1) data.nextSequence = Math.floor(b.nextSequence);
-        const cfg = await prisma.quoteNumberConfig.upsert({
-          where: { tenantId: jwt.tenantId },
-          update: data,
-          create: { tenantId: jwt.tenantId, ...data },
-        });
+        if (!jwt.roles?.includes('SUPER_ADMIN')) {
+          return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'Only a Super Admin can change quote numbering.' } });
+        }
+        const input = z.object({
+          prefix: z.string().trim().min(1).max(12),
+          separator: z.string().max(3),
+          includeYear: z.boolean(),
+          resetYearly: z.boolean(),
+          padding: z.number().int().min(1).max(10),
+          nextSequence: z.number().int().min(1).max(2147483646),
+        }).partial().safeParse(request.body);
+        if (!input.success || !Object.keys(input.data).length) throw new ValidationError('Invalid numbering settings');
+        const cfg = await prisma.$transaction(tx => configureQuoteNumbering(tx, jwt.tenantId, input.data));
+        if (!cfg) return reply.code(409).send({ success: false, error: { code: 'NUMBER_CONFLICT', message: 'Number already used or sequence advanced. Refresh and choose a higher number.' } });
         return reply.send({ success: true, data: cfg });
       });
 
@@ -241,14 +240,35 @@ export async function registerQuotesRoutes(
         '/quotes',
         { preHandler: requirePermission(PERMISSIONS.QUOTES.CREATE) },
         async (request, reply) => {
-          const parsed = CreateQuoteSchema.safeParse(request.body);
+          const jwt = request.user as JwtPayload;
+          // Imported staff identities can contain hyphens and underscores. Accept
+          // that shape only for the authenticated seller, never a delegated owner.
+          const schema = typeof jwt.sub === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(jwt.sub)
+            ? CreateQuoteSchema.extend({ ownerId: z.union([CreateQuoteSchema.shape.ownerId, z.literal(jwt.sub)]) })
+            : CreateQuoteSchema;
+          const parsed = schema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
-          const jwt = request.user as JwtPayload;
           const owners = await orderOwners(jwt, PERMISSIONS.QUOTES.CREATE);
+          if (parsed.data.rfqId) await guardOrderRecord(prisma, jwt, parsed.data.rfqId, PERMISSIONS.QUOTES.CREATE, 'rfq');
           if (owners && !owners.includes(parsed.data.ownerId)) throw new ForbiddenError();
-          const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt), parsed.data);
+          const { serviceTicketId, deskSource: source } = z.object({
+            serviceTicketId: serviceTicket.optional(), deskSource: deskSource.optional(),
+          }).parse(request.body);
+          let coverageRevision: string | undefined;
+          if (source) {
+            if (serviceTicketId || (source.contactId && source.contactId !== parsed.data.contactId)) {
+              throw new ValidationError('Use a single service source and the confirmed Desk contact.');
+            }
+            coverageRevision = await verifyDeskQuote(source, parsed.data, request.headers.authorization);
+          }
+          if (serviceTicketId) {
+            await verifyServiceTicket(jwt.tenantId, serviceTicketId, parsed.data.accountId, request.headers.authorization);
+          }
+          const data = await commercial.createQuote(engineContextFromJwt(request.id, jwt),
+            { ...parsed.data, ...(serviceTicketId && { serviceTicketId }),
+              ...(source && { deskSource: source, coverageRevision, serviceTicketId: deskKey(source) }) });
           return reply.code(201).send({
             success: true,
             data: visibleQuoteData(jwt, data),

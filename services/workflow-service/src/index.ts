@@ -1,3 +1,5 @@
+import { superviseConsumers } from './consumers/startup.js';
+import { registerReferenceRepair } from '@nexus/service-utils';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
@@ -106,67 +108,33 @@ await app.register(rateLimit, {
  */
 app.addHook('preHandler', requestTenantScopeHook());
 
+registerReferenceRepair(app, 'workflow-service', scopedPrisma);
+const consumers = superviseConsumers(producer, {
+  triggers: () => startTriggerConsumer(scopedPrisma, producer, app.log),
+  automation: () => startAutomationConsumer(scopedPrisma, producer),
+  ...(process.env.AUTOMATION_DLQ_PERSIST_ENABLED === 'false' ? {} : {
+    deadLetters: () => startAutomationDlqReplayConsumer(scopedPrisma, producer),
+  }),
+  branches: () => startBranchConsumer(scopedPrisma, producer),
+  approvals: () => startApprovalConsumer(scopedPrisma, producer, app.log),
+  erasure: () => startGdprConsumer(prisma),
+  scoring: () => startRecordScoringConsumer(scopedPrisma, producer, app.log),
+  journeys: () => startJourneyEnrollmentConsumer(scopedPrisma, producer, app.log),
+}, app.log);
+// Keep liveness separate from readiness so a broker outage does not
+// restart every worker while it is recovering its subscriptions.
+app.addHook('onRequest', async (request, reply) => {
+  if (request.routeOptions.url !== '/ready') return;
+  const missing = consumers.missing();
+  if (missing.length) return reply.code(503).send({
+    service: 'workflow-service', status: 'degraded',
+    checks: missing.map(name => ({ name: 'consumer-' + name, status: 'fail' })),
+  });
+});
 registerHealthRoutes(app, 'workflow-service', [() => checkDatabase(prismaHealth)]);
 app.setErrorHandler(globalErrorHandler);
-
-let branchConsumer: Awaited<ReturnType<typeof startBranchConsumer>> | null = null;
-let approvalConsumer: Awaited<ReturnType<typeof startApprovalConsumer>> | null = null;
-let gdprConsumer: Awaited<ReturnType<typeof startGdprConsumer>> | null = null;
-let journeyEnrollmentConsumer: Awaited<ReturnType<typeof startJourneyEnrollmentConsumer>> | null = null;
-let automationConsumer: Awaited<ReturnType<typeof startAutomationConsumer>> | null = null;
-let automationDlqReplayConsumer: Awaited<ReturnType<typeof startAutomationDlqReplayConsumer>> | null = null;
-let recordScoringConsumer: Awaited<ReturnType<typeof startRecordScoringConsumer>> | null = null;
-try {
-  await producer.connect();
-  await startTriggerConsumer(scopedPrisma, producer, app.log);
-  // Cross-module automation-rules consumer — fail-open, isolated from the others.
-  try {
-    automationConsumer = await startAutomationConsumer(scopedPrisma, producer);
-  } catch (err) {
-    app.log.warn({ err }, 'Automation-rules consumer failed to start');
-  }
-  // WF-OPS DLQ intake — persists every parked automation event to DeadLetterEvent
-  // for the /api/v1/dlq admin replay surface. On by default; the legacy auto
-  // re-drive is a separate opt-in (AUTOMATION_DLQ_REPLAY_ENABLED) handled inside
-  // the consumer. Set AUTOMATION_DLQ_PERSIST_ENABLED=false to disable intake.
-  if (process.env.AUTOMATION_DLQ_PERSIST_ENABLED !== 'false') {
-    try {
-      automationDlqReplayConsumer = await startAutomationDlqReplayConsumer(scopedPrisma, producer);
-      app.log.info('Automation DLQ intake/replay consumer started');
-    } catch (err) {
-      app.log.warn({ err }, 'Automation DLQ intake/replay consumer failed to start');
-    }
-  }
-  branchConsumer = await startBranchConsumer(scopedPrisma, producer);
-  approvalConsumer = await startApprovalConsumer(scopedPrisma, producer, app.log);
-  gdprConsumer = await startGdprConsumer(prisma);
-  // WF-DEPTH scoring + threshold-alert consumer — fail-open, never blocks the rest.
-  try {
-    recordScoringConsumer = await startRecordScoringConsumer(scopedPrisma, producer, app.log);
-  } catch (err) {
-    app.log.warn({ err }, 'Record-scoring consumer failed to start');
-  }
-  // CommandCenter auto-enrollment — fail-open, never blocks the other consumers.
-  try {
-    journeyEnrollmentConsumer = await startJourneyEnrollmentConsumer(scopedPrisma, producer, app.log);
-  } catch (err) {
-    app.log.warn({ err }, 'Journey enrollment consumer failed to start');
-  }
-  app.log.info('Workflow trigger + branch + approval + journey consumers started');
-} catch (err) {
-  app.log.warn({ err }, 'Workflow Kafka consumers failed to start');
-}
-
-app.addHook('onClose', async () => {
-  try { await branchConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Branch consumer disconnect failed'); }
-  try { await approvalConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Approval consumer disconnect failed'); }
-  try { await gdprConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'GDPR consumer disconnect failed'); }
-  try { await journeyEnrollmentConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Journey enrollment consumer disconnect failed'); }
-  try { await automationConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Automation-rules consumer disconnect failed'); }
-  try { await automationDlqReplayConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Automation DLQ replay consumer disconnect failed'); }
-  try { await recordScoringConsumer?.disconnect(); } catch (err) { app.log.warn({ err }, 'Record-scoring consumer disconnect failed'); }
-  try { await producer.disconnect(); } catch (err) { app.log.warn({ err }, 'Producer disconnect failed'); }
-});
+await consumers.start();
+app.addHook('onClose', async () => consumers.stop());
 
 const executions = createExecutionsService(scopedPrisma, producer);
 
@@ -189,7 +157,7 @@ setInterval(async () => {
           const batch = due.slice(i, i + CONCURRENCY);
           await Promise.all(
             batch.map(({ id }: { id: string }) =>
-              executions.runExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
+              executions.resumeDueExecution(id).catch((err) => app.log.warn({ err, id }, 'execution resume failed'))
             )
           );
         }

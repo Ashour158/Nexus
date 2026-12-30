@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DEV_PREVIEW_ENABLED, apiSuccess, createId, getDevPreviewState } from '@/lib/server/dev-preview-data';
 
-const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
+import {forwardCurrency} from './forward';
 
 export async function GET(req: NextRequest) {
   const auth = req.headers.get('authorization');
@@ -11,11 +11,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(apiSuccess(getDevPreviewState().currencies));
   }
 
-  const res = await fetch(`${FINANCE_URL}/currencies`, {
-    headers: { Authorization: auth ?? '' },
-  });
-  const data = await res.json().catch(() => ({}));
-  return NextResponse.json(data, { status: res.status });
+  return forwardCurrency(auth,'GET');
 }
 
 export async function POST(req: NextRequest) {
@@ -25,9 +21,14 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   if (DEV_PREVIEW_ENABLED) {
     const state = getDevPreviewState();
+    const code=String(body.code ?? '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) return NextResponse.json({success:false,error:{message:'Choose a currency.'}},{status:400});
+    if (state.currencies.some(row=>row.code===code || (body.initialBaseOnly && row.isActive && row.isBase))) {
+      return NextResponse.json({success:false,error:{message:'Currency settings changed. Refresh before retrying.'}},{status:409});
+    }
     const currency = {
       id: createId('cur'),
-      code: String(body.code ?? 'USD').toUpperCase(),
+      code,
       name: String(body.name ?? body.code ?? 'Currency'),
       symbol: String(body.symbol ?? body.code ?? '$'),
       decimalPlaces: Number(body.decimalPlaces ?? 2),
@@ -41,11 +42,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(apiSuccess(currency), { status: 201 });
   }
 
-  const res = await fetch(`${FINANCE_URL}/currencies`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: auth ?? '' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  return NextResponse.json(data, { status: res.status });
+  return forwardCurrency(auth,'POST',body);
 }

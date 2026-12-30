@@ -55,6 +55,42 @@ it('blocks malformed quoted CSV before any API call', async () => {
   expect(network).not.toHaveBeenCalled();
 });
 
+it('keeps invalid rows out of the job and downloads preview and CRM failures by original row', async () => {
+  const network = vi.fn()
+    .mockResolvedValueOnce(Response.json({ data: { totalRows: 4, duplicates: [{ row: 2, reason: 'Same deal' }],
+      invalid: [{ row: 4, error: 'Invalid amount' }] } }))
+    .mockResolvedValueOnce(Response.json({ jobId: 'j' }))
+    .mockResolvedValueOnce(Response.json({ data: { status: 'COMPLETED', imported: 1, failed: 1, totalRows: 2,
+      errors: [{ row: 3, error: 'Account unavailable' }] } }));
+  vi.stubGlobal('fetch', network);
+  const downloads = vi.fn().mockReturnValue('blob:test');
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  vi.stubGlobal('URL', { createObjectURL: downloads, revokeObjectURL: vi.fn() });
+  const text = async (file: Blob) => new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
+  try {
+    await upload('name,accountId,amount,currency\nRepeat,c1,1,USD\nValid,c1,2,USD\nBad,c1,x,USD\nMissing,c2,4,USD');
+    await click('Preview Import');
+    expect(screen.getByText(/2 of 4 selected/)).toBeInTheDocument();
+    await click('Start Import');
+    expect(await screen.findByText('Partially imported')).toBeInTheDocument();
+    expect(await text(network.mock.calls[1][1].body.get('file'))).not.toMatch(/Repeat|Bad/);
+    expect(screen.getByText(/1 of 3 deals imported · 2 failed/)).toBeInTheDocument();
+    await click('Download rejected rows');
+    const report = await text(downloads.mock.calls[0][0]);
+    expect(report).toContain('"Bad","c1","x","USD","4","Invalid amount"');
+    expect(report).toContain('"Missing","c2","4","USD","5","Account unavailable"');
+    expect(report).not.toMatch(/Repeat|Valid/);
+    expect(progress).not.toHaveBeenCalled();
+  } finally {
+    anchor.mockRestore();
+  }
+});
+
 it('opts into changed external IDs, forwards their preview revision and reviews the restore receipt',async () => {
   const review={keyHash:'a'.repeat(64),updatedAt:'2026-12-01T00:00:00.000Z',fields:['name']};
   const network=vi.fn()

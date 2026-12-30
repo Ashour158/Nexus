@@ -206,6 +206,7 @@ model Quote {
   revisions        QuoteRevision[]
   documents        QuoteDocument[]
   eSignEnvelopes   QuoteESignEnvelope[]
+  serviceEstimate  ServiceEstimate?
 
   @@unique([tenantId, quoteNumber])
   @@index([tenantId, dealId])
@@ -217,8 +218,32 @@ model Quote {
   @@unique([id, tenantId])
 }
 
+/// A service charge originates in CPQ and needs an independent release after completion.
+model ServiceEstimate {
+  coverageRevision String?
+  deskSource Json?
+  costSnapshot Json?
+  id String @id @default(cuid())
+  tenantId String
+  ticketId String
+  accountId String
+  quoteId String
+  quote Quote @relation(fields: [quoteId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  requestedById String
+  requestedAt DateTime @default(now())
+  approvedById String?
+  approvedAt DateTime?
+  orderId String?
+  approvalDigest String?
+  resolutionAt DateTime?
+
+  @@unique([tenantId, ticketId])
+  @@unique([quoteId, tenantId])
+  @@unique([tenantId, orderId])
+}
+
 /// Admin-controlled quote-number format + atomic sequence, one row per tenant.
-/// `generateQuoteNumber` upserts+increments `nextSequence` inside a transaction
+/// `allocateQuoteNumber` updates `nextSequence` inside the quote transaction
 /// so concurrent creates never collide, and lets admins set the prefix/padding/
 /// yearly-reset instead of the old hardcoded `QUO-{year}-{seq}`.
 model QuoteNumberConfig {
@@ -415,6 +440,7 @@ enum DiscountReasonCode {
 }
 
 model SalesOrder {
+  deposits ServiceAdvance[]
   id                    String           @id @default(cuid())
   tenantId              String
   accountId             String
@@ -483,9 +509,66 @@ model OrderFulfillment {
   createdAt          DateTime               @default(now())
   updatedAt          DateTime               @updatedAt
 
+  units              DeliveredUnit[]
+  acceptanceKey      String?
+  @@unique([tenantId, orderId, acceptanceKey])
   @@index([tenantId, orderId])
   @@index([tenantId, status])
   @@unique([id, tenantId])
+}
+
+/// Custody evidence for serialized goods. Delivery alone never grants coverage.
+model DeliveredUnit {
+  id             String           @id @default(cuid())
+  tenantId       String
+  fulfillmentId  String
+  fulfillment    OrderFulfillment @relation(fields: [fulfillmentId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  lineId         String
+  productId      String?
+  manufacturer   String
+  serialNumber   String
+  site           String
+  acceptedAt     DateTime
+  acceptedById   String
+  createdAt      DateTime         @default(now())
+
+  warrantyUntil DateTime?
+  maintenanceIntervalDays Int?
+  replacesUnitId String?
+  retiredAt DateTime?
+  retiredById String?
+  retirementReason String?
+  dispatches DeskUnitDispatch[]
+
+  @@unique([id, tenantId])
+  @@unique([tenantId, replacesUnitId])
+  @@unique([tenantId, manufacturer, serialNumber])
+  @@index([tenantId, fulfillmentId])
+}
+
+model DeskUnitDispatch {
+  id           String @id @default(uuid())
+  tenantId     String
+  unitId       String
+  unit         DeliveredUnit @relation(fields: [unitId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  orderId      String
+  accountId    String
+  actorId      String
+  pairId       String
+  epoch        Int
+  deskTenantId String
+  deskOrigin   String
+  predecessor  String?
+  action       String
+  status       String @default("PENDING")
+  attempts     Int @default(0)
+  nextAt       DateTime @default(now())
+  assetId      String?
+  sentAt       DateTime?
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, unitId, action])
+  @@index([tenantId, status, nextAt])
 }
 
 enum OrderFulfillmentStatus {
@@ -647,6 +730,7 @@ model Invoice {
   payments       Payment[]
   creditedAmount Decimal @default(0) @db.Decimal(19, 3)
   credits        InvoiceCredit[]
+  serviceAdvances ServiceAdvance[]
 
   @@unique([tenantId, invoiceNumber])
   @@index([tenantId, accountId])
@@ -721,7 +805,45 @@ enum InvoiceStatus {
 // IS NOT NULL` backs payment idempotency. Prisma's schema cannot express a
 // filtered unique, so it lives in migration
 // 20260721000000_money_path_idempotency_backstops, not as a @@unique here.
+model ServiceAdvance {
+  id String @id @default(cuid())
+  tenantId String
+  orderId String?
+  order SalesOrder? @relation(fields: [orderId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  refundReference String?
+  refundAt DateTime?
+  refundRecordedBy String?
+  refundReason String?
+  refundVerifiedBy String?
+  refundVerifiedAt DateTime?
+  refundVerification String?
+  @@unique([tenantId, refundReference])
+  @@index([tenantId, orderId])
+  invoiceId String?
+  invoice Invoice? @relation(fields: [invoiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  reference String
+  currency String
+  amount Decimal @db.Decimal(19, 3)
+  receivedAt DateTime
+  recordedBy String
+  createdAt DateTime @default(now())
+  status String @default("PENDING")
+  verifiedBy String?
+  verifiedAt DateTime?
+  verification String?
+  cancelledBy String?
+  cancelledAt DateTime?
+  cancellation String?
+  paymentId String? @unique
+  payment Payment? @relation(fields: [paymentId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: NoAction)
+  appliedAt DateTime?
+  @@unique([tenantId, reference])
+  @@index([tenantId, invoiceId])
+}
+
 model Payment {
+  // The composite foreign key enforces tenant scope. Unique paymentId limits this to one row.
+  serviceAdvances ServiceAdvance[]
   id            String        @id @default(cuid())
   tenantId      String
   // Nullable on purpose: money can arrive before the AR invoice exists (a Stripe

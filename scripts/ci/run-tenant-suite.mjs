@@ -86,7 +86,7 @@ try {
   // between cases. A parallel grants suite would lose live invite fixtures.
   if (['AUTH', 'CRM', 'REPORTING', 'FINANCE', 'STORAGE', 'PORTAL'].includes(base)) args.push('--no-file-parallelism');
   // The cross-service guided import is mandatory in the CRM leg below.
-  if (base === 'DATA') args.push('--exclude', 'tests/csv-crm.integration.test.ts');
+  if (base === 'DATA') args.push('--exclude', 'tests/csv-crm.integration.test.ts', '--exclude', 'tests/crm-starters.integration.test.ts');
   if (base === 'REPORTING') args.push('--testTimeout=600000');
   const tests = spawn(process.execPath, args, { cwd, stdio: 'inherit', env });
   const [status] = await once(tests, 'exit');

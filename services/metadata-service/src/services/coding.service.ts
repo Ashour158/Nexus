@@ -65,6 +65,21 @@ export function parsePattern(pattern: string): ParsedToken[] {
   return tokens;
 }
 
+// A resetting counter needs the corresponding date in the visible code.
+// Reject malformed padding before a bad configuration can stop registration.
+export function validNumberingFormat(rule: Pick<CodingRule, 'pattern'|'sequenceScope'|'resetPolicy'>) {
+  const {pattern,sequenceScope,resetPolicy} = rule;
+  const tokens = parsePattern(pattern);
+  if (!tokens.some(token => token.type === 'SEQ') || tokens.some(token =>
+    token.type === 'TEXT' && /[{}]/.test(token.value ?? '') ||
+    token.digits !== undefined && (token.type !== 'SEQ' || token.digits < 1 || token.digits > 18))) return false;
+  const daily = resetPolicy === 'DAILY';
+  const monthly = daily || resetPolicy === 'MONTHLY' || sequenceScope === 'MONTH';
+  const yearly = monthly || resetPolicy === 'YEARLY' || sequenceScope === 'YEAR';
+  return (!daily || pattern.includes('{DD}')) && (!monthly || pattern.includes('{MM}')) &&
+    (!yearly || /\{YYYY\}|\{YY\}/.test(pattern));
+}
+
 /* ─── Scope Resolver ──────────────────────────────────────────────────────── */
 
 export function resolveScopeKey(
@@ -82,10 +97,10 @@ export function resolveScopeKey(
       parts.push(ctx.tenantId, 'module');
       break;
     case 'YEAR':
-      parts.push(ctx.tenantId, String(now.getFullYear()));
+      parts.push(ctx.tenantId, String(now.getUTCFullYear()));
       break;
     case 'MONTH':
-      parts.push(ctx.tenantId, `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+      parts.push(ctx.tenantId, `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`);
       break;
     case 'TERRITORY':
       parts.push(ctx.tenantId, ctx.territoryId ?? 'default');
@@ -103,6 +118,12 @@ export function resolveScopeKey(
       parts.push(ctx.tenantId);
   }
 
+  // Keep the existing scope when it already resets at least as often.
+  // Otherwise use a new dated bucket. Older numbers remain reserved forever.
+  const date = now.toISOString().slice(0,10);
+  if (rule.resetPolicy === 'DAILY') parts.push('day', date);
+  if (rule.resetPolicy === 'MONTHLY' && rule.sequenceScope !== 'MONTH') parts.push('month', date.slice(0,7));
+  if (rule.resetPolicy === 'YEARLY' && !['YEAR','MONTH'].includes(rule.sequenceScope)) parts.push('year', date.slice(0,4));
   return parts.join(':');
 }
 
@@ -130,19 +151,19 @@ export function renderCode(
         value = rule.prefix;
         break;
       case 'YYYY':
-        value = String(now.getFullYear());
+        value = String(now.getUTCFullYear());
         break;
       case 'YY':
-        value = String(now.getFullYear()).slice(-2);
+        value = String(now.getUTCFullYear()).slice(-2);
         break;
       case 'MM':
-        value = String(now.getMonth() + 1).padStart(2, '0');
+        value = String(now.getUTCMonth() + 1).padStart(2, '0');
         break;
       case 'DD':
-        value = String(now.getDate()).padStart(2, '0');
+        value = String(now.getUTCDate()).padStart(2, '0');
         break;
       case 'Q':
-        value = `Q${Math.floor(now.getMonth() / 3) + 1}`;
+        value = `Q${Math.floor(now.getUTCMonth() / 3) + 1}`;
         break;
       case 'TERRITORY':
         value = ctx.territoryId ?? 'XX';
@@ -297,9 +318,12 @@ export function createCodingService(prisma: MetadataPrisma) {
     }
 
     const tokens = parsePattern(rule.pattern);
-    const scopeKey = resolveScopeKey(rule, ctx);
+    // A slow reservation can cross midnight. The sequence and its printed
+    // date must always come from the same instant.
+    const now = new Date();
+    const scopeKey = resolveScopeKey(rule, ctx, now);
     const seq = await allocateNextSequence(tenantId, entityType, scopeKey, rule.nextSequence);
-    const code = renderCode(tokens, rule, seq, ctx);
+    const code = renderCode(tokens, rule, seq, ctx, now);
 
     // Verify uniqueness (race-condition guard)
     const existing = await prisma.codingAllocationLog.findFirst({
@@ -308,7 +332,7 @@ export function createCodingService(prisma: MetadataPrisma) {
     if (existing) {
       // Retry once with next sequence
       const seq2 = await allocateNextSequence(tenantId, entityType, scopeKey, rule.nextSequence);
-      const code2 = renderCode(tokens, rule, seq2, ctx);
+      const code2 = renderCode(tokens, rule, seq2, ctx, now);
       const existing2 = await prisma.codingAllocationLog.findFirst({
         where: { tenantId, entityType, code: code2 },
       });

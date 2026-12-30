@@ -22,12 +22,24 @@ export const recordSources = new Map<string, Mapping>([
       orders: ['ORDER', 'orderNumber'],
       invoices: ['INVOICE', 'invoiceNumber'],
       contracts: ['CONTRACT', 'contractNumber'],
+      // A customer's recurring agreement belongs to Finance. Never mix it with
+      // the platform plan in billing-service, even when the two IDs coincide.
+      subscriptions: ['FINANCE_SUBSCRIPTION'],
+      'product-kits': ['PRODUCT_KIT', 'sku'],
+      'discount-requests': ['DISCOUNT_REQUEST'],
+      vendors: ['VENDOR', 'code'],
+      payments: ['PAYMENT'],
+      'invoice-credits': ['INVOICE_CREDIT', 'reference'],
+      commissions: ['COMMISSION'],
     },
   ],
   ['billing-service', { subscriptions: ['SUBSCRIPTION'] }],
   ['ticket-service', { tickets: ['TICKET', 'number'] }],
-  ['campaign-service', { campaigns: ['CAMPAIGN'] }],
-  ['workflow-service', { workflows: ['WORKFLOW'] }],
+  ['campaign-service', { campaigns: ['CAMPAIGN'], segments: ['SEGMENT'], 'marketing/journeys': ['JOURNEY'] }],
+  ['workflow-service', {
+    workflows: ['WORKFLOW'], journeys: ['WORKFLOW_JOURNEY'],
+    'command-center/journeys': ['COMMAND_JOURNEY'], 'automation-rules': ['AUTOMATION_RULE'],
+  }],
 ]);
 
 export function createdReference(
@@ -51,7 +63,10 @@ export function createdReference(
     }
     if (/^\/api\/v1\/quotes\/[a-zA-Z0-9_-]+\/convert-order\/?$/.test(path)) path='/api/v1/orders';
   }
-  const collection = service === 'billing-service' ? /^\/api\/v1\/billing\/([a-z]+)\/?$/ : /^\/api\/v1\/([a-z]+)\/?$/;
+  if (service === 'finance-service' && /^\/api\/v1\/invoices\/[a-zA-Z0-9_-]+\/payments\/?$/.test(path)) {
+    path = '/api/v1/payments';
+  }
+  const collection = service === 'billing-service' ? /^\/api\/v1\/billing\/([a-z]+)\/?$/ : /^\/api\/v1\/([a-z/-]*[a-z])\/?$/;
   const route = collection.exec(path)?.[1];
   const map = recordSources.get(service);
   if (!user?.tenantId || !user.sub || !route || !map || !Object.hasOwn(map, route)) return;

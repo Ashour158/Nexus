@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Page from './page';
 
 const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), write: false, roles: ['SUPER_ADMIN'] }));
-vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture, crm:fixture } }));
+vi.mock('@/lib/api-client', () => ({ apiClients: { customModules: fixture, crm:fixture, finance:fixture } }));
 vi.mock('@/stores/auth.store', () => ({
   useAuthStore: Object.assign((select: (state: object) => unknown) => select({
     roles: fixture.roles, tenantId: 'tenant', hasPermission: (grant: string) => grant === 'settings:read' || fixture.write,
@@ -60,8 +60,14 @@ it('shows source links and archives a filing without mutating its source', async
 it('does not give ordinary settings administrators a numbering editor', async () => {
   fixture.roles = ['ADMIN'];
   fixture.write = true;
-  fixture.get.mockResolvedValue([]);
+  fixture.get.mockImplementation(async(path:string)=>path.endsWith('/records')?{rows:[{
+    id:'filing',entityId:'acct',code:'A-001',allocatedAt:'2026-01-01T00:00:00Z',
+  }],more:false}:[]);
   page();
+  expect(await screen.findByText('A-001')).toHaveAttribute('href','/accounts/acct');
+  expect(screen.queryByText('Archive')).toBeNull();
+  expect(screen.queryByText('Compare records')).toBeNull();
+  expect(screen.queryByText('Check references')).toBeNull();
   expect(await screen.findByText('No numbering rule configured.')).toBeTruthy();
   expect(screen.queryByText('Create rule')).toBeNull();
 });
@@ -95,4 +101,54 @@ it('requires an explicit review and fills only verified account codes',async()=>
   expect(await screen.findByText('Account codes filled: 1')).toBeInTheDocument();
   expect(fixture.post).toHaveBeenLastCalledWith('/accounts/code-recovery',{action:'apply',entries:[entry]});
   expect(screen.queryByText('Fill reviewed codes (1)')).toBeNull();
+});
+
+it('shows the Super Admin a paginated, read-only comparison and never assumes an unsupported response is clean',async()=>{
+  fixture.write=true;
+  let request=0;
+  fixture.get.mockImplementation(async (url:string,args?:{params:Record<string,string>})=>{
+    if (url.endsWith('/records')) return {rows:[],more:false};
+    if (args?.params.inspect==='filings') {
+      request++;
+      if (request===1) return {enabled:true};
+      if (!args.params.after) return {entries:[
+        {entityId:'one',source:'active',code:'A-1',status:'changed',sourceCode:'B-7'},
+        {entityId:'other',source:'held',code:null,status:'missing'},
+      ],after:'other'};
+      return {entries:[{entityId:'last',source:'active',code:null,status:'missing'}],after:null};
+    }
+    return [];
+  });
+  page();
+  fireEvent.click(await screen.findByText('Compare records'));
+  expect(await screen.findByText(/Comparison unavailable/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Compare records'));
+  expect(await screen.findByText('B-7')).toHaveAttribute('href','/accounts/one');
+  expect(screen.getByText('On hold · No filing reference')).toBeTruthy();
+  fireEvent.click(await screen.findByText('Compare next group'));
+  expect(await screen.findByText(/3 reviewed · 1 missing reference · 1 on hold or archived · 1 difference/)).toBeTruthy();
+  expect(fixture.post).not.toHaveBeenCalled();
+  expect(fixture.patch).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Module'),{target:{value:'FINANCE_SUBSCRIPTION'}});
+  expect(screen.queryByText(/3 reviewed/)).toBeNull();
+  fireEvent.click(await screen.findByText('Compare records'));
+  await waitFor(()=>expect(fixture.get).toHaveBeenCalledWith('/settings/reference-repair',{
+    params:{entityType:'FINANCE_SUBSCRIPTION',inspect:'filings',after:undefined},
+  }));
+  expect(screen.queryByRole('link',{name:'B-7'})).toBeNull();
+});
+
+it('requires a visible date when resetting and sends the selected UTC cadence',async()=>{
+  fixture.get.mockImplementation(async (url:string)=>url.endsWith('/records')?{rows:[],more:false}:[]);
+  fixture.write=true;
+  page();
+  const save=await screen.findByText('Create rule');
+  fireEvent.change(screen.getByLabelText('Reset sequence (UTC)'),{target:{value:'DAILY'}});
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Format'),{target:{value:'{PREFIX}{YYYY}{MM}{DD}{SEQ:6}'}});
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await waitFor(()=>expect(fixture.post).toHaveBeenCalledWith('/coding-rules',expect.objectContaining({
+    resetPolicy:'DAILY',pattern:'{PREFIX}{YYYY}{MM}{DD}{SEQ:6}',
+  })));
 });

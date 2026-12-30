@@ -16,20 +16,29 @@ type Rule = {
 const modules: Record<string, string> = {
   ACCOUNT:'accounts', CONTACT:'contacts', LEAD:'leads', DEAL:'deals', ACTIVITY:'activities', TASK:'tasks',
   RFQ:'rfqs', PRODUCT:'products', QUOTE:'quotes', ORDER:'orders', INVOICE:'invoices', TICKET:'tickets',
-  CAMPAIGN:'campaigns', CONTRACT:'contracts', SUBSCRIPTION:'subscriptions', WORKFLOW:'workflows',
+  CAMPAIGN:'campaigns', CONTRACT:'contracts', SUBSCRIPTION:'platform subscriptions', WORKFLOW:'workflows',
+  FINANCE_SUBSCRIPTION:'customer subscriptions', PRODUCT_KIT:'product kits', DISCOUNT_REQUEST:'discount requests',
+  COMMISSION:'commissions', PAYMENT:'payments', INVOICE_CREDIT:'invoice credits', VENDOR:'vendors',
+  SEGMENT:'segments', JOURNEY:'marketing journeys', WORKFLOW_JOURNEY:'workflow journeys',
+  COMMAND_JOURNEY:'command center journeys', AUTOMATION_RULE:'automation rules',
 };
+// Only entities with a real detail page should turn a reference into a link.
+const details = new Set(['ACCOUNT','CONTACT','LEAD','DEAL','RFQ','PRODUCT','QUOTE','ORDER',
+  'INVOICE','TICKET','CAMPAIGN','WORKFLOW']);
 const api = apiClients.customModules;
 const field = 'mt-1 block w-full rounded-md border border-outline-variant bg-surface px-3 py-2 text-sm';
 const formats = [
   { pattern: '{PREFIX}{SEQ:6}', label: 'Sequence' },
   { pattern: '{PREFIX}{YYYY}{SEQ:6}', label: 'Year and sequence' },
   { pattern: '{PREFIX}{YYYY}{MM}{SEQ:6}', label: 'Year, month and sequence' },
+  { pattern: '{PREFIX}{YYYY}{MM}{DD}{SEQ:6}', label: 'Year, month, day and sequence' },
 ];
 
 export default function CodingRulesPage() {
   const [entity, setEntity] = useState('ACCOUNT');
   const tenant = useAuthStore(s => s.tenantId);
   const read = useAuthStore(s => s.hasPermission('settings:read'));
+  const registerAccess = useAuthStore(s => s.hasPermission('settings:update'));
   const write = useAuthStore(s => s.roles?.includes('SUPER_ADMIN') && s.hasPermission('settings:update'));
   const query = useQuery({
     queryKey: ['account-coding-rules', tenant, entity],
@@ -54,10 +63,10 @@ export default function CodingRulesPage() {
       {query.isError ? <p role="alert">Could not load numbering rules. <button className="underline" onClick={() => void query.refetch()}>Retry</button></p>
         : !query.data ? <p>Loading numbering rules…</p>
         : query.data.length ? query.data.map(rule => (
-          <RuleEditor key={[tenant, rule.id, rule.name, rule.prefix, rule.pattern, rule.separator, rule.isActive].join(':')}
+          <RuleEditor key={[tenant, rule.id, rule.name, rule.prefix, rule.pattern, rule.separator, rule.nextSequence, rule.resetPolicy, rule.isActive].join(':')}
             saved={rule} write={write} entity={entity} anotherActive={query.data.some(r => r.id !== rule.id && r.isActive)} />
         )) : write ? <RuleEditor key={entity + tenant} entity={entity} write /> : <p>No numbering rule configured.</p>}
-      {write && <Register key={entity + tenant} entity={entity} />}
+      {registerAccess && <Register key={JSON.stringify([tenant,entity,write])} entity={entity} write={Boolean(write)} />}
     </div>
   );
 }
@@ -68,6 +77,7 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
   const [prefix, setPrefix] = useState(saved?.prefix ?? entity.slice(0,3));
   const [separator, setSeparator] = useState(saved?.separator ?? '-');
   const [pattern, setPattern] = useState(saved?.pattern ?? formats[0].pattern);
+  const [reset,setReset] = useState(saved?.resetPolicy ?? 'NEVER');
   const [minimum,setMinimum]=useState(saved?.nextSequence ?? 1);
   const [active, setActive] = useState(saved?.isActive ?? true);
   const preview = useMutation({
@@ -75,18 +85,23 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
   });
   const save = useMutation({
     mutationFn: async () => {
-      const body = { name: name.trim(), prefix: prefix.trim(), separator, pattern, nextSequence:minimum, isActive: active };
+      const body = { name: name.trim(), prefix: prefix.trim(), separator, pattern, resetPolicy:reset, nextSequence:minimum, isActive: active };
       if (saved) return api.patch('/coding-rules/' + saved.id, body);
       return api.post('/coding-rules', { ...body, entityType: entity, sequenceScope: 'TENANT',
-        resetPolicy: 'NEVER', isRequired: false, isManualOverrideAllowed: true });
+        isRequired: false, isManualOverrideAllowed: true });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['account-coding-rules'] }),
   });
   const known = formats.find(f => f.pattern === pattern);
-  const sample = [prefix.trim(), pattern.includes('{YYYY}') && String(new Date().getUTCFullYear()), pattern.includes('{MM}') && String(new Date().getUTCMonth()+1).padStart(2,'0'), String(minimum).padStart(6,'0')]
+  const now = new Date();
+  const sample = [prefix.trim(), pattern.includes('{YYYY}') && String(now.getUTCFullYear()), pattern.includes('{MM}') && String(now.getUTCMonth()+1).padStart(2,'0'), pattern.includes('{DD}') && String(now.getUTCDate()).padStart(2,'0'), String(minimum).padStart(6,'0')]
     .filter(Boolean).join(separator);
   const conflict = Boolean(active && anotherActive && !saved?.isActive);
-  const valid = Boolean(Number.isInteger(minimum) && minimum>0 && minimum<=999999999 && name.trim() && (known || pattern === saved?.pattern) && !conflict);
+  const monthly = reset==='DAILY' || reset==='MONTHLY' || saved?.sequenceScope==='MONTH';
+  const yearly = monthly || reset==='YEARLY' || saved?.sequenceScope==='YEAR';
+  const needsDate = active && ((yearly && !pattern.includes('{YYYY}') && !pattern.includes('{YY}')) ||
+    (monthly && !pattern.includes('{MM}')) || (reset==='DAILY' && !pattern.includes('{DD}')));
+  const valid = Boolean(!needsDate && Number.isInteger(minimum) && minimum>0 && minimum<=999999999 && name.trim() && (known || pattern === saved?.pattern) && !conflict);
   return (
     <form className="space-y-4 rounded-lg border border-outline-variant bg-surface p-5"
       onSubmit={e => { e.preventDefault(); if (write && valid && !save.isPending) save.mutate(); }}>
@@ -97,13 +112,18 @@ function RuleEditor({ saved, write, anotherActive, entity }: { entity:string; sa
           {saved && !formats.some(f => f.pattern === saved.pattern) && <option value={saved.pattern}>{saved.pattern}</option>}
           {formats.map(f => <option key={f.pattern} value={f.pattern}>{f.label}</option>)}
         </select></label>
+        <label>Reset sequence (UTC)<select className={field} value={reset} onChange={e=>setReset(e.target.value)}>
+          <option value="NEVER">Never</option><option value="YEARLY">Every year</option>
+          <option value="MONTHLY">Every month</option><option value="DAILY">Every day</option>
+        </select></label>
         <label>Starting number<input className={field} type="number" min={1} max={999999999} step={1} required
           value={minimum || ''} onChange={e=>setMinimum(Number(e.target.value))} />
           <span className="text-xs text-on-surface-variant">Existing sequences can advance but never move backwards.</span></label>
         <label>Separator<input className={field} maxLength={5} value={separator} onChange={e => setSeparator(e.target.value)} /></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} />Active</label>
       </fieldset>
-      <p className="text-sm">Scope · {saved?.sequenceScope ?? 'TENANT'} · Reset · {saved?.resetPolicy ?? 'NEVER'}</p>
+      {needsDate && <p role="alert">Choose a format with the year and any month or day needed to distinguish each reset.</p>}
+      {saved && saved.sequenceScope!=='TENANT' && <p className="text-sm">Sequence scope · {saved.sequenceScope.toLowerCase()}</p>}
       {known && <p className="text-sm">Format example · <strong>{sample}</strong></p>}
       {conflict && <p role="alert">Deactivate the other rule before enabling this one.</p>}
       <div className="flex flex-wrap gap-3">
@@ -122,6 +142,9 @@ const filingClients: Record<string, keyof typeof apiClients> = {
   ACCOUNT:'crm',CONTACT:'crm',LEAD:'crm',DEAL:'crm',ACTIVITY:'crm',TASK:'crm',
   RFQ:'finance',QUOTE:'finance',INVOICE:'finance',PRODUCT:'finance',ORDER:'finance',CONTRACT:'finance',
   TICKET:'tickets',SUBSCRIPTION:'billingRegister',WORKFLOW:'workflow',CAMPAIGN:'campaigns',
+  FINANCE_SUBSCRIPTION:'finance',PRODUCT_KIT:'finance',DISCOUNT_REQUEST:'finance',COMMISSION:'finance',
+  INVOICE_CREDIT:'finance',VENDOR:'finance',PAYMENT:'finance',JOURNEY:'campaigns',SEGMENT:'campaigns',
+  WORKFLOW_JOURNEY:'workflow',COMMAND_JOURNEY:'workflow',AUTOMATION_RULE:'workflow',
 };
 type CodeReview = {
   entries:Array<{id:string;name:string;updatedAt:string;code:string|null;reason:'conflict'|'unavailable'|null}>;
@@ -174,7 +197,78 @@ function AccountCodeReview() {
   </div>;
 }
 
-function Register({entity}:{entity:string}) {
+const filingState = {
+  matched:'Matches', missing:'No filing reference', archived:'Archived reference',
+  changed:'Source number differs', conflict:'Identity conflict', uncoded:'Missing account code',
+};
+type ReviewEntry = {
+  entityId:string; code:string|null; sourceCode:string|null;
+  source:'active'|'archived'|'held'; status:keyof typeof filingState;
+};
+type Review = { entries:ReviewEntry[]; after:string|null };
+
+function ReferenceReview({entity,blocked}:{entity:string;blocked:boolean}) {
+  const tenant = useAuthStore(s=>s.tenantId);
+  const [totals,setTotals] = useState({checked:0,missing:0,protected:0,exceptions:0});
+  const [last,setLast] = useState<Review>();
+  const review = useMutation({
+    mutationFn:async (after?:string) => {
+      if (!tenant || useAuthStore.getState().tenantId!==tenant) throw new Error('Workspace changed');
+      const client = apiClients[filingClients[entity]!] as typeof apiClients.crm;
+      const result = await client.get<Review>('/settings/reference-repair',{
+        params:{entityType:entity,inspect:'filings',after},
+      });
+      // An older service may return only background scanner status.
+      if (!Array.isArray(result?.entries) || result.entries.some(row =>
+        !Object.hasOwn(filingState,row.status) || !['active','archived','held'].includes(row.source))) {
+        throw new Error('Filing review unavailable');
+      }
+      return result;
+    },
+    onSuccess:(result,after)=>{
+      const next = after ? {...totals} : {checked:0,missing:0,protected:0,exceptions:0};
+      for (const entry of result.entries) {
+        next.checked++;
+        if (entry.source!=='active' || entry.status==='archived') next.protected++;
+        else if (entry.status==='missing') next.missing++;
+        else if (entry.status!=='matched') next.exceptions++;
+      }
+      setTotals(next);
+      setLast(result);
+    },
+  });
+  const issues = last?.entries.filter(row=>row.status!=='matched' || row.source!=='active');
+  return <section aria-label="Source comparison" className="space-y-2 rounded border border-outline-variant p-3">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><strong>Compare source records</strong>
+        <p>Read-only review in groups of 50. Check differences before assigning missing references.</p>
+      </div>
+      <Button type="button" variant="secondary" disabled={blocked || review.isPending}
+        onClick={()=>review.mutate(last?.after ?? undefined)}>
+        {review.isPending?'Comparing…':last?.after?'Compare next group':last?'Compare again':'Compare records'}
+      </Button>
+    </div>
+    {review.isError && <p role="alert">Comparison unavailable. No changes made. Retry this group.</p>}
+    {last && <>
+      <p role="status">{totals.checked} reviewed · {totals.missing} missing {totals.missing===1?'reference':'references'} · {totals.protected} on hold or archived · {totals.exceptions} {totals.exceptions===1?'difference':'differences'} · {last.after?'More records available':'Review complete'}</p>
+      {!!issues?.length && <div className="overflow-x-auto">
+        <table className="w-full text-start"><caption className="text-start">Exceptions in this group</caption>
+          <thead><tr>{['Source record','Reference','Finding'].map(col=><th key={col} className="py-2 text-start">{col}</th>)}</tr></thead>
+          <tbody>{issues.map(row=><tr key={row.entityId} className="border-t border-outline-variant">
+            <td className="py-2">{details.has(entity) && row.source==='active' ?
+              <Link className="underline" href={'/'+modules[entity]+'/'+encodeURIComponent(row.entityId)}>{row.sourceCode || 'Open record'}</Link> :
+              row.sourceCode || '—'}</td>
+            <td>{row.code ?? '—'}</td>
+            <td>{row.source==='held'?'On hold · ':row.source==='archived'?'Archived source · ':''}{filingState[row.status]}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {totals.exceptions>0 && <p>Resolve differences in the source or review the original filing. Rechecking never replaces an existing number.</p>}
+    </>}
+  </section>;
+}
+
+function Register({entity,write}:{entity:string;write:boolean}) {
   const tenant = useAuthStore(s=>s.tenantId);
   const qc = useQueryClient();
   const [archived,setArchived] = useState(false);
@@ -185,7 +279,7 @@ function Register({entity}:{entity:string}) {
   const [total,setTotal]=useState(0);
   const recovery=useQuery({
     queryKey:['reference-recovery',tenant,entity],
-    enabled:Boolean(tenant && filingClients[entity]),
+    enabled:Boolean(write && tenant && filingClients[entity]),
     refetchInterval:60000,
     queryFn:async()=>{
       const client=apiClients[filingClients[entity]!] as typeof apiClients.crm;
@@ -216,10 +310,14 @@ function Register({entity}:{entity:string}) {
   });
   return <section className="space-y-3 border-t border-outline-variant pt-5 text-sm">
     <h2 className="text-lg font-semibold">Filing register</h2>
+    {write ? <ReferenceReview entity={entity} key={JSON.stringify([repair.submittedAt,move.submittedAt])}
+      blocked={repair.isPending || move.isPending}/> :
+      <p>Read-only register. Only a Super Admin can check sources, archive or restore references.</p>}
+    {write && <>
     <div className="flex flex-wrap items-center gap-3 rounded border border-outline-variant p-3">
       <div className="flex-1">
         <strong>Check imported and existing records</strong>
-        <p>Assign missing references in groups of ten. Existing numbers and archived entries stay unchanged.</p>
+        <p>Assign missing references in groups of ten. Held and archived sources are skipped. Existing references stay unchanged.</p>
         {filingClients[entity] && <p className="mt-1 text-on-surface-variant" role="status">
           {recovery.isError ? 'Automatic check status unavailable. You can still check manually.'
             : !recovery.data ? 'Loading automatic check status…'
@@ -239,6 +337,7 @@ function Register({entity}:{entity:string}) {
     </div>
     {entity==='ACCOUNT' && <AccountCodeReview />}
     <p>Archive a filing reference to take it out of the active register. The original record and its business status stay unchanged.</p>
+    </>}
     <div className="flex flex-wrap items-center gap-2">
       {[false,true].map(state=><Button key={String(state)} variant={state===archived?'primary':'secondary'} disabled={move.isPending} aria-pressed={state===archived} onClick={()=>{setArchived(state);setPage(1);}}>{state?'Archived':'Active'}</Button>)}
       <input className={field+' max-w-xs'} type="search" aria-label="Find reference" placeholder="Find reference or source number" value={search} maxLength={100} onChange={e=>{setSearch(e.target.value);setPage(1);}}/>
@@ -247,13 +346,13 @@ function Register({entity}:{entity:string}) {
     {records.isError ? <button onClick={()=>void records.refetch()}>Unable to load the register. Retry</button> :
       !records.data ? <p>Loading references…</p> : !records.data.rows.length ? <p>No matching references.</p> :
       <div className="overflow-x-auto"><table className="w-full text-start">
-        <thead><tr>{['Reference','Source number',archived?'Archived':'Registered','Action'].map(title=><th key={title} className="py-2 text-start">{title}</th>)}</tr></thead>
+        <thead><tr>{['Reference','Source number',archived?'Archived':'Registered',...(write?['Action']:[])].map(title=><th key={title} className="py-2 text-start">{title}</th>)}</tr></thead>
         <tbody>{records.data.rows.map(row=><tr className="border-t border-outline-variant" key={row.id}>
-          <td className="py-2">{['TASK','ACTIVITY','CONTRACT','SUBSCRIPTION'].includes(entity) ? row.code :
+          <td className="py-2">{!details.has(entity) ? row.code :
             <Link className="font-semibold underline" href={'/'+modules[entity]+'/'+encodeURIComponent(row.entityId)}>{row.code}</Link>}</td>
           <td>{row.sourceCode || '—'}</td>
           <td>{new Date(row.archivedAt || row.allocatedAt).toLocaleDateString()}</td>
-          <td><Button variant="secondary" disabled={move.isPending} onClick={()=>move.mutate(row.id)}>{archived?'Restore':'Archive'}</Button></td>
+          {write && <td><Button variant="secondary" disabled={move.isPending} onClick={()=>move.mutate(row.id)}>{archived?'Restore':'Archive'}</Button></td>}
         </tr>)}</tbody>
       </table></div>}
     <div className="flex items-center gap-3">

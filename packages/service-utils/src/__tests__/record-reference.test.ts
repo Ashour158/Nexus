@@ -46,3 +46,9 @@ it('files converted documents without misidentifying the RFQ, quote or transitio
   expect(read('/api/v1/rfqs',{id:'request-1',rfqNumber:'R-001'}))
     .toMatchObject({entityType:'RFQ',entityId:'request-1',sourceCode:'R-001'});
 });
+
+it('files invoice payments without treating the invoice ID as the payment',()=>{
+  const logged=createdReference('finance-service','/api/v1/invoices/bill-1/payments',user,success);
+  expect(logged).toMatchObject({entityType:'PAYMENT',entityId:'one'});
+  expect(createdReference('finance-service','/api/v1/invoices/bill-1/payments/refund',user,success)).toBeUndefined();
+});

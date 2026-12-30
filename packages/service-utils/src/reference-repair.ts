@@ -5,7 +5,17 @@ import { callInternalService } from './internal-client.js';
 import { PERMISSIONS, requirePermission } from './rbac.js';
 import { recordSources, registerReference } from './record-reference.js';
 
-const overrides = new Map([['TASK','activity'],['ORDER','salesOrder'],['RFQ','rFQ'],['WORKFLOW','workflowTemplate']]);
+const overrides = new Map([
+  ['TASK','activity'], ['ORDER','salesOrder'], ['RFQ','rFQ'], ['WORKFLOW','workflowTemplate'],
+  ['FINANCE_SUBSCRIPTION','subscription'], ['PRODUCT_KIT','productKit'], ['DISCOUNT_REQUEST','discountRequest'],
+  ['COMMISSION','commissionRecord'], ['INVOICE_CREDIT','invoiceCredit'], ['JOURNEY','marketingJourney'],
+  ['WORKFLOW_JOURNEY','journey'], ['COMMAND_JOURNEY','commandJourney'], ['AUTOMATION_RULE','automationRule'],
+]);
+const held = new Set(['ACCOUNT','CONTACT','LEAD','DEAL']);
+const softDeleted = new Set([...held,'ACTIVITY','TASK','CONTRACT','PRODUCT_KIT','RFQ','CAMPAIGN','SEGMENT','SUBSCRIPTION','TICKET']);
+const statusArchived = new Set(['CAMPAIGN','SEGMENT','JOURNEY','WORKFLOW_JOURNEY','COMMAND_JOURNEY']);
+const reviewStates = new Set(['missing','archived','changed','matched','conflict','uncoded']);
+type Filing = { entityId: string; code: string | null; status: string };
 type Reader = {findMany(query: unknown): Promise<Array<Record<string,string>>>};
 const key = /^[a-zA-Z0-9_-]{1,160}$/;
 
@@ -18,12 +28,28 @@ const retryDelay = (failures: number) => Math.min(300_000, 5_000 * 2 ** Math.min
 function readerFor(scoped: object, kind: string) {
   return (scoped as Record<string, Reader>)[overrides.get(kind) ?? kind.toLowerCase()];
 }
-function sourcePage(reader: Reader, tenantId: string, [kind, field]: Source, limit: number, after?: string) {
+function sourcePage(reader: Reader, tenantId: string, [kind, field]: Source, limit: number, after?: string, review = false) {
+  const hold = held.has(kind);
+  const deleted = softDeleted.has(kind);
+  const archived = kind === 'QUOTE';
+  // Read held and archived sources only during a review. Explicit deletedAt
+  // bypasses the service's soft-delete filter without removing tenant scope.
+  const flags = {
+    ...(hold ? {archiveHeldAt: true} : {}),
+    ...(deleted ? {deletedAt: true} : {}),
+    ...(archived ? {archivedAt: true} : {}),
+    ...(statusArchived.has(kind) ? {status: true} : {}),
+  };
   return reader.findMany({
-    where: { tenantId, ...(after ? { id: { gt: after } } : {}),
+    where: { tenantId,
+      ...(deleted ? {deletedAt: review ? {} : null} : {}),
+      ...(hold && !review ? {archiveHeldAt: null} : {}),
+      ...(archived && !review ? {archivedAt: null} : {}),
+      ...(statusArchived.has(kind) && !review ? {status: {not:'ARCHIVED'}} : {}),
+      ...(after ? { id: { gt: after } } : {}),
       ...(kind === 'TASK' ? { type: 'TASK' } : kind === 'ACTIVITY' ? { type: { not: 'TASK' } } : {}) },
     orderBy: { id: 'asc' }, take: limit + 1,
-    select: { id: true, ...(field ? { [field]: true } : {}) },
+    select: { id: true, ...(field ? { [field]: true } : {}), ...(review ? flags : {}) },
   });
 }
 
@@ -155,9 +181,50 @@ export function registerReferenceRepair(app: FastifyInstance, service: string, s
   }, async (req, reply) => {
     const user = req.user as {tenantId?:string;sub?:string;roles?:string[]};
     if (!user?.tenantId || !user.sub || !user.roles?.includes('SUPER_ADMIN')) return reply.code(403).send({success:false});
-    const kind = (req.query as {entityType?:string}).entityType;
-    if (!kind || !sources.some(([name]) => name === kind)) return reply.code(400).send({success:false});
+    const { entityType: kind, inspect, after } = req.query as {
+      entityType?: string; inspect?: string; after?: string;
+    };
+    const source = sources.find(([name]) => name === kind);
+    if (!kind || !source || (inspect !== undefined && inspect !== 'filings') ||
+        (after !== undefined && (typeof after !== 'string' || !key.test(after)))) {
+      return reply.code(400).send({success:false});
+    }
     reply.header('Cache-Control', 'no-store');
+    if (inspect === 'filings') {
+      const {tenantId} = user;
+      const baseUrl = process.env.METADATA_SERVICE_URL;
+      const reader = readerFor(scoped, kind);
+      const unavailable = () => reply.code(503).send({success:false,error:{
+        code:'FILING_REVIEW_UNAVAILABLE', message:'Could not compare the source and register. Retry the review.',
+      }});
+      if (!baseUrl || !reader) return unavailable();
+      try {
+        const rows = await sourcePage(reader, tenantId, source, batchSize, after, true);
+        const group = rows.slice(0, batchSize);
+        const field = source[1];
+        const records = group.map(row => ({entityId:row.id,sourceCode:field ? row[field] || undefined : undefined}));
+        if (!records.length) return {success:true,data:{entries:[], after:null}};
+        const result = await callInternalService<{success?:boolean;data?:{entries?:Filing[]}}>({
+          service:'metadata-service', baseUrl, tenantId, method:'POST', timeoutMs:5000,
+          path:'/api/v1/internal/codes/' + kind + '/reconcile',
+          body:{tenantId,inspectFilings:true,records},
+        });
+        const entries = result?.data?.entries;
+        if (result?.success !== true || !Array.isArray(entries) || entries.length !== records.length ||
+            entries.some((item,i) => item?.entityId !== records[i]!.entityId || !reviewStates.has(item.status) ||
+              !(item.code === null || typeof item.code === 'string'))) return unavailable();
+        return {success:true,data:{
+          entries:entries.map(({entityId,code,status},i) => ({
+            entityId, code, status, sourceCode:records[i]!.sourceCode ?? null,
+            source:group[i]!.archiveHeldAt ? 'held' : group[i]!.deletedAt || group[i]!.archivedAt || group[i]!.status === 'ARCHIVED' ? 'archived' : 'active',
+          })),
+          after:rows.length > batchSize ? group[batchSize - 1]!.id : null,
+        }};
+      } catch {
+        req.log.warn({kind}, 'Reference inventory unavailable');
+        return unavailable();
+      }
+    }
     return {success:true,data:{enabled:!!scanner,...scanner?.status(user.tenantId, kind)}};
   });
   app.post('/api/v1/settings/reference-repair', {

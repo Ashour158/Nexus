@@ -13,7 +13,7 @@ async function setup(service='crm-service'){
   app.addHook('onRequest',async req=>{
     Object.assign(req,{user:{tenantId:'t',sub:'u',roles:[req.headers.role],permissions:[PERMISSIONS.SETTINGS.UPDATE]}});
   });
-  registerReferenceRepair(app,service,{activity:{findMany},rFQ:{findMany}});
+  registerReferenceRepair(app,service,{activity:{findMany},rFQ:{findMany},account:{findMany},subscription:{findMany},productKit:{findMany}});
   const post=(body:Record<string,string>,role='SUPER_ADMIN')=>app.inject({method:'POST',url:'/api/v1/settings/reference-repair',headers:{role},payload:body});
   return {app,findMany,post};
 }
@@ -30,7 +30,7 @@ it('pages tasks separately and derives tenant and actor only from the signed ide
   findMany.mockResolvedValue(Array.from({length:11},(_,i)=>({id:'r'+i})));
   vi.mocked(callInternalService).mockResolvedValue({success:true,data:{code:'C'}});
   expect((await post({entityType:'TASK',tenantId:'other',after:'abc'})).json().data).toEqual({checked:10,after:'r9'});
-  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{tenantId:'t',id:{gt:'abc'},type:'TASK'}}));
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{tenantId:'t',id:{gt:'abc'},type:'TASK',deletedAt:null}}));
   expect(callInternalService).toHaveBeenCalledTimes(10);
   expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({tenantId:'t',body:expect.objectContaining({actorId:'u',tenantId:'t'})}));
   await app.close();
@@ -49,7 +49,7 @@ it('reads RFQ numbers from the generated Finance delegate within the signed tena
   vi.mocked(callInternalService).mockResolvedValue({success:true,data:{code:'C'}});
   expect((await post({entityType:'RFQ'})).json().data).toEqual({checked:1,after:null});
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where:{tenantId:'t'},select:{id:true,rfqNumber:true},
+    where:{tenantId:'t',deletedAt:null},select:{id:true,rfqNumber:true},
   }));
   expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({
     path:'/api/v1/internal/codes/RFQ/register',
@@ -63,7 +63,10 @@ it('resumes the same page after lost acknowledgements and rotates workspaces und
     expect(currentTenantScope()?.tenantId).toBe(where.tenantId);
     return where.id?[{id:'end'}]:Array.from({length:51},(_,i)=>({id:'id-'+i}));
   });
-  const scanner=referenceScanner('workflow-service',{workflowTemplate:{findMany}},'http://metadata');
+  const empty={findMany:vi.fn().mockResolvedValue([])};
+  const scanner=referenceScanner('workflow-service',{
+    workflowTemplate:{findMany},journey:empty,commandJourney:empty,automationRule:empty,
+  },'http://metadata');
   scanner.observe('a',100);
   scanner.observe('b',100);
   const send=vi.mocked(callInternalService);
@@ -75,6 +78,12 @@ it('resumes the same page after lost acknowledgements and rotates workspaces und
   await scanner.tick(101);
   expect(scanner.status('a','WORKFLOW').retrying).toBe(true);
   expect(scanner.status('b','WORKFLOW').scanning).toBe(true);
+  // Fairly visit the other three due sources in both tenants before the next page.
+  for(let i=0;i<6;i++) await scanner.tick(102);
+  expect(empty.findMany).toHaveBeenCalledTimes(6);
+  expect(empty.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where:{tenantId:'a',status:{not:'ARCHIVED'}},
+  }));
   await scanner.tick(102);
   expect(scanner.status('b','WORKFLOW').retrying).toBe(true);
   await scanner.tick(5100);
@@ -92,7 +101,75 @@ it('discovers inactive workspaces using only database tenant IDs and reports una
   expect(await scanner.discover()).toBe(false);
   expect(scanner.status('quiet','RFQ').discoveryAvailable).toBe(false);
   expect(await scanner.discover()).toBe(true);
-  expect(query.mock.calls.slice(1).map(args=>args[1])).toEqual(['Product','RFQ','Quote','SalesOrder','Invoice','Contract']);
+  expect(query.mock.calls.slice(1).map(args=>args[1])).toEqual([
+    'Product','RFQ','Quote','SalesOrder','Invoice','Contract','Subscription','ProductKit',
+    'DiscountRequest','Vendor','Payment','InvoiceCredit','CommissionRecord',
+  ]);
   await scanner.tick();
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{tenantId:'quiet'}}));
+});
+
+it('reviews held and archived sources without sending private fields or allocating codes',async()=>{
+  const {app,findMany,post}=await setup();
+  const inspect=(role='SUPER_ADMIN',after='start')=>app.inject({method:'GET',headers:{role},
+    url:'/api/v1/settings/reference-repair?entityType=ACCOUNT&inspect=filings&after='+after});
+  try {
+    expect((await inspect('ADMIN')).statusCode).toBe(403);
+    expect((await inspect('SUPER_ADMIN','!')).statusCode).toBe(400);
+    expect(findMany).not.toHaveBeenCalled();
+    const entries=Array.from({length:51},(_,i)=>({id:'a'+i,code:'A'+i,
+      name:'secret',archiveHeldAt:i===0?new Date():null,deletedAt:i===1?new Date():null}));
+    findMany.mockResolvedValue(entries);
+    vi.mocked(callInternalService).mockResolvedValueOnce({success:true,data:{
+      entries:entries.slice(0,50).map(row=>({entityId:row.id,code:null,status:'missing'})),
+    }});
+    const result=await inspect();
+    expect(result.statusCode).toBe(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({where:{tenantId:'t',id:{gt:'start'},deletedAt:{}},take:51}));
+    const page=result.json().data;
+    expect(page.entries).toHaveLength(50);
+    expect(page.after).toBe('a49');
+    expect(page.entries.slice(0,3).map((r:{source:string})=>r.source)).toEqual(['held','archived','active']);
+    expect(page.entries[0]).toMatchObject({sourceCode:'A0',status:'missing',code:null});
+    expect(callInternalService).toHaveBeenCalledTimes(1);
+    expect(callInternalService).toHaveBeenCalledWith(expect.objectContaining({
+      path:'/api/v1/internal/codes/ACCOUNT/reconcile',
+      body:{tenantId:'t',inspectFilings:true,records:entries.slice(0,50).map(e=>({entityId:e.id,sourceCode:e.code}))},
+    }));
+    findMany.mockResolvedValue([]);
+    expect((await post({entityType:'ACCOUNT'})).statusCode).toBe(200);
+    expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where:{tenantId:'t',archiveHeldAt:null,deletedAt:null},
+    }));
+  } finally {await app.close();}
+});
+
+it('rejects incomplete, reordered or unsupported filing comparisons',async()=>{
+  const {app,findMany}=await setup('finance-service');
+  findMany.mockResolvedValue([{id:'p',sku:'PART'}]);
+  try {
+    for(const data of [{checked:1},{entries:[]},{entries:[{entityId:'other',status:'missing',code:null}]},
+        {entries:[{entityId:'p',status:'invalid',code:'PART'}]}]) {
+      vi.mocked(callInternalService).mockResolvedValueOnce({success:true,data});
+      const result=await app.inject({method:'GET',headers:{role:'SUPER_ADMIN'},
+        url:'/api/v1/settings/reference-repair?entityType=PRODUCT_KIT&inspect=filings'});
+      expect(result.statusCode).toBe(503);
+    }
+  } finally {await app.close();}
+});
+
+it('keeps customer subscriptions separate from SaaS plans during replay',async()=>{
+  for(const [service,entityType] of [['billing-service','SUBSCRIPTION'],['finance-service','FINANCE_SUBSCRIPTION']] as const) {
+    const {app,findMany,post}=await setup(service);
+    try {
+      findMany.mockResolvedValue([{id:'same'}]);
+      vi.mocked(callInternalService).mockResolvedValue({success:true,data:{code:'S1'}});
+      expect((await post({entityType})).statusCode).toBe(200);
+      expect(callInternalService).toHaveBeenLastCalledWith(expect.objectContaining({
+        path:'/api/v1/internal/codes/'+entityType+'/register',
+      }));
+      expect((await post({entityType:entityType==='SUBSCRIPTION'?'FINANCE_SUBSCRIPTION':'SUBSCRIPTION'})).statusCode).toBe(400);
+    } finally {await app.close();}
+  }
 });

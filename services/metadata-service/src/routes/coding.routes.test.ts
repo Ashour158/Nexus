@@ -28,8 +28,9 @@ it('scopes archive and restore to the admin tenant and requires the expected pri
   const app=Fastify();
   const updateMany=vi.fn().mockResolvedValue({count:1});
   const permissions=['settings:read'];
+  const roles=['ADMIN'];
   app.addHook('preHandler',async req=>{
-    Object.assign(req,{user:{tenantId:'tenant',sub:'admin',permissions}});
+    Object.assign(req,{user:{tenantId:'tenant',sub:'admin',roles,permissions}});
   });
   await registerCodingRoutes(app,{codingAllocationLog:{updateMany}} as unknown as MetadataPrisma);
   const url='/api/v1/coding-rules/register/records/clqnr8jft0000cq7yr9b3az2b';
@@ -38,6 +39,10 @@ it('scopes archive and restore to the admin tenant and requires the expected pri
     expect((await move(true)).statusCode).toBe(403);
     expect(updateMany).not.toHaveBeenCalled();
     permissions.push('settings:update');
+    expect((await move(true)).statusCode).toBe(403);
+    expect((await move(false)).statusCode).toBe(403);
+    expect(updateMany).not.toHaveBeenCalled();
+    roles.push('SUPER_ADMIN');
     expect((await move(true)).statusCode).toBe(200);
     expect(updateMany.mock.calls[0]?.[0]).toMatchObject({where:{tenantId:'tenant',archivedAt:null},data:{archivedBy:'admin'}});
     expect((await move(false)).statusCode).toBe(200);
@@ -103,4 +108,35 @@ it('previews only matching active account codes without allocating missing refer
       tenantId:'t',entityType:'ACCOUNT',registrationKey:{in:['a','b','c','d']},archivedAt:null,
     }}));
   } finally { await app.close(); }
+});
+
+it('compares a tenant register without mutating the source, allocating codes or exposing unrelated filings',async()=>{
+  const app=Fastify();
+  const rows=[
+    {registrationKey:'a',entityId:'a',code:'A1',sourceCode:null},
+    {registrationKey:'b',entityId:'b',code:'B1',sourceCode:'B1',archivedAt:new Date()},
+    {registrationKey:'c',entityId:'wrong',code:'SECRET',sourceCode:null},
+    {registrationKey:'d',entityId:'d',code:'D1',sourceCode:'OLD'},
+    {registrationKey:'e',entityId:'e',code:'E1',sourceCode:'E1'},
+  ];
+  const findMany=vi.fn().mockResolvedValue(rows);
+  const create=vi.fn();
+  await registerCodingRoutes(app,{codingAllocationLog:{findMany,create}} as unknown as MetadataPrisma);
+  const token='test-register-token';
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN',token);
+  const records=['a','b','c','d','e','f'].map(entityId=>({entityId,sourceCode:entityId==='e'?'E1':entityId==='d'?'NEW':null}));
+  const post=(entity:string,extra={})=>app.inject({method:'POST',url:'/api/v1/internal/codes/'+entity+'/reconcile',
+    headers:{'x-service-token':token,'x-tenant-id':'t'},payload:{tenantId:'t',inspectFilings:true,records,...extra}});
+  try {
+    expect((await post('ACCOUNT',{inspectAccountCodes:true})).statusCode).toBe(400);
+    const res=await post('ACCOUNT');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json().data.entries.map((e:{status:string})=>e.status)).toEqual([
+      'uncoded','archived','conflict','changed','matched','missing',
+    ]);
+    expect(res.body).not.toContain('SECRET');
+    expect((await post('QUOTE')).json().data.entries[0].status).toBe('matched');
+    expect(findMany.mock.calls[0][0].where).toEqual({tenantId:'t',entityType:'ACCOUNT',registrationKey:{in:['a','b','c','d','e','f']}});
+    expect(create).not.toHaveBeenCalled();
+  } finally {await app.close();}
 });

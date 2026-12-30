@@ -1,3 +1,4 @@
+import { withDeliveryStatus } from '../lib/report-delivery.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, requirePermission, checkPermission } from '@nexus/service-utils';
@@ -5,7 +6,8 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { Prisma } from '../../../../node_modules/.prisma/reporting-client/index.js';
 import type { ReportingPrisma } from '../prisma.js';
 import { toCsv, toXlsx } from '../lib/bi-export.js';
-import { loadScheduledDownload } from '../lib/schedule-runner.js';
+import { verifiedRecipients } from '../lib/report-audience.js';
+import { computeNextRun,isValidCron,loadScheduledDownload } from '../lib/schedule-runner.js';
 import { executeReport } from '../lib/report-engine.js';
 import { createReportAuditLogger } from '../lib/audit-logger.js';
 
@@ -13,6 +15,30 @@ import { createReportAuditLogger } from '../lib/audit-logger.js';
 // SETTINGS.UPDATE for mutations. Layers on top of the global jwtVerify preHandler.
 const READ = { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) };
 const WRITE = { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) };
+
+const definition = z.object({
+      name:z.string().trim().min(1).max(160),
+      objectType:z.string().regex(/^(?:deals|leads|contacts|activities|accounts|pipeline_analytics|revenue_analytics|custom:[a-zA-Z0-9_-]{1,128})$/),
+      columns:z.array(z.string().trim().min(1).max(128)).min(1).max(100),
+      filters:z.array(z.object({
+        field:z.string().trim().min(1).max(128),
+        operator:z.enum(['eq','neq','gt','lt','gte','lte','contains','in','isNull','isNotNull']),
+        value:z.unknown().optional(),
+      })).max(100).default([]),
+      groupBy:z.string().trim().min(1).max(128).optional(),
+      sortBy:z.string().trim().min(1).max(128).optional(),
+      sortDir:z.enum(['asc','desc']).optional(),
+      isShared:z.boolean().optional(),
+      folderId:z.string().max(160).optional(),
+      description:z.string().max(2000).optional(),
+    });
+
+const updates=definition.omit({objectType:true,filters:true}).partial().extend({
+  filters:definition.shape.filters.removeDefault().optional(),
+  description:definition.shape.description.nullable(),
+  groupBy:definition.shape.groupBy.nullable(),
+  folderId:definition.shape.folderId.nullable(),
+}).strict();
 
 export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: ReportingPrisma): Promise<void> {
   const audit = createReportAuditLogger(prisma);
@@ -60,18 +86,9 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
 
   app.post('/api/v1/saved-reports', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
-    const body = req.body as {
-      name: string;
-      objectType: string;
-      columns: string[];
-      filters: unknown[];
-      groupBy?: string;
-      sortBy?: string;
-      sortDir?: string;
-      isShared?: boolean;
-      folderId?: string;
-      description?: string;
-    };
+    const parsed = definition.safeParse(req.body);
+    if (!parsed.success) return reply.code(422).send({success:false,error:'Invalid report fields or source'});
+    const body = parsed.data;
 
     const report = await prisma.savedReport.create({
       data: {
@@ -95,17 +112,9 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
   app.patch('/api/v1/saved-reports/:id', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
-    const body = req.body as {
-      name?: string;
-      description?: string | null;
-      columns?: string[];
-      filters?: unknown[];
-      groupBy?: string | null;
-      sortBy?: string;
-      sortDir?: string;
-      isShared?: boolean;
-      folderId?: string | null;
-    };
+    const parsed = updates.safeParse(req.body);
+    if (!parsed.success || !Object.keys(parsed.data).length) return reply.code(422).send({success:false,error:'Invalid report fields'});
+    const body=parsed.data;
 
     await prisma.savedReport.updateMany({
       where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub },
@@ -122,6 +131,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
       },
     });
     const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
+    if(!report)return reply.code(404).send({success:false,error:'Report unavailable'});
     return reply.send({ success: true, data: report });
   });
 
@@ -129,6 +139,7 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const existing = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
+    if (!existing) return reply.code(404).send({success:false,error:'Report unavailable'});
     await prisma.savedReport.deleteMany({ where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub } });
     if (existing) {
       audit
@@ -142,7 +153,9 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     const jwt = (req as any).user as JwtPayload;
     const auth = req.headers.authorization ?? '';
     const { id } = req.params as { id: string };
-    const { limit = 500, offset = 0 } = req.query as { limit?: string; offset?: string };
+    const page=z.object({limit:z.coerce.number().int().min(1).max(2000).default(500),offset:z.coerce.number().int().min(0).max(10000).default(0)}).safeParse(req.query);
+    if(!page.success)return reply.code(400).send({success:false,error:'Invalid report page'});
+    const {limit,offset}=page.data;
 
     const report = await prisma.savedReport.findFirst({ where: { id, tenantId: jwt.tenantId, OR: [{ ownerId: jwt.sub }, { isShared: true }] } });
     if (!report) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
@@ -270,11 +283,12 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     });
     if (!found) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
     const schedules = await prisma.reportSchedule.findMany({
-    take: 500, where: { reportId: id } });
-    return reply.send({ success: true, data: schedules });
+      take:500,where:{tenantId:jwt.tenantId,reportId:id},orderBy:{createdAt:'desc'} });
+    return reply.send({ success: true, data: await withDeliveryStatus(jwt.tenantId, 'saved', schedules) });
   });
 
-  app.post('/api/v1/saved-reports/:id/schedules', WRITE, async (req, reply) => {
+  app.post('/api/v1/saved-reports/:id/schedules', {preHandler:[WRITE.preHandler,READ.preHandler,
+    requirePermission(PERMISSIONS.ANALYTICS.READ),requirePermission(PERMISSIONS.ANALYTICS.EXPORT)]}, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { id } = req.params as { id: string };
     const existing = await prisma.savedReport.findFirst({
@@ -282,16 +296,24 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
     });
     if (!existing) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', requestId: req.id } });
 
-    const body = req.body as { cronExpr: string; recipients: string[]; format?: string; subject?: string };
-    const nextRunAt = new Date();
-    nextRunAt.setMinutes(nextRunAt.getMinutes() + 1);
+    const input = z.object({
+      cronExpr:z.string().trim().refine(isValidCron),
+      recipients:z.array(z.string().trim().email()).min(1).max(100),
+      format:z.enum(['csv','xlsx']).default('csv'),
+      subject:z.string().trim().min(1).max(150).regex(/^[^\r\n]+$/).optional(),
+    }).strict().safeParse(req.body);
+    if(!input.success||existing.objectType.startsWith('custom:'))return reply.code(422).send({success:false,error:'Invalid or unsupported report schedule'});
+    const body=input.data;
+    const recipients=await verifiedRecipients({tenantId:jwt.tenantId,report:existing,recipients:body.recipients});
+    if(!recipients)return reply.code(422).send({success:false,error:'Check verified recipients and report access'});
+    const nextRunAt=computeNextRun(body.cronExpr,new Date());
 
     const schedule = await prisma.reportSchedule.create({
       data: {
         tenantId: jwt.tenantId,
         reportId: id,
         cron: body.cronExpr,
-        recipients: body.recipients,
+        recipients,
         format: body.format ?? 'csv',
         subject: body.subject,
         nextRunAt,
@@ -306,9 +328,10 @@ export async function registerSavedReportsRoutes(app: FastifyInstance, prisma: R
   app.delete('/api/v1/saved-reports/schedules/:scheduleId', WRITE, async (req, reply) => {
     const jwt = (req as any).user as JwtPayload;
     const { scheduleId } = req.params as { scheduleId: string };
-    await prisma.reportSchedule.deleteMany({
-      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub } },
+    const deleted=await prisma.reportSchedule.deleteMany({
+      where: { id: scheduleId, tenantId: jwt.tenantId, report: { ownerId: jwt.sub,tenantId:jwt.tenantId } },
     });
+    if(!deleted.count)return reply.code(404).send({success:false,error:'Schedule unavailable'});
     return reply.send({ success: true });
   });
 }

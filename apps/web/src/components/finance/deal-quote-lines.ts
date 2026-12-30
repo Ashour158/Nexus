@@ -1,4 +1,5 @@
 import type { DealProduct } from '@/hooks/use-deal-products';
+import { currencyDigits } from '@/lib/currency';
 
 export interface QuoteDraftLine {
   key: string;
@@ -7,8 +8,28 @@ export interface QuoteDraftLine {
   quantity: number;
   listPrice: number;
   unitPrice: number;
+  enteredPrice?: string;
+  enteredQuantity?: string;
   fromDeal?: boolean;
   sourceTerms?: string;
+}
+
+export function quoteLineIssues(lines: QuoteDraftLine[], currency: string) {
+  const errors: Record<string, string> = {};
+  const digits = currencyDigits(currency);
+  for (const line of lines) {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 2_147_483_647) {
+      errors[line.key + '-quantity'] = 'Enter a positive whole quantity.';
+    }
+    // Preserve negotiated amounts coming from the deal. Validate typed
+    // overrides before they are sent, including a cleared price field.
+    if (!Number.isFinite(line.unitPrice) || line.unitPrice < 0 || (line.enteredPrice !== undefined &&
+        (!/^\d+(?:\.\d*)?$/.test(line.enteredPrice) ||
+        (line.enteredPrice.split('.')[1]?.replace(/0+$/, '').length ?? 0) > digits))) {
+      errors[line.key + '-unitPrice'] = 'Enter a nonnegative ' + currency + ' price with up to ' + digits + ' decimal places.';
+    }
+  }
+  return errors;
 }
 
 // Preserve separate negotiated lines even when the same SKU appears twice.

@@ -1,4 +1,6 @@
 'use client';
+import { deliveryNodes, WorkflowFields } from '@/components/workflow-fields';
+import { usePipelines } from '@/hooks/use-pipelines';
 import { ModuleGate } from '@/components/layout/module-gate';
 import { accessDenied } from '@/lib/access-denied';
 import { PermissionDenied } from '@/components/ui/permission-denied';
@@ -127,10 +129,23 @@ const TRIGGER_EVENTS = [
   'invoice.overdue',
   'payment.received',
   'ticket.created',
-  'ticket.sla_warning',
-  'approval.requested',
+  'ticket.sla.breached',
+  'ticket.resolved',
+  'ticket.closed',
+  'approval.request.created',
+  'approval.request.approved',
+  'approval.request.rejected',
+  'schedule',
   'schedule.cron',
-  'webhook.inbound',
+  'quote.accepted',
+  'quote.rejected',
+  'quote.expired',
+  'activity.created',
+  'activity.completed',
+  'invoice.paid',
+  'lead.converted',
+  'contact.created',
+  'account.created',
 ];
 
 const EXPRESSION_CHIPS = [
@@ -220,18 +235,18 @@ interface StarterBlueprint {
 
 const STARTER_BLUEPRINTS: StarterBlueprint[] = [
   {
-    name: 'Quote Expiring → In-app + Email Reminder',
+    name: 'Quote Expiring → Owner notification and email',
     trigger: 'quote.expiring',
     nodes: [
       { id: 't1', type: 'TRIGGER', config: { event: 'quote.expiring', _pos: { x: 60, y: 120 } } },
-      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires in 24h.', _pos: { x: 360, y: 60 } } },
-      { id: 'e1', type: 'EMAIL', config: { to: '{{trigger.contactEmail}}', subject: 'Quote expiring soon', body: 'Review and approve your quote today.', _pos: { x: 360, y: 200 } } },
+      { id: 'n1', type: 'NOTIFY', config: { channel: 'IN_APP', recipient: '{{trigger.ownerId}}', message: 'Reminder: Quote {{trigger.quoteNumber}} expires at {{trigger.expiresAt}}.', _pos: { x: 360, y: 60 } } },
+      { id: 'e1', type: 'EMAIL', config: { recipientIdField: 'ownerId', subject: 'Quote {{trigger.quoteNumber}} expires soon', body: 'Follow up with your buyer before {{trigger.expiresAt}}.', _pos: { x: 360, y: 200 } } },
       { id: 'tk1', type: 'CREATE_TASK', config: { title: 'Call prospect before quote expires', dueInHours: 4, _pos: { x: 660, y: 120 } } },
     ],
     edges: [
       { from: 't1', to: 'n1' },
       { from: 't1', to: 'e1' },
-      { from: 'n1', to: 'tk1' },
+      { from: 'e1', to: 'tk1' },
     ],
   },
   {
@@ -298,6 +313,7 @@ function WorkflowCanvasPageContent() {
 
   const isNew = workflowId === 'new';
   const canEdit = useAuthStore(s=>s.hasPermission(isNew ? 'workflows:create' : 'workflows:update'));
+  const advanced=useAuthStore(s=>s.hasPermission('integrations:manage'));
   const canPreview = useAuthStore(s=>s.hasPermission('workflows:execute'));
 
   const workflowQuery = useQuery<Workflow>({
@@ -318,6 +334,12 @@ function WorkflowCanvasPageContent() {
   type Trace = { nodeId: string; type: string; detail: string }[];
   const [simTrace, setSimTrace] = useState<Trace>([]);
   const [triggerConditions, setTriggerConditions] = useState<Record<string, unknown>>({});
+  const pipelines = usePipelines(trigger === 'deal.stage_changed');
+  const stages = (pipelines.data ?? []).flatMap(p=>(p.stages??[]).map(stage=>({id:stage.id,label:p.name+' / '+stage.name})));
+  const stageOptions = stages.map(s=><option key={s.id} value={s.id}>{s.label}</option>);
+  const rules = Array.isArray(triggerConditions.rules) ? triggerConditions.rules : [];
+  const stageRule = rules.find(r=>r?.field==='newStageId' && r.operator==='eq');
+  const simple = (!rules.length || (rules.length===1 && !!stageRule)) && Object.keys(triggerConditions).every(k=>['rules','match'].includes(k));
   const [sample, setSample] = useState('{"amount": 120000}');
   const [summary, setSummary] = useState('');
   type Impact = { changedFields: string[]; coverage: string[]; entries: { name: string; group: string; matched: boolean; writes: string[]; warnings: string[] }[]; conflicts: string[] };
@@ -461,7 +483,16 @@ function WorkflowCanvasPageContent() {
     );
     if (key === 'event' && typeof value === 'string') {
       const target = nodes.find((n) => n.id === selectedNodeId);
-      if (target?.type === 'TRIGGER') setTrigger(value);
+      if (target?.type === 'TRIGGER') {
+        if (value !== trigger) {
+          if (value === 'schedule' || value === 'schedule.cron') {
+            setTriggerConditions({schedule:{intervalMinutes:15}});
+          } else if (trigger === 'schedule' || trigger === 'schedule.cron' || (simple && stageRule)) {
+            setTriggerConditions({});
+          }
+        }
+        setTrigger(value);
+      }
     }
   };
 
@@ -473,7 +504,7 @@ function WorkflowCanvasPageContent() {
     const revision = previewRevision.current;
     try {
       const result = await apiClients.workflow.post<{ steps: Trace; reason: string; impact: Impact }>('/workflows/preview', {
-        id: workflowQuery.data?.id, name, description, trigger, triggerConditions, nodes, edges, payload: JSON.parse(sample),
+        id: workflowQuery.data?.id, name, description, trigger, triggerConditions, nodes:deliveryNodes(nodes), edges, payload: JSON.parse(sample),
       });
       if (previewRevision.current === revision) {
         setSimTrace(result.steps);
@@ -520,7 +551,7 @@ function WorkflowCanvasPageContent() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const payload = { name, description, trigger, triggerConditions, nodes, edges };
+      const payload = { name, description, trigger, triggerConditions, nodes:deliveryNodes(nodes), edges };
       if (isNew) {
         return apiClients.workflow.post<Workflow>('/workflows', payload);
       }
@@ -650,7 +681,7 @@ function WorkflowCanvasPageContent() {
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
-          <button
+          {advanced && <><button
             type="button"
             onClick={exportJson}
             className="inline-flex h-8 items-center gap-1 rounded-lg border border-outline-variant px-2 text-xs hover:bg-surface-container-high"
@@ -664,7 +695,7 @@ function WorkflowCanvasPageContent() {
           >
             <Upload className="h-3.5 w-3.5" />
             <input type="file" accept="application/json" onChange={importJson} className="hidden" />
-          </label>
+          </label></>}
           {canPreview && <Button size="sm" variant="outline" onClick={() => setPreviewOpen(v => !v)}>
             <Play className="me-1 h-3.5 w-3.5" /> Graph preview
           </Button>}
@@ -686,9 +717,20 @@ function WorkflowCanvasPageContent() {
         </div>)}
       </section>}
       {canPreview && previewOpen && <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-3 text-sm">
-        <label>Sample event for {trigger}
-          <textarea value={sample} rows={2} className="block w-full rounded border border-outline-variant p-2 font-mono text-xs" onChange={e => setSample(e.target.value)} />
-        </label>
+        <fieldset><legend>Sample event for {trigger}</legend>
+          {trigger==='deal.stage_changed' ? <label>Destination stage
+            <select className="mx-2 rounded border p-2" value={(() => {try{return JSON.parse(sample)?.newStageId??'';}catch{return '';}})()}
+              onChange={e=>setSample(JSON.stringify({newStageId:e.target.value}))}>
+              <option value="">Choose stage</option>{stageOptions}
+            </select></label> : <label>Sample amount
+            <input type="number" step="any" className="mx-2 rounded border p-2"
+              value={(() => {try{return JSON.parse(sample)?.amount??'';}catch{return '';}})()}
+              onChange={e=>setSample(JSON.stringify(e.target.value?{amount:Number(e.target.value)}:{}))}/></label>}
+          <p className="text-xs">Changing the sample above replaces the test event. Live records are unaffected.</p>
+          {advanced && <details><summary>Developer tools</summary>
+            <textarea aria-label="Sample event JSON" value={sample} rows={2} className="block w-full rounded border p-2 font-mono text-xs" onChange={e=>setSample(e.target.value)}/>
+          </details>}
+        </fieldset>
         <div className="flex items-center gap-3">
           <Button size="sm" onClick={runDrySimulation} disabled={previewing}>Preview path</Button>
           <span role="status">{summary || 'Checks conditions and supported actions. No records or messages are created.'}</span>
@@ -926,11 +968,31 @@ function WorkflowCanvasPageContent() {
                       onChange={(e) => updateSelectedConfig('event', e.target.value)}
                       className="rounded-lg border border-outline-variant bg-surface px-2.5 py-1.5 text-sm"
                     >
+                      {!TRIGGER_EVENTS.includes(trigger) && <option value={trigger} disabled>Existing trigger · {trigger}</option>}
                       {TRIGGER_EVENTS.map((ev) => (
                         <option key={ev} value={ev}>{ev}</option>
                       ))}
                     </select>
                   </label>
+                )}
+
+                {selectedNode.type === 'TRIGGER' && (trigger==='schedule' || trigger==='schedule.cron') &&
+                  <TimerFields disabled={!canEdit} schedule={triggerConditions.schedule}
+                    change={schedule=>setTriggerConditions(previous=>({...previous,schedule}))} />}
+                {selectedNode.type === 'TRIGGER' && trigger==='deal.stage_changed' && (
+                  simple ? <label className="block text-sm">Run when a deal enters
+                    <select className="block w-full rounded border p-2" disabled={!canEdit || !stages.length}
+                      value={String(stageRule?.value ?? '')} onChange={e=>{
+                        const value=e.target.value;
+                        setTriggerConditions(value?{match:'all',rules:[{field:'newStageId',operator:'eq',value}]}:{});
+                        setSample(JSON.stringify({newStageId:value}));
+                      }}>
+                      <option value="">Any stage</option>
+                      {stageRule && !stages.some(s=>s.id===stageRule.value) && <option value={String(stageRule.value)}>Saved stage unavailable</option>}
+                      {stageOptions}
+                    </select>
+                    {pipelines.isError && <span role="alert">Cannot load pipeline stages.</span>}
+                  </label> : <p>Existing advanced trigger rules are preserved.</p>
                 )}
 
                 {selectedNode.type === 'CONDITION' && (
@@ -985,15 +1047,9 @@ function WorkflowCanvasPageContent() {
                         onChange={(e) => updateSelectedConfig('url', e.target.value)}
                       />
                     </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-xs font-semibold text-on-surface-variant">JSON Payload</span>
-                      <textarea
-                        rows={4}
-                        value={String(selectedNode.config?.body ?? '')}
-                        onChange={(e) => updateSelectedConfig('body', e.target.value)}
-                        className="rounded-lg border border-outline-variant bg-surface p-2 font-mono text-xs"
-                      />
-                    </label>
+                    <WorkflowFields key={selectedNode.id} legend="Fields to send" rawLabel="JSON Payload"
+                      value={typeof selectedNode.config?.body==='string' ? selectedNode.config.body : JSON.stringify(selectedNode.config?.body ?? {})}
+                      change={body=>updateSelectedConfig('body',body)} />
                   </div>
                 )}
 
@@ -1074,7 +1130,8 @@ function WorkflowCanvasPageContent() {
                   <div className="space-y-2">
                     {Object.entries(selectedNode.config ?? {})
                       .filter(([k]) => k !== '_pos')
-                      .map(([k, v]) => (
+                      .map(([k, v]) => typeof v==='object' && !advanced ?
+                        <p key={k}>{k} · Advanced settings preserved</p> : (
                         <label key={k} className="flex flex-col gap-1">
                           <span className="text-xs font-semibold capitalize text-on-surface-variant">{k}</span>
                           <Input
@@ -1131,4 +1188,35 @@ function WorkflowCanvasPageContent() {
       </div>
     </div>
   );
+}
+
+function TimerFields({schedule,change,disabled}:{schedule:unknown; change:(s:Record<string,unknown>)=>void;disabled:boolean}) {
+  const config = (schedule ?? {}) as Record<string,unknown>;
+  const mode = 'dailyAt' in config ? 'dailyAt' : 'cron' in config ? 'cron' : 'intervalMinutes';
+  return <fieldset className="grid gap-3 text-sm" disabled={disabled}>
+    <legend className="font-semibold">Run schedule</legend>
+    <label>Repeat
+      <select value={mode} className="block w-full rounded border p-2" onChange={e=>change(e.target.value==='intervalMinutes'
+        ? {intervalMinutes:15} : { [e.target.value]:e.target.value==='dailyAt'?'09:00':'0 9 * * 1-5', timezone:'UTC' })}>
+        <option value="intervalMinutes">Every few minutes</option>
+        <option value="dailyAt">Daily</option>
+        <option value="cron">Custom schedule</option>
+      </select>
+    </label>
+    {mode==='intervalMinutes' ? <label>Minutes between runs
+        <input type="number" min={1} max={525600} value={Number(config.intervalMinutes)||''} className="block w-full rounded border p-2"
+          onChange={e=>change({intervalMinutes:Number(e.target.value)})}/></label>
+      : <>
+        <label>{mode==='dailyAt'?'Local time':'Cron expression'}
+          <input type={mode==='dailyAt'?'time':'text'} value={String(config[mode]??'')} className="block w-full rounded border p-2"
+            onChange={e=>change({...config,[mode]:e.target.value})}/>
+        </label>
+        <label>Time zone
+          <input list="workflow-zones" value={String(config.timezone??'UTC')} className="block w-full rounded border p-2"
+            onChange={e=>change({...config,timezone:e.target.value})}/>
+          <datalist id="workflow-zones">{['UTC','Africa/Cairo','Asia/Riyadh','Asia/Dubai','Europe/London','America/New_York'].map(zone=><option key={zone}>{zone}</option>)}</datalist>
+        </label>
+      </>}
+    <p>Separate paths from the same trigger run in connection order.</p>
+  </fieldset>;
 }

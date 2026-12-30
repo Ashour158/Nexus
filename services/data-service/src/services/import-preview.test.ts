@@ -11,6 +11,23 @@ const row = { name: 'Renewal', accountId, amount: '12500.45', currency: 'egp', e
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('CSV migration', () => {
+  it('keeps the first valid source ID and prevents a stage-derived probability from causing repeat edits', async () => {
+    const data = { ...row, id: 'sale', amount: 12500.45, currency: 'EGP', probability: 15, updatedAt: '2027-01-01T00:00:00Z' };
+    const network = vi.fn().mockResolvedValueOnce(Response.json({ success: true, data }))
+      .mockResolvedValueOnce(Response.json({ success: true, data: { data: [data], totalPages: 1 } }));
+    vi.stubGlobal('fetch', network);
+    const db = { crmImportIdentity: { findMany: ({ where }: { where: { keyHash: { in: string[] } } }) =>
+      where.keyHash.in.map(keyHash => ({ keyHash, recordId: 'sale' })) } };
+    const headers = ['name', 'accountId', 'amount', 'currency', 'probability', 'externalId'];
+    const csv = [headers.join(','), ...['1.001', '12500.45', '1'].map(amount =>
+      ['Renewal', accountId, amount, 'EGP', 50, 'old-1'].join(','))].join('\n');
+    const plan = await previewCrm(job, 'Bearer user', Buffer.from(csv),
+      Object.fromEntries(headers.map(field => [field, field])), undefined, db as never);
+    expect(plan.invalid?.map(item => item.row)).toEqual([2, 4]);
+    expect(plan.changes).toMatchObject([{ row: 3, review: { fields: [] } }]);
+    expect(network).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps invalid rows separate from existing contacts before submission', async () => {
     const csv = ['First,Last,Account,Email', 'Alice,A,' + accountId + ',new@example.org',
       'Bob,B,' + accountId + ',invalid', 'C,C,' + accountId + ',old@example.org',
@@ -36,8 +53,12 @@ describe('CSV migration', () => {
       .mockResolvedValueOnce(Response.json({ success: true, data: { totalPages: 2, data: [] } }))
       .mockResolvedValueOnce(Response.json({ success: true, data: { totalPages: 2, data: [{ ...row, tenantId: job.tenantId }] } }));
     vi.stubGlobal('fetch', transport);
-    const csv = 'Opportunity,Account\r\nRenewal,' + accountId + '\r\n renewal ,' + accountId + '\r\nRenewal,other';
-    const result = await previewCrm(job, 'Bearer user', Buffer.from(csv), { Opportunity: 'name', Account: 'accountId' });
+    const csv = ['Opportunity,Account,Amount,Currency', 'Renewal,' + accountId + ',12,USD',
+      ' renewal ,' + accountId + ',12,USD', 'Renewal,clp3j12wx0000abcd01234571,12,USD'].join('\r\n');
+    const result = await previewCrm(job, 'Bearer user', Buffer.from(csv), {
+      Opportunity: 'name', Account: 'accountId', Amount: 'amount', Currency: 'currency',
+    });
+    expect(result.invalid ?? []).toEqual([]);
     expect(result).toMatchObject({ totalRows: 3, duplicates: [{ row: 2 }, { row: 3, originalRow: 2 }] });
     expect(transport).toHaveBeenCalledTimes(2);
     expect(transport.mock.calls[0]?.[1]).not.toHaveProperty('body');

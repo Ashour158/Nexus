@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
-import { accessDenied } from '@/lib/access-denied';
+import { recordUnavailable } from '@/lib/finance-read';
 
 export type RecordCollection = 'accounts' | 'contacts' | 'deals' | 'leads' | 'orders' | 'quotes';
 
@@ -34,11 +34,12 @@ export function useRecordVisibility(collection: RecordCollection, id?: string | 
   });
   // Development preview routes have no sharing index. The detail routes
   // remain authoritative regardless of the optional preflight.
-  const denied = !valid || !permitted || accessDenied(check.error);
+  const denied = !valid || !permitted || recordUnavailable(check.error);
   const pending = !denied && !preview && (check.isPending || !check.isFetchedAfterMount && check.isFetching);
   const failed = !denied && !preview && check.isError;
   const readable = !denied && !pending && !failed && (preview || check.data === true);
-  return { readableId: readable && id ? id : '', pending, failed, retry: check.refetch };
+  return { readableId: readable && id ? id : '', pending, failed, retry: check.refetch,
+    canRecheck: valid && permitted && !preview };
 }
 
 export function useReadableId(collection: RecordCollection, id?: string | null) {

@@ -14,6 +14,7 @@ import type { NexusProducer } from '@nexus/kafka';
 import type { WorkflowPrisma } from '../prisma.js';
 import { createCommandJourneysService } from '../services/command-journeys.service.js';
 import { evaluateRuleSet } from '../engine/journey-steps.js';
+import { readCausationDepth, readRootEventId } from './automation.consumer.js';
 import { onWithTenant } from './tenant.js';
 
 type Logger = { warn: (obj: unknown, msg?: string) => void };
@@ -71,15 +72,23 @@ export async function startJourneyEnrollmentConsumer(
   producer: NexusProducer,
   logger: Logger
 ): Promise<NexusConsumer> {
-  const consumer = new NexusConsumer('workflow-service.journey-enrollment');
+  const consumer = new NexusConsumer({ groupId:'workflow-service.journey-enrollment', dlqEnabled:true, maxRetries:3 });
   const journeys = createCommandJourneysService(prisma, producer);
 
   const onEvent = async (event: {
     type: string;
     tenantId: string;
+    eventId?: string;
     payload: Record<string, unknown>;
   }) => {
     try {
+      const depth=readCausationDepth(event);
+      const configured=Number(process.env.AUTOMATION_MAX_CAUSATION_DEPTH);
+      if(depth >= (Number.isSafeInteger(configured)&&configured>0?configured:5)){
+        logger.warn({eventId:event.eventId,tenantId:event.tenantId,depth},'Stopped recursive journey');
+        return;
+      }
+      const rootEventId=readRootEventId(event)??event.eventId;
       const entity = resolveEntity(event.type, event.payload ?? {});
       if (!entity) return;
 
@@ -89,6 +98,7 @@ export async function startJourneyEnrollmentConsumer(
         select: { id: true, entryTrigger: true },
       });
 
+      const failures:unknown[]=[];
       for (const j of active) {
         const trigger = (j.entryTrigger ?? {}) as EntryTrigger;
         // Journey opts into this event only if its entryTrigger.event matches
@@ -98,13 +108,20 @@ export async function startJourneyEnrollmentConsumer(
         await journeys
           .enroll(event.tenantId, j.id, entity.entityType, entity.entityId, {
             ...event.payload,
+            _workflowChain:{depth,...(rootEventId?{rootEventId}:{})},
             entityType: entity.entityType,
             entityId: entity.entityId,
           })
-          .catch((err) => logger.warn({ err, journeyId: j.id }, 'Journey auto-enroll failed'));
+          .catch((err) => {
+            logger.warn({ err, journeyId: j.id }, 'Journey auto-enroll failed');
+            failures.push(err);
+          });
       }
+      // Successful siblings are safe on replay because enrollment has a tenant/journey/record unique key.
+      if(failures.length)throw new AggregateError(failures,'Journey enrollment incomplete');
     } catch (err) {
       logger.warn({ err, type: event.type }, 'Journey enrollment handler failed');
+      throw err;
     }
   };
 

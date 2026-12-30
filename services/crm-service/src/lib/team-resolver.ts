@@ -10,7 +10,7 @@ import { createHttpClient, ServiceUnavailableError } from '@nexus/service-utils'
  * manager → report relationship, via the recursive sub-tree lookup.
  *
  * FAIL-CLOSED contract:
- *  - Team deal reads require a complete response or a retryable 503.
+ *  - Team deal and record visibility reads require a complete response or a retryable 503.
  *  - For legacy callers there is no guaranteed backing endpoint for "direct reports of a manager".
  *    We attempt the conventional internal endpoint
  *    (`GET /api/v1/internal/users/:id/reports`, mirroring the existing

@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/stores/auth.store';
 import { FinanceAccess } from '@/components/finance/finance-access';
 
 import { accessDenied } from '@/lib/access-denied';
@@ -15,13 +16,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatCurrency, parseDecimal } from '@/lib/format';
 import { LiveMarginPreviewCard } from '@/components/finance/LiveMarginPreviewCard';
+import { priceIn } from '../../products/currency-prices';
 import { currencyDigits } from '@/lib/currency';
-import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
+import { staleDealLines, dealLineExceptions, dealQuoteLines, pricingItems, quoteLineIssues, type QuoteDraftLine } from '@/components/finance/deal-quote-lines';
 import { useDealProducts } from '@/hooks/use-deal-products';
+import { KitPicker } from '../../products/kit-editor';
 import { useProducts } from '@/hooks/use-products';
-import { useCpqPrice, useCreateQuote } from '@/hooks/use-quotes';
+import { useCpqPrice, useCreateQuote, type DeskEstimateSource } from '@/hooks/use-quotes';
 import { cn } from '@/lib/cn';
-import { notify } from '@/lib/toast';
 import type { CreateQuoteInput } from '@nexus/validation';
 
 interface DealRef {
@@ -47,13 +49,47 @@ const STEPS = [
   { id: 3, title: 'Review', subtitle: 'Name the quote, set validity, and create.' },
 ] as const;
 
+type DeskLookup = { source: DeskEstimateSource; number: string | number; linked: boolean; quoteId?: string };
+function DeskEntry({ caseId, accountId, contactId }: { caseId: string; accountId: string; contactId?: string }) {
+  const router = useRouter();
+  const lookup = useQuery({
+    queryKey: ['desk-estimate', accountId, caseId, contactId],
+    queryFn: ({ signal }) => apiClients.finance.get<DeskLookup>(
+      '/service-estimates/by-desk/' + encodeURIComponent(caseId),
+      { params: { accountId, contactId }, signal }),
+    retry: false, gcTime: 0,
+  });
+  const quoteId = lookup.data?.quoteId;
+  useEffect(() => {
+    if (lookup.isSuccess && quoteId) router.replace('/quotes/' + encodeURIComponent(quoteId));
+  }, [router, lookup.isSuccess, quoteId]);
+  if (lookup.isError) return <p role="alert">Could not verify this Desk case. Check your access or <button className="underline" onClick={() => void lookup.refetch()}>try again</button>.</p>;
+  if (!lookup.data || lookup.data.linked) return <p role="status">Checking the Desk estimate…</p>;
+  return <FinanceAccess permission="quotes:create" action="create a service estimate">
+    <AuthorizedNewQuotePage desk={{ ...lookup.data, accountId }} />
+  </FinanceAccess>;
+}
+
 export default function NewQuotePage(): JSX.Element {
+  const query = useSearchParams();
+  if (query.has('deskCaseId')) {
+    const caseId = query.get('deskCaseId');
+    const accountId = query.get('accountId');
+    if (!caseId || !accountId || query.has('serviceTicketId')) return <p role="alert">Open this case from the customer account.</p>;
+    return <FinanceAccess permission="quotes:read" action="view service estimates">
+      <DeskEntry key={query.toString()} caseId={caseId} accountId={accountId} contactId={query.get('contactId') ?? undefined} />
+    </FinanceAccess>;
+  }
   return <FinanceAccess permission="quotes:create" action="create quotes"><AuthorizedNewQuotePage /></FinanceAccess>;
 }
 
-function AuthorizedNewQuotePage(): JSX.Element {
+function AuthorizedNewQuotePage({ desk }: { desk?: DeskLookup & { accountId: string } }): JSX.Element {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
+  const manageTemplates = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('quotes:update'));
+  const serviceTicketId = searchParams.get('serviceTicketId');
   const preDealId = searchParams.get('dealId') ?? '';
 
   const [step, setStep] = useState(0);
@@ -77,7 +113,13 @@ function AuthorizedNewQuotePage(): JSX.Element {
   const [selectedCurrency, setSelectedCurrency] = useState('USD');
   const [selectedContactId, setSelectedContactId] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  const [lineErrors, setLineErrors] = useState<Record<string, string>>({});
+  const lineErrors = quoteLineIssues(lineItems, selectedCurrency);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (previousStep.current !== step) heading.current?.focus();
+    previousStep.current = step;
+  }, [step]);
   const [uiArabic, setUiArabic] = useState(false);
 
   useEffect(() => {
@@ -87,21 +129,23 @@ function AuthorizedNewQuotePage(): JSX.Element {
   }, []);
 
   const dealsQuery = useQuery<DealListResponse>({
-    queryKey: ['quote-builder-deals', dealSearch],
+    queryKey: ['quote-builder-deals', tenant, actor, dealSearch, desk?.accountId],
     queryFn: () =>
       apiClients.crm.get<DealListResponse>('/deals', {
-        params: { search: dealSearch || undefined, limit: 25, status: 'OPEN' },
+        params: { search: dealSearch || undefined, limit: 25, status: 'OPEN', ...(desk && { accountId: desk.accountId }) },
       }),
     staleTime: 30_000,
   });
 
   const productsQuery = useProducts({ search: productSearch, limit: 100, isActive: true });
-  const templatesQuery = useQuery<Array<{ id: string; name: string; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
-    queryKey: ['quote-templates-picker'],
+  const templatesQuery = useQuery<Array<{ id: string; name: string; version?: number; isDefault?: boolean; isActive?: boolean; status?: string; contentType?: string; variables?: unknown }>>({
+    queryKey: ['quote-templates-picker', tenant, actor],
     queryFn: () => apiClients.finance.get('/quote-templates', { params: { limit: 50 } }),
     staleTime: 60_000,
   });
   const activeTemplates = (templatesQuery.data ?? []).filter(t => t.isActive !== false && (!t.contentType || t.contentType === 'text/html') && (!t.status || t.status === 'ACTIVE'));
+  const chosenTemplate = activeTemplates.find(t => t.id === selectedTemplateId);
+  const missingTemplate = Boolean(selectedTemplateId && !chosenTemplate);
   function applyTemplate(id: string) {
     const variables = activeTemplates.find(t => t.id === id)?.variables;
     const read = (key: string) => {
@@ -156,20 +200,21 @@ function AuthorizedNewQuotePage(): JSX.Element {
           : undefined,
         items: pricedItems,
       };
-      return createQuote.mutateAsync(payload);
+      if (desk) return createQuote.mutateAsync({ ...payload, deskSource: desk.source });
+      return createQuote.mutateAsync(serviceTicketId ? { ...payload, serviceTicketId } : payload);
     },
     onSuccess: (created) => router.push('/quotes/' + created.id),
   });
 
-  const results = dealsQuery.data?.data ?? [];
+  const results = (dealsQuery.data?.data ?? []).filter(d => !desk || d.accountId === desk.accountId);
   const listed = results.find(d => d.id === selectedDealId);
   const linked = useQuery({
-    queryKey: ['quote-builder-deal', selectedDealId],
+    queryKey: ['quote-builder-deal', tenant, actor, selectedDealId],
     queryFn: () => apiClients.crm.get<DealRef>('/deals/' + encodeURIComponent(selectedDealId)),
     enabled: Boolean(selectedDealId && !listed),
     staleTime: 30_000,
   });
-  const selectedDeal = listed ?? linked.data;
+  const selectedDeal = listed ?? (desk && linked.data?.accountId !== desk.accountId ? undefined : linked.data);
   const options = !listed && selectedDeal ? [selectedDeal, ...results] : results;
   const seed = useRef<string | null>(null);
   const [omissionReview, setOmissionReview] = useState('');
@@ -196,21 +241,28 @@ function AuthorizedNewQuotePage(): JSX.Element {
   const omissionsPending = stale.length > 0 || (exceptions.length > 0 && omissionReview !== omissionKey);
 
   const [buyerSearch, setBuyerSearch] = useState('');
-  const contactsForAccountQuery = useQuery<{ data: Array<{ id: string; firstName?: string; lastName?: string; email?: string }> }>({
-    queryKey: ['quote-builder-contacts', selectedDeal?.accountId, buyerSearch],
-    queryFn: () =>
-      apiClients.crm.get('/contacts', { params: { accountId: selectedDeal?.accountId, search: buyerSearch.trim() || undefined, limit: 50 } }),
+  type Buyer = { id: string; accountId?: string; firstName?: string; lastName?: string; email?: string };
+  const contactsForAccountQuery = useQuery<{ data: Buyer[] }>({
+    queryKey: ['quote-builder-contacts', tenant, actor, selectedDeal?.accountId, buyerSearch, desk?.source.contactId],
+    queryFn: async ({ signal }) => {
+      if (desk?.source.contactId) {
+        const buyer = await apiClients.crm.get<Buyer>('/contacts/' + encodeURIComponent(desk.source.contactId), { signal });
+        if (buyer?.accountId !== desk.accountId || buyer.id !== desk.source.contactId) throw new Error('Buyer no longer linked.');
+        return { data: [buyer] };
+      }
+      return apiClients.crm.get<{ data: Buyer[] }>('/contacts', { params: { accountId: selectedDeal?.accountId, search: buyerSearch.trim() || undefined, limit: 50 }, signal });
+    },
     enabled: Boolean(selectedDeal?.accountId),
     staleTime: 30_000,
   });
 
   useEffect(() => {
-    setSelectedContactId('');
+    setSelectedContactId(desk?.source.contactId ?? '');
     setBuyerSearch('');
     if (selectedDeal?.currency) {
       setSelectedCurrency(selectedDeal.currency);
     }
-  }, [selectedDeal?.currency, selectedDeal?.id]);
+  }, [selectedDeal?.currency, selectedDeal?.id, desk?.source.contactId]);
 
   const pricingScope = {
     priceBookId: selectedDeal?.priceBookId || selectedDeal?.customFields?.priceBookId || undefined,
@@ -221,7 +273,8 @@ function AuthorizedNewQuotePage(): JSX.Element {
     tenantId: '', ...pricingScope, dealId: selectedDealId, accountId: selectedDeal?.accountId ?? '',
     currency: selectedCurrency, paymentTerms, appliedPromos, items: pricedItems,
   };
-  const pricingResult = JSON.stringify(cpqPrice.variables) === JSON.stringify(request) ? cpqPrice.data : undefined;
+  const pricingResult = !Object.keys(lineErrors).length && JSON.stringify(cpqPrice.variables) === JSON.stringify(request)
+    ? cpqPrice.data : undefined;
 
 
   function addProduct(product: {
@@ -229,13 +282,13 @@ function AuthorizedNewQuotePage(): JSX.Element {
     name: string;
     nameAr?: string | null;
     listPrice: string;
-  }) {
+  }, quantity=1) {
     const displayName = uiArabic ? (product.nameAr?.trim() ? product.nameAr : product.name) : product.name;
     setLineItems((prev) => {
       const existing = prev.find((l) => !l.fromDeal && l.productId === product.id);
       if (existing) {
         return prev.map((l) =>
-          l === existing ? { ...l, quantity: l.quantity + 1 } : l
+          l === existing ? { ...l, quantity: l.quantity + quantity, enteredQuantity: undefined } : l
         );
       }
       const list = parseDecimal(product.listPrice);
@@ -244,7 +297,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
         {
           productId: product.id,
           productName: displayName,
-          quantity: 1,
+          quantity,
           listPrice: list,
           unitPrice: list,
           key: 'catalog:' + product.id,
@@ -255,17 +308,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
 
   async function calculatePrice() {
     if (!selectedDeal) return;
-    const errors: Record<string, string> = {};
-    lineItems.forEach((line) => {
-      if (line.quantity <= 0) errors[`${line.key}-quantity`] = 'Quantity must be at least 1';
-      if (line.unitPrice < 0) errors[`${line.key}-unitPrice`] = 'Unit price cannot be negative';
-    });
-    if (Object.keys(errors).length > 0) {
-      setLineErrors(errors);
-      notify.error('Validation error', Object.values(errors)[0]);
-      throw new Error('Check line quantities and prices.');
-    }
-    setLineErrors({});
+    if (Object.keys(lineErrors).length) throw new Error('Check line quantities and prices.');
     await cpqPrice.mutateAsync(request);
   }
 
@@ -276,9 +319,10 @@ function AuthorizedNewQuotePage(): JSX.Element {
     setStep((s) => Math.max(0, s - 1));
   }
 
-  const canNextFrom0 = Boolean(selectedDeal && supported && products.isSuccess &&
-    contactsForAccountQuery.data?.data.some(contact => contact.id === selectedContactId));
-  const canNextFrom1 = lineItems.length > 0;
+  const buyer = contactsForAccountQuery.data?.data.find(contact => contact.id === selectedContactId);
+  const canNextFrom0 = Boolean(!missingTemplate && (!desk?.source.contactId || desk.source.contactId === selectedContactId) && selectedDeal && supported && products.isSuccess &&
+    buyer);
+  const canNextFrom1 = lineItems.length > 0 && !Object.keys(lineErrors).length;
 
   function primaryNext() {
     if (step === 0 && !canNextFrom0) return;
@@ -297,7 +341,9 @@ function AuthorizedNewQuotePage(): JSX.Element {
   return (
     <div className="space-y-3">
       <header className="crm-header">
-        <h1 className="text-2xl font-semibold text-on-surface">New quote</h1>
+        <h1 className="text-2xl font-semibold text-on-surface">{serviceTicketId || desk ? 'New service estimate' : 'New quote'}</h1>
+        {desk && <p>Desk case #{desk.number}. Select an open deal for this account. Billing requires independent approval after resolution and delivery.</p>}
+        {serviceTicketId && <p>Choose a deal for the ticket customer. After acceptance, an independent approver must release billing for the completed work.</p>}
         <p className="text-sm text-on-surface-variant">
           Four-step builder: customer, products, CPQ pricing, then review and create.
         </p>
@@ -308,6 +354,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
           <li key={s.id}>
             <button
               type="button"
+              aria-current={i === step ? 'step' : undefined}
               onClick={() => setStep(i)} disabled={i > step || cpqPrice.isPending}
               className={cn(
                 'flex items-center gap-2 rounded-lg border px-3 py-2 text-start text-sm transition',
@@ -329,7 +376,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
                 <span
                   className={cn(
                     'hidden text-xs sm:block',
-                    step === i ? 'text-outline' : 'text-on-surface-variant'
+                    step === i ? 'text-white' : 'text-on-surface-variant'
                   )}
                 >
                   {s.subtitle}
@@ -342,7 +389,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
 
       {step === 0 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">Deal</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Deal</h2>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <FormField label="Search deals">
               {({ id }) => (
@@ -392,12 +439,12 @@ function AuthorizedNewQuotePage(): JSX.Element {
           )}
           {selectedDeal?.accountId && (
             <div className="mt-3 text-sm">
-              <FormField label="Search account contacts">
+              {!desk?.source.contactId && <FormField label="Search account contacts">
                 {({ id }) => <Input id={id} value={buyerSearch} onChange={e => {
                   setSelectedContactId('');
                   setBuyerSearch(e.target.value);
                 }} />}
-              </FormField>
+              </FormField>}
               {contactsForAccountQuery.isLoading && <p role="status">Loading buyers…</p>}
               {contactsForAccountQuery.isError && <p role="alert">Could not load buyers. <button type="button" className="underline" onClick={() => void contactsForAccountQuery.refetch()}>Retry</button></p>}
               {contactsForAccountQuery.isSuccess && !contactsForAccountQuery.data.data.length && (
@@ -415,13 +462,14 @@ function AuthorizedNewQuotePage(): JSX.Element {
                   <select
                     id={id}
                     value={selectedContactId}
+                    disabled={Boolean(desk?.source.contactId)}
                     onChange={(e) => setSelectedContactId(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
                     <option value="">Choose the buyer</option>
-                    {(contactsForAccountQuery.data?.data ?? []).map((c) => (
+                    {(contactsForAccountQuery.data?.data ?? []).filter(c => !desk?.source.contactId || c.id === desk.source.contactId).map((c) => (
                       <option key={c.id} value={c.id}>
-                        {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || c.id.slice(0, 8)}
+                        {`${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email || 'Unnamed buyer'}
                       </option>
                     ))}
                   </select>
@@ -435,10 +483,11 @@ function AuthorizedNewQuotePage(): JSX.Element {
                     onChange={(e) => applyTemplate(e.target.value)}
                     className="h-9 rounded-md border border-outline-variant bg-surface px-3 text-sm"
                   >
-                    <option value="">— No template —</option>
+                    <option value="">Workspace default</option>
+                    {missingTemplate && <option value={selectedTemplateId} disabled>Unavailable template</option>}
                     {activeTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}{t.isDefault ? ' (default)' : ''}
+                        {t.name}{t.version ? ' · v' + t.version : ''}{t.isDefault ? ' (default)' : ''}
                       </option>
                     ))}
                   </select>
@@ -446,6 +495,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
               </FormField>
             </div>
           ) : null}
+          {manageTemplates && <Link target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm text-primary underline" href="/settings/quote-automation#templates">Import a Word layout or edit templates in a new tab</Link>}
           <div className="mt-3 max-w-xs">
             <FormField label="Quote currency">
               {() => (
@@ -479,10 +529,12 @@ function AuthorizedNewQuotePage(): JSX.Element {
 
       {step === 1 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">Line items</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Line items · {currency}</h2>
+          <KitPicker currency={currency} add={addProduct}/>
           <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-center">
             <Input
               placeholder="Search product..."
+              aria-label="Search products"
               value={productSearch}
               onChange={(e) => setProductSearch(e.target.value)}
               className="md:max-w-md"
@@ -496,18 +548,19 @@ function AuthorizedNewQuotePage(): JSX.Element {
                 <>No active products. <Link href="/products" className="underline">Open the product catalog</Link></>
               )}</p>
             )}
-            {(productsQuery.data?.data ?? []).slice(0, 12).map((p) => (
-              <button
+            {(productsQuery.data?.data ?? []).slice(0, 12).map((p) => {
+              const amount = priceIn(p, currency);
+              return <button
                 key={p.id}
                 type="button"
-                disabled={!!p.currency && p.currency !== currency}
-                onClick={() => addProduct(p)}
-                className="rounded-md border border-outline-variant px-2 py-1 text-xs hover:bg-surface-container-low"
+                disabled={amount === undefined}
+                onClick={() => amount !== undefined && addProduct({...p, listPrice:amount})}
+                className="rounded-md border border-outline-variant px-2 py-1 text-xs hover:bg-surface-container-low disabled:opacity-60"
               >
-                {(uiArabic && p.nameAr ? p.nameAr : p.name)} (
-                {formatCurrency(p.listPrice, p.currency)}){p.currency && p.currency !== currency ? " · Different currency" : ""}
-              </button>
-            ))}
+                {(uiArabic && p.nameAr ? p.nameAr : p.name)} · {amount === undefined
+                  ? 'No current ' + currency + ' price' : formatCurrency(amount, currency)}
+              </button>;
+            })}
           </div>
           <div className="mt-4 overflow-x-auto rounded-md border border-outline-variant">
             <table className="min-w-full text-sm">
@@ -530,14 +583,17 @@ function AuthorizedNewQuotePage(): JSX.Element {
                       <Input
                         type="number"
                         min={1}
-                        value={line.quantity}
+                        aria-label={`Quantity for ${line.productName}`}
+                        invalid={!!lineErrors[line.key + '-quantity']}
+                        aria-describedby={lineErrors[line.key + '-quantity'] ? line.key + '-quantity' : undefined}
+                        value={line.enteredQuantity ?? line.quantity}
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
                               l.key === line.key
                                 ? {
                                     ...l,
-                                    quantity: Math.max(1, Math.trunc(Number(e.target.value)) || 1),
+                                    quantity: Number(e.target.value), enteredQuantity: e.target.value,
                                   }
                                 : l
                             )
@@ -546,7 +602,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
                         className="ms-auto w-20 text-end"
                       />
                       {lineErrors[`${line.key}-quantity`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-quantity`]}</p>
+                        <p id={line.key + '-quantity'} role="alert" className="mt-1 text-xs text-error">{lineErrors[`${line.key}-quantity`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
@@ -557,14 +613,17 @@ function AuthorizedNewQuotePage(): JSX.Element {
                         type="number"
                         min={0}
                         step={10 ** -currencyDigits(currency)}
-                        value={line.unitPrice}
+                        aria-label={`Unit price for ${line.productName}`}
+                        invalid={!!lineErrors[line.key + '-unitPrice']}
+                        aria-describedby={lineErrors[line.key + '-unitPrice'] ? line.key + '-unitPrice' : undefined}
+                        value={line.enteredPrice ?? line.unitPrice}
                         onChange={(e) =>
                           setLineItems((prev) =>
                             prev.map((l) =>
                               l.key === line.key
                                 ? {
                                     ...l,
-                                    unitPrice: Math.max(0, Number(e.target.value) || 0),
+                                    unitPrice: Number(e.target.value), enteredPrice: e.target.value,
                                   }
                                 : l
                             )
@@ -573,11 +632,11 @@ function AuthorizedNewQuotePage(): JSX.Element {
                         className="ms-auto w-28 text-end"
                       />
                       {lineErrors[`${line.key}-unitPrice`] ? (
-                        <p className="mt-1 text-xs text-error">{lineErrors[`${line.key}-unitPrice`]}</p>
+                        <p id={line.key + '-unitPrice'} role="alert" className="mt-1 text-xs text-error">{lineErrors[`${line.key}-unitPrice`]}</p>
                       ) : null}
                     </td>
                     <td className="px-3 py-2 text-end">
-                      {line.listPrice > 0
+                      {lineErrors[line.key + '-unitPrice'] ? '—' : line.listPrice > 0
                         ? Math.max(
                             0,
                             Math.min(
@@ -588,12 +647,14 @@ function AuthorizedNewQuotePage(): JSX.Element {
                         : '0.0'}
                     </td>
                     <td className="px-3 py-2 text-end">
-                      {formatCurrency(line.quantity * line.unitPrice, currency)}
+                      {lineErrors[line.key + '-quantity'] || lineErrors[line.key + '-unitPrice'] ? '—' :
+                        formatCurrency(line.quantity * line.unitPrice, currency)}
                     </td>
                     <td className="px-3 py-2 text-end">
                       <Button
                         type="button"
                         variant="destructive"
+                        aria-label={'Remove ' + line.productName}
                         onClick={() =>
                           setLineItems((prev) =>
                             prev.filter((l) => l.key !== line.key)
@@ -620,7 +681,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
 
       {step === 2 ? (
         <section className="rounded-lg border border-outline-variant bg-surface p-4">
-          <h2 className="text-sm font-semibold text-on-surface">CPQ pricing</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">CPQ pricing · {currency}</h2>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <FormField label="Payment terms">
               {({ id }) => (
@@ -762,7 +823,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
       {step === 3 ? (
         <section className="space-y-4">
           <div className="rounded-lg border border-outline-variant bg-surface p-4">
-            <h2 className="text-sm font-semibold text-on-surface">Review</h2>
+            <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-on-surface">Review · {currency}</h2>
             {pricingResult?.taxWarnings?.map(warning => <p key={warning} role="alert" className="mt-2 text-sm text-amber-800">
               {warning} Check the buyer’s tax region and applicable rate before creating this quote.
             </p>)}
@@ -806,11 +867,29 @@ function AuthorizedNewQuotePage(): JSX.Element {
             </FormField>
           </div>
           <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4 text-sm text-on-surface">
-            <p>
-              <strong>Deal:</strong> {selectedDeal?.name ?? '—'}
-            </p>
+            <h3 className="font-semibold">Check the quote before saving</h3>
+            <dl className="my-3 grid gap-3 sm:grid-cols-3">
+              <div><dt className="text-on-surface-variant">Linked deal</dt><dd>{selectedDeal?.name ?? 'Choose a deal'}</dd></div>
+              <div><dt className="text-on-surface-variant">Buyer</dt><dd>{[buyer?.firstName, buyer?.lastName].filter(Boolean).join(' ') || buyer?.email || 'Review buyer'}</dd></div>
+              <div><dt className="text-on-surface-variant">Template</dt><dd>{chosenTemplate?.name || (missingTemplate ? 'Unavailable' : 'Workspace default')}</dd></div>
+            </dl>
+            <ul aria-label="Calculated quote lines" className="mb-3 divide-y border-y">
+              {pricingResult?.items?.map((line, index) => <li key={index} className="flex flex-wrap justify-between gap-2 py-2">
+                <span>{line.productName}</span>
+                <span>{line.quantity} × {formatCurrency(line.unitPrice, currency)}</span>
+                <span>Net {formatCurrency(line.total, currency)}</span>
+                <span>Tax {line.taxPercent}% · {formatCurrency(line.taxAmount, currency)}</span>
+              </li>)}
+            </ul>
+            {pricingResult && <>
+              <p>Discount {formatCurrency(pricingResult.totals.discountAmount, currency)} · Tax {formatCurrency(pricingResult.totals.taxAmount, currency)}</p>
+              {pricingResult.baseCurrency && pricingResult.baseTotal != null && <p>
+                Base currency total · {pricingResult.baseCurrency} {formatCurrency(pricingResult.baseTotal, pricingResult.baseCurrency)}
+                {pricingResult.exchangeRate != null && ' at ' + pricingResult.exchangeRate + ' ' + pricingResult.baseCurrency + ' per ' + currency}
+              </p>}
+            </>}
             <p className="mt-1">
-              <strong>Lines:</strong> {lineItems.length} ·{' '}
+              <strong>Lines:</strong> {pricingResult?.items?.length ?? lineItems.length} ·{' '}
               <strong>Total including tax:</strong>{' '}
               {pricingResult ? formatCurrency(pricingResult.total, currency) : 'Recalculate pricing'}
             </p>
@@ -818,6 +897,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
         </section>
       ) : null}
 
+      {missingTemplate && <p role="alert">The selected template is unavailable. Return to the first step and choose an active template or the workspace default.</p>}
       {linked.isError && !listed && <p role="alert">Could not open this deal. Select another deal or retry.</p>}
       {selectedDealId && products.isError && (accessDenied(products.error)
         ? <p role="alert">Quote creation requires access to this deal’s products and pricing. Ask your manager for access or choose another deal.</p>
@@ -879,7 +959,7 @@ function AuthorizedNewQuotePage(): JSX.Element {
               type="button"
               onClick={() => submitQuote.mutate()}
               isLoading={submitQuote?.isPending}
-              disabled={omissionsPending || !supported || !pricingResult || Boolean(pricingResult.priceReview && pricingResult.priceReview !== acceptedPrice) || !selectedDeal || !selectedContactId || lineItems.length === 0}
+              disabled={!canNextFrom0 || omissionsPending || !supported || !pricingResult || Boolean(pricingResult.priceReview && pricingResult.priceReview !== acceptedPrice) || !selectedDeal || !selectedContactId || lineItems.length === 0}
             >
               Create quote
             </Button>

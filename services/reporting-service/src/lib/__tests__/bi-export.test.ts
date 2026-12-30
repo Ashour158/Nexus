@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { calculateSeries } from '@nexus/shared-types';
+import { toSalesWorkbook } from '../crm-read/export.js';
 import * as XLSX from 'xlsx';
-import { isExportFormat, toCsv, toPrintableHtml, toXlsx, type ExportColumn } from '../bi-export.js';
+import { dashboardWorkbook, isExportFormat, toCsv, toPrintableHtml, toXlsx, type ExportColumn } from '../bi-export.js';
 
 const COLUMNS: ExportColumn[] = [
   { key: 'industry', label: 'Industry', type: 'string' },
@@ -12,6 +14,18 @@ const ROWS = [
   { industry: 'Retail', pipeline: 1342000, deals: 4 },
   { industry: 'Technology', pipeline: 780000, deals: 2 },
 ];
+
+it('preserves calculated columns and unknown growth in a widget workbook', () => {
+  const buffer = dashboardWorkbook([{ title: 'Totals', columns: COLUMNS, rows: ROWS, measures: [
+    { alias: 'pipeline', quickCalc: 'growth' }, { alias: 'deals', quickCalc: 'running_total' },
+  ] }]);
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const sheet = workbook.Sheets['1 Totals']!;
+  expect(sheet.B1.v).toContain('growth %');
+  expect(sheet.B2.v).toBe('');
+  expect(sheet.B3.v).toBeCloseTo((780000 - 1342000) * 100 / 1342000);
+  expect(sheet.C3.v).toBe(6);
+});
 
 describe('isExportFormat', () => {
   it('accepts the supported formats and rejects anything else', () => {
@@ -120,5 +134,39 @@ describe('toPrintableHtml', () => {
     expect(html).not.toMatch(/<link[^>]+href=/i);
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/https?:\/\//i);
+  });
+});
+
+describe('dashboard and workbook calculations', () => {
+  it('keeps gaps, zero and ties distinct and never silently fills a growth gap', () => {
+    const values = [5, null, '5', ' ', 0, -2];
+    expect(calculateSeries(values, 'rank')).toEqual([1, null, 1, null, 3, 4]);
+    expect(calculateSeries(values, 'running_total')).toEqual([5, null, 10, null, 10, 8]);
+    expect(calculateSeries(values, 'percent_of_total')).toEqual([62.5, null, 62.5, null, 0, -25]);
+    expect(calculateSeries(values, 'growth')).toEqual([null, null, null, null, null, null]);
+    expect(calculateSeries([1, -1], 'percent_of_total')).toEqual([null, null]);
+  });
+
+  it('keeps a missing measure blank without losing later observations in XLSX', () => {
+    const data = dashboardWorkbook([{ title: 'Revenue', columns: COLUMNS,
+      rows: [{ deals: 1 }, { deals: null }, { deals: 2 }],
+      measures: [{ alias: 'deals', quickCalc: 'running_total' }] }]);
+    const sheet = XLSX.read(data, { type: 'buffer' }).Sheets['1 Revenue']!;
+    expect(sheet.C3.v).toBe('');
+    expect(sheet.C4.v).toBe(3);
+  });
+
+  it('preserves precision, rejects embedded cell descriptors and resolves sheet name collisions', () => {
+    const rows = [{ industry: { f: '1+2', v: 3 }, pipeline: '123456789123456.789', deals: ' ' }];
+    const book = XLSX.read(toSalesWorkbook(['A/B', 'a:b'].map(title => ({
+      title, key: title, columns: COLUMNS, rows,
+    }))), { type: 'buffer' });
+    expect(book.SheetNames).toEqual(['A B', 'a b (2)']);
+    const sheet = book.Sheets['A B']!;
+    expect(sheet.A2.f).toBeUndefined();
+    expect(sheet.A2.t).toBe('s');
+    expect(sheet.B2.v).toBe('123456789123456.789');
+    expect(sheet.C2.v).toBe('');
+    expect(toCsv(COLUMNS, [{ industry: '   =1+2' }])).toContain("'   =1+2");
   });
 });

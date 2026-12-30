@@ -90,7 +90,8 @@ describe('tenant scope', () => {
     expect(rows).toEqual([{ id: 'row-1' }]);
     expect(recorded.transactions).toBe(1);
     expect(recorded.statements[0]).toContain("set_config('app.current_tenant_id', 'tenant-a', true)");
-    expect(recorded.statements[1]).toContain("set_config('app.current_user_id', 'user-1', true)");
+    expect(recorded.statements).toHaveLength(1);
+    expect(recorded.statements[0]).toContain("set_config('app.current_user_id', 'user-1', true)");
     // The delegate ran on the transaction client, not the raw client.
     expect(recorded.delegateCalls).toEqual(['probe.findMany:{"where":{"id":"x"}}']);
   });

@@ -12,6 +12,7 @@ export const PERMISSIONS = {
     ASSIGN: 'leads:assign',
     CONVERT: 'leads:convert',
   },
+  MARKETING_CONSENT: { WITHDRAW: 'marketing-consent:withdraw' },
   CONTACTS: {
     READ: 'contacts:read',
     CREATE: 'contacts:create',
@@ -319,6 +320,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'leads:read',
     'leads:create',
     'leads:update',
+    'marketing-consent:withdraw',
     'contacts:read',
     'accounts:read',
     'analytics:read',

@@ -53,7 +53,7 @@ async function metadataFetch<T>(path: string, token: string | null, init?: Reque
   const res = await fetch(`/bff/metadata${path}`, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
@@ -68,34 +68,63 @@ async function metadataFetch<T>(path: string, token: string | null, init?: Reque
 export default function SandboxPromotionsPage() {
   const token = useAuthStore((s) => s.accessToken);
   const qc = useQueryClient();
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const canEdit = useAuthStore(s => s.hasPermission('settings:update'));
+  const [selected, select] = useState<string[]>([]);
+  const [label, setLabel] = useState('');
+  const [entity, setEntity] = useState('contact');
+  const [kind, setKind] = useState('text');
   const [sourceEnv, setSourceEnv] = useState('sandbox');
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
   const envsQuery = useQuery({
-    queryKey: ['metadata-environments'],
-    enabled: Boolean(token),
+    queryKey: ['metadata-environments', tenant, user],
+    enabled: Boolean(tenant && user),
     queryFn: () => metadataFetch<EnvironmentRow[]>('/environments', token),
   });
 
   const promotionsQuery = useQuery({
-    queryKey: ['metadata-promotions'],
-    enabled: Boolean(token),
+    queryKey: ['metadata-promotions', tenant, user],
+    enabled: Boolean(tenant && user),
     queryFn: () => metadataFetch<PromotionRow[]>('/promotions', token),
   });
 
+  const path = '/environments/' + encodeURIComponent(sourceEnv) + '/changes';
+  const staged = useQuery({
+    queryKey: ['metadata-staged', tenant, user, sourceEnv], enabled: Boolean(tenant && user),
+    queryFn: () => metadataFetch<Array<{id:string; objectKey:string; operation:string; objectType:string; promotionId?:string|null; after?:{name?:string}}>>(path+'?status=pending&available=true',token),
+  });
+  const available = (staged.data ?? []).filter(row => !row.promotionId);
+  const chosen = available.filter(row => selected.includes(row.id)).map(row => row.id);
   const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ['metadata-staged'] });
     qc.invalidateQueries({ queryKey: ['metadata-promotions'] });
     qc.invalidateQueries({ queryKey: ['metadata-environments'] });
   };
+
+  const stage = useMutation({
+    mutationFn: () => metadataFetch<{id:string}>(path,token,{
+      method:'POST', body:JSON.stringify({objectType:'customField',operation:'create',
+        after:{entityType:entity,name:label.trim(),fieldType:kind,apiKey:'field_'+crypto.randomUUID().replaceAll('-','')}}),
+    }),
+    onSuccess: () => {
+      setLabel('');
+      notify.success('Field staged. Select the changes to submit for review.');
+      invalidate();
+    },
+    onError: (err) => notify.error('Could not stage field',err.message),
+  });
 
   const requestMutation = useMutation({
     mutationFn: () =>
       metadataFetch<PromotionRow>('/promotions', token, {
         method: 'POST',
-        body: JSON.stringify({ source: sourceEnv }),
+        body: JSON.stringify({ source: sourceEnv, changeIds: chosen }),
       }),
     onSuccess: () => {
+      select([]);
       notify.success('Promotion requested from ' + sourceEnv);
       invalidate();
     },
@@ -164,7 +193,7 @@ export default function SandboxPromotionsPage() {
             <h1 className="text-2xl font-bold text-on-surface">Sandbox &amp; Metadata Promotions</h1>
           </div>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Promote custom modules, fields, layouts, validation rules, global picklists, and related lists from sandbox to production with 2-person approval, drift checks, and layout-breakage protection.
+            Stage a field or select pending changes. A second administrator reviews the changes before publication.
           </p>
         </div>
 
@@ -175,7 +204,7 @@ export default function SandboxPromotionsPage() {
           <select
             id="promo-source"
             value={sourceEnv}
-            onChange={(e) => setSourceEnv(e.target.value)}
+            onChange={(e) => { setSourceEnv(e.target.value); select([]); }}
             className="rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface"
           >
             {sandboxEnvs.length > 0 ? (
@@ -191,12 +220,34 @@ export default function SandboxPromotionsPage() {
           <Button
             type="button"
             onClick={() => requestMutation.mutate()}
-            disabled={requestMutation.isPending}
+            disabled={!canEdit || staged.isError || !chosen.length || chosen.length !== selected.length || requestMutation.isPending}
           >
             {requestMutation.isPending ? 'Computing Diff...' : 'Request Promotion'}
           </Button>
         </div>
       </header>
+      <section className="rounded-xl border border-outline-variant bg-surface p-5 space-y-4">
+        <h2 className="font-semibold">Sandbox changes</h2>
+        {canEdit && <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();if(label.trim()) stage.mutate();}}>
+          <label>Module<select className="block border rounded p-2" value={entity} onChange={e=>setEntity(e.target.value)}>
+            {['contact','account','lead','deal'].map(value=><option key={value} value={value}>{value}</option>)}
+          </select></label>
+          <label>Field label<input className="block border rounded p-2" required maxLength={100} value={label} onChange={e=>setLabel(e.target.value)} /></label>
+          <label>Field type<select className="block border rounded p-2" value={kind} onChange={e=>setKind(e.target.value)}>
+            {['text','number','date'].map(value=><option key={value} value={value}>{value}</option>)}
+          </select></label>
+          <Button type="submit" disabled={!label.trim() || stage.isPending}>Stage field</Button>
+        </form>}
+        {staged.isError ? <p role="alert">Cannot load pending changes. <button onClick={()=>void staged.refetch()}>Retry</button></p>
+          : staged.isLoading ? <p>Loading changes…</p> : !available.length ? <p>No changes awaiting selection.</p>
+          : <fieldset disabled={!canEdit || requestMutation.isPending}><legend>Choose changes for review ({chosen.length} selected)</legend>
+            {available.map(row=><label key={row.id} className="flex gap-2 py-2">
+              <input type="checkbox" checked={selected.includes(row.id)} onChange={e=>select(e.target.checked ? [...selected,row.id] : selected.filter(value=>value!==row.id))}/>
+              {row.operation} · {row.objectType} · {row.after?.name ?? row.objectKey}
+            </label>)}
+          </fieldset>}
+        <Button type="button" variant="secondary" onClick={invalidate}>Refresh changes</Button>
+      </section>
 
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="mb-4 text-sm font-semibold text-on-surface">Promotion Queue &amp; History</h2>
@@ -217,7 +268,7 @@ export default function SandboxPromotionsPage() {
           <div className="space-y-4">
             {(promotionsQuery.data ?? []).map((promo) => (
               <article
-                key={promo.id}
+                key={promo.id} data-promotion={promo.id}
                 className="rounded-lg border border-outline-variant bg-surface-container-lowest p-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -249,7 +300,7 @@ export default function SandboxPromotionsPage() {
                         <Button
                           type="button"
                           onClick={() => approveMutation.mutate(promo.id)}
-                          disabled={approveMutation.isPending}
+                          disabled={!canEdit || promo.requestedBy === user || approveMutation.isPending}
                         >
                           <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
                           Approve
@@ -268,7 +319,7 @@ export default function SandboxPromotionsPage() {
                       <Button
                         type="button"
                         onClick={() => applyMutation.mutate(promo.id)}
-                        disabled={applyMutation.isPending}
+                        disabled={!canEdit || applyMutation.isPending}
                       >
                         <Play className="mr-1.5 h-3.5 w-3.5" />
                         Apply to Production
@@ -279,7 +330,7 @@ export default function SandboxPromotionsPage() {
                         type="button"
                         variant="secondary"
                         onClick={() => revertMutation.mutate(promo.id)}
-                        disabled={revertMutation.isPending}
+                        disabled={!canEdit || revertMutation.isPending}
                       >
                         <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
                         Revert
@@ -331,7 +382,9 @@ export default function SandboxPromotionsPage() {
                             <td className="px-3 py-1.5">
                               {entry.fields.length === 0
                                 ? '—'
-                                : entry.fields.map((f) => `${f.field}`).join(', ')}
+                                : entry.fields.map(f => <div key={f.field} className="break-words">
+                                    <strong>{f.field}</strong> · {String(f.from ?? '—')} → {String(f.to ?? '—')}
+                                  </div>)}
                             </td>
                           </tr>
                         ))}

@@ -31,6 +31,8 @@ function ruleScopeBadge(rule: MarginRule): string {
 
 export default function MarginRulesSettingsPage() {
   const token = useAuthStore((s) => s.accessToken);
+  const tenantId = useAuthStore(s => s.tenantId);
+  const userId = useAuthStore(s => s.userId);
   const qc = useQueryClient();
 
   const [form, setForm] = useState({
@@ -44,11 +46,11 @@ export default function MarginRulesSettingsPage() {
   });
 
   const rulesQuery = useQuery({
-    queryKey: ['finance-margin-rules'],
-    enabled: Boolean(token),
+    queryKey: ['finance-margin-rules', tenantId, userId],
+    enabled: Boolean(tenantId && userId),
     queryFn: async () => {
       const res = await fetch('/api/finance/cpq/margin-rules', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}) },
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {
@@ -62,7 +64,7 @@ export default function MarginRulesSettingsPage() {
     mutationFn: async () => {
       const res = await fetch('/api/finance/cpq/margin-rules', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}), 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: form.name.trim(),
           productCategory: form.productCategory.trim() || null,
@@ -99,7 +101,7 @@ export default function MarginRulesSettingsPage() {
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/finance/cpq/margin-rules/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...(token ? {Authorization: `Bearer ${token}`} : {}) },
       });
       const json = await res.json();
       if (!res.ok || json.success === false) {

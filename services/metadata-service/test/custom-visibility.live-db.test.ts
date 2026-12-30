@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
 import Fastify from 'fastify';
 import { PrismaClient } from '../../../node_modules/.prisma/metadata-client/index.js';
+import { createCustomModulesService } from '../src/services/custom-modules.service.js';
 import { registerCustomModulesRoutes } from '../src/routes/custom-modules.routes.js';
 import { registerCustomButtonsRoutes } from '../src/routes/custom-buttons.routes.js';
 import { registerSearchRoutes } from '../../search-service/src/routes/search.routes.js';
@@ -39,6 +40,10 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     expect((await read()).json().data.views).toEqual([]);
     expect((await app.inject({ method: 'DELETE', url: path + '/' + privateId + '?version=1' })).statusCode).toBe(409);
     const sharedId = (await save(true)).json().data.id;
+    const schema = createCustomModulesService(prisma as never);
+    await expect(schema.removeField(tenantId, moduleId, fieldIds[0]!)).rejects.toThrow(/shared view/i);
+    await expect(schema.deleteModule(tenantId, moduleId)).rejects.toThrow(/shared view/i);
+    expect(await prisma.customModuleField.count({ where: { tenantId, moduleId } })).toBe(40);
     const replace = () => app.inject({ method: 'PATCH', url: path + '/' + sharedId,
       payload: { fieldIds: [...fieldIds].reverse(), version: 1 } });
     expect((await replace()).statusCode).toBe(200);
@@ -53,6 +58,23 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     actor.tenantId = randomUUID();
     expect((await read()).statusCode).toBe(404);
     actor.tenantId = tenantId;
+    // One archived row protects both a scalar and a member of a JSON array.
+    for (const type of ['PICKLIST', 'MULTISELECT']) {
+      const choice = await schema.addField(tenantId, moduleId, {
+        apiName: type, label: type, type, options: ['Draft', 'Final', 'Unused'],
+      });
+      const raw = type === 'PICKLIST' ? 'Draft' : ['Draft', 'Final'];
+      const record = await prisma.customRecord.create({
+        data: { tenantId, moduleId, data: { [type]: raw }, archivedAt: new Date() },
+      });
+      await expect(schema.updateField(tenantId, moduleId, choice.id, { options: ['Final'] }))
+        .rejects.toThrow(/Migrate saved choices/);
+      const changed = await schema.updateField(tenantId, moduleId, choice.id, { options: ['Final', 'Draft'] });
+      expect(changed.options).toEqual(['Final', 'Draft']);
+      expect((await prisma.customRecord.findUniqueOrThrow({ where: { id: record.id } })).data).toEqual({ [type]: raw });
+      await prisma.customRecord.delete({ where: { id: record.id } });
+      await schema.removeField(tenantId, moduleId, choice.id);
+    }
     await prisma.customModuleField.delete({ where: { id: fieldIds[0]! } });
     const refreshed = (await read()).json().data.views;
     expect(refreshed[0].changed).toBe(true);
@@ -63,6 +85,7 @@ it.skipIf(!url)('persists a forty-column view across sessions without crossing o
     expect(await prisma.customColumnView.count({ where: { tenantId } })).toBe(0);
   } finally {
     await app.close();
+    await prisma.customRecord.deleteMany({ where: { tenantId } });
     await prisma.customModuleField.deleteMany({ where: { tenantId } });
     await prisma.customModule.deleteMany({ where: { tenantId } });
     await prisma.$disconnect();

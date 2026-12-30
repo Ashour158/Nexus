@@ -35,8 +35,11 @@ export async function recordActivityEvent(
       ...(cause ? { causationDepth: cause.depth, rootEventId: cause.rootEventId ?? id } : {}) },
     payload: {
       id, activityId: id, type, status, ownerId, entityType, entityId,
+      ...(row.accountId && { accountId: row.accountId }),
       ...(contactId && { contactId }), ...(leadId && { leadId }), ...(dealId && { dealId }), ...(outcome && { outcome }),
       dueDate: row.dueDate?.toISOString() ?? null, startDate: row.startDate?.toISOString() ?? null,
+      endDate: row.endDate?.toISOString() ?? null, duration: row.duration ?? null,
+      attendeeCount: row.attendees?.length ?? 0,
       occurredAt: (occurredAt ?? new Date()).toISOString(),
     },
   };

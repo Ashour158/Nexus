@@ -20,6 +20,7 @@ import type {
 } from '@nexus/validation';
 import {
   Prisma,
+  type Quote,
   type QuoteTemplate,
   type SalesOrder,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
@@ -312,7 +313,8 @@ function recurringPeriodOf(value: unknown): string {
   if (raw === 'MONTHLY' || raw === 'QUARTERLY' || raw === 'ANNUAL' || raw === 'ANNUALLY' || raw === 'YEARLY' || raw === 'WEEKLY') {
     return raw === 'ANNUALLY' || raw === 'YEARLY' ? 'ANNUAL' : raw;
   }
-  return 'MONTHLY';
+  if (!raw) return 'MONTHLY';
+  throw new BusinessRuleError('Choose a supported recurrence before converting this order.');
 }
 
 // Normalizes a billing period into a monthly MRR multiplier.
@@ -362,18 +364,27 @@ async function resolveRecurringLines(
     const lineIsRecurring = String(line.billingType ?? '').toUpperCase() === 'RECURRING';
     if (!isRecurringProduct(product) && !lineIsRecurring) continue;
 
-    const quantity = Number(line.quantity ?? 1) || 1;
-    const unitPrice = Number(
-      line.unitPrice ?? line.listPrice ?? (product ? Number(product.listPrice) : 0) ?? 0
-    );
+    const quantity = Number(line.quantity ?? 1);
+    const unitPrice = Number(line.unitPrice ?? line.listPrice ?? product?.listPrice);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice < 0) {
+      throw new BusinessRuleError('Recurring items require a positive whole quantity and valid price.');
+    }
     const billingPeriod = recurringPeriodOf(
       line.billingPeriod ?? (product ? product.billingPeriod : undefined)
     );
+    const previous = recurring.find(r=>r.productId===productId);
+    if (previous) {
+      if (previous.billingPeriod !== billingPeriod || previous.unitPrice !== unitPrice) {
+        throw new BusinessRuleError('Combine recurring items at the same price and billing period before conversion.');
+      }
+      previous.quantity += quantity;
+      continue;
+    }
     recurring.push({
       productId,
       productName: String(line.productName ?? line.name ?? product?.name ?? productId),
       quantity,
-      unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
+      unitPrice,
       billingPeriod,
     });
   }
@@ -705,7 +716,7 @@ function compactPayload(payload: Record<string, unknown>) {
 }
 
 export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDeps) {
-  const { prisma, producer, quotes, discountRequests, pricingEngine } = deps;
+  const { prisma, quotes, discountRequests, pricingEngine } = deps;
 
   async function emitCommercialEvent(
     ctx: EngineContext,
@@ -766,12 +777,37 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     // Verified on prod: relay drains this table (150/150 SENT, 0 PENDING).
   }
 
-  // ─── Quote-to-cash: create finance Subscription rows from a converted order ──
-  // finance-service is the system-of-record for subscriptions. For every
-  // recurring product on a converted order we create (idempotently) a
-  // Subscription and emit `subscription.created` on TOPICS.CONTRACTS. All data
-  // is guarded so missing/partial inputs never throw.
+  // A buyer signature and a plain acceptance both close the offer. The CRM,
+  // notification and order consumers all subscribe to this canonical event.
+  async function emitAcceptedQuote(
+    tx: Prisma.TransactionClient, ctx: EngineContext, quote: Quote, meta: CpqTransitionMeta,
+    transitionLedgerId?: string,
+  ) {
+    const milestones = await policyFor(tx as FinancePrisma, actor(ctx).tenantId);
+    await emitCommercialEvent(ctx, {
+      type: 'quote.accepted',
+      aggregateType: 'quote',
+      aggregateId: quote.id,
+      payload: {
+        milestones,
+        acceptedVersion: quote.version,
+        quoteId: quote.id,
+        quoteNumber: quote.quoteNumber,
+        accountId: quote.accountId,
+        contactId: quote.contactId,
+        dealId: quote.dealId,
+        status: quote.status,
+        netAmount: Number(new Prisma.Decimal(quote.total).minus(quote.taxAmount ?? 0).toFixed(precision(quote.currency))),
+        total: Number(quote.total.toFixed(precision(quote.currency))),
+        currency: quote.currency,
+        metadata: transitionMetadata(meta, transitionLedgerId),
+      },
+    }, tx);
+  }
+
+  // An order, its subscription lines and all related events must commit together.
   async function createSubscriptionsForOrder(
+    tx: Prisma.TransactionClient,
     ctx: EngineContext,
     quote: {
       id: string;
@@ -783,7 +819,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
     order: { id: string; orderNumber?: string | null; accountId: string; currency?: string | null }
   ): Promise<void> {
     const tenantId = actor(ctx).tenantId;
-    const recurringLines = await resolveRecurringLines(prisma, tenantId, quote.lineItems);
+    const recurringLines = await resolveRecurringLines(tx as FinancePrisma, tenantId, quote.lineItems);
     if (recurringLines.length === 0) return;
 
     const currency = String(order.currency ?? quote.currency ?? 'USD');
@@ -797,20 +833,17 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
       // Idempotency: skip if a subscription for this account+product already
       // exists (the schema enforces @@unique([tenantId, accountId, productId])).
-      const existing = await prisma.subscription.findFirst({
+      const existing = await tx.subscription.findFirst({
         where: { tenantId, accountId: order.accountId, productId: line.productId },
       });
       if (existing) {
         const existingFields = customFieldsOf(existing.customFields);
         // Already linked to this order → nothing to do (idempotent replay).
         if (String(existingFields.sourceOrderId ?? '') === order.id) continue;
-        // Belongs to another order → do not clobber; skip to stay additive.
-        continue;
+        throw new BusinessRuleError('This account already has a subscription for this product. Review it before creating another order.');
       }
 
-      let subscription: Awaited<ReturnType<typeof prisma.subscription.create>>;
-      try {
-        subscription = await prisma.subscription.create({
+      const subscription = await tx.subscription.create({
           data: {
             tenantId,
             accountId: order.accountId,
@@ -834,12 +867,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             } as Prisma.InputJsonValue,
           },
         });
-      } catch (err) {
-        // Unique-constraint race (concurrent conversion) → treat as created.
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
-        throw err;
-      }
-
       await emitCommercialEvent(ctx, {
         topic: TOPICS.CONTRACTS,
         type: 'subscription.created',
@@ -864,7 +891,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           sourceQuoteId: quote.id,
           sourceQuoteNumber: quote.quoteNumber ?? null,
         },
-      });
+      }, tx);
     }
   }
 
@@ -1817,7 +1844,9 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       );
     },
 
-    async createQuote(ctx: EngineContext, data: CreateQuoteInput) {
+    async createQuote(ctx: EngineContext, data: CreateQuoteInput & {
+      serviceTicketId?: string; coverageRevision?:string; deskSource?: import('../services/service-estimates.js').DeskSource;
+    }) {
       const tenantId = actor(ctx).tenantId;
       // Standalone builder quotes are allowed for normal API users — a quote no
       // longer has to originate from an RFQ. When the caller doesn't supply
@@ -1834,8 +1863,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (!Array.isArray(data.items) || data.items.length === 0) {
         throw new BusinessRuleError('Quote creation requires at least one line item');
       }
+      let sourceRfqUpdatedAt: Date | undefined;
       if (data.rfqId) {
-        const rfq = await prisma.rFQ.findFirst({ where: { id: data.rfqId, tenantId } });
+        const rfq = await prisma.rFQ.findFirst({ where: { id: data.rfqId, tenantId, deletedAt: null } });
+        sourceRfqUpdatedAt = rfq?.updatedAt;
         if (!rfq) throw new NotFoundError('RFQ', data.rfqId);
         if (!RFQ_CONVERTIBLE_STATUSES.has(String(rfq.status))) {
           throw new BusinessRuleError(`RFQ must be reviewed/responded before quote creation (current: ${rfq.status})`);
@@ -1874,7 +1905,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
       const quote = await quotes.createQuote(
         tenantId,
-        { ...data, priceBookId, customFields, requestedById: actor(ctx).userId },
+        { ...data, priceBookId, customFields, requestedById: actor(ctx).userId, sourceRfqUpdatedAt },
         pricing
       );
       const discountRequest =
@@ -2278,28 +2309,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId,
           payload: { now: ctx.now },
         });
-        const milestones = await policyFor(prisma, actor(ctx).tenantId);
-        const quote = await quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion);
-        await emitCommercialEvent(ctx, {
-          type: 'quote.accepted',
-          aggregateType: 'quote',
-          aggregateId: quote.id,
-          payload: {
-            milestones,
-            acceptedVersion: quote.version,
-            quoteId: quote.id,
-            quoteNumber: quote.quoteNumber,
-            accountId: quote.accountId,
-            contactId: quote.contactId,
-            dealId: quote.dealId,
-            status: quote.status,
-            netAmount: Number(new Prisma.Decimal(quote.total).minus(quote.taxAmount ?? 0).toFixed(precision(quote.currency))),
-            total: Number(quote.total.toFixed(precision(quote.currency))),
-            currency: quote.currency,
-            metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId),
-          },
-        });
-        return quote;
+        return quotes.acceptQuote(actor(ctx).tenantId, id, meta.expectedQuoteVersion, (tx, quote) =>
+          emitAcceptedQuote(tx, ctx, quote, { ...meta, idempotencyKey: meta.idempotencyKey ?? ctx.audit.requestId }, transitionLedgerId));
       });
     },
 
@@ -2484,9 +2495,13 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       return created;
     },
 
-    async listRfqs(ctx: EngineContext) {
+    async listRfqs(ctx: EngineContext, filters: { accountId?: string; contactId?: string; dealId?: string } = {}, owners?: string[]) {
       return prisma.rFQ.findMany({
-        where: { tenantId: actor(ctx).tenantId, deletedAt: null },
+        where: {
+          tenantId: actor(ctx).tenantId, deletedAt: null,
+          ...(owners && { ownerId: { in: owners } }),
+          accountId: filters.accountId, contactId: filters.contactId, dealId: filters.dealId,
+        },
         orderBy: { createdAt: 'desc' },
       });
     },
@@ -2594,7 +2609,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         throw new BusinessRuleError('Converted RFQs cannot be deleted');
       }
       const updated = await prisma.rFQ.update({
-        where: { id: existing.id },
+        where: { id: existing.id, tenantId, deletedAt: null, status: existing.status, updatedAt: existing.updatedAt },
         data: { deletedAt: ctx.now },
       });
       await emitCommercialEvent(ctx, {
@@ -2679,6 +2694,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           tenantId,
           {
             rfqId: rfq.id,
+            sourceRfqUpdatedAt: rfq.updatedAt,
             dealId,
             accountId,
             contactId: rfq.contactId ?? undefined,
@@ -2692,14 +2708,6 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           pricing
         );
 
-        await prisma.quote.update({
-          where: { id: quote.id },
-          data: { rfqId: rfq.id },
-        });
-        await prisma.rFQ.update({
-          where: { id: rfq.id },
-          data: { status: 'CONVERTED', convertedQuoteId: quote.id },
-        });
         await emitCommercialEvent(ctx, {
           type: 'rfq.converted_to_quote',
           aggregateType: 'rfq',
@@ -2735,7 +2743,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           },
         });
 
-        return { rfqId: rfq.id, quoteId: quote.id };
+        return { rfqId: rfq.id, quoteId: quote.id, quoteNumber: quote.quoteNumber };
       });
     },
 
@@ -3006,6 +3014,10 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'CANCELLED' } } })) {
           throw new BusinessRuleError('Reconcile active invoices and deliveries before cancelling this order.');
         }
+        if (await tx.subscription.findFirst({ where: {
+          tenantId, accountId: order.accountId, customFields: { path: ['sourceOrderId'], equals: order.id },
+          status: { notIn: ['CANCELLED','EXPIRED'] },
+        } })) throw new BusinessRuleError('Cancel the linked subscription before cancelling this order.');
         const updated = await tx.salesOrder.update({
           where: { id: order.id, tenantId, status: current, updatedAt: order.updatedAt },
           data: {
@@ -3060,6 +3072,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
         source: meta.source ?? ctx.audit.source, sourceEventId: meta.sourceEventId,
         approvalRequestId: meta.approvalRequestId,
       };
+      let subscriptionFailure = false;
       try {
         const quote = await transitionCpqEntity({
           tenantId,
@@ -3153,6 +3166,12 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           // capped promo throws here and rolls the whole conversion back.
           await commitPromoRedemptions(tx as unknown as SqlRunner, tenantId, quote.appliedPromos);
           await processOrderMilestones(tx, tenantId, created.id, actor(ctx).userId, 'ON_ACCEPTANCE', ctx.now);
+          try {
+            await createSubscriptionsForOrder(tx, ctx, quote, created);
+          } catch (error) {
+            subscriptionFailure = true;
+            throw error;
+          }
           await emitCommercialEvent(ctx, {
             type: 'quote.converted_to_order',
             aggregateType: 'quote',
@@ -3180,24 +3199,18 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           return result;
         }, replay);
 
-        // ─── Quote-to-cash handoff (finance = system-of-record) ─────────────
-        // For orders carrying recurring products, materialize finance
-        // Subscription rows and publish `subscription.created` so downstream
-        // satellites (billing/Stripe) can mirror the SoR. Fully guarded: a
-        // failure here must never roll back an otherwise-successful conversion.
-        try {
-          await createSubscriptionsForOrder(ctx, quote, order);
-        } catch (err) {
-          // Best-effort: log-and-continue. The order + quote conversion stand.
-          producer.publish(TOPICS.CONTRACTS, {
-            type: 'subscription.creation_failed',
-            tenantId: actor(ctx).tenantId,
-            payload: { orderId: order.id, quoteId: quote.id, error: err instanceof Error ? err.message : String(err) },
-          }).catch(() => undefined);
-        }
-
         return order;
       } catch (error) {
+        // Record the failed attempt only after the conversion transaction rolls back.
+        // No order exists to reference and the event must not leak provider errors.
+        if (subscriptionFailure) {
+          await emitCommercialEvent(ctx, {
+            topic: TOPICS.CONTRACTS, type: 'subscription.creation_failed',
+            aggregateType: 'quote', aggregateId: quoteId,
+            payload: { quoteId, correlationId: audit.correlationId, conversionRolledBack: true,
+              error: error instanceof BusinessRuleError ? 'Subscription validation failed' : 'Subscription creation unavailable' },
+          });
+        }
         // Only deterministic business denials survive a rolled-back conversion.
         // Transport failures and credit holds must leave the original key retryable.
         if (!(error instanceof BusinessRuleError)) throw error;
@@ -3470,7 +3483,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           }
           // Only commit the signature if the same approved quote is still current.
           // The new revision is also the prerequisite for CONVERT_TO_ORDER.
-          const updated = await prisma.$transaction(async tx => {
+          return prisma.$transaction(async tx => {
             await guardDealAcceptance(tx, quote);
             const accepted = await tx.quote.update({
               where: {
@@ -3484,7 +3497,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               status: 'ACCEPTED', reason: 'quote.signed', createdById: buyer.acceptedBy,
               snapshot: quoteRevisionSnapshot(accepted as unknown as Record<string, unknown>, { envelopeId, signature: { ...evidence, recipientEmail: existing.recipientEmail } }),
             } });
-            return tx.quoteESignEnvelope.update({
+            const updated = await tx.quoteESignEnvelope.update({
               where: { id: envelopeId, tenantId, quoteId: quote.id, status: existing.status },
               data: {
                 status: input.status,
@@ -3496,24 +3509,26 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
                 ] as Prisma.InputJsonValue,
               },
             });
+            const signedMeta = { ...meta, idempotencyKey: meta.idempotencyKey ?? `${envelopeId}.SIGNED` };
+            await emitCommercialEvent(ctx, {
+              type: 'quote.signed',
+              aggregateType: 'quote',
+              aggregateId: existing.quoteId,
+              payload: {
+                envelopeId: updated.id,
+                quoteId: existing.quoteId,
+                quoteNumber: quote.quoteNumber,
+                accountId: quote.accountId,
+                contactId: quote.contactId,
+                dealId: quote.dealId,
+                status: 'ACCEPTED',
+                declinedReason: updated.declinedReason,
+                metadata: transitionMetadata(signedMeta, transitionLedgerId),
+              },
+            }, tx);
+            await emitAcceptedQuote(tx, ctx, accepted, signedMeta, transitionLedgerId);
+            return updated;
           });
-          await emitCommercialEvent(ctx, {
-            type: 'quote.signed',
-            aggregateType: 'quote',
-            aggregateId: existing.quoteId,
-            payload: {
-              envelopeId: updated.id,
-              quoteId: existing.quoteId,
-              quoteNumber: quote.quoteNumber,
-              accountId: quote.accountId,
-              contactId: quote.contactId,
-              dealId: quote.dealId,
-              status: 'ACCEPTED',
-              declinedReason: updated.declinedReason,
-              metadata: transitionMetadata({ ...meta, idempotencyKey: meta.idempotencyKey ?? `${envelopeId}.SIGNED` }, transitionLedgerId),
-            },
-          });
-          return updated;
         });
       }
       if (!['SENT', 'VIEWED'].includes(existing.status)) throw new BusinessRuleError('Signature envelope is closed');

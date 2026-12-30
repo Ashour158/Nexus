@@ -9,6 +9,7 @@ const declaration = z.object({
   topics: z.array(z.string().regex(/^[\w.-]+$/)).nonempty(),
   version: z.literal(1),
   payload: z.enum(['envelope', 'typed']),
+  drainConsumer: z.string().regex(/^[a-z-]+-service$/).optional(),
   webhook: z.literal(true).optional(),
 }).strict();
 export const registry = z.array(declaration).nonempty().parse(

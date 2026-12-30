@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { apiClients } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 
 interface Duplicate {
@@ -35,18 +36,10 @@ export function DuplicateWarning({ email, phone, firstName, lastName, country, t
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setChecking(true);
-      const params = new URLSearchParams({ type });
-      for (const [key, value] of Object.entries({ email, phone, firstName, lastName, country })) {
-        if (value?.trim()) params.set(key, value.trim());
-      }
       try {
-        const response = await fetch('/api/crm/duplicates/check?' + params, {
-          signal: controller.signal, cache: 'no-store',
-          headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(tenantId && { 'x-tenant-id': tenantId }) },
-        });
-        if (!response.ok) throw new Error('Lookup unavailable');
-        const json = await response.json();
-        const rows: Duplicate[] = json.data?.duplicates ?? json.duplicates;
+        const {duplicates:rows} = await apiClients.crm.post<{duplicates:Duplicate[]}>(
+          '/duplicates/people', {type,email,phone,firstName,lastName,country}, {signal:controller.signal},
+        );
         if (!Array.isArray(rows)) throw new Error('Invalid response');
         if (!controller.signal.aborted) setDuplicates([...new Map(rows.map(row => [row.id, row])).values()]);
       } catch {

@@ -23,7 +23,7 @@ import {
 export interface ConsumerStartupOptions {
   /** The broker connect, called once up front and again on every retry. */
   connect: () => Promise<void>;
-  /** Subscribe and run. Called once, after the connect succeeds. */
+  /** Subscribe and run after connect. Failures retry serially until success or stop. */
   subscribeAndRun: () => Promise<void>;
   log?: StartupDeadlineLogger;
   deadlineMs?: number;
@@ -50,13 +50,13 @@ export interface ConsumerStartup {
 export async function startConsumerUnderDeadline(
   options: ConsumerStartupOptions
 ): Promise<ConsumerStartup> {
-  const broker = await connectWithDeadline({
+  const retryInitialDelayMs = options.retryInitialDelayMs ?? Number(process.env.KAFKA_CONNECT_RETRY_INITIAL_MS ?? 500);
+  const retryMaxDelayMs = options.retryMaxDelayMs ?? Number(process.env.KAFKA_CONNECT_RETRY_MAX_MS ?? 30_000);
+  const connection = await connectWithDeadline({
     connect: options.connect,
     deadlineMs: options.deadlineMs ?? Number(process.env.KAFKA_CONNECT_DEADLINE_MS ?? 5_000),
-    retryInitialDelayMs:
-      options.retryInitialDelayMs ?? Number(process.env.KAFKA_CONNECT_RETRY_INITIAL_MS ?? 500),
-    retryMaxDelayMs:
-      options.retryMaxDelayMs ?? Number(process.env.KAFKA_CONNECT_RETRY_MAX_MS ?? 30_000),
+    retryInitialDelayMs,
+    retryMaxDelayMs,
     label: 'kafka consumer',
     log: options.log,
     sleep: options.sleep,
@@ -65,18 +65,43 @@ export async function startConsumerUnderDeadline(
   let subscribed = false;
   let subscribeError: unknown;
 
-  void broker.whenConnected().then(async () => {
-    // stop() releases whenConnected as well, so a shutdown must not be read as
-    // a broker arriving and must not start a consumer that is being closed.
-    if (broker.state !== 'connected') return;
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const cap = Number.isFinite(retryMaxDelayMs) && retryMaxDelayMs > 0 ? retryMaxDelayMs : 30_000;
+  let delay = Math.min(cap, Number.isFinite(retryInitialDelayMs) && retryInitialDelayMs > 0 ? retryInitialDelayMs : 500);
+  // The shared connect handle deliberately stays connected after stop() once
+  // connected. The subscription owns a separate lifecycle and retry timer.
+  const broker: ConnectWithDeadlineHandle = {
+    get state() { return stopped ? 'stopped' : connection.state; },
+    get attempts() { return connection.attempts; },
+    whenConnected: () => connection.whenConnected(),
+    stop: () => {
+      stopped = true;
+      subscribed = false;
+      clearTimeout(retry);
+      connection.stop();
+    },
+  };
+
+  // A broker may accept the connection while topic leaders are still being
+  // elected. Retry only the subscription, never overlap or start a second run.
+  const subscribe = async (): Promise<void> => {
+    if (broker.state !== 'connected' || subscribed) return;
     try {
       await options.subscribeAndRun();
+      if (stopped) return;
       subscribed = true;
+      if (subscribeError) options.log?.info({}, 'audit-consumer subscription recovered');
     } catch (err) {
+      if (stopped) return;
       subscribeError = err;
-      options.log?.warn({ err }, 'audit-consumer connected but could not subscribe');
+      options.log?.warn({ err, nextRetryMs: delay }, 'audit-consumer subscription failed; retrying');
+      retry = setTimeout(() => { void subscribe(); }, delay);
+      retry.unref();
+      delay = Math.min(cap, delay * 2);
     }
-  });
+  };
+  void broker.whenConnected().then(subscribe);
 
   return {
     broker,

@@ -10,6 +10,7 @@ import {
 } from '@nexus/service-utils';
 import type { BillingPrisma } from '../prisma.js';
 import { billingCurrencies, preciseAmount, computeInvoiceBalance } from '../lib/billing-math.js';
+import { lockInvoice, reconcileDunning } from '../lib/settlement.js';
 
 const IdParamSchema = z.object({ id: z.string().cuid() });
 
@@ -121,7 +122,7 @@ export async function registerInvoicesRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           const invoice = await prisma.$transaction(async tx => {
-            await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "tenantId"=${jwt.tenantId} AND id=${id} FOR UPDATE`;
+            await lockInvoice(tx, jwt.tenantId, id);
             const existing = await tx.invoice.findFirst({
               where: { id, tenantId: jwt.tenantId, deletedAt: null }, include: { payments: true, creditNotes: true },
             });
@@ -130,7 +131,9 @@ export async function registerInvoicesRoutes(
                 existing.creditNotes.some(note => note.status === 'ISSUED')) {
               throw new BusinessRuleError('Cannot void a settled, credited or void invoice.');
             }
-            return tx.invoice.update({ where: { id, tenantId: jwt.tenantId }, data: { status: 'VOID' } });
+            const voided = await tx.invoice.update({ where: { id, tenantId: jwt.tenantId }, data: { status: 'VOID' } });
+            await reconcileDunning(tx, jwt.tenantId, existing.subscriptionId, new Date());
+            return voided;
           });
           return reply.send({ success: true, data: invoice });
         }

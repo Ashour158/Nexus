@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parsePattern,
   resolveScopeKey,
+  validNumberingFormat,
   renderCode,
   createCodingService,
   type AllocationContext,
@@ -222,5 +223,28 @@ describe('createCodingService previewCode', () => {
     const code = await service.previewCode(baseRule, { tenantId: 't' }, 99);
     const year = new Date().getFullYear();
     expect(code).toBe(`ACC-${year}-0099`);
+  });
+});
+
+describe('Filing reset dates',()=>{
+  const before=new Date('2026-12-31T23:59:59.900Z');
+  const after=new Date('2027-01-01T00:00:00.000Z');
+  const ctx={tenantId:'one'};
+  it('defines distinct UTC buckets and keeps the old key for a non-resetting sequence',()=>{
+    for(const resetPolicy of ['YEARLY','MONTHLY','DAILY']) {
+      const rule={sequenceScope:'TENANT',resetPolicy};
+      expect(resolveScopeKey(rule,ctx,before)).not.toEqual(resolveScopeKey(rule,ctx,after));
+      const tomorrow=new Date('2027-01-02T00:00:00.000Z');
+      expect(resolveScopeKey(rule,ctx,after)===resolveScopeKey(rule,ctx,tomorrow)).toBe(resetPolicy!=='DAILY');
+    }
+    expect(resolveScopeKey({sequenceScope:'TENANT',resetPolicy:'NEVER'},ctx,after)).toBe('one');
+    expect(resolveScopeKey({sequenceScope:'MONTH',resetPolicy:'MONTHLY'},ctx,after)).toBe('one:2027-01');
+  });
+  it('rejects invisible resets, unknown tokens and unbounded sequence padding',()=>{
+    const daily={sequenceScope:'TENANT',resetPolicy:'DAILY'};
+    for(const pattern of ['{YYYY}{MM}{SEQ}','{YYYY}{MM}{DD}','{YYYY}{MM}{DD}{SEQ:1000000000}','{YYYY}{MM}{DD}{UNKNOWN}{SEQ}']){
+      expect(validNumberingFormat({...daily,pattern})).toBe(false);
+    }
+    expect(validNumberingFormat({...daily,pattern:'{YYYY}{MM}{DD}{SEQ:6}'})).toBe(true);
   });
 });

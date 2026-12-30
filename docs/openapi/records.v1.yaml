@@ -21,6 +21,44 @@ x-nexus-prefixes:
   - /api/v1/records
 x-nexus-undocumented: []
 paths:
+  /api/v1/contacts/reference-labels:
+    get:
+      operationId: get_contact_reference_labels
+      summary: Resolve up to 100 visible contacts for linked records
+      description: Only visible name fields are included. Unknown, archived and inaccessible contacts are omitted.
+      tags: [records]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 4096
+            pattern: '^[a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+){0,99}$'
+      responses:
+        '200':
+          description: Contact labels for this caller and tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+        '403':
+          description: Missing contact read permission
+        '503':
+          description: Team membership or sharing rules could not be resolved
   /api/v1/contacts/{id}/visibility:
     get:
       operationId: check_contacts_visibility

@@ -54,6 +54,8 @@ model Subscription {
   pastDueSince       DateTime?
   dunningAttempts    Int       @default(0)
   lastDunningAt      DateTime?
+  preDunningStatus   String?
+  dunningExpiredAt   DateTime?
   cancelledAt        DateTime?
   stripeSubId        String?
   metadata           Json      @default("{}")
@@ -100,6 +102,7 @@ model Invoice {
   @@index([tenantId])
   @@index([tenantId, customerId])
   @@index([tenantId, financeInvoiceId])
+  @@index([tenantId, subscriptionId, dueDate])
   @@index([tenantId, status])
   @@unique([id, tenantId])
 }
@@ -113,6 +116,8 @@ model Payment {
   currency              String    @default("USD")
   method                String    @default("STRIPE")
   status                String    @default("PENDING")
+  reference             String?
+  idempotencyKey        String?
   stripePaymentIntentId String?
   metadata              Json      @default("{}")
   failedAt              DateTime?
@@ -123,6 +128,8 @@ model Payment {
   @@index([tenantId])
   @@index([tenantId, invoiceId])
   @@index([tenantId, status])
+  @@unique([tenantId, reference])
+  @@unique([tenantId, idempotencyKey])
   @@unique([id, tenantId])
 }
 

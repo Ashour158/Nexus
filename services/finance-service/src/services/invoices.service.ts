@@ -1,3 +1,5 @@
+import { lockDepositOrder, applyAdvances, decideAdvance, recordAdvance } from './service-advances.js';
+import { verifyServiceClearance, assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { postLockedCredit } from './invoice-credits.js';
 import { checkDocumentCurrency, precision, check, checkOrderAmounts } from '../lib/settlement-engine.js';
@@ -29,6 +31,38 @@ import { calculateWithholding, balances, taxScope, allocateWithholding } from '.
 import { withCreditGate } from '../use-cases/credit-gate.js';
 import { roundMoney as round } from '../lib/money.js';
 import { assertStatusUpdate, assertTransition } from '../lib/revenue-state.js';
+
+// Fulfillment can advance before the confirmation event reaches the relay.
+// Automation and manual drafting must agree on the current order state.
+export function canInvoiceOrder(status: string) {
+  return ['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(status);
+}
+
+// A foreign key alone does not establish that the customer owns this
+// subscription. Validate the binding both on intake and again on issuance.
+async function verifyInvoiceSource(
+  tx: Prisma.TransactionClient, tenantId: string,
+  source: { accountId: string; currency: string; subscriptionId?: string | null; contractId?: string | null },
+) {
+  const scope = { tenantId, accountId: source.accountId, currency: source.currency };
+  let contractId = source.contractId ?? null;
+  if (source.subscriptionId) {
+    const sub = await tx.subscription.findFirst({
+      where: { ...scope, id: source.subscriptionId, status: 'ACTIVE' },
+      select: { contractId: true },
+    });
+    if (!sub || (contractId && contractId !== sub.contractId)) {
+      throw new BusinessRuleError('Choose an active subscription for this customer, currency and contract.');
+    }
+    contractId = sub.contractId;
+  }
+  if (contractId && !await tx.contract.findFirst({
+    where: { ...scope, id: contractId, status: 'ACTIVE', deletedAt: null }, select: { id: true },
+  })) {
+    throw new BusinessRuleError('Choose an active contract for this customer and currency.');
+  }
+  return contractId;
+}
 
 type InvoiceListFilters = Omit<
   InvoiceListQuery,
@@ -132,7 +166,8 @@ export function summarizeInvoices(groups: Array<{
 }>): CurrencyBalance[] {
   const balances = new Map<string, CurrencyBalance>();
   for (const { currency, status, _sum } of groups) {
-    const balance = balances.get(currency) ?? { currency, outstanding: '0.00', collected: '0.00' };
+    const zero = new Decimal(0).toFixed(precision(currency));
+    const balance = balances.get(currency) ?? { currency, outstanding: zero, collected: zero };
     const net = new Decimal(_sum.total?.toString() ?? '0').minus(_sum.withholdingAmount?.toString() ?? 0).minus(_sum.creditedAmount?.toString() ?? 0);
     const paid = status === 'PAID' && _sum.paidAmount === null ? net : new Decimal(_sum.paidAmount?.toString() ?? '0');
     if (status !== 'DRAFT') {
@@ -174,6 +209,7 @@ export function createInvoicesService(
   }
 
   async function ensureVoidable(tx: Prisma.TransactionClient, invoice: Invoice) {
+    if (invoice.orderId && invoice.quoteId && await tx.serviceAdvance.count({where:{tenantId: invoice.tenantId,invoiceId: invoice.id,status:{ in:['PENDING','VERIFIED','REFUND_PENDING'] }}})) throw new BusinessRuleError('Cancel service deposits before voiding.');
     if (invoice.creditedAmount?.gt(0)) throw new BusinessRuleError('Reverse outstanding credits before voiding.');
     if (invoice.submissionState || invoice.clearedAt) throw new BusinessRuleError('Reconcile the tax submission before correcting this invoice.');
     if (invoice.status === 'PAID') throw new BusinessRuleError('Cannot void a paid invoice');
@@ -230,6 +266,18 @@ export function createInvoicesService(
   const inflightInvoiceByOrder = new Map<string, Promise<Invoice>>();
 
   return {
+    orderAdvance(tenantId:string,id:string,actor:string,command:Parameters<typeof recordAdvance>[4]) {
+      return prisma.$transaction(async tx => recordAdvance(tx,outbox,await lockDepositOrder(tx,tenantId,id),actor,command));
+    },
+    orderDecision(tenantId:string,id:string,actor:string,advanceId:string,command:Parameters<typeof decideAdvance>[5]) {
+      return prisma.$transaction(async tx => decideAdvance(tx,outbox,await lockDepositOrder(tx,tenantId,id),actor,advanceId,command));
+    },
+    recordAdvance(tenantId:string,id:string,actor:string,command:Parameters<typeof recordAdvance>[4]) {
+      return withInvoice(tenantId,id,(tx,invoice)=>recordAdvance(tx,outbox,invoice,actor,command));
+    },
+    decideAdvance(tenantId:string,id:string,actor:string,advanceId:string,command:Parameters<typeof decideAdvance>[5]) {
+      return withInvoice(tenantId,id,(tx,invoice)=>decideAdvance(tx,outbox,invoice,actor,advanceId,command));
+    },
     postCredit(tenantId: string, id: string, actor: string, command: Parameters<typeof postLockedCredit>[4]) {
       return withInvoice(tenantId, id, (tx, invoice) => postLockedCredit(tx, outbox, invoice, actor, command));
     },
@@ -287,13 +335,14 @@ export function createInvoicesService(
         tenantId, accountId: data.accountId, actorId, entityType: 'INVOICE', currency: data.currency,
         amount: totals.total.minus(wht.withholdingAmount.toString()).toFixed(precision(data.currency)),
       }, async tx => {
+        const contractId = await verifyInvoiceSource(tx, tenantId, data);
         const invoiceNumber = await generateInvoiceNumber(tx, tenantId);
         const invoice = await tx.invoice.create({
           data: {
             tenantId,
             accountId: data.accountId,
             subscriptionId: data.subscriptionId ?? null,
-            contractId: data.contractId ?? null,
+            contractId,
             invoiceNumber,
             status: 'DRAFT',
             currency: data.currency,
@@ -355,12 +404,12 @@ export function createInvoicesService(
         });
         if (existing) return existing;
 
-        if (!['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(order.status)) {
+        if (!canInvoiceOrder(order.status)) {
           throw new BusinessRuleError('Order must be confirmed before invoicing');
         }
         const { ratePercent, ...wht } = await calculateWithholding(prisma, tenantId, order.customFields, order.subtotal, order.discountAmount, order.currency);
-        const source = order.quoteId && !opts.dueDate
-          ? await prisma.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { paymentTerms: true } })
+        const source = order.quoteId
+          ? await prisma.quote.findFirst({ where: { tenantId, id: order.quoteId }, select: { paymentTerms: true, serviceEstimate: true } })
           : null;
         const terms = source?.paymentTerms?.trim().toUpperCase();
         const days = terms === 'PREPAID' ? 0 : /^NET_\d{1,3}$/.test(terms ?? '') ? Number(terms?.slice(4)) : null;
@@ -371,9 +420,11 @@ export function createInvoicesService(
         }, async tx => {
           await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE id = ${orderId} AND "tenantId" = ${tenantId} FOR UPDATE`;
           const current = await tx.salesOrder.findFirst({ where: { id: orderId, tenantId, updatedAt: order.updatedAt } });
-          if (!current || !['CONFIRMED', 'FULFILLING', 'FULFILLED', 'CLOSED'].includes(current.status)) {
+          if (!current || !canInvoiceOrder(current.status)) {
             throw new BusinessRuleError('The order changed. Refresh it before invoicing.');
           }
+          assertServiceBilling(current, source?.serviceEstimate);
+          if (source?.serviceEstimate) await reconcileServiceDelivery(tx, current);
           if (await tx.paymentSchedule.findFirst({
             where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
           })) throw new BusinessRuleError('Use the payment schedule to invoice this order.');
@@ -406,6 +457,14 @@ export function createInvoicesService(
               } as Prisma.InputJsonValue,
             },
           });
+          if (source?.serviceEstimate) {
+            const where = {tenantId,orderId,invoiceId:null,status:{in:['PENDING','VERIFIED','REFUND_PENDING']}};
+            const deposits = await tx.serviceAdvance.findMany({where});
+            if (deposits.some(d=>d.status !== 'VERIFIED' || d.currency !== invoice.currency) ||
+                deposits.reduce((sum,d)=>sum.plus(d.amount.toString()),new Decimal(0)).gt(balances(invoice).outstandingAmount))
+              throw new BusinessRuleError('Resolve outstanding service deposits before invoicing.');
+            await tx.serviceAdvance.updateMany({where:{tenantId,orderId,invoiceId:null,status:'VERIFIED'},data:{invoiceId:invoice.id}});
+          }
           inserted = true;
           return createdEvent(tx, invoice);
         });
@@ -513,6 +572,26 @@ export function createInvoicesService(
             existing.total.toString() !== snapshot.total.toString() || existing.orderId !== snapshot.orderId) {
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
+        await verifyInvoiceSource(tx, tenantId, existing);
+        let applyDeposits = false;
+        if (existing.quoteId) {
+          const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });
+          if (release) {
+            if (!existing.orderId || existing.orderId !== release.orderId || existing.accountId !== release.accountId) {
+              throw new BusinessRuleError('Review the approved service order before issuing.');
+            }
+            await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${existing.orderId} FOR UPDATE`;
+            const order = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id: existing.orderId } });
+            assertServiceBilling(order, release);
+            await verifyServiceClearance(release);
+            applyDeposits = true;
+            await reconcileServiceDelivery(tx, order);
+            check(order.accountId === existing.accountId && order.currency === existing.currency &&
+              order.total.eq(existing.total) && order.taxAmount.eq(existing.taxAmount) &&
+              order.subtotal.eq(existing.subtotal) && order.discountAmount.eq(existing.discountAmount),
+              'Service invoice differs from the approved order.');
+          }
+        }
         assertTransition('invoice', existing.status, 'SENT');
         if (existing.submissionState && existing.submissionState !== 'CLEARED') {
           throw new BusinessRuleError('Reconcile tax clearance before sending the invoice.');
@@ -529,7 +608,7 @@ export function createInvoicesService(
           payload: { invoiceId: id, accountId: updated.accountId, currency: updated.currency, total: new Decimal(amount).toNumber(),
             issuedAt: issuedAt.toISOString(), sentAt: sentAt.toISOString() },
         });
-        return updated;
+        return applyDeposits ? applyAdvances(tx,outbox,updated) : updated;
       });
     },
 

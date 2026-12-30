@@ -119,7 +119,8 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
         data.lastEvaluatedAt = null;
       }
       if (Object.keys(data).length === 0) return existing;
-      return prisma.segment.update({ where: { id: existing.id }, data: data as any });
+      return prisma.segment.update({ where: { id: existing.id, tenantId, deletedAt: null },
+        data: { ...data, updatedAt: new Date(Math.max(now().getTime(), existing.updatedAt.getTime()+1)) } as any });
     },
 
     async softDelete(tenantId: string, id: string) {
@@ -150,6 +151,7 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
 
     async evaluate(tenantId: string, id: string) {
       const segment = await load(tenantId, id);
+      if (segment.status === 'ARCHIVED') throw new BusinessRuleError('Restore the segment before evaluating it.');
       const definition = segment.definition as unknown as SegmentDefinition;
       const startedAt = now();
       const evaluation = await prisma.segmentEvaluation.create({
@@ -166,71 +168,55 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
         const matched = candidates.filter((record) => matchesDefinition(record, definition));
         const matchedIds = matched.map((record) => String(record.id));
 
-        const existing = await prisma.segmentMember.findMany({
-          where: { tenantId, segmentId: segment.id },
-          select: { id: true, entityId: true },
-        });
-        const visible = new Set(candidates.map(record => String(record.id)));
-        if (existing.some(member => !visible.has(member.entityId))) {
-          throw new BusinessRuleError('Membership was preserved. Ask an administrator with access to the entire audience to evaluate this segment.');
-        }
-        const existingIds = new Set(existing.map((m) => m.entityId));
-
-        let added = 0;
-        for (const record of matched) {
-          const entityId = String(record.id);
-          if (existingIds.has(entityId)) {
-            await prisma.segmentMember.update({
-              where: { tenantId_segmentId_entityId: { tenantId, segmentId: segment.id, entityId } },
-              data: { lastSeenAt: now(), snapshot: snapshotOf(record) as any },
-            });
-          } else {
-            await prisma.segmentMember.create({
-              data: {
-                tenantId,
-                segmentId: segment.id,
-                entityId,
-                module: definition.module.toUpperCase() as any,
-                snapshot: snapshotOf(record) as any,
-              },
-            });
-            added += 1;
+        // Read remote candidates outside the transaction. Publish the membership,
+        // count and evaluation marker as one revision, or none of them.
+        return await prisma.$transaction(async tx => {
+          const finishedAt = new Date(Math.max(now().getTime(), segment.updatedAt.getTime() + 1,
+            (segment.lastEvaluatedAt?.getTime() ?? 0) + 1));
+          const claim = await tx.segment.updateMany({
+            where: { tenantId, id, updatedAt: segment.updatedAt, deletedAt: null, status: segment.status },
+            data: { lastEvaluatedAt: finishedAt, updatedAt: finishedAt, lastMemberCount: matched.length, status: 'ACTIVE' },
+          });
+          if (claim.count !== 1) throw new BusinessRuleError('The audience changed. Reload the segment and evaluate again.');
+          const existing = await tx.segmentMember.findMany({ where: { tenantId, segmentId: id } });
+          const visible = new Set(candidates.map(record => String(record.id)));
+          if (existing.some(member => member.module === segment.module && !visible.has(member.entityId))) {
+            throw new BusinessRuleError('Membership was preserved. Ask an administrator with access to the entire audience to evaluate this segment.');
           }
-        }
+          const previous = new Map(existing.filter(row => row.module === segment.module).map(row => [row.entityId, row.addedAt]));
+          const retained = matchedIds.filter(entityId => previous.has(entityId)).length;
+          const added = matched.length - retained;
+          const removed = existing.length - retained;
+          if (existing.length) await tx.segmentMember.deleteMany({ where: { tenantId, segmentId: id } });
+          if (matched.length) await tx.segmentMember.createMany({
+            data: matched.map(record => ({
+              tenantId, segmentId: id, module: segment.module, entityId: String(record.id),
+              snapshot: snapshotOf(record) as any, lastSeenAt: finishedAt,
+              addedAt: previous.get(String(record.id)) ?? finishedAt,
+            })),
+          });
+          await tx.segmentEvaluation.update({
+            where: { id: evaluation.id },
+            data: {
+              status: 'SUCCESS',
+              candidates: candidates.length,
+              matched: matched.length,
+              added,
+              removed,
+              finishedAt,
+              durationMs: finishedAt.getTime() - startedAt.getTime(),
+            },
+          });
 
-        const stale = existing.filter((m) => !matchedIds.includes(m.entityId)).map((m) => m.id);
-        let removed = 0;
-        if (stale.length > 0) {
-          const result = await prisma.segmentMember.deleteMany({ where: { tenantId, segmentId: segment.id, id: { in: stale } } });
-          removed = result.count;
-        }
-
-        const finishedAt = now();
-        await prisma.segment.update({
-          where: { id: segment.id },
-          data: { lastEvaluatedAt: finishedAt, lastMemberCount: matched.length, status: 'ACTIVE' as any },
-        });
-        await prisma.segmentEvaluation.update({
-          where: { id: evaluation.id },
-          data: {
-            status: 'SUCCESS',
+          return {
+            evaluationId: evaluation.id,
             candidates: candidates.length,
             matched: matched.length,
             added,
             removed,
-            finishedAt,
-            durationMs: finishedAt.getTime() - startedAt.getTime(),
-          },
+            description: describeDefinition(definition),
+          };
         });
-
-        return {
-          evaluationId: evaluation.id,
-          candidates: candidates.length,
-          matched: matched.length,
-          added,
-          removed,
-          description: describeDefinition(definition),
-        };
       } catch (error) {
         const finishedAt = now();
         await prisma.segmentEvaluation.update({
@@ -248,6 +234,9 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
 
     async members(tenantId: string, id: string, page: number, limit: number) {
       const segment = await load(tenantId, id);
+      if (!segment.lastEvaluatedAt || segment.status !== 'ACTIVE') {
+        return { items: [], pagination: { page, limit, total: 0, totalPages: 0 } };
+      }
       const module = (segment.definition as unknown as SegmentDefinition).module;
       const visible = new Map((await deps.records.list(tenantId, module, true)).map(row => [String(row.id), row]));
       const where = { tenantId, segmentId: id, entityId: { in: [...visible.keys()] } };
@@ -279,10 +268,14 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
     async attachToCampaign(tenantId: string, campaignId: string, segmentId: string) {
       const campaign = await prisma.campaign.findFirst({ where: { tenantId, id: campaignId, deletedAt: null } });
       if (!campaign) throw new NotFoundError('Campaign');
-      await load(tenantId, segmentId);
+      const segment = await load(tenantId, segmentId);
       const members = await prisma.segmentMember.findMany({ where: { tenantId, segmentId } });
       if (members.length === 0) {
         throw new BusinessRuleError('This segment has no members yet. Evaluate it before attaching it to a campaign.');
+      }
+      if (segment.status !== 'ACTIVE' || !segment.lastEvaluatedAt || members.length !== segment.lastMemberCount ||
+          members.some(row => row.module !== segment.module)) {
+        throw new BusinessRuleError('Evaluate the current audience before attaching it to a campaign.');
       }
       const module = members[0].module;
       if (module !== 'CONTACT' && module !== 'LEAD') {
@@ -302,7 +295,7 @@ export function createSegmentsService(prisma: CampaignPrisma, deps: SegmentsDeps
       });
       const withEmail = rows.filter((r) => r.email.length > 0);
       const skippedNoEmail = rows.length - withEmail.length;
-      const result = await deps.addMembers(tenantId, campaignId, withEmail);
+      const result = await deps.addMembers(tenantId, campaignId, withEmail, { id: segmentId, updatedAt: segment.updatedAt });
       if ('error' in result) throw new BusinessRuleError('Choose an editable campaign.');
       return { attached: result.added, alreadyPresent: withEmail.length - result.added, skippedNoEmail, segmentSize: members.length };
     },

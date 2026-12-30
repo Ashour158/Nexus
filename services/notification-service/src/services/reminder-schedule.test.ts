@@ -57,6 +57,13 @@ it.skipIf(!url)('delivers once across concurrent scans, respects cancellations a
       expect(await db.notification.count({ where: { tenantId } })).toBe(1);
       const at = new Date(revised.dueAt);
       await Promise.all([scanTenant(deps, tenantId, at), scanTenant(deps, tenantId, at)]);
+      // The first send committed, but the relay missed its broker ACK. Both
+      // consumer groups may receive the original revision again after delivery.
+      const where = { tenantId, source: 'Activity', sourceId: callback.sourceId, reminderKey: 'TASK_DUE' };
+      const sent = await db.reminderSchedule.findFirstOrThrow({ where });
+      expect(sent.lastSentAt).toEqual(at);
+      await Promise.all([acceptSchedule(db, tenantId, revised), acceptSchedule(db, tenantId, revised)]);
+      expect(await db.reminderSchedule.findMany({ where })).toEqual([sent]);
       await scanTenant(deps, tenantId, at);
       expect(await db.notification.count({ where: { tenantId } })).toBe(2);
 

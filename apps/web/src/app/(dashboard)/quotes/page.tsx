@@ -36,8 +36,9 @@ import {
   useVoidQuote,
   type Quote,
 } from '@/hooks/use-quotes';
-import { useAccounts } from '@/hooks/use-accounts';
-import { useContacts } from '@/hooks/use-contacts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { CustomerLabel } from '@/components/finance/customer-label';
+import { memberLabel } from '@/lib/member-label';
 import { useUsers } from '@/hooks/use-users';
 import { formatCurrency, formatDate } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth.store';
@@ -50,7 +51,18 @@ function AuthorizedQuotesPage(): JSX.Element {
   const uiLabel = useWorkspaceLabel();
   const { prompt, PromptDialog } = usePrompt();
   const [status, setStatus] = useState<Quote['status'] | ''>('');
-  const [ownerId, setOwnerId] = useState('');
+  const [ownerId, selectOwner] = useState('');
+  const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
+  const ownerKey = tenant && viewer ? 'quotes-owner:' + tenant + ':' + viewer : '';
+  const setOwnerId = (id: string) => {
+    selectOwner(id);
+    if (!ownerKey) return;
+    try {
+      if (id) sessionStorage.setItem(ownerKey, id);
+      else sessionStorage.removeItem(ownerKey);
+    } catch { /* Keep filtering available when browser storage is disabled. */ }
+  };
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
@@ -84,27 +96,18 @@ function AuthorizedQuotesPage(): JSX.Element {
 
   // Resolve linked account / contact / owner names so the table reads clearly
   // instead of showing truncated ids (finance quotes only carry ids).
-  const accountsQuery = useAccounts({ limit: 100 });
-  const contactsQuery = useContacts({ limit: 100 });
+  const accounts = useCustomerLabels('accounts', rows.map(q => q.accountId));
+  const contacts = useCustomerLabels('contacts', rows.map(q => q.contactId));
   const usersQuery = useUsers({ limit: 100 });
-  const accountName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const a of accountsQuery.data?.data ?? []) m.set(a.id, a.name);
-    return m;
-  }, [accountsQuery.data]);
-  const contactName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const c of contactsQuery.data?.data ?? []) m.set(c.id, `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim());
-    return m;
-  }, [contactsQuery.data]);
+  const owners = usersQuery.isError ? undefined : usersQuery.data?.data;
   const ownerName = useMemo(() => {
     const m = new Map<string, string>();
-    for (const u of usersQuery.data?.data ?? []) {
+    for (const u of owners ?? []) {
       const r = u as { id: string; name?: string; firstName?: string; lastName?: string; email?: string };
       m.set(r.id, r.name || `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim() || r.email || 'Unavailable');
     }
     return m;
-  }, [usersQuery.data]);
+  }, [owners]);
 
   // Page-local status counts for the header metrics. Cheap enough (<=25 rows)
   // that memoizing would only add a dependency on a freshly-built array.
@@ -120,8 +123,11 @@ function AuthorizedQuotesPage(): JSX.Element {
   );
 
   useEffect(() => {
+    try {
+      selectOwner(ownerKey ? sessionStorage.getItem(ownerKey) || '' : '');
+    } catch { selectOwner(''); }
     setIsHydrated(true);
-  }, []);
+  }, [ownerKey]);
 
   if (accessDenied(query.error)) return <FinanceDenied action="view quotes" />;
   if (!isHydrated) {
@@ -164,6 +170,7 @@ function AuthorizedQuotesPage(): JSX.Element {
                 setPage(1);
               }}
             />
+            <Link className="self-center text-sm text-primary underline" href="/discount-requests">{uiLabel("Discount Requests")}</Link>
             {hasPermission('quotes:update') && <Link className="self-center text-sm text-primary underline" href="/settings/quote-automation#templates">{uiLabel("Quote templates")}</Link>}
             {canUseStandaloneQuoteBuilder && <Link className="self-center text-sm text-primary underline" href="/rfqs">{uiLabel("Start from RFQ")}</Link>}
             {canUseStandaloneQuoteBuilder ? (
@@ -216,8 +223,19 @@ function AuthorizedQuotesPage(): JSX.Element {
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-            <span>{uiLabel("Owner ID")}</span>
-            <Input value={ownerId} onChange={(e) => setOwnerId(e.target.value)} placeholder="cuid..." />
+            <span>{uiLabel("Owner")}</span>
+            <select aria-label={uiLabel("Filter by owner")} value={ownerId}
+              className="h-10 w-full min-w-0 rounded-lg border border-outline-variant bg-surface px-2"
+              onChange={e => { setOwnerId(e.target.value); setPage(1); }}>
+              <option value="">{uiLabel("All owners")}</option>
+              {ownerId && !ownerName.has(ownerId) && <option value={ownerId}>{uiLabel("Unavailable")}</option>}
+              {owners?.map(u => (
+                <option key={u.id} value={u.id}>
+                  {memberLabel(u)}
+                </option>
+              ))}
+            </select>
+            {usersQuery.isError && <span role="alert">Owner directory unavailable.</span>}
           </label>
 
           <label className="space-y-1 text-xs font-bold uppercase tracking-wider text-on-surface-variant">
@@ -273,18 +291,10 @@ function AuthorizedQuotesPage(): JSX.Element {
                     </Link>
                   </td>
                   <td className="px-3 py-2">
-                    {q.accountId ? (
-                      <Link href={`/accounts/${q.accountId}`} className="font-semibold text-primary hover:underline">
-                        {accountName.get(q.accountId) || 'Unavailable'}
-                      </Link>
-                    ) : '—'}
+                    <CustomerLabel collection="accounts" labels={accounts} id={q.accountId} />
                   </td>
                   <td className="px-3 py-2">
-                    {(q as { contactId?: string }).contactId ? (
-                      <Link href={`/contacts/${(q as { contactId?: string }).contactId}`} className="font-semibold text-primary hover:underline">
-                        {contactName.get((q as { contactId: string }).contactId) || 'Unavailable'}
-                      </Link>
-                    ) : <span className="text-on-surface-variant">—</span>}
+                    <CustomerLabel collection="contacts" labels={contacts} id={q.contactId} />
                   </td>
                   <td className="px-3 py-2">
                     <StatusPill status={q.status} />

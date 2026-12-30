@@ -1,3 +1,7 @@
+import { verifyBeforeService } from './service-estimates.js';
+import { enqueueAsset } from '../workers/desk-assets.worker.js';
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { withCreditGate } from '../use-cases/credit-gate.js';
 import { processOrderMilestones } from './payment-schedules.service.js';
 // ─── B1: Sales-Order fulfillment / delivery status ─────────────────────────
@@ -16,7 +20,23 @@ import type { FinancePrisma } from '../prisma.js';
 
 export type OrderFulfillmentStatus = 'PENDING' | 'PARTIAL' | 'FULFILLED' | 'CANCELLED';
 
+const unitText = z.string().trim().min(1).max(120);
+export const deliveryUnits = z.array(z.object({
+  lineId: unitText,
+  manufacturer: unitText.toUpperCase(),
+  serialNumber: unitText.toUpperCase(),
+  site: z.string().trim().min(1).max(240),
+  warrantyUntil: z.string().datetime().optional(),
+  maintenanceIntervalDays: z.number().int().min(1).max(3650).optional(),
+}).strict()).min(1).max(500);
+
+export const unitRetirement = z.object({
+  reason: z.string().trim().min(3).max(250),
+  replacementSerial: unitText.toUpperCase().optional(),
+}).strict();
+
 export type CreateFulfillmentInput = {
+  units?: z.infer<typeof deliveryUnits>;
   deliveredQtyByLine: Record<string, number>;
   status?: OrderFulfillmentStatus;
   deliveredAt?: string;
@@ -145,8 +165,39 @@ export function computeProgress(
   };
 }
 
+function manifest(input: CreateFulfillmentInput, order: OrderRow, delivered: Record<string, number>) {
+  if (!input.units) return null;
+  if (input.status === 'PENDING' || input.status === 'CANCELLED') {
+    throw new BusinessRuleError('Serialized units require a completed delivery.');
+  }
+  const parsed = deliveryUnits.safeParse(input.units);
+  if (!parsed.success) throw new ValidationError('Check each serial, manufacturer and site.', parsed.error.flatten());
+  const lines = Array.isArray(order.lineItems) ? order.lineItems.map(asRecord) : [];
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  const units = parsed.data.map(unit => {
+    const key = JSON.stringify([unit.manufacturer, unit.serialNumber]);
+    if (seen.has(key)) throw new BusinessRuleError('A serial number was entered twice for the same manufacturer.');
+    seen.add(key);
+    const matches = lines.filter((line, index) => lineKey(line, index) === unit.lineId);
+    if (matches.length !== 1) throw new BusinessRuleError('Choose one unambiguous line on this order.');
+    counts.set(unit.lineId, (counts.get(unit.lineId) ?? 0) + 1);
+    return { ...unit, productId: matches[0].productId == null ? null : String(matches[0].productId) };
+  });
+  for (const [key, count] of counts) {
+    if (count !== delivered[key]) throw new BusinessRuleError('Enter exactly one serial per delivered unit on a serialized line.');
+  }
+  // A repeated batch can arrive in a different order. Its identity excludes server timestamps.
+  const acceptanceKey = createHash('sha256').update(JSON.stringify({
+    units: units.map(u => JSON.stringify(u)).sort(), quantities: Object.entries(delivered).sort(),
+    deliveredAt: input.deliveredAt, reference: input.reference, carrier: input.carrier,
+    trackingNumber: input.trackingNumber, notes: input.notes,
+  })).digest('hex');
+  return { units, acceptanceKey };
+}
+
 export function createFulfillmentService(prisma: FinancePrisma, _producer: NexusProducer) {
-  async function emit(ctx: EngineContext, type: string, aggregateId: string, payload: Record<string, unknown>) {
+  async function emit(ctx: EngineContext, type: string, aggregateId: string, payload: Record<string, unknown>, tx: Prisma.TransactionClient) {
     const tenantId = actor(ctx).tenantId;
     const eventPayload = {
       type,
@@ -155,7 +206,7 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       actorId: actor(ctx).userId,
       ...payload,
     };
-    await prisma.outboxMessage.create({
+    await tx.outboxMessage.create({
       data: {
         topic: TOPICS.QUOTES,
         key: aggregateId,
@@ -194,30 +245,44 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
    * Only orders that are already CONFIRMED/FULFILLING are advanced; DRAFT/
    * terminal orders are left untouched.
    */
-  async function writeFulfillment(ctx: EngineContext, order: OrderRow, write: (tx: Prisma.TransactionClient) => Promise<OrderFulfillment>) {
+  async function writeFulfillment(ctx: EngineContext, order: OrderRow,
+    write: (tx: Prisma.TransactionClient, current: OrderRow) => Promise<OrderFulfillment>,
+    operation: 'create' | 'update', acceptanceKey?: string, checkCoverage = true) {
     const tenantId = actor(ctx).tenantId;
-    const saved = await withCreditGate(prisma, {
+    return withCreditGate(prisma, {
       tenantId, accountId: order.accountId, actorId: actor(ctx).userId, entityType: 'ORDER',
       entityId: order.id, currency: order.currency, amount: '0', retainOrder: true,
     }, async tx => {
       await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
       const current = await tx.salesOrder.findFirst({ where: { tenantId, id: order.id } });
-      if (!current || !['CONFIRMED', 'FULFILLING'].includes(current.status)) {
+      if (!current || current.accountId !== order.accountId) throw new BusinessRuleError('Order changed. Please refresh.');
+      if (acceptanceKey) {
+        const prior = await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, acceptanceKey }, include: { units: true } });
+        if (prior) {
+          const rows = await tx.orderFulfillment.findMany({ where: { tenantId, orderId: order.id } });
+          return { fulfillment: prior, progress: computeProgress(current, rows, await invoicedTotalFor(tenantId, order.id, tx)) };
+        }
+      }
+      if (!['CONFIRMED', 'FULFILLING'].includes(current.status)) {
         throw new BusinessRuleError('Only confirmed orders with remaining deliveries may be fulfilled.');
       }
-      const fulfillment = await write(tx);
-      const result = await reconcileOrderStatus(tx, ctx, order);
+      if (checkCoverage) await verifyBeforeService(tx,current);
+      const fulfillment = await write(tx, current);
+      const result = await reconcileOrderStatus(tx, ctx, current);
+      const { progress, nextStatus } = result;
+      const ids = { orderId: current.id, orderNumber: current.orderNumber, accountId: current.accountId };
+      if (nextStatus !== current.status) {
+        await emit(ctx, 'order.fulfillment.progressed', current.id, {
+          ...ids, previousStatus: current.status, status: nextStatus,
+          percentDelivered: progress.percentDelivered, percentBilled: progress.percentBilled,
+        }, tx);
+      }
+      const event = { ...ids, fulfillmentId: fulfillment.id, status: fulfillment.status,
+        percentDelivered: progress.percentDelivered, percentBilled: progress.percentBilled };
+      if (operation === 'create') await emit(ctx, 'order.fulfillment.created', current.id, event, tx);
+      else await emit(ctx, 'order.fulfillment.updated', current.id, event, tx);
       return { fulfillment, ...result };
     });
-    const { progress, nextStatus } = saved;
-    if (nextStatus !== order.status) {
-      await emit(ctx, 'order.fulfillment.progressed', order.id, {
-        orderId: order.id, orderNumber: order.orderNumber, accountId: order.accountId,
-        previousStatus: order.status, status: nextStatus,
-        percentDelivered: progress.percentDelivered, percentBilled: progress.percentBilled,
-      });
-    }
-    return saved;
   }
 
   async function reconcileOrderStatus(tx: Prisma.TransactionClient, ctx: EngineContext, order: OrderRow) {
@@ -265,6 +330,9 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       const [fulfillments, invoiced] = await Promise.all([
         prisma.orderFulfillment.findMany({
           where: { tenantId, orderId },
+          include: { units: { include: { dispatches: {
+            select: { status: true, action: true, sentAt: true }, orderBy: { createdAt: 'desc' },
+          } } } },
           orderBy: { createdAt: 'desc' },
         }),
         invoicedTotalFor(tenantId, orderId),
@@ -295,30 +363,92 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
         });
       }
 
-      const { fulfillment, progress } = await writeFulfillment(ctx, order, tx => tx.orderFulfillment.create({
-        data: {
-          tenantId,
-          orderId,
-          status: (input.status ?? 'PARTIAL') as never,
-          deliveredQtyByLine: delivered as Prisma.InputJsonValue,
-          reference: input.reference ?? null,
-          carrier: input.carrier ?? null,
-          trackingNumber: input.trackingNumber ?? null,
-          notes: input.notes ?? null,
-          deliveredAt: input.deliveredAt ? new Date(input.deliveredAt) : ctx.now,
-          createdById: actor(ctx).userId,
-        },
-      }));
-      await emit(ctx, 'order.fulfillment.created', orderId, {
-        orderId,
-        orderNumber: order.orderNumber,
-        accountId: order.accountId,
-        fulfillmentId: fulfillment.id,
-        status: fulfillment.status,
-        percentDelivered: progress.percentDelivered,
-        percentBilled: progress.percentBilled,
+      const batch = manifest(input, order, delivered);
+      const acceptedAt = input.deliveredAt ? new Date(input.deliveredAt) : ctx.now;
+      if (batch && (!Number.isFinite(acceptedAt.getTime()) || acceptedAt > ctx.now)) {
+        throw new BusinessRuleError('Unit acceptance cannot be in the future.');
+      }
+      if (batch?.units.some(unit => unit.warrantyUntil && new Date(unit.warrantyUntil) <= acceptedAt)) {
+        throw new BusinessRuleError('Warranty end must be after acceptance.');
+      }
+      const { fulfillment, progress } = await writeFulfillment(ctx, order, async (tx, current) => {
+        if (batch && manifest(input, current, delivered)?.acceptanceKey !== batch.acceptanceKey) {
+          throw new BusinessRuleError('Order lines changed. Please refresh.');
+        }
+        const saved = await tx.orderFulfillment.create({
+          data: {
+            tenantId,
+            orderId,
+            acceptanceKey: batch?.acceptanceKey,
+            units: batch ? { create: batch.units.map(unit => ({ ...unit, acceptedAt, acceptedById: actor(ctx).userId })) } : undefined,
+            status: (input.status ?? 'PARTIAL') as never,
+            deliveredQtyByLine: delivered as Prisma.InputJsonValue,
+            reference: input.reference ?? null,
+            carrier: input.carrier ?? null,
+            trackingNumber: input.trackingNumber ?? null,
+            notes: input.notes ?? null,
+            deliveredAt: input.deliveredAt ? new Date(input.deliveredAt) : ctx.now,
+            createdById: actor(ctx).userId,
+          },
+          include: { units: true },
+        });
+        for (const unit of saved.units) {
+          await enqueueAsset(tx, { tenantId, accountId: current.accountId, actorId: actor(ctx).userId,
+            orderId, unitId: unit.id, action: 'ACCEPTED' });
+          await emit(ctx, 'order.units.accepted', orderId, {
+            orderId, fulfillmentId: saved.id, accountId: current.accountId, unitId: unit.id,
+            lineId: unit.lineId, productId: unit.productId, manufacturer: unit.manufacturer,
+            serialNumber: unit.serialNumber, site: unit.site, acceptedAt: acceptedAt.toISOString(),
+          }, tx);
+        }
+        return saved;
+      }, 'create', batch?.acceptanceKey, input.status !== 'CANCELLED').catch((error: unknown) => {
+        if (batch && (error as { code?: string }).code === 'P2002') {
+          throw new BusinessRuleError('A serial is already registered for this manufacturer.');
+        }
+        throw error;
       });
       return { fulfillment, ...progress };
+    },
+
+    // Retirement is custody evidence only. Credits, invoice adjustments and
+    // payments continue through the existing finance approval paths.
+    async retireUnit(ctx: EngineContext, orderId: string, unitId: string, input: z.infer<typeof unitRetirement>) {
+      const { tenantId, userId: actorId } = actor(ctx);
+      const { reason, replacementSerial } = unitRetirement.parse(input);
+      return prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${orderId} FOR UPDATE`;
+        const order = await tx.salesOrder.findFirst({ where: { tenantId, id: orderId } });
+        const unit = await tx.deliveredUnit.findFirst({
+          where: { tenantId, id: unitId, fulfillment: { tenantId, orderId } },
+        });
+        if (!unit || !order) throw new NotFoundError('DeliveredUnit', unitId);
+        if (unit.retiredAt) {
+          const replacement = await tx.deliveredUnit.findFirst({ where: { tenantId, replacesUnitId: unitId } });
+          if (unit.retirementReason !== reason || unit.retiredById !== actorId || replacement?.serialNumber !== replacementSerial) {
+            throw new BusinessRuleError('This unit has already been returned or replaced.');
+          }
+          return { unitId, replacementId: replacement?.id, replay: true };
+        }
+        if (ctx.now < unit.acceptedAt) throw new BusinessRuleError('Return must follow acceptance.');
+        const previous = await tx.deskUnitDispatch.findFirst({
+          where: { tenantId, unitId, action: { in: ['ACCEPTED', 'SWAPPED'] } },
+        });
+        await tx.deliveredUnit.update({ where: { tenantId, id: unitId },
+          data: { retiredAt: ctx.now, retiredById: actorId, retirementReason: reason } });
+        const replacement = replacementSerial ? await tx.deliveredUnit.create({ data: {
+          tenantId, fulfillmentId: unit.fulfillmentId, lineId: unit.lineId, productId: unit.productId,
+          manufacturer: unit.manufacturer, serialNumber: replacementSerial, site: unit.site, acceptedAt: ctx.now,
+          acceptedById: actorId, replacesUnitId: unitId, warrantyUntil: unit.warrantyUntil,
+          maintenanceIntervalDays: unit.maintenanceIntervalDays,
+        } }) : null;
+        await enqueueAsset(tx, { tenantId, accountId: order.accountId, actorId, orderId,
+          unitId: replacement?.id ?? unitId, action: replacement ? 'SWAPPED' : 'RETURNED' }, previous);
+        return { unitId, replacementId: replacement?.id, replay: false };
+      }).catch((error: unknown) => {
+        if ((error as { code?: string }).code === 'P2002') throw new BusinessRuleError('Replacement serial already registered.');
+        throw error;
+      });
     },
 
     async updateFulfillment(ctx: EngineContext, fulfillmentId: string, input: UpdateFulfillmentInput) {
@@ -340,17 +470,12 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       if (input.notes !== undefined) update.notes = input.notes;
 
       const order = await loadOrder(tenantId, existing.orderId);
+      if (existing.acceptanceKey && (input.deliveredQtyByLine || input.status || input.deliveredAt !== undefined)) {
+        throw new BusinessRuleError('Accepted serialized quantities, status and dates cannot be rewritten.');
+      }
       const { fulfillment, progress } = await writeFulfillment(ctx, order, tx =>
-        tx.orderFulfillment.update({ where: { id: existing.id, tenantId }, data: update }));
-      await emit(ctx, 'order.fulfillment.updated', order.id, {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        accountId: order.accountId,
-        fulfillmentId: fulfillment.id,
-        status: fulfillment.status,
-        percentDelivered: progress.percentDelivered,
-        percentBilled: progress.percentBilled,
-      });
+        tx.orderFulfillment.update({ where: { id: existing.id, tenantId }, data: update }), 'update', undefined,
+        input.status !== 'CANCELLED' && (input.status !== undefined || input.deliveredQtyByLine !== undefined || input.deliveredAt !== undefined));
       return { fulfillment, ...progress };
     },
   };

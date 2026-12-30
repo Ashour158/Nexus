@@ -64,17 +64,23 @@ export async function registerCurrencyRoutes(
       r.patch('/currencies/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
         const jwt = request.user as JwtPayload;
         const { id } = z.object({ id: z.string().cuid() }).parse(request.params);
-        const parsed = CurrencySchema.partial().parse(request.body);
+        const {expectedBase, ...parsed} = CurrencySchema.partial().extend({
+          expectedBase:z.string().length(3).nullable().optional(),
+        }).parse(request.body);
         const tenantId = jwt.tenantId;
         const row = await prisma.$transaction(async tx => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('currency'), hashtext(${tenantId}))`;
           const current = await tx.currency.findFirstOrThrow({where:{id,tenantId}});
+          if (parsed.isBase && expectedBase !== undefined) {
+            const previous = await tx.currency.findFirst({where:{tenantId,isBase:true,isActive:true}});
+            if ((previous?.code ?? null) !== expectedBase) return null;
+          }
           if ((current.isBase && (parsed.isBase === false || parsed.isActive === false)) ||
               (parsed.isBase && !(parsed.isActive ?? current.isActive))) return null;
           if (parsed.isBase) await tx.currency.updateMany({where:{tenantId,isBase:true},data:{isBase:false}});
           return tx.currency.update({where:{id,tenantId},data:parsed});
         });
-        if (!row) return reply.code(409).send({success:false,error:{message:'Choose another active base currency first.'}});
+        if (!row) return reply.code(409).send({success:false,error:{message:'Base currency changed or is inactive. Refresh before selecting an active base.'}});
         return reply.send({ success: true, data: row });
       });
 

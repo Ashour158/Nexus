@@ -1,4 +1,5 @@
 'use client';
+import { WorkflowFields, actionDefaults } from '@/components/workflow-fields';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -26,7 +27,6 @@ import {
   NodeCard,
   ReorderControls,
   SelectControl,
-  TextAreaControl,
   TextControl,
 } from '@/components/settings/builder-ui';
 
@@ -193,6 +193,7 @@ function valueToInput(v: unknown): string {
 
 function configToText(config: Record<string, unknown>): string {
   if (!config || Object.keys(config).length === 0) return '';
+  if (typeof config._raw==='string') return config._raw;
   return JSON.stringify(config, null, 2);
 }
 function parseConfig(text: string): Record<string, unknown> {
@@ -202,7 +203,7 @@ function parseConfig(text: string): Record<string, unknown> {
     const parsed = JSON.parse(t);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
-      : {};
+      : { _raw: text };
   } catch {
     return { _raw: text };
   }
@@ -290,6 +291,9 @@ export default function WorkflowBuilderPage() {
     if (!draft.module || !draft.triggerEvent) return notify.error('Pick a module and trigger event');
     const cleanActions = draft.actions.filter((a) => a.type);
     const cleanScheduled = draft.scheduledActions.filter((s) => s.action.type);
+    if ([...cleanActions,...cleanScheduled.map(item=>item.action)].some(action=>'_raw' in action.config)) {
+      return notify.error('Correct the action settings before saving.');
+    }
     const cleanDates = draft.dateTriggers.filter((d) => d.dateField);
     if (cleanActions.length === 0 && cleanScheduled.length === 0 && cleanDates.length === 0) {
       return notify.error('Add at least one action, delayed action, or date trigger');
@@ -832,7 +836,7 @@ function ActionsEditor({
                 aria-label={`Action ${i + 1} type`}
                 value={action.type}
                 onChange={(e) =>
-                  setActions((a) => a.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)))
+                  setActions((a) => a.map((x, j) => (j === i ? { ...x, type: e.target.value, config: actionDefaults(e.target.value) } : x)))
                 }
                 className="flex-1"
               >
@@ -851,16 +855,9 @@ function ActionsEditor({
                 removeLabel="Remove action"
               />
             </div>
-            <TextAreaControl
-              aria-label={`Action ${i + 1} config`}
+            <WorkflowFields key={action.type} legend={'Action '+(i+1)+' settings'} rawLabel="Action configuration"
               value={configToText(action.config)}
-              onChange={(e) =>
-                setActions((a) => a.map((x, j) => (j === i ? { ...x, config: parseConfig(e.target.value) } : x)))
-              }
-              rows={2}
-              placeholder='config JSON — e.g. {"message":"High-value deal"}'
-              className="mt-2 font-mono text-xs"
-            />
+              change={value=>setActions(a=>a.map((x,j)=>j===i?{...x,config:parseConfig(value)}:x))}/>
           </div>
         ))}
       </div>
@@ -938,7 +935,7 @@ function ScheduledActionsEditor({
                   aria-label="Delayed action type"
                   value={sa.action.type}
                   onChange={(e) =>
-                    setList((a) => a.map((x, j) => (j === i ? { ...x, action: { ...x.action, type: e.target.value } } : x)))
+                    setList((a) => a.map((x, j) => (j === i ? { ...x, action: { ...x.action, type: e.target.value, config: actionDefaults(e.target.value) } } : x)))
                   }
                   className="flex-1"
                 >
@@ -956,18 +953,9 @@ function ScheduledActionsEditor({
                   onClick={() => setList((a) => a.filter((_, j) => j !== i))}
                 />
               </div>
-              <TextAreaControl
-                aria-label="Delayed action config"
-                value={configToText(sa.action.config)}
-                onChange={(e) =>
-                  setList((a) =>
-                    a.map((x, j) => (j === i ? { ...x, action: { ...x.action, config: parseConfig(e.target.value) } } : x))
-                  )
-                }
-                rows={2}
-                placeholder="config JSON"
-                className="mt-2 font-mono text-xs"
-              />
+              <WorkflowFields key={sa.action.type} legend="Delayed action settings" rawLabel="Delayed action configuration"
+              value={configToText(sa.action.config)}
+              change={value=>setList(a=>a.map((x,j)=>j===i?{...x,action:{...x.action,config:parseConfig(value)}}:x))}/>
             </div>
           ))}
         </div>

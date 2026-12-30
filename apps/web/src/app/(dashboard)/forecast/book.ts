@@ -24,7 +24,21 @@ export function bridge(rows: InspectedDeal[], currency: string) {
     if (row.status !== 'OPEN') return row.status === 'WON' ? 'won' : 'lost';
     return after > before ? 'increase' : after < before ? 'decrease' : 'flat';
   });
-  return { opening, closing, delta: closing - opening, kinds, impacts };
+  // Reconcile current visible open value separately from same-owner growth.
+  const visible = { comparable: closing, created: 0n, transfer: 0n, unknown: 0n, unreadable: 0, total: closing };
+  rows.forEach((row, i) => {
+    const kind = kinds[i];
+    if (kind !== 'created' && kind !== 'transfer' && kind !== 'unknown') return;
+    if (row.status === 'WON' || row.status === 'LOST' || (row.currency && row.currency !== currency)) return;
+    const value = mills(row.amount);
+    if (!currency || !row.currency || row.status !== 'OPEN' || value === null) {
+      visible.unreadable++;
+      return;
+    }
+    visible[kind] += value;
+    visible.total += value;
+  });
+  return { opening, closing, delta: closing - opening, kinds, impacts, visible };
 }
 
 export function explain(row: InspectedDeal, today: string) {

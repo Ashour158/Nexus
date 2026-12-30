@@ -92,6 +92,17 @@ jobs:
           mkdir -p "$DRILL_DIR" /tmp/drill
           export NEXUS_ENV_FILE="$DRILL_ENV"
           bash scripts/prod/secrets-init.sh --domain drill.invalid
+          # Small hosted runners only rehearse functionality.
+          runner_cpus="$(docker info --format '{{.NCPU}}')"
+          if (( runner_cpus < 4 )); then
+            printf 'NEXUS_CRM_CAPACITY=pilot\nNEXUS_CRM_CPUS=%s\n' "$runner_cpus" >> "$NEXUS_ENV_FILE"
+          fi
+          # Loopback fixtures use the pilot registration path. Do not claim
+          # published legal documents for an unreachable disposable domain.
+          sed -i '/^NEXUS_REGISTRATION_MODE=/d' "$NEXUS_ENV_FILE"
+          echo 'NEXUS_REGISTRATION_MODE=pilot' >> "$NEXUS_ENV_FILE"
+          sed -i '/^FRONTEND_URL=/d' "$NEXUS_ENV_FILE"
+          echo 'FRONTEND_URL=https://drill.invalid' >> "$NEXUS_ENV_FILE"
           # The drill has no public edge, so DOMAIN is blanked: with a name set, the
           # health gate and the tenant smoke test both build an https:// URL for it,
           # drill.invalid cannot resolve, and the drill would fail for a reason the
@@ -100,6 +111,9 @@ jobs:
           # the one value that differs from a host's env file, and it is here rather
           # than in the scripts because a real host always has a name.
           sed -i 's/^DOMAIN=.*/DOMAIN=/' "$NEXUS_ENV_FILE"
+          # Hosted runners may already own 443. Publish only on disposable
+          # loopback ports. Leave the production Compose defaults unchanged.
+          printf '\nNEXUS_EDGE_HTTP=127.0.0.1:18080\nNEXUS_EDGE_HTTPS=127.0.0.1:18443\n' >> "$NEXUS_ENV_FILE"
           [ "$(grep -c '^DOMAIN=$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not blank DOMAIN in the drill env\n' >&2; exit 1; }
           # A host declares its posture and preflight refuses a host that does not.
           # The drill must declare what the launch requires rather than leave it
@@ -113,9 +127,9 @@ jobs:
             printf 'NEXUS_RLS_POSTURE=policies\n' >> "$NEXUS_ENV_FILE"
           fi
           [ "$(grep -c '^NEXUS_RLS_POSTURE=policies$' "$NEXUS_ENV_FILE")" -eq 1 ] || { printf 'FAIL  could not set NEXUS_RLS_POSTURE in the drill env\n' >&2; exit 1; }
-          printf 'posture: %s\n' "$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
           # shellcheck source=scripts/prod/lib.sh
           . scripts/prod/lib.sh
+          printf 'posture: %s\n' "$(dotenv_value NEXUS_RLS_POSTURE "$NEXUS_ENV_FILE")"
           printf 'domain: %s (blank on purpose: loopback drill)\n' "$(dotenv_value DOMAIN "$NEXUS_ENV_FILE")"
           # The drill must not be able to reach a person. If a webhook ever gains a
           # default here, this job stops before the deploy rather than paging anyone.
@@ -180,6 +194,27 @@ jobs:
           printf '%s\n' "$rc" > "$DRILL_DIR/exit-code.txt"
           printf 'exit code: %s\n' "$rc"
           exit "$rc"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Recover audit records without Redis or Kafka across a container restart
+        timeout-minutes: 4
+        run: bash scripts/qa/audit-spool-drill.sh "$(docker inspect -f '{{.Image}}' nexus-crm)"
+      - name: Exercise eight roles against the running release
+        timeout-minutes: 12
+        env:
+          PILOT_URL: http://localhost:3100
+          NEXUS_EXTENDED_QA: '1'
+          NEXUS_DRILL_FIXTURES: '1'
+          DRILL_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          # Install only the pinned driver. Chromium is provided by the runner.
+          version=$(node -p "require('./apps/web/package.json').devDependencies.playwright")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install --prefix "$RUNNER_TEMP/browser-tools" --ignore-scripts --no-audit --no-fund "playwright@$version"
+          NODE_PATH="$RUNNER_TEMP/browser-tools/node_modules" node scripts/qa/role-walk.cjs
 
       - name: The ordered steps that executed
         if: always()

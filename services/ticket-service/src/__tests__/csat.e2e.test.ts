@@ -37,7 +37,12 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
   beforeEach(async () => {
     await resetTicketDb(ctx.prisma);
     ctx.producer.published.length = 0;
+
   });
+
+  async function eventsOfType(eventType: string) {
+    return ctx.prisma.outboxMessage.findMany({ where: { eventType }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  }
 
   async function createTicket(overrides: Record<string, unknown> = {}) {
     const response = await ctx.app.inject({
@@ -89,14 +94,21 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     expect(surveyResponse.statusCode).toBe(200);
     const survey = surveyResponse.json().data;
     expect(survey).toBeTruthy();
-    expect(survey.status).toBe('SENT');
-    expect(survey.requesterEmail).toBe('customer@example.com');
-    expect(survey.token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    expect(survey.status).toBe('PENDING');
+    expect(survey.sentAt).toBeNull();
+    const beforeResponse = await ctx.app.inject({
+      method: 'GET', url: '/api/v1/csat/summary', headers: authHeader(ctx.app),
+    });
+    expect(beforeResponse.json().data).toMatchObject({sent:0, pending:1, responded:0});
+    expect(survey).not.toHaveProperty('token');
+    expect(survey).not.toHaveProperty('requesterEmail');
+    const customerToken = ((await eventsOfType('ticket.csat.requested'))[0].payload as {token:string}).token;
+    expect(customerToken).toMatch(/^[A-Za-z0-9_-]{40,}$/);
 
     // 2. The customer answers with no account at all: no Authorization header.
     const respond = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${survey.token}`,
+      url: `/api/v1/csat/respond/${customerToken}`,
       payload: { score: 5, comment: 'Fixed it in ten minutes.' },
     });
     expect(respond.statusCode).toBe(200);
@@ -118,6 +130,10 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     });
     expect(summary.statusCode).toBe(200);
     const report = summary.json().data;
+    expect(report.byAssignee).toEqual([{assigneeId:'rep',responded:1,averageScore:5}]);
+    await ctx.prisma.ticket.update({where:{id:ticket.id},data:{assigneeId:'later-agent'}});
+    const again = await ctx.app.inject({method:'GET',url:'/api/v1/csat/summary',headers:authHeader(ctx.app)});
+    expect(again.json().data.byAssignee).toEqual(report.byAssignee);
     expect(report.sent).toBe(1);
     expect(report.responded).toBe(1);
     expect(report.responseRate).toBe(100);
@@ -140,7 +156,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     const types = (history.json().data as Array<{ type: string }>).map((row) => row.type);
     expect(types).toContain('csat_requested');
 
-    const events = ctx.producer.eventsOfType('ticket.csat.requested');
+    const events = (await eventsOfType('ticket.csat.requested'));
     expect(events).toHaveLength(1);
     expect(events[0].payload).toMatchObject({
       ticketId: ticket.id,
@@ -159,17 +175,19 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
       })
     ).json().data;
 
+    expect(survey).not.toHaveProperty('token');
+    const customerToken = ((await eventsOfType('ticket.csat.requested'))[0].payload as {token:string}).token;
     // Out of range: rejected before anything is stored.
     const bad = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${survey.token}`,
+      url: `/api/v1/csat/respond/${customerToken}`,
       payload: { score: 9 },
     });
     expect(bad.statusCode).toBe(422);
 
     const ok = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${survey.token}`,
+      url: `/api/v1/csat/respond/${customerToken}`,
       payload: { score: 4 },
     });
     expect(ok.statusCode).toBe(200);
@@ -177,7 +195,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     // Double submit: the first answer stands.
     const again = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${survey.token}`,
+      url: `/api/v1/csat/respond/${customerToken}`,
       payload: { score: 1 },
     });
     expect(again.statusCode).toBe(409);
@@ -201,7 +219,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     });
     const expired = await ctx.app.inject({
       method: 'POST',
-      url: `/api/v1/csat/respond/${secondSurvey.token}`,
+      url: `/api/v1/csat/respond/${((await eventsOfType('ticket.csat.requested'))[1].payload as {token:string}).token}`,
       payload: { score: 3 },
     });
     expect(expired.statusCode).toBe(410);
@@ -219,7 +237,47 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     await resolve(ticket.id);
 
     const surveys = await ctx.prisma.csatSurvey.findMany({ where: { ticketId: ticket.id } });
-    expect(surveys).toHaveLength(1);
+    expect(surveys.map(s => s.status).sort()).toEqual(['EXPIRED','PENDING']);
+    const old = surveys.find(s => s.status === 'EXPIRED')!;
+    const stale = await ctx.app.inject({method:'POST',url:'/api/v1/csat/respond/'+old.token,payload:{score:5}});
+    expect(stale.statusCode).toBe(410);
+  });
+
+  it('counts expired unanswered links and replaces them only after a fresh resolution', async () => {
+    const ticket = await createTicket();
+    await resolve(ticket.id);
+    await ctx.prisma.csatSurvey.updateMany({
+      where: {ticketId:ticket.id}, data:{expiresAt:new Date(Date.now()-60000)},
+    });
+    const summary = await ctx.app.inject({
+      method:'GET', url:'/api/v1/csat/summary', headers:authHeader(ctx.app),
+    });
+    expect(summary.json().data).toMatchObject({pending:0, expired:1, sent:0});
+    const reopen = await ctx.app.inject({
+      method:'POST', url:`/api/v1/tickets/${ticket.id}/transition`, headers:authHeader(ctx.app),
+      payload:{status:'OPEN'},
+    });
+    expect(reopen.statusCode).toBe(200);
+    await resolve(ticket.id);
+    const surveys = await ctx.prisma.csatSurvey.findMany({where:{ticketId:ticket.id}});
+    expect(surveys.map(s => s.status).sort()).toEqual(['EXPIRED','PENDING']);
+    expect(new Set(surveys.map(s => s.token)).size).toBe(2);
+  });
+
+  it('rejects a stale resolution before writes, history and survey dispatch', async () => {
+    const ticket = await createTicket();
+    const result = await ctx.app.inject({
+      method:'POST', url:`/api/v1/tickets/${ticket.id}/transition`, headers:authHeader(ctx.app),
+      payload:{status:'RESOLVED', expectedUpdatedAt:new Date(0).toISOString(),
+        disposition:'DUPLICATE',resolution:'Superseded ticket'},
+    });
+    expect(result.statusCode).toBe(409);
+    expect((await eventsOfType('ticket.status_changed'))).toHaveLength(0);
+    expect((await eventsOfType('ticket.csat.requested'))).toHaveLength(0);
+    const unchanged = await ctx.app.inject({
+      method:'GET', url:`/api/v1/tickets/${ticket.id}`, headers:authHeader(ctx.app),
+    });
+    expect(unchanged.json().data).toMatchObject({status:'NEW',resolvedAt:null});
   });
 
   it('blocks unanswered closure and audits exceptions without CSAT', async () => {
@@ -230,7 +288,7 @@ describeWithDb('CSAT capture and reporting', TICKET_DB_URL, () => {
     });
     expect((await finish('ANSWERED')).statusCode).toBe(422);
     expect((await finish('DUPLICATE')).statusCode).toBe(200);
-    expect(ctx.producer.eventsOfType('ticket.csat.requested')).toHaveLength(0);
+    expect((await eventsOfType('ticket.csat.requested'))).toHaveLength(0);
     expect(await ctx.prisma.csatSurvey.count({ where: { ticketId: ticket.id } })).toBe(0);
   });
 

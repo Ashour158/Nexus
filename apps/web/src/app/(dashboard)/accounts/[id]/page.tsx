@@ -1,4 +1,8 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
+
+import type { AccountChange } from '@/hooks/account-save';
+import { AccountSaveFeedback } from '../account-save-feedback';
 
 import { countries, industries, currencies, withSaved } from '@/lib/profile-options';
 
@@ -8,6 +12,8 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLinkedFiles } from '@/hooks/use-documents';
+import { useDeskLabels } from '@/components/accounts/desk-labels';
+import { DeskPanel } from '@/components/accounts/DeskPanel';
 import { useQuery } from '@tanstack/react-query';
 import type { Account, AccountHealthInsight, Contact, Deal, PaginatedResult, TimelineEvent } from '@nexus/shared-types';
 import type { UpdateAccountInput } from '@nexus/validation';
@@ -36,6 +42,7 @@ import {
   useAccountHealth,
   useAccountOrders,
   useAccountQuotes,
+  useDeleteAccount,
   useUpdateAccount,
 } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
@@ -51,6 +58,8 @@ import { api } from '@/lib/api-client';
 import { AccountRelations, loadAccountRelations } from './account-relations';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { useConfirm } from '@/hooks/use-confirm';
+import { notify } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth.store';
 import { useRealtimeAccount } from '@/hooks/use-realtime';
 import { ComposeEmailButton } from '@/components/communications/ComposeEmailButton';
@@ -97,6 +106,9 @@ interface HierarchyResponse extends HierarchyNode {
 }
 
 export default function AccountDetailPage() {
+  const params = useParams();
+  const user = useAuthStore(s => s.userId);
+  const tenant = useAuthStore(s => s.tenantId);
   const canRead = useAuthStore((s) => s.hasPermission('accounts:read'));
   if (!canRead) {
     return (
@@ -108,10 +120,11 @@ export default function AccountDetailPage() {
     );
   }
 
-  return <AccountDetailPageContent />;
+  return <AccountDetailPageContent key={[user, tenant, params.id].join("/")} />;
 }
 
 function AccountDetailPageContent() {
+  const { t: deskLabel } = useDeskLabels();
   const params = useParams();
   const router = useRouter();
   const accountId = params.id as string;
@@ -133,6 +146,11 @@ function AccountDetailPageContent() {
   const handoff = actions.data?.data.find(task => task.customFields?.handoff && task.ownerId === accountQuery.data?.ownerId);
   const previous = usersQuery.data?.data.find(u => u.id === handoff?.customFields.previousOwnerId);
   const updateAccount = useUpdateAccount();
+  const archiveAccount = useDeleteAccount();
+  const { confirm, ConfirmDialog } = useConfirm();
+  const canArchive = useAuthStore(s => s.hasPermission('accounts:delete') &&
+    (s.hasPermission('accounts:delete:all') || s.userId === accountQuery.data?.ownerId));
+  const saving = updateAccount.isPending || updateAccount.uncertain || archiveAccount.isPending;
   useRealtimeAccount(accountId);
 
   const timelineQuery = useQuery<PaginatedResult<TimelineEvent>>({
@@ -175,6 +193,7 @@ function AccountDetailPageContent() {
     queryFn: ({ signal }) => loadAccountRelations(accountId, 'contracts', signal),
     enabled: Boolean(accountId) && tab === 'contracts',
   });
+  const seller = useAuthStore(s => s.roles.includes('SALES_REP'));
   const canReadTickets = useAuthStore(s => s.hasPermission('tickets:read'));
   const ticketsQuery = useQuery({
     queryKey: ['accounts', accountId, 'tickets'],
@@ -218,7 +237,7 @@ function AccountDetailPageContent() {
     { id: 'quotes', label: 'Quotes' },
     { id: 'orders', label: 'Orders' },
     { id: 'contracts', label: 'Contracts' },
-    { id: 'tickets', label: 'Support Tickets' },
+    { id: 'tickets', label: deskLabel('Support Tickets') },
     { id: 'documents', label: 'Documents' },
     { id: 'contacts', label: 'Contacts' },
     { id: 'committee', label: 'Buying Committee' },
@@ -247,9 +266,28 @@ function AccountDetailPageContent() {
             </button>
             <div className="relative flex flex-wrap items-center gap-2">
               <FollowButton entityType="account" entityId={account.id} />
+              {ConfirmDialog}
+              {canArchive && (
+                <Button variant="secondary" disabled={saving || editOpen} onClick={async () => {
+                  if (!await confirm({
+                    title: 'Archive account',
+                    message: `Move “${account.name}” to the recycle bin? The account will leave active lists. Authorized users can restore it until permanent deletion.`,
+                    confirmLabel: 'Archive',
+                  })) return;
+                  archiveAccount.mutate(account.id, {
+                    onSuccess: () => {
+                      notify.success('Account archived');
+                      router.replace('/accounts');
+                    },
+                    onError: (error) => notify.error('Account could not be archived', error.message),
+                  });
+                }}>
+                  {archiveAccount.isPending ? 'Archiving…' : 'Archive account'}
+                </Button>
+              )}
               {canUpdate ? (
                 <>
-                <Button variant="secondary" onClick={() => setEditOpen((open) => !open)}>
+                <Button disabled={saving} variant="secondary" onClick={() => setEditOpen((open) => !open)}>
                   <Edit3 className="h-4 w-4" />
                   Edit Account
                 </Button>
@@ -263,9 +301,10 @@ function AccountDetailPageContent() {
                   to={(account as { email?: string }).email}
                 />
                 <Button
+                  disabled={saving || editOpen}
                   onClick={() =>
                     updateAccount.mutate({
-                      id: account.id,
+                      id: account.id, tenantId: account.tenantId, ifMatch: account.updatedAt,
                       data: { customFields: { ...(account.customFields ?? {}), reviewedAt: new Date().toISOString() } },
                     })
                   }
@@ -297,7 +336,7 @@ function AccountDetailPageContent() {
               </div>
             </div>
 
-            <InfoCard title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
+            <InfoCard as="div" title="Health" icon={<ShieldCheck className="h-4 w-4" />}>
               <HealthBlock health={health} fallbackScore={account.healthScore} />
             </InfoCard>
 
@@ -309,7 +348,7 @@ function AccountDetailPageContent() {
               <DetailItem label="Territory" value={account.territoryId ?? 'Unassigned'} />
             </InfoCard>
 
-            <InfoCard title="Tags" icon={<Tag className="h-4 w-4" />}>
+            <InfoCard as="div" title="Tags" icon={<Tag className="h-4 w-4" />}>
               <TagCloud values={account.tags ?? []} />
             </InfoCard>
           </aside>
@@ -318,15 +357,15 @@ function AccountDetailPageContent() {
             {/* Deployed page-layout (progressive enhancement): renders only when
                 a layout is assigned for `account`; otherwise nothing extra. */}
             <DynamicRecordLayout module="account" record={account as unknown as Record<string, unknown>} />
-            {updateAccount.isError && <p role="alert" className="text-error">{updateAccount.error.message}</p>}
+            <AccountSaveFeedback update={updateAccount} onConfirmed={() => setEditOpen(false)} />
             {canUpdate && editOpen && (
               <AccountEditPanel
                 account={account}
-                isSaving={updateAccount.isPending}
+                isSaving={saving}
                 onCancel={() => setEditOpen(false)}
                 onSave={(data, ifMatch) =>
                   updateAccount.mutate(
-                    { id: account.id, data, ifMatch },
+                    { id: account.id, tenantId: account.tenantId, data, ifMatch },
                     { onSuccess: () => setEditOpen(false) }
                   )
                 }
@@ -421,8 +460,8 @@ function AccountDetailPageContent() {
               entityType="account"
               customFields={account.customFields}
               canUpdate={canUpdate}
-              isSaving={updateAccount.isPending}
-              onSave={(customFields) => updateAccount.mutate({ id: account.id, data: { customFields } })}
+              isSaving={saving}
+              onSave={(customFields) => updateAccount.mutate({ id: account.id, tenantId: account.tenantId, ifMatch: account.updatedAt, data: { customFields } })}
             />
           )}
           {tab === 'history' && (
@@ -441,7 +480,9 @@ function AccountDetailPageContent() {
           {tab === 'quotes' && (quotesQuery.isError ? <button className="p-4 underline" onClick={() => void quotesQuery.refetch()}>Could not load quotes. Retry</button> : <CommercialTab icon="quote" rows={quotesQuery.data?.data ?? []} isLoading={quotesQuery.isLoading} empty="No quotes linked to this account." />)}
           {tab === 'orders' && (ordersQuery.isError ? <button className="p-4 underline" onClick={() => void ordersQuery.refetch()}>Could not load orders. Retry</button> : <CommercialTab icon="order" rows={ordersQuery.data?.data ?? []} isLoading={ordersQuery.isLoading} empty="No orders linked to this account." />)}
           {tab === 'contracts' && <AccountRelations kind="contracts" query={contractsQuery} users={usersQuery.data?.data ?? []} />}
-          {tab === 'tickets' && !canReadTickets && <p>Ask your administrator for ticket access to view support history.</p>}
+          {tab === 'tickets' && !canReadTickets && seller && <DeskPanel intakeOnly accountId={accountId} deals={[]} />}
+          {tab === 'tickets' && !canReadTickets && !seller && <p>{deskLabel('Ask your administrator for ticket access to view support history.')}</p>}
+          {tab === 'tickets' && canReadTickets && <DeskPanel accountName={account.name} accountId={accountId} deals={dealsQuery.data?.data ?? []} />}
           {tab === 'tickets' && canReadTickets && <AccountRelations kind="tickets" query={ticketsQuery} users={usersQuery.data?.data ?? []} />}
           {tab === 'documents' && (
             <DocumentsTab
@@ -514,14 +555,14 @@ function OverviewTab({ account, health, ownerName }: { account: Account; health:
   );
 }
 
-function InfoCard({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
+function InfoCard({ title, icon, children, as: Body = 'dl' }: { as?: 'dl' | 'div'; title: string; icon: ReactNode; children: ReactNode }) {
   return (
     <div className="rounded-xl border border-outline-variant bg-surface p-5 shadow-sm">
       <div className="mb-4 flex items-center gap-2 text-sm font-bold text-on-surface">
         <span className="text-primary">{icon}</span>
         {title}
       </div>
-      <dl className="space-y-2 text-sm">{children}</dl>
+      <Body className="space-y-2 text-sm">{children}</Body>
     </div>
   );
 }
@@ -794,7 +835,7 @@ function DocumentsTab({
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(row.id))+'/content'}>{String(row.fileName)}</a> : String(row.fileName ?? row.name ?? 'Document')}</p>
+                  <p className="truncate text-sm font-bold text-on-surface">{row.storageFile === true ? <DownloadDocument id={String(row.id)} filename={String(row.fileName)}/> : String(row.fileName ?? row.name ?? 'Document')}</p>
                   <p className="mt-1 text-xs text-on-surface-variant">
                     {String(row.mimeType ?? row.type ?? 'file')} · {formatFileSize(row.fileSize ?? row.size)}
                   </p>
@@ -847,18 +888,29 @@ function AccountEditPanel({
   account: Account;
   isSaving: boolean;
   onCancel: () => void;
-  onSave: (data: UpdateAccountInput, ifMatch: string) => void;
+  onSave: (data: AccountChange, ifMatch: string) => void;
 }) {
   const owners = useUsers({limit:100});
   const parents = useAccounts({limit:100});
   const [revision] = useState(() => String(account.updatedAt));
+  const stale = revision !== account.updatedAt;
+  const touched = useRef(new Set<string>());
+  const [warning, setWarning] = useState('');
   const creditManager = useAuthStore(s => s.hasPermission('invoices:update') && s.hasPermission('billing:credit'));
   const canSetCurrency = creditManager || account.creditLimit == null;
   return (
     <form
       className="rounded-xl border border-primary/30 bg-primary-container/40 p-5"
+      onChange={event => {
+        const field = event.target;
+        if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) {
+          touched.current.add(field.name);
+          setWarning('');
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
+        if (isSaving || stale) return;
         const form = new FormData(event.currentTarget);
         const data: UpdateAccountInput = {
           name: text(form, 'name'),
@@ -870,7 +922,6 @@ function AccountEditPanel({
           accountKind: form.get('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION',
           legalName: text(form, 'legalName'),
           tradeName: text(form, 'tradeName'),
-          code: text(form, 'code'),
           industry: text(form, 'industry'),
           subIndustry: text(form, 'subIndustry'),
           lifecycleStage: text(form, 'lifecycleStage'),
@@ -906,27 +957,50 @@ function AccountEditPanel({
           shippingInstructions: text(form, 'shippingInstructions'),
           tags: text(form, 'tags')?.split(',').map((tag) => tag.trim()).filter(Boolean),
         };
-        onSave(data, revision);
+        // Do not post defaults, masked values or unrelated commercial terms
+        // when only one field was edited. Confirm exactly this patch on retry.
+        const changes: Record<string, unknown> = {};
+        for (const key of touched.current) {
+          const value = data[key as keyof UpdateAccountInput];
+          if ((value === undefined || value === '') && ['email', 'phone', 'legalName', 'tradeName',
+              'subIndustry', 'industry', 'website', 'annualRevenue', 'employeeCount'].includes(key)) {
+            changes[key] = null;
+          } else if (key === 'tags' && value === undefined) {
+            changes[key] = [];
+          } else if (value !== undefined) {
+            changes[key] = value;
+          } else if (form.get(key) !== '' || !['ownerId', 'parentAccountId'].includes(key)) {
+            setWarning('A field cannot be cleared or has an invalid value. Review the edited fields.');
+            return;
+          }
+        }
+        if (!Object.keys(changes).length) {
+          setWarning('Make a change before saving.');
+          return;
+        }
+        onSave(changes, revision);
       }}
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-on-surface">Edit account master data</h2>
+          {warning && <p role="alert">{warning}</p>}
+          {stale && <p role="alert">A newer version is available. Copy any unsaved edits, cancel, then reopen the account editor.</p>}
           <p className="mt-1 text-xs text-on-surface-variant">Role-controlled changes are audited and feed duplicate checks, account health, quotes, and orders.</p>
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
-          <Button type="submit" disabled={isSaving}>{isSaving ? 'Saving' : 'Save Changes'}</Button>
+          <Button type="button" variant="secondary" disabled={isSaving} onClick={onCancel}>Cancel</Button>
+          <Button type="submit" disabled={isSaving || stale}>Save Changes</Button>
         </div>
       </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <fieldset disabled={isSaving} className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <EditField label="Account name" name="name" value={account.name} required />
         <label className="text-sm font-medium">Customer kind
           <select className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface p-2" name="accountKind" defaultValue={account.accountKind ?? 'ORGANIZATION'}>
             <option value="ORGANIZATION">Organization</option><option value="INDIVIDUAL">Individual</option>
           </select>
         </label>
-        <EditField label="Account code" name="code" value={account.code} />
+        <DetailItem label="Account code" value={account.code ?? "Assigned by numbering rules"} />
         <EditField label="Legal name" name="legalName" value={account.legalName} />
         <EditField label="Trade name" name="tradeName" value={account.tradeName} />
         <label>Owner<select name="ownerId" className="block w-full rounded border p-2" defaultValue="">
@@ -947,6 +1021,8 @@ function AccountEditPanel({
           <p className="mt-1 text-xs">Set both status and lifecycle to Churned when a customer leaves.</p>
           {account.status === 'CHURNED' && <button className="text-primary underline" type="button"
             onClick={e => {
+              touched.current.add('status');
+              touched.current.add('lifecycleStage');
               const form=e.currentTarget.form!;
               (form.elements.namedItem('status') as HTMLSelectElement).value='ACTIVE';
               (form.elements.namedItem('lifecycleStage') as HTMLInputElement).value='Active';
@@ -983,7 +1059,7 @@ function AccountEditPanel({
         <EditField label="Shipping country" name="shippingCountry" value={account.shippingCountry} />
         <EditField label="Shipping instructions" name="shippingInstructions" value={account.shippingInstructions} />
         <EditField label="Tags" name="tags" value={account.tags.join(', ')} />
-      </div>
+      </fieldset>
     </form>
   );
 }

@@ -134,6 +134,30 @@ it.skipIf(!url)('recovers a lost call response and counts only readable records 
     expect(await db.activity.findFirst({ where: { id: privateId, tenantId } })).toMatchObject({ deletedAt: null, subject: task.subject });
     actor = ownerId;
     expect((await app.inject(path + '/' + privateId)).statusCode).toBe(200);
+    const arrival = 'Reception';
+    const createVisit = await app.inject({ method:'POST', url:path, payload: {
+      ownerId, leadId: lead.id, subject: 'Pilot visit', type: 'MEETING', location: 'HQ',
+      startDate: '2027-01-04T11:00:00.000Z', endDate: '2027-01-04T11:45:00.000Z',
+      attendees: ['Rep@example.test', 'rep@example.test', 'buyer@example.test'], customFields: {siteVisit: true},
+    } });
+    expect(createVisit.statusCode, createVisit.body).toBe(201);
+    const visitId = createVisit.json().data.id;
+    expect(createVisit.json().data).toMatchObject({duration: 45, attendees: ['rep@example.test','buyer@example.test']});
+    const visit = path + '/' + visitId;
+    const arrivalResponse = await app.inject({ method:'PATCH', url:visit, payload: {
+      status:'IN_PROGRESS', customFields:{visitArrival: arrival},
+    } });
+    expect(arrivalResponse.statusCode, arrivalResponse.body).toBe(200);
+    const finishVisit = await app.inject({ method:'POST', url:visit + '/complete', payload:{
+      outcome:'FULFILLED', departure:'Lobby', brief:'Proposal requested',
+    } });
+    expect(finishVisit.statusCode, finishVisit.body).toBe(200);
+    const saved = await db.activity.findFirstOrThrow({ where: { tenantId, id: visitId } });
+    expect(saved).toMatchObject({ status:'COMPLETED', customFields:{ visitStart:expect.any(String), visitEnd:expect.any(String),
+      visitArrival:arrival, visitDeparture:'Lobby', completionBrief:'Proposal requested' } });
+    const resultEvent = await db.outboxMessage.findFirstOrThrow({ where:{tenantId, aggregateId:visitId, eventType:'activity.completed'} });
+    expect(resultEvent.payload).toMatchObject({ attendeeCount:2, duration:saved.duration, outcome:'FULFILLED' });
+    expect(JSON.stringify(resultEvent.payload)).not.toContain('buyer@example.test');
   } finally {
     await app.close();
     for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.deal, db.stage, db.account, db.pipeline, db.lead, db.user]) {

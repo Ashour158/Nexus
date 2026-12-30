@@ -61,7 +61,7 @@ it.skipIf(!url)('reserves one final slot across two concurrent leads and records
 
 it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next visible task across 100 deals', async () => {
   const db = new PrismaClient({ datasources: { db: { url } } });
-  const tenantId = randomUUID(), ownerId = randomUUID();
+  const tenantId = randomUUID(), otherTenant = randomUUID(), ownerId = randomUUID();
   try {
     const account = await db.account.create({ data: { tenantId, ownerId, name: 'West' } });
     const accountId = account.id;
@@ -76,6 +76,14 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
     })));
     await db.consentRecord.create({ data: { tenantId, contactId: duplicate.id, channel: 'EMAIL', status: 'WITHDRAWN' } });
     await db.activity.create({ data: { tenantId, ownerId, contactId: duplicate.id, type: 'CALL', subject: 'Reschedule' } });
+    // A legacy child may hold a globally valid contact ID owned by another
+    // tenant. Even an unscoped test client must leave that tenant's rows alone.
+    const foreign = { tenantId: otherTenant, contactId: duplicate.id };
+    await db.activity.create({ data: { ...foreign, ownerId, type: 'CALL', subject: 'Separate' } });
+    for (const child of [foreign, { ...foreign, tenantId }]) {
+      await db.note.create({ data: { ...child, authorId: ownerId, content: 'Test note' } });
+      await db.emailThread.create({ data: { ...child, subject: 'Test', externalId: randomUUID(), provider: 'test' } });
+    }
     const svc = createDedupService(db as never);
     const merge = () => svc.mergeContactsByIds(tenantId, master.id, [duplicate.id], {}, ownerId);
     const results = await Promise.all([merge(), merge()]);
@@ -89,6 +97,11 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
       status: 'WITHDRAWN', recordedBy: ownerId, withdrawnAt: expect.any(Date),
     });
     expect(await db.activity.count({ where: { tenantId, contactId: master.id } })).toBe(1);
+    expect(await db.activity.count({ where: foreign })).toBe(1);
+    expect(await db.note.count({ where: foreign })).toBe(1);
+    expect(await db.emailThread.count({ where: foreign })).toBe(1);
+    expect(await db.note.count({ where: { tenantId, contactId: master.id } })).toBe(1);
+    expect(await db.emailThread.count({ where: { tenantId, contactId: master.id } })).toBe(1);
     const pipeline = await db.pipeline.create({ data: { tenantId, name: 'Test' } });
     const pipelineId = pipeline.id;
     const stage = await db.stage.create({ data: { tenantId, pipelineId, name: 'Start', order: 1 } });
@@ -111,6 +124,9 @@ it.skipIf(!url)('preserves opt-outs and the survivor on retry and ranks the next
     }
     console.info('100-deal activity summary, local service p95 ms', Math.ceil(durations.sort((a, b) => a - b)[18]));
   } finally {
+    await db.activity.deleteMany({ where: { tenantId: otherTenant } });
+    await db.note.deleteMany({ where: { tenantId: { in: [tenantId, otherTenant] } } });
+    await db.emailThread.deleteMany({ where: { tenantId: { in: [tenantId, otherTenant] } } });
     for (const table of [db.outboxMessage, db.idempotencyKey, db.activity, db.fieldChangeLog, db.consentRecord,
       db.contact, db.deal, db.stage, db.pipeline, db.account]) {
       await (table as unknown as typeof db.activity).deleteMany({ where: { tenantId } });

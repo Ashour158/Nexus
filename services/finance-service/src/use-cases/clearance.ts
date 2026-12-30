@@ -1,3 +1,4 @@
+import { assertServiceBilling, verifyServiceClearance } from '../services/service-estimates.js';
 import { issueDetails, recordedIssuer } from '../lib/issuer.js';
 import { checkBillingCurrency } from '../lib/settlement-engine.js';
 import { externalProvidersEnabled, jurisdictionEnabled } from '../lib/external-providers.js';
@@ -88,6 +89,19 @@ export async function submitInvoice(prisma: FinancePrisma, invoice: Invoice, opt
     }
     if (current.submissionState || current.clearedAt || current.status === 'VOID') {
       throw new NexusError('CLEARANCE_REVIEW', 'Reconcile the tax submission before proceeding.', 409);
+    }
+    // Tax submission itself can stamp issuedAt. A blocked service draft
+    // must not bypass live clearance by entering through this route.
+    if (current.status === 'DRAFT' && current.quoteId) {
+      const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: current.quoteId } });
+      if (release) {
+        if (!current.orderId || current.orderId !== release.orderId || release.accountId !== current.accountId) {
+          throw new NexusError('SERVICE_APPROVAL_REQUIRED', 'Review the approved service order before clearance.', 409);
+        }
+        const order = await tx.salesOrder.findFirstOrThrow({ where: { tenantId, id: current.orderId } });
+        assertServiceBilling(order, release);
+        await verifyServiceClearance(release);
+      }
     }
     await tx.invoice.update({ where: { tenantId, id: invoiceId, updatedAt: invoice.updatedAt },
       data: { submissionState: 'SUBMITTING', submissionRef: options.documentUuid } });

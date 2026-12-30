@@ -237,6 +237,8 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     environment:
+      NEXUS_DESK_WORKSPACES: ${NEXUS_DESK_WORKSPACES:-[]}
+      DESK_AGENT_ACCESS_TOKEN: ${DESK_AGENT_ACCESS_TOKEN:-}
       NEXUS_SIGNUP_PLAN_JSON: ${NEXUS_SIGNUP_PLAN_JSON:-}
       CRM_SERVICE_URL: http://crm-service:3001
       <<: *proxy-trust
@@ -250,7 +252,9 @@ services:
       NEXUS_EXPOSE_INVITATION_TOKEN: ${NEXUS_EXPOSE_INVITATION_TOKEN:-false}
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       PORT: '3000'
-      APP_URL: http://localhost:3000
+      APP_URL: ${FRONTEND_URL:-http://localhost:3100}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3100}
+      COMM_SERVICE_URL: http://comm-service:3009
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_auth
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
@@ -274,6 +278,7 @@ services:
     ports:
       - '127.0.0.1:3001:3001'
     environment:
+      NEXUS_DESK_BRIDGE: ${NEXUS_DESK_BRIDGE:-}
       NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       <<: *proxy-trust
       CRM_SALES_CALENDARS: ${CRM_SALES_CALENDARS:-}
@@ -311,7 +316,10 @@ services:
       # so EVERY deal stage move was blocked fail-closed. Share the internal
       # mesh token; blueprint-service compares against the same value.
       BLUEPRINT_SERVICE_URL: http://blueprint-service:3013
+      DATA_SERVICE_URL: http://data-service:3015
     depends_on:
+      data-service:
+        condition: service_started
       postgres:
         condition: service_healthy
       kafka:
@@ -326,6 +334,10 @@ services:
     ports:
       - '127.0.0.1:3002:3002'
     environment:
+      TICKET_SERVICE_URL: http://ticket-service:3029
+      NEXUS_DESK_ASSETS: ${NEXUS_DESK_ASSETS:-}
+      INVOICE_DELIVERY_URL: ${INVOICE_DELIVERY_URL:-}
+      INVOICE_DELIVERY_SECRET: ${INVOICE_DELIVERY_SECRET:-}
       NEXUS_COMMERCIAL_POLICY_JSON: ${NEXUS_COMMERCIAL_POLICY_JSON:-}
       METADATA_SERVICE_URL: http://metadata-service:3004
       <<: *proxy-trust
@@ -500,6 +512,12 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       <<: *proxy-trust
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-600}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
       DATABASE_URL: postgresql://${POSTGRES_APP_USER:-nexus_app}:${POSTGRES_APP_PASSWORD:-nexus_app}@pgbouncer:6432/nexus_notification
       KAFKA_BROKERS: kafka:29092
       AUTH_JWKS_URL: http://auth-service:3000/.well-known/jwks.json
@@ -762,6 +780,8 @@ services:
       - auth-service
       - crm-service
       - finance-service
+      - comm-service
+      - data-service
 
   # graphql-gateway RETIRED (v2.0 REST + OpenAPI 3.1 architecture; see docs/architecture/SYSTEM_ARCHITECTURE_V2.md).
 
@@ -774,6 +794,7 @@ services:
     ports:
       - '127.0.0.1:3009:3009'
     environment:
+      PORT: '3009'
       <<: *proxy-trust
       NEXUS_EXTERNAL_PROVIDERS_ENABLED: ${NEXUS_EXTERNAL_PROVIDERS_ENABLED:-false}
       TRANSCRIPTION_PROVIDER: ${TRANSCRIPTION_PROVIDER:-disabled}
@@ -1398,6 +1419,7 @@ services:
       ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
       CAMPAIGN_SERVICE_URL: http://campaign-service:3025
       KNOWLEDGE_SERVICE_URL: http://knowledge-service:3023
+      FINANCE_SERVICE_URL: http://finance-service:3002
       CRM_SERVICE_URL: http://crm-service:3001
       AUTH_SERVICE_URL: http://auth-service:3000
       PORT: '3029'

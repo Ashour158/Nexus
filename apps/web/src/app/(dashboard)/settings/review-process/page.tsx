@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, GitPullRequest, Plus, Trash2, X } from 'lucide-react';
 import { notify } from '@/lib/toast';
-import { useBff, useBffList } from '@/lib/use-bff';
+import { useAuthStore } from '@/stores/auth.store';
+import { useBff, useBffList, type ListState } from '@/lib/use-bff';
 import {
   Pill,
   PrimaryButton,
@@ -22,7 +23,12 @@ interface ReviewConfig {
 interface PendingChange {
   id: string;
   module: string;
-  recordId: string;
+  displayName: string | null;
+  stale: boolean;
+  restricted: boolean;
+  own: boolean;
+  canApprove: boolean;
+  canReject: boolean;
   status: string;
   changes: Record<string, unknown>;
   createdAt: string;
@@ -31,12 +37,54 @@ interface PendingChange {
 const MODULES = ['account', 'contact', 'deal'];
 type Tab = 'config' | 'pending';
 
+function detail(value: unknown): string {
+  if (value === null || value === '') return 'Clear value';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (Array.isArray(value)) return value.map(detail).join(', ') || 'Clear list';
+  if (typeof value === 'object') {
+    return Object.entries(value).map(([name, item]) => name + ' — ' + detail(item)).join(', ') || 'Clear fields';
+  }
+  return String(value);
+}
+
+function useReviewQueue() {
+  const { get } = useBff();
+  const [history, setHistory] = useState<string[]>([]);
+  const cursor = history.at(-1);
+  const generation = useRef<symbol | null>(null);
+  const [page, setPage] = useState<{
+    state: ListState; rows: PendingChange[]; next?: string; error?: string; source?: typeof get;
+  }>({ state: 'loading', rows: [] });
+  const reload = useCallback(async () => {
+    const serial = Symbol();
+    generation.current = serial;
+    setPage({ state: 'loading', rows: [], source: get });
+    const result = await get<PendingChange[]>('/bff/crm/review/pending' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''));
+    if (serial !== generation.current) return;
+    if (!result.ok || !Array.isArray(result.data)) {
+      setPage({ state: result.forbidden ? 'forbidden' : 'error', rows: [], error: result.error, source: get });
+      return;
+    }
+    const next = (result.raw as { nextCursor?: string } | null)?.nextCursor;
+    setPage({ state: result.data.length ? 'ready' : 'empty', rows: result.data, next, source: get });
+  }, [get, cursor]);
+  useEffect(() => {
+    void reload();
+    return () => { generation.current = null; };
+  }, [reload]);
+  const current = page.source === get ? page : { state: 'loading' as const, rows: [], next: undefined, error: undefined };
+  return { ...current, reload, history, setHistory };
+}
+
 export default function ReviewProcessPage() {
+  const canConfigure = useAuthStore(state => state.hasPermission('settings:update'));
+  const [deciding, setDeciding] = useState(false);
+  const [decisionError, setDecisionError] = useState('');
   const { post, del } = useBff();
   const [tab, setTab] = useState<Tab>('config');
 
   const configList = useBffList<ReviewConfig>('/bff/crm/review/config');
-  const pendingList = useBffList<PendingChange>('/bff/crm/review/pending');
+  const pendingList = useReviewQueue();
 
   const [module, setModule] = useState('account');
   const [fieldsText, setFieldsText] = useState('');
@@ -65,8 +113,19 @@ export default function ReviewProcessPage() {
   };
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
+    if (deciding) return;
+    setDeciding(true);
+    setDecisionError('');
     const res = await post(`/bff/crm/review/${id}/${decision}`, {});
-    if (!res.ok) return notify.error(`Failed to ${decision}`, res.error);
+    setDeciding(false);
+    if (!res.ok) {
+      setDecisionError(res.status === 412 ? 'The record changed. Reject this request and ask for a fresh edit.'
+        : res.status === 409 ? 'Another reviewer already made a decision.'
+        : res.forbidden ? 'Your current access does not allow this decision.'
+        : res.error || 'The decision could not be confirmed. Check the queue before retrying.');
+      void pendingList.reload();
+      return;
+    }
     notify.success(decision === 'approve' ? 'Change approved' : 'Change rejected');
     void pendingList.reload();
   };
@@ -96,9 +155,10 @@ export default function ReviewProcessPage() {
         ))}
       </div>
 
+      {tab === 'pending' && decisionError && <p role="alert" className="text-sm text-error">{decisionError}</p>}
       {tab === 'config' ? (
         <>
-          <SetupPanel title="Gate a module for review">
+          {canConfigure && <SetupPanel title="Gate a module for review">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <SetupSelect label="Module" value={module} onChange={(e) => setModule(e.target.value)}>
                 {MODULES.map((m) => (
@@ -128,7 +188,7 @@ export default function ReviewProcessPage() {
                 <Plus className="h-4 w-4" aria-hidden /> {saving ? 'Saving…' : 'Save config'}
               </PrimaryButton>
             </div>
-          </SetupPanel>
+          </SetupPanel>}
 
           <SetupTableCard
             state={configList.state}
@@ -166,13 +226,13 @@ export default function ReviewProcessPage() {
                       <Pill tone={cfg.isActive ? 'success' : 'neutral'}>{cfg.isActive ? 'Active' : 'Off'}</Pill>
                     </td>
                     <td className="px-5 py-3">
-                      <button
+                      {canConfigure && <button
                         onClick={() => removeConfig(cfg.id)}
                         className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-on-error-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         aria-label={`Delete ${cfg.module} review config`}
                       >
                         <Trash2 className="h-4 w-4" aria-hidden />
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}
@@ -181,11 +241,13 @@ export default function ReviewProcessPage() {
           </SetupTableCard>
         </>
       ) : (
+        <>
+        {pendingList.error && <p role="alert" className="text-sm text-error">{pendingList.error}</p>}
         <SetupTableCard
           state={pendingList.state}
           isEmpty={pendingList.rows.length === 0}
           emptyIcon={GitPullRequest}
-          emptyTitle="No pending changes"
+          emptyTitle="No pending changes visible on this page"
           emptyHint="Edits to review-gated fields will appear here for approval."
         >
           <table className="w-full text-sm">
@@ -204,26 +266,34 @@ export default function ReviewProcessPage() {
                   className={`border-b border-outline-variant ${i % 2 === 0 ? '' : 'bg-surface-container-low/50'}`}
                 >
                   <td className="px-5 py-3 font-medium capitalize text-on-surface">{change.module}</td>
-                  <td className="px-5 py-3 font-mono text-xs text-on-surface-variant">{change.recordId}</td>
+                  <td className="px-5 py-3 text-sm text-on-surface-variant">{change.displayName || "Restricted name"}</td>
                   <td className="px-5 py-3 text-xs text-on-surface-variant">
-                    {Object.keys(change.changes ?? {}).join(', ') || '—'}
+                    {Object.entries(change.changes ?? {}).map(([field, value]) => (
+                      <p key={field} className="break-words">
+                        <strong className="capitalize">{field.replace(/([A-Z])/g, ' $1')}</strong> — {detail(value)}
+                      </p>
+                    ))}
+                    {change.restricted && <p>Some changes are restricted. Ask an authorized reviewer.</p>}
+                    {change.stale && <p>Outdated request. Ask for a fresh edit.</p>}
+                    {change.own && <p>Another reviewer must approve your edit.</p>}
                   </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center justify-center gap-1.5">
-                      <button
+                      {change.canApprove && <button disabled={deciding}
                         onClick={() => decide(change.id, 'approve')}
                         className="rounded p-1.5 text-on-surface-variant hover:bg-success-container hover:text-on-success-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         aria-label="Approve change"
                       >
                         <Check className="h-4 w-4" aria-hidden />
-                      </button>
-                      <button
+                      </button>}
+                      {change.canReject && <button disabled={deciding}
                         onClick={() => decide(change.id, 'reject')}
                         className="rounded p-1.5 text-on-surface-variant hover:bg-error-container hover:text-on-error-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         aria-label="Reject change"
                       >
                         <X className="h-4 w-4" aria-hidden />
-                      </button>
+                      </button>}
+                      {!change.canApprove && !change.canReject && <span>View only</span>}
                     </div>
                   </td>
                 </tr>
@@ -231,6 +301,13 @@ export default function ReviewProcessPage() {
             </tbody>
           </table>
         </SetupTableCard>
+        <div className="flex justify-end gap-4 text-sm">
+          {pendingList.history.length > 0 && <button disabled={deciding}
+            onClick={() => pendingList.setHistory(previous => previous.slice(0, -1))}>Newer requests</button>}
+          {pendingList.next && <button disabled={deciding}
+            onClick={() => pendingList.setHistory(previous => [...previous, pendingList.next!])}>Older requests</button>}
+        </div>
+        </>
       )}
     </div>
   );

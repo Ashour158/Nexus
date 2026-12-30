@@ -8,7 +8,7 @@ import { apiClients } from '@/lib/api-client';
 import { useConfirm } from '@/hooks/use-confirm';
 import { notify } from '@/lib/toast';
 import { formatDateTime } from '@/lib/format';
-import { Trash2, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Trash2, RefreshCw, Shield } from 'lucide-react';
 import {
   CRMEmptyState,
   CRMFilterPills,
@@ -21,11 +21,11 @@ import {
 interface RecycleItem {
   id: string;
   module: string;
-  recordId: string;
-  recordSnapshot: Record<string, unknown>;
-  deletedBy: string;
+  label: string;
+  deletedByName?: string | null;
   deletedAt: string;
-  expiresAt: string;
+  purgeAfter?: string;
+  archiveHeldAt?: string | null;
 }
 
 export default function RecycleBinPage() {
@@ -39,56 +39,56 @@ function RecycleItems({ actor }: { actor: string }) {
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [page, setPage] = useState(1);
-  const canPurge = useAuthStore(s => s.hasPermission('data:admin'));
+  const canHold = useAuthStore(s => s.hasPermission('data:admin') && s.roles.includes('SUPER_ADMIN'));
   const canReadBin = useAuthStore(s => s.hasPermission('data:read'));
   const hasPermission = useAuthStore(s => s.hasPermission);
   const canRecover = useAuthStore(s => s.hasPermission('leads:read') && s.hasPermission('leads:update'));
-  const showLeads = !moduleFilter || moduleFilter === 'leads';
+  const showLeads = !canReadBin && canRecover;
   const archived = useQuery({
-    enabled: showLeads && canRecover,
+    enabled: showLeads,
     queryKey: ['recycle-bin', actor, 'lead-archive', page],
-    queryFn: () => apiClients.crm.get<{ data: {id: string; firstName?: string; lastName?: string; deletedByName?: string; deletedAt: string}[]; total: number }>(
+    queryFn: () => apiClients.crm.get<{ data: {id: string; firstName?: string; lastName?: string; deletedByName?: string; archiveHeldAt?: string | null; deletedAt: string}[]; total: number }>(
       '/leads', { params: { archived: 'true', page, limit: 100 } }),
   });
   const { data, isLoading, isError } = useQuery({
-    enabled: canReadBin && moduleFilter !== 'leads',
-    queryKey: ['recycle-bin', actor, moduleFilter],
-    queryFn: () =>
-      apiClients.data.get<{ data: RecycleItem[]; total: number }>(
-        '/recycle',
-        { params: { module: moduleFilter || undefined, page: 1, limit: 100 } }
-      ),
+    enabled: canReadBin,
+    queryKey: ['recycle-bin', actor, moduleFilter, page],
+    queryFn: () => apiClients.crm.get<{ items: RecycleItem[]; total: number }>(
+      '/recycle-bin', { params: { module: moduleFilter || undefined, page, pageSize: 100 } }
+    ),
   });
 
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['recycle-bin'] });
   const restoreMutation = useMutation({
-    mutationFn: (item: RecycleItem) => item.module === 'leads'
-      ? apiClients.crm.post(`/leads/${item.recordId}/restore`, {})
-      : apiClients.data.post(`/recycle/${item.id}/restore`, {}),
-    onSuccess: () => {
+    mutationFn: (item: RecycleItem) => apiClients.crm.post(
+      (showLeads ? '/leads/' : '/recycle-bin/' + item.module + '/') + encodeURIComponent(item.id) + '/restore', {}
+    ),
+    onSuccess: (_, item) => {
       notify.success('Item restored');
-      queryClient.invalidateQueries({ queryKey: ['leads'] });
-      queryClient.invalidateQueries({ queryKey: ['recycle-bin'] });
+      queryClient.invalidateQueries({ queryKey: [item.module] });
     },
+    onSettled: refresh,
     onError: (err: Error) => notify.error('Restore failed', err.message),
   });
 
-  const purgeMutation = useMutation({
-    mutationFn: (id: string) => apiClients.data.delete(`/recycle/${id}`),
-    onSuccess: () => {
-      notify.success('Item permanently deleted');
-      queryClient.invalidateQueries({ queryKey: ['recycle-bin'] });
-    },
-    onError: (err: Error) => notify.error('Delete failed', err.message),
+  const holdMutation = useMutation({
+    mutationFn: (item: RecycleItem) => apiClients.crm.post(
+      '/recycle-bin/' + item.module + '/' + encodeURIComponent(item.id) + '/hold', {
+        deletedAt: item.deletedAt, previous: item.archiveHeldAt ?? null,
+        reason: item.archiveHeldAt ? 'Review completed' : 'Retention review',
+      }
+    ),
+    onSuccess: (_, item) => notify.success(item.archiveHeldAt ? 'Hold released' : 'Archive hold placed'),
+    onSettled: refresh,
+    onError: (err: Error) => notify.error('Hold change failed', err.message),
   });
 
-  const items: RecycleItem[] = [
-    ...(showLeads && canRecover ? archived.data?.data ?? [] : []).map(row => ({
-      id: row.id, recordId: row.id, module: 'leads', recordSnapshot: row, deletedBy: row.deletedByName || 'Unknown',
-      deletedAt: row.deletedAt, expiresAt: '',
-    })),
-    ...(canReadBin ? data?.data ?? [] : []).filter(row => !/^leads?$/i.test(row.module)),
-  ];
-  const unavailable = (showLeads && canRecover && archived.isError) || (canReadBin && isError);
+  const items: RecycleItem[] = showLeads ? (archived.data?.data ?? []).map(row => ({
+    ...row, module: 'leads', label: [row.firstName, row.lastName].filter(Boolean).join(' ') || 'Archived lead',
+  })) : data?.items ?? [];
+  const total = (showLeads ? archived.data?.total : data?.total) ?? 0;
+  const unavailable = showLeads ? archived.isError : isError;
+  const busy = holdMutation.isPending || restoreMutation.isPending;
 
   return (
     <CRMModuleShell>
@@ -96,32 +96,32 @@ function RecycleItems({ actor }: { actor: string }) {
         icon={Trash2}
         title="Recycle Bin"
         badges={<div className="flex items-center gap-2 text-sm text-on-surface-variant">
-          <AlertTriangle className="h-4 w-4" />
-          {canRecover && 'Archived leads remain recoverable. '}{canReadBin && 'Recycled items expire after 30 days.'}
+          <Shield className="h-4 w-4" />
+          Archived records stay available until an authorized purge. A hold blocks both restoration and deletion.
         </div>}
       />
 
-      <CRMToolbar>
+      {canReadBin && <CRMToolbar>
         <CRMFilterPills
           value={moduleFilter}
           onChange={value => { setPage(1); setModuleFilter(value); }}
           options={[
             { value: '', label: 'All' },
-            ...['leads', 'contacts', 'accounts', 'deals'].filter(m => m === 'leads' ? canRecover : canReadBin).map((value) => ({
+            ...['leads', 'contacts', 'accounts', 'deals'].filter(m => hasPermission(m + ':read')).map((value) => ({
               value,
               label: value.charAt(0).toUpperCase() + value.slice(1),
             })),
           ]}
         />
-      </CRMToolbar>
+      </CRMToolbar>}
 
       {unavailable && <p role="alert">{isError ? 'Some records could not be loaded. Refresh and try again.' : 'Archived leads could not be loaded. Refresh and try again.'}</p>}
-      {canRecover && showLeads && (page > 1 || (archived.data?.total ?? 0) > 100) && <div className="flex gap-4">
+      {(page > 1 || total > 100) && <div className="flex gap-4">
         <button disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
-        Archived leads, page {page}
-        <button disabled={page * 100 >= (archived.data?.total ?? 0)} onClick={() => setPage(page + 1)}>Next</button>
+        {total} archived records, page {page}
+        <button disabled={page * 100 >= total} onClick={() => setPage(page + 1)}>Next</button>
       </div>}
-      {isLoading || archived.isLoading ? (
+      {(showLeads ? archived.isLoading : isLoading) ? (
         <p className="text-sm text-on-surface-variant">Loading…</p>
       ) : items.length === 0 ? (
         !unavailable && <CRMEmptyState icon={Trash2} title="Recycle bin is empty" />
@@ -134,42 +134,44 @@ function RecycleItems({ actor }: { actor: string }) {
                 <th className="px-4 py-3">Record</th>
                 <th className="px-4 py-3">Deleted By</th>
                 <th className="px-4 py-3">Deleted At</th>
-                <th className="px-4 py-3">Expires</th>
+                <th className="px-4 py-3">Eligible for deletion</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
               {items.map((item) => (
-                <tr key={item.id} className="hover:bg-surface-container-low">
+                <tr key={item.module + ':' + item.id} className="hover:bg-surface-container-low">
                   <td className="px-4 py-3 capitalize">{item.module}</td>
                   <td className="px-4 py-3">
-                    {(item.recordSnapshot.name as string) ??
-                      ([item.recordSnapshot.firstName, item.recordSnapshot.lastName].filter(Boolean).join(' ') || item.recordId)}
+                    {item.label}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs">{item.module === 'leads' ? item.deletedBy : item.deletedBy.slice(0, 8)}</td>
+                  <td className="px-4 py-3">{item.deletedByName || 'Unknown'}</td>
                   <td className="px-4 py-3 text-on-surface-variant">{formatDateTime(item.deletedAt)}</td>
-                  <td className="px-4 py-3 text-on-surface-variant">{item.expiresAt ? formatDateTime(item.expiresAt) : '—'}</td>
+                  <td className="px-4 py-3 text-on-surface-variant">
+                    {item.archiveHeldAt ? 'On hold since ' + formatDateTime(item.archiveHeldAt)
+                      : item.purgeAfter ? formatDateTime(item.purgeAfter) : '—'}
+                  </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex justify-end gap-2">
-                      {/^(accounts?|contacts?|deals?|leads?)$/i.test(item.module) && hasPermission(item.module.toLowerCase().replace(/s$/, '') + 's:update') && <button
+                      {!item.archiveHeldAt && hasPermission(item.module + ':update') && <button
                         onClick={() => restoreMutation.mutate(item)}
-                        disabled={restoreMutation.isPending}
+                        disabled={busy}
                         className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs hover:bg-surface-container-low"
                         title="Restore"
                       >
                         <RefreshCw className="h-3 w-3" /> Restore
                       </button>}
-                      {canPurge && item.module !== 'leads' && <button
+                      {canReadBin && canHold && <button
                         onClick={async () => {
-                          if (await confirm('Permanently delete this item?', 'Delete Permanently')) {
-                            purgeMutation.mutate(item.id);
-                          }
+                          const message = item.archiveHeldAt
+                            ? 'Complete the review for “' + item.label + '”? This allows restoration and deletion after the retention period.'
+                            : 'Place “' + item.label + '” on hold for retention review? This prevents restoration and permanent deletion.';
+                          if (await confirm(message, item.archiveHeldAt ? 'Release hold' : 'Place hold')) holdMutation.mutate(item);
                         }}
-                        disabled={purgeMutation.isPending}
-                        className="inline-flex items-center gap-1 rounded-md border border-error/30 bg-surface px-2 py-1 text-xs text-error hover:bg-error-container"
-                        title="Delete forever"
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs hover:bg-surface-container-low"
                       >
-                        <Trash2 className="h-3 w-3" /> Delete
+                        <Shield className="h-3 w-3" /> {item.archiveHeldAt ? 'Release hold' : 'Place hold'}
                       </button>}
                     </div>
                   </td>

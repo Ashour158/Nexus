@@ -1,3 +1,4 @@
+import { renderText } from './automation-target.js';
 import { TOPICS } from '@nexus/kafka';
 import type { ExecutionContext, NodeResult, WorkflowNode } from '../types.js';
 
@@ -23,9 +24,13 @@ export async function handleEmailNode(
   };
   if (!context.simulate && !context.producer) return { output: { skipped: true, reason: 'no_producer' } };
 
-  const to =
-    cfg.to ??
-    (cfg.toField ? String(context.triggerPayload[cfg.toField] ?? '') || undefined : undefined);
+  const to = cfg.to?.trim() ? renderText(cfg.to, context.triggerPayload) :
+    cfg.toField ? String(context.triggerPayload[cfg.toField] ?? '').trim() : undefined;
+  // An unresolved customer reference must not fall back to emailing the owner.
+  if ((cfg.to?.trim() || cfg.toField) && (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))) {
+    return { output: { skipped: true, reason: 'missing_recipient' } };
+  }
+  const subject = renderText(cfg.subject ?? 'Workflow email', context.triggerPayload).replace(/[\r\n]/g,' ');
   const recipientId = cfg.recipientIdField
     ? String(context.triggerPayload[cfg.recipientIdField] ?? '') || undefined
     : String(context.triggerPayload.ownerId ?? '') || undefined;
@@ -43,9 +48,9 @@ export async function handleEmailNode(
       to,
       recipientId,
       notificationType: 'workflow.email',
-      title: cfg.subject ?? 'Workflow email',
-      subject: cfg.subject ?? 'Workflow email',
-      body: cfg.body ?? '',
+      title: subject,
+      subject,
+      body: renderText(cfg.body ?? '', context.triggerPayload),
       actionUrl: cfg.actionUrl,
       metadata: { executionId: context.executionId, workflowId: context.workflowId },
     },

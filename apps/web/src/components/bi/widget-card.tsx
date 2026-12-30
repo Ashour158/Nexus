@@ -2,15 +2,16 @@
 
 import { type ReactElement, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Pencil, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pencil, Trash2, Maximize2, Minimize2 } from 'lucide-react';
 import type { BiWidget, DrillDownSpec } from '@/lib/bi-types';
-import { runQuery } from '@/hooks/use-bi';
+import { runQuery, useBiActor } from '@/hooks/use-bi';
 import { WidgetChart } from './widget-chart';
 import { DrilldownDrawer } from './drilldown-drawer';
 
 export function WidgetCard({
   widget,
   editable,
+  onResize,
   onEdit,
   onDelete,
   onMoveLeft,
@@ -20,6 +21,7 @@ export function WidgetCard({
 }: {
   widget: BiWidget;
   editable: boolean;
+  onResize?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
   onMoveLeft?: () => void;
@@ -27,8 +29,10 @@ export function WidgetCard({
   isFirst?: boolean;
   isLast?: boolean;
 }): ReactElement {
+  const actor = useBiActor();
+  const wide = typeof widget.position === 'object' && widget.position?.w === 12;
   const { data, isLoading, error } = useQuery({
-    queryKey: ['bi', 'widget-run', widget.id, widget.spec],
+    queryKey: ['bi', 'widget-run', actor, widget.id, widget.spec],
     queryFn: () => runQuery(widget.spec),
     retry: false,
   });
@@ -53,8 +57,8 @@ export function WidgetCard({
   }
 
   return (
-    <div className="flex flex-col rounded-xl border border-outline-variant bg-surface p-4 shadow-sm">
-      <div className="mb-3 flex items-start justify-between gap-2">
+    <div className={`flex min-w-0 flex-col rounded-xl border border-outline-variant bg-surface p-4 shadow-sm ${wide ? 'lg:col-span-2' : ''}`}>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-bold text-on-surface">{widget.title}</h3>
           <p className="text-[11px] uppercase tracking-wider text-on-surface-variant">
@@ -69,6 +73,9 @@ export function WidgetCard({
             </IconBtn>
             <IconBtn title="Move right" disabled={isLast} onClick={onMoveRight}>
               <ChevronRight className="h-4 w-4" />
+            </IconBtn>
+            <IconBtn title={wide ? 'Half width' : 'Full width'} onClick={onResize}>
+              {wide ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </IconBtn>
             <IconBtn title="Edit" onClick={onEdit}>
               <Pencil className="h-3.5 w-3.5" />
@@ -122,6 +129,7 @@ function IconBtn({
 }): ReactElement {
   return (
     <button
+      aria-label={title}
       title={title}
       onClick={onClick}
       disabled={disabled}

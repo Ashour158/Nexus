@@ -1,3 +1,4 @@
+import { registerDeskAgentRoutes } from './desk-agents.routes.js';
 import type { FastifyInstance } from 'fastify';
 import type { NexusProducer } from '@nexus/kafka';
 import type { AuthPrisma } from '../prisma.js';
@@ -34,6 +35,7 @@ export async function registerAllRoutes(
   keyStore: JwksKeyStore,
   unifiedAudit: UnifiedAuditLogger
 ): Promise<void> {
+  await registerDeskAgentRoutes(app, prisma);
   await registerAuthRoutes(app, prisma, keyStore, producer, unifiedAudit);
   await registerMfaRoutes(app, prisma, keyStore);
   await registerUsersRoutes(app, prisma, unifiedAudit);

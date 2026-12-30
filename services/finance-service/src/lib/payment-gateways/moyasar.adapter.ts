@@ -77,7 +77,8 @@ export class MoyasarPaymentAdapter implements RegionalPaymentGatewayAdapter {
         Authorization: `Basic ${Buffer.from(`${secretKey}:`).toString('base64')}`,
       },
       timeoutMs: 15_000,
-      maxRetries: 2,
+      // The provider may already have accepted a timed-out POST. Reconcile before replay.
+      maxRetries: 0,
       circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 60_000 },
     });
 
@@ -102,6 +103,9 @@ export class MoyasarPaymentAdapter implements RegionalPaymentGatewayAdapter {
       },
     });
 
+    if (response.amount !== amountMinor || response.currency?.toUpperCase() !== currency) {
+      throw new Error('Moyasar returned a different or missing invoice amount or currency');
+    }
     return {
       provider: this.provider,
       externalId: response.id,
@@ -158,7 +162,7 @@ export class MoyasarPaymentAdapter implements RegionalPaymentGatewayAdapter {
     }
 
     const data = payload.data ?? {};
-    const currency = (data.currency ?? 'SAR').toUpperCase();
+    const currency = (data.currency ?? '').toUpperCase();
     const amountMinor = Number(data.amount ?? 0);
     const rawStatus = (data.status ?? '').toLowerCase();
     const status: VerifiedPaymentWebhook['status'] =
@@ -174,7 +178,7 @@ export class MoyasarPaymentAdapter implements RegionalPaymentGatewayAdapter {
     return {
       provider: this.provider,
       eventId: payload.id ?? data.id ?? crypto.randomUUID(),
-      externalPaymentId: data.id ?? payload.id ?? '',
+      externalPaymentId: data.id ?? '',
       status,
       amount: fromMinorUnits(amountMinor, currency),
       amountMinor,

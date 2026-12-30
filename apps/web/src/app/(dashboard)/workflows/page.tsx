@@ -28,6 +28,7 @@ interface Workflow {
   id: string;
   name: string;
   trigger: string;
+  nextRunAt?: string | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -145,7 +146,10 @@ function WorkflowsPageContent() {
                 {workflows.map((workflow) => (
                   <tr key={workflow.id}>
                     <td className="px-3 py-2 font-medium">{workflow.name}</td>
-                    <td>{workflow.trigger}</td>
+                    <td>{workflow.trigger}
+                      {workflow.isActive && ['schedule','schedule.cron'].includes(workflow.trigger) &&
+                        <div className="text-xs">{workflow.nextRunAt ? 'Next run · '+new Date(workflow.nextRunAt).toLocaleString() : 'Awaiting schedule. Check settings.'}</div>}
+                    </td>
                     <td>
                       <CRMStatusBadge tone={workflow.isActive ? 'emerald' : 'slate'}>
                         {workflow.isActive ? 'Active' : 'Inactive'}

@@ -4,7 +4,7 @@ import { type ReactElement } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import type { DrillDownSpec } from '@/lib/bi-types';
-import { runDrillDown } from '@/hooks/use-bi';
+import { runDrillDown, useBiActor } from '@/hooks/use-bi';
 import { formatCurrency } from '@/lib/format';
 
 function fmtCell(value: unknown, type: string): string {
@@ -31,8 +31,9 @@ export function DrilldownDrawer({
   spec: DrillDownSpec;
   onClose: () => void;
 }): ReactElement {
+  const actor = useBiActor();
   const { data, isLoading, error } = useQuery({
-    queryKey: ['analytics', 'drilldown', spec],
+    queryKey: ['analytics', 'drilldown', actor, spec],
     queryFn: () => runDrillDown(spec),
     retry: false,
   });

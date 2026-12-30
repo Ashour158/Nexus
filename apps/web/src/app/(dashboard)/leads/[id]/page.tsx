@@ -1,4 +1,5 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
 import { currencyDigits } from '@/lib/currency';
 import { memberLabel } from '@/lib/member-label';
 import {RecordFields} from '@/components/crm/record-fields';
@@ -21,7 +22,8 @@ import { AiPredictionPanel } from '@/components/crm/AiPredictionPanel';
 import { DynamicRecordLayout } from '@/components/crm/DynamicRecordLayout';
 import { useLeadNotes } from '@/hooks/use-notes';
 import { useActivities } from '@/hooks/use-activities';
-import { useAccounts } from '@/hooks/use-accounts';
+import { useAccount, useAccounts } from '@/hooks/use-accounts';
+import { ContactFormSchema } from '@/lib/customer-input';
 import { usePipelines, useStages } from '@/hooks/use-pipelines';
 import { api } from '@/lib/api-client';
 import { useWorkspaceDate } from '@/hooks/use-workspace-date';
@@ -507,7 +509,7 @@ function DocumentsTab({ rows, isLoading, canUpload, isUploading, onPick }: { row
           {rows.map((doc, index) => (
             <div key={String(doc.id ?? index)} className="flex items-center justify-between p-4 text-sm">
               <div>
-                <p className="font-medium text-on-surface">{doc.storageFile === true ? <a className="underline" download href={'/bff/storage/files/'+encodeURIComponent(String(doc.id))+'/content'}>{String(doc.fileName)}</a> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
+                <p className="font-medium text-on-surface">{doc.storageFile === true ? <DownloadDocument id={String(doc.id)} filename={String(doc.fileName)}/> : String(doc.fileName ?? doc.name ?? 'Document')}</p>
                 <p className="text-xs text-on-surface-variant">{String(doc.mimeType ?? doc.category ?? 'file')} | {String(doc.fileSize ?? doc.size ?? 0)} bytes</p>
               </div>
               <span className="text-xs text-on-surface-variant">{doc.createdAt ? formatDate(String(doc.createdAt)) : '-'}</span>
@@ -597,10 +599,24 @@ function ConversionTab({
   const [pipelineId, setPipelineId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const customer = lead.customFields as Record<string, unknown> | undefined;
+  const person = customer?.customerKind === 'INDIVIDUAL';
+  const linked = typeof customer?.linkedAccountId === 'string' ? customer.linkedAccountId : '';
   const [chosen, setAccountId] = useState<string>();
-  const accounts = useAccounts({ search: accountName.trim() || undefined, limit: 10 });
-  const matches = accounts.isPlaceholderData ? [] : accounts.data?.data.filter(a=>a.name.trim().toLowerCase()===accountName.trim().toLowerCase()) ?? [];
-  const accountId = chosen ?? (matches.length===1 ? matches[0]!.id : '');
+  // The account can have been renamed or be outside the first search page.
+  // Only a fresh, authorized detail read can confirm the stored relationship.
+  const original = useAccount(!converted && ContactFormSchema.shape.accountId.safeParse(linked).success ? linked : '');
+  const accounts = useAccounts({ search: accountName.trim() || undefined, limit: 10,
+    customerKind: person ? 'INDIVIDUAL' : 'ORGANIZATION' });
+  const candidates = (accounts.isPlaceholderData ? [] : accounts.data?.data ?? []).filter(row=>row.id!==linked);
+  if (linked && original.isSuccess && !original.isFetching && original.data.id === linked) {
+    candidates.unshift(original.data);
+  }
+  const eligible = candidates.filter(a=>a.status!=='INACTIVE' && (a.accountKind==='INDIVIDUAL') === person);
+  const matches = eligible.filter(a=>a.name.trim().toLowerCase()===accountName.trim().toLowerCase());
+  const linkedVisible = eligible.some(row=>row.id===linked);
+  const accountId = chosen ?? (linked ? (linkedVisible ? linked : '') :
+    matches.length===1 && eligible.includes(matches[0]!) && !person ? matches[0]!.id : '');
   const [stageId, setStageId] = useState('');
   const pipeline = pipelines.find(p => p.id === pipelineId) ?? pipelines.find(p => p.isDefault) ?? pipelines[0];
   const stagesQuery = useStages(createDeal && !converted ? pipeline?.id : null);
@@ -644,6 +660,11 @@ function ConversionTab({
     setError(null);
     if (convert.isPending || !isReady || !canUpdate) return;
     if (createDeal && (!stage || !pipeline)) { setError('Choose an active pipeline with an open stage.'); return; }
+    if (linked && !linkedVisible && chosen === undefined) {
+      setError(original.isFetching ? 'Wait while we check the original account.' :
+        'The original account is unavailable. Choose another account before converting.');
+      return;
+    }
     if (!accountId && (accounts.isFetching || matches.length > 1 && chosen === undefined)) {
       setError('Wait for company lookup and select the matching company before converting.');
       return;
@@ -710,11 +731,13 @@ function ConversionTab({
         </label>
 
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-on-surface-variant">Link company</span>
-          <select className={inputClass} value={accountId} disabled={accounts.isPlaceholderData} onChange={e => setAccountId(e.target.value)}>
-            <option value="">Create a new company</option>
-            {accounts.data?.data.map(account => <option value={account.id} key={account.id}>{account.name}{account.website ? ' · ' + account.website : ''}</option>)}
+          <span className="mb-1 block text-xs font-medium text-on-surface-variant">{person ? 'Link individual' : 'Link company'}</span>
+          <select className={inputClass} value={accountId} disabled={accounts.isPlaceholderData || Boolean(linked && original.isFetching)} onChange={e => setAccountId(e.target.value === '__new' ? '' : e.target.value)}>
+            {linked && !linkedVisible && chosen===undefined && <option disabled value="">{original.isFetching ? 'Checking original account…' : 'Original account unavailable'}</option>}
+            <option value={linked && !linkedVisible && chosen===undefined ? '__new' : ''}>{person ? 'Create a new individual' : 'Create a new company'}</option>
+            {eligible.map(account => <option value={account.id} key={account.id}>{account.name}{account.website ? ' · ' + account.website : ''}</option>)}
           </select>
+          {linked && original.isError && <button type="button" className="text-xs text-primary underline" onClick={() => void original.refetch()}>Retry original account lookup</button>}
           {accounts.isError && <span className="text-xs text-warning">Existing companies couldn’t be loaded.</span>}
         </label>
         <label className="flex items-center gap-2 text-sm text-on-surface">

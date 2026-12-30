@@ -1,6 +1,8 @@
 'use client';
 import { useWorkspaceDate } from '@/hooks/use-workspace-date';
 
+import { ParticipantPicker, participantList, validParticipants } from '@/components/crm/ParticipantPicker';
+import { VisitCheckIn } from '@/components/crm/VisitLocation';
 import { CompleteActivityDialog } from '@/components/crm/CompleteActivityDialog';
 import { outcomeLabel } from '@/components/crm/TaskOutcome';
 import { NavigationLocale } from '@/components/layout/navigation-locale';
@@ -44,6 +46,7 @@ const EMPTY_DRAFT = {
   subject: '',
   priority: 'NORMAL',
   dueDate: '',
+  start: '', end: '', location: '', attendees: '', description: '',
   relatedToField: 'dealId' as RelatedToField,
   relatedToId: '',
 };
@@ -67,6 +70,10 @@ interface ActivityItem {
   createdAt: string;
   description: string | null;
   outcome: string | null;
+  updatedAt: string;
+  location?: string;
+  attendees?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 const TYPE_ICONS: Record<string, React.ReactNode> = {
@@ -81,6 +88,7 @@ const TYPE_LABELS: Record<string, string> = {
   CALL: 'Call',
   EMAIL: 'Email',
   MEETING: 'Meeting',
+  VISIT: 'Site visit',
   NOTE: 'Note',
   TASK: 'Task',
 };
@@ -111,6 +119,7 @@ export default function ActivitiesPage() {
   const [tab, setTab] = useState<ActivityTab>('all');
   const [view, setView] = useState<'list' | 'calendar'>('list');
   const [createOpen, setCreateOpen] = useState(false);
+  const [resolving,setResolving] = useState(false);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const toast = useUiStore((s) => s.pushToast);
   const canComplete = useAuthStore(s => s.hasPermission('activities:update'));
@@ -178,15 +187,27 @@ export default function ActivitiesPage() {
       toast({ variant: 'error', title: 'A related record is required' });
       return;
     }
+    const visit = draft.type === 'VISIT';
+    const start = draft.start ? new Date(draft.start) : null;
+    const end = draft.end ? new Date(draft.end) : null;
+    const duration = start && end ? (end.getTime()-start.getTime())/60000 : 0;
+    if (Boolean(start)!==Boolean(end) || (start && (!Number.isInteger(duration) || duration<=0 || duration>1440)) ||
+      (visit && (!start || !draft.location.trim()))) {
+      toast({variant:'error',title:'Enter a valid start and end within 24 hours, and a site for visits.'}); return;
+    }
+    const attendees=participantList(draft.attendees);
+    if (!validParticipants(attendees)) { toast({variant:'error',title:'Check attendee emails.'}); return; }
     try {
       await createActivity.mutateAsync({
-        type: draft.type,
+        type: visit ? 'MEETING' : draft.type,
+        startDate: start?.toISOString(), endDate:end?.toISOString(),duration:duration||undefined,
+        location:draft.location.trim() || undefined,attendees,description:draft.description.trim() || undefined,
         subject: draft.subject.trim(),
         priority: draft.priority,
         ownerId: userId,
-        dueDate: draft.dueDate ? new Date(draft.dueDate).toISOString() : undefined,
+        dueDate: draft.dueDate ? new Date(draft.dueDate).toISOString() : start?.toISOString(),
         [draft.relatedToField]: draft.relatedToId.trim(),
-        customFields: {},
+        customFields: visit ? {siteVisit:true} : {},
       } as never);
       toast({ variant: 'success', title: `"${draft.subject.trim()}" created` });
       setCreateOpen(false);
@@ -310,6 +331,12 @@ export default function ActivitiesPage() {
                       <> · <Link href={`/leads/${act.leadId}`} className="text-primary hover:underline">Lead</Link></>
                     )}
                   </p>
+                  {act.startDate && <p className="text-xs">{display(act.startDate)} {act.endDate && ' – '+display(act.endDate)}</p>}
+                  {act.location && <p className="text-sm">{act.customFields?.siteVisit===true ? 'Site visit · ':''}{act.location}</p>}
+                  {!!act.attendees?.length && <p className="text-sm break-all">Participants · {act.attendees.join(', ')}</p>}
+                  {typeof act.customFields?.visitStart==='string' && <p className="text-sm">Checked in · {display(act.customFields.visitStart)} · {String(act.customFields.visitArrival??'')}</p>}
+                  {typeof act.customFields?.visitDeparture==='string' && <p className="text-sm">Checked out · {String(act.customFields.visitDeparture)}</p>}
+                  {typeof act.customFields?.completionBrief==='string' && <p className="text-sm">{act.customFields.completionBrief}</p>}
                   {act.status === 'COMPLETED' && act.outcome && <p className="text-sm">{outcomeLabel(act.outcome, ar)}</p>}
                   {act.dueDate && (
                     <p className={`mt-0.5 text-xs ${overdue ? 'text-error font-medium' : 'text-on-surface-variant'}`}>
@@ -319,6 +346,8 @@ export default function ActivitiesPage() {
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <span className="text-xs text-on-surface-variant">{display(act.createdAt, false)}</span>
+                  {canComplete && act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && act.customFields?.siteVisit===true && !act.customFields.visitStart &&
+                    <VisitCheckIn id={act.id} updatedAt={act.updatedAt} details={act.customFields}/>}
                   {canComplete && act.status !== 'COMPLETED' && act.status !== 'CANCELLED' && (
                     <Button
                       variant="secondary"
@@ -359,7 +388,7 @@ export default function ActivitiesPage() {
           setFinishing(null);
         }} />}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>New activity</DialogTitle>
             <DialogDescription>Log a call, email, meeting, or task.</DialogDescription>
@@ -409,6 +438,14 @@ export default function ActivitiesPage() {
                 />
               </div>
             </div>
+            <p className="text-xs">Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
+            <div className="grid gap-2 md:grid-cols-2">
+              <label>Start date and time<Input type="datetime-local" required={draft.type==='VISIT'||!!draft.end} value={draft.start} onChange={e=>setDraft({...draft,start:e.target.value})}/></label>
+              <label>End date and time<Input type="datetime-local" required={draft.type==='VISIT'||!!draft.start} value={draft.end} onChange={e=>setDraft({...draft,end:e.target.value})}/></label>
+            </div>
+            <label className="block">Location<Input maxLength={500} required={draft.type==='VISIT'} value={draft.location} onChange={e=>setDraft({...draft,location:e.target.value})}/></label>
+            <label className="block">Purpose and notes<textarea rows={2} maxLength={5000} className="block w-full rounded border p-2" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})}/></label>
+            <ParticipantPicker onBusy={setResolving} value={draft.attendees} change={attendees=>setDraft(prev=>({...prev,attendees}))}/>
             <RelatedRecordPicker
               value={draft}
               onChange={(record) => setDraft((prev) => ({ ...prev, ...record }))}
@@ -417,7 +454,7 @@ export default function ActivitiesPage() {
               <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" isLoading={createActivity.isPending}>
+              <Button type="submit" disabled={resolving} isLoading={createActivity.isPending}>
                 Create activity
               </Button>
             </DialogFooter>

@@ -18,7 +18,9 @@ describe('Renewal and issuer integrity', () => {
         subscription: { findMany: async () => [] },
         taxZone: { findFirst: vi.fn(async ({ where }) => where.country.equals === 'SA' ? { rates: [{ rate: '0.15' }] } : null) },
         taxRate: { findFirst: async () => null },
-        quote: { findFirst: async () => null, create: async ({ data }: { data: object }) => ({ ...data, id: 'q' }) },
+        quoteNumberConfig: { upsert: async () => ({ prefix: 'Q', padding: 5, separator: '-' }) },
+        documentSequence: { findUnique: async () => null, upsert: vi.fn() },
+        quote: { findFirst: async () => null, findMany: async () => [], create: async ({ data }: { data: object }) => ({ ...data, id: 'q' }) },
         quoteRevision: { create: vi.fn() }, outboxMessage: { create: vi.fn() }, cpqTransitionLedger: { create: vi.fn() },
       };
       const quote = await generateRenewal(tx as never, 't', 'rep', 'c', new Date('2026-12-20'));

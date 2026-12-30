@@ -7,10 +7,14 @@ import { ArrowLeft, Plus, Share2 } from 'lucide-react';
 import {
   useAddWidget,
   useDashboard,
+  useUpdateDashboard,
+  useBiActor,
+  downloadReportExport,
   useDeleteWidget,
   useReorderWidgets,
   useUpdateWidget,
 } from '@/hooks/use-bi';
+import { useAuthStore } from '@/stores/auth.store';
 import type { BiWidget } from '@/lib/bi-types';
 import { WidgetCard } from '@/components/bi/widget-card';
 import { WidgetBuilder, type WidgetDraft } from '@/components/bi/widget-builder';
@@ -19,6 +23,11 @@ import { AnnotationsPanel } from '@/components/annotations/annotations-panel';
 export default function DashboardDetailPage(): ReactElement {
   const params = useParams<{ id: string }>();
   const id = params.id;
+  const actor = useBiActor();
+  return <DashboardDetail key={JSON.stringify([actor, id])} id={id} />;
+}
+
+function DashboardDetail({ id }: { id: string }): ReactElement {
   const { data: dashboard, isLoading, error } = useDashboard(id);
   const addWidget = useAddWidget(id);
   const updateWidget = useUpdateWidget(id);
@@ -28,13 +37,22 @@ export default function DashboardDetailPage(): ReactElement {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editing, setEditing] = useState<BiWidget | null>(null);
 
-  const widgets = [...(dashboard?.widgets ?? [])].sort((a, b) => a.position - b.position);
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const canExport = useAuthStore(s => s.hasPermission('analytics:export'));
+  const updateDashboard = useUpdateDashboard(id);
+  const editable = useAuthStore(s => Boolean(s.userId && dashboard?.ownerId === s.userId && s.hasPermission('analytics:export')));
+  const widgets = dashboard?.widgets ?? [];
+  const mutations = [updateDashboard, addWidget, updateWidget, deleteWidget, reorder];
+  const pending = mutations.some(m => m.isPending);
+  const failure = mutations.find(m => m.isError)?.error;
 
   async function handleSave(draft: WidgetDraft) {
+    if (!editable || pending) return;
     if (editing) {
-      await updateWidget.mutateAsync({ widgetId: editing.id, patch: draft });
+      await updateWidget.mutateAsync({ widgetId: editing.id, patch: { ...draft, updatedAt: editing.updatedAt } });
     } else {
-      await addWidget.mutateAsync(draft);
+      await addWidget.mutateAsync({ ...draft, sortOrder: (widgets.at(-1)?.sortOrder ?? -1) + 1 });
     }
     setBuilderOpen(false);
     setEditing(null);
@@ -45,7 +63,7 @@ export default function DashboardDetailPage(): ReactElement {
     const target = index + dir;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
-    reorder.mutate(next.map((w) => w.id));
+    reorder.mutate(next);
   }
 
   return (
@@ -81,7 +99,16 @@ export default function DashboardDetailPage(): ReactElement {
                 <p className="text-sm text-on-surface-variant">{dashboard.description}</p>
               )}
             </div>
+            {editable && <div className="flex flex-wrap gap-2">
             <button
+              disabled={pending}
+              className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
+              onClick={() => updateDashboard.mutate({ shared: !dashboard.shared })}
+            >
+              {dashboard.shared ? 'Make private' : 'Share with workspace'}
+            </button>
+            <button
+              disabled={pending}
               onClick={() => {
                 setEditing(null);
                 setBuilderOpen(true);
@@ -91,11 +118,49 @@ export default function DashboardDetailPage(): ReactElement {
               <Plus className="h-4 w-4" />
               Add widget
             </button>
+            </div>}
           </header>
+          {failure && <p role="alert" className="text-sm text-error">{failure.message}</p>}
+
+          {canExport && (
+            <section className="flex flex-wrap items-center gap-3 text-sm">
+              <button disabled={!widgets.length || exporting || pending}
+                className="rounded-lg border border-outline-variant px-3 py-2 disabled:opacity-50"
+                onClick={async () => {
+                  setExporting(true);
+                  setExportError('');
+                  try {
+                    await downloadReportExport(id, 'xlsx', dashboard.name, 'dashboards');
+                  } catch (err) {
+                    setExportError((err as Error).message);
+                  } finally {
+                    setExporting(false);
+                  }
+                }}>{exporting ? 'Preparing workbook…' : 'Export current data (.xlsx)'}</button>
+              {editable && <>
+                <label>Scheduled checks
+                  <select className="ms-2 rounded-lg border border-outline-variant bg-surface p-2"
+                    value={dashboard.scheduleCron ?? ''} disabled={pending || (!widgets.length && !dashboard.scheduleCron)}
+                    onChange={event => updateDashboard.mutate({ scheduleCron: event.target.value || null })}>
+                    <option value="">Off</option>
+                    <option value="0 8 * * *" disabled={!widgets.length}>Daily at 08:00 server time</option>
+                    <option value="0 8 * * 1" disabled={!widgets.length}>Monday at 08:00 server time</option>
+                  </select>
+                </label>
+                {dashboard.nextRunAt && <span>Next check {new Date(dashboard.nextRunAt).toLocaleString()}</span>}
+                {dashboard.lastRunAt && <span role="status">
+                  Last check {new Date(dashboard.lastRunAt).toLocaleString()} · {dashboard.lastRunError ??
+                    `${dashboard.lastRunWidgets} widgets ran successfully`}
+                </span>}
+              </>}
+              {exportError && <span role="alert" className="text-error">{exportError}</span>}
+            </section>
+          )}
 
           {widgets.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-outline-variant bg-surface p-12 text-center">
               <h3 className="text-lg font-bold text-on-surface">No widgets yet</h3>
+              {editable && <>
               <p className="mt-1 max-w-sm text-sm text-on-surface-variant">
                 Add your first widget — choose a dataset, measures, dimensions and a chart type.
               </p>
@@ -109,6 +174,7 @@ export default function DashboardDetailPage(): ReactElement {
                 <Plus className="h-4 w-4" />
                 Add widget
               </button>
+              </>}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -116,7 +182,14 @@ export default function DashboardDetailPage(): ReactElement {
                 <WidgetCard
                   key={widget.id}
                   widget={widget}
-                  editable
+                  editable={editable && !pending}
+                  onResize={() => {
+                    const position = typeof widget.position === 'object' ? widget.position : {};
+                    updateWidget.mutate({
+                      widgetId: widget.id,
+                      patch: { updatedAt: widget.updatedAt, position: { ...position, w: position.w === 12 ? 6 : 12 } },
+                    });
+                  }}
                   isFirst={index === 0}
                   isLast={index === widgets.length - 1}
                   onMoveLeft={() => move(index, -1)}
@@ -140,7 +213,7 @@ export default function DashboardDetailPage(): ReactElement {
         </>
       )}
 
-      {builderOpen && (
+      {builderOpen && editable && !error && (
         <WidgetBuilder
           initial={
             editing
@@ -149,10 +222,15 @@ export default function DashboardDetailPage(): ReactElement {
           }
           saving={addWidget.isPending || updateWidget.isPending}
           onCancel={() => {
+            addWidget.reset();
+            updateWidget.reset();
             setBuilderOpen(false);
             setEditing(null);
           }}
-          onSave={handleSave}
+          saveError={addWidget.error?.message ?? updateWidget.error?.message}
+          onSave={draft => void handleSave(draft).catch(() => {
+            // The mutation error is shown inside the editor. Keep the draft.
+          })}
         />
       )}
     </div>

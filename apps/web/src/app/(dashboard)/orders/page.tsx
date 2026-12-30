@@ -3,7 +3,8 @@
 import { FinanceAccess, FinanceDenied } from '@/components/finance/finance-access';
 import { accessDenied } from '@/lib/access-denied';
 
-import { useAccount } from '@/hooks/use-accounts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { CustomerLabel } from '@/components/finance/customer-label';
 import { useAuthStore } from '@/stores/auth.store';
 import { HierarchyWarning } from '@/components/finance/hierarchy-warning';
 
@@ -24,12 +25,6 @@ import {
 import { formatCurrency, formatDate } from '@/lib/format';
 import { useOrders, ORDER_STATUSES, type SalesOrderStatus } from '@/hooks/use-orders';
 import { ExportButton } from '@/components/export/ExportButton';
-
-function AccountName({id}:{id:string}) {
-  const allowed = useAuthStore(s=>s.hasPermission('accounts:read'));
-  const account = useAccount(allowed ? id : '');
-  return <>{account.data?.name || (allowed && account.isLoading ? 'Loading…' : 'Account unavailable')}</>;
-}
 
 const PAGE_SIZE = 25;
 
@@ -58,6 +53,7 @@ function AuthorizedOrdersPage(): JSX.Element {
     limit: PAGE_SIZE,
   });
 
+  const accounts = useCustomerLabels('accounts', ordersQuery.data?.data.map(order => order.accountId) ?? []);
   if (accessDenied(ordersQuery.error)) return <FinanceDenied action="view orders" />;
   const orders = ordersQuery.data?.data ?? [];
   const total = ordersQuery.data?.total ?? 0;
@@ -123,7 +119,7 @@ function AuthorizedOrdersPage(): JSX.Element {
                       {order.name}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 text-on-surface-variant"><AccountName id={order.accountId}/></td>
+                  <td className="px-4 py-3 text-on-surface-variant"><CustomerLabel collection="accounts" labels={accounts} id={order.accountId} /></td>
                   <td className="px-4 py-3">
                     <CRMStatusBadge
                       tone={STATUS_TONES[order.status] ?? 'slate'}

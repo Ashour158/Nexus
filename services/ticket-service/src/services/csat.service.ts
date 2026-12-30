@@ -31,6 +31,7 @@ const DEFAULT_TTL_DAYS = 14;
 const MAX_COMMENT = 2000;
 
 export interface SurveyInput {
+  resolutionAssigneeId: string | null;
   ticketId: string;
   requesterEmail: string | null;
 }
@@ -81,6 +82,13 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
       tenantId: string,
       ticket: SurveyInput & { requesterContactId?: string | null }
     ) {
+      // A requester may never open an expired link. Retire it here so it
+      // cannot suppress the next eligible survey after a later resolution.
+      const now = new Date();
+      await tx.csatSurvey.updateMany({
+        where: {tenantId, ticketId:ticket.ticketId, status:{in:['PENDING','SENT']}, expiresAt:{lte:now}},
+        data: {status:'EXPIRED'},
+      });
       const outstanding = await tx.csatSurvey.findFirst({
         where: {
           tenantId,
@@ -96,9 +104,12 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
           tenantId,
           ticketId: ticket.ticketId,
           token: newSurveyToken(),
+          resolutionAssigneeId: ticket.resolutionAssigneeId,
           requesterEmail: ticket.requesterEmail ?? null,
-          status: ticket.requesterEmail ? 'SENT' : 'PENDING',
-          sentAt: ticket.requesterEmail ? new Date() : null,
+          // Publishing ticket.csat.requested proves intent only. A response
+          // also proves that the link reached the customer.
+          status: 'PENDING',
+          sentAt: null,
           expiresAt,
         },
       });
@@ -106,10 +117,14 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
 
     /** Survey state for one ticket, newest first. */
     async getSurveyForTicket(tenantId: string, ticketId: string) {
-      return prisma.csatSurvey.findFirst({
+      const survey = await prisma.csatSurvey.findFirst({
         where: { tenantId, ticketId },
         orderBy: { createdAt: 'desc' },
       });
+      if (survey && (survey.status === 'PENDING' || survey.status === 'SENT') && survey.expiresAt <= new Date()) {
+        return {...survey, status:'EXPIRED' as const};
+      }
+      return survey;
     },
 
     /**
@@ -137,7 +152,7 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
         if (!survey) return { kind: 'NOT_FOUND' as const };
         if (survey.status === 'RESPONDED') return { kind: 'ALREADY_RESPONDED' as const };
 
-        if (survey.expiresAt.getTime() < Date.now()) {
+        if (survey.status === 'EXPIRED' || survey.expiresAt.getTime() <= Date.now()) {
           await tx.csatSurvey.updateMany({
             where: { id: survey.id, tenantId: survey.tenantId, status: { not: 'RESPONDED' } },
             data: { status: 'EXPIRED' },
@@ -188,19 +203,23 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
         where,
         select: {
           status: true,
+          sentAt: true,
+          expiresAt: true,
           score: true,
           respondedAt: true,
-          ticket: { select: { channel: true, assigneeId: true } },
+          resolutionAssigneeId: true,
+          ticket: { select: { channel: true } },
         },
       });
 
-      // "sent" is what actually reached a customer. A survey created for a
-      // ticket with no requester email is PENDING: it exists so an agent can
-      // deliver it, but counting it as sent would overstate the response rate.
-      const sent = surveys.filter((s) => s.status === 'SENT' || s.status === 'RESPONDED').length;
+      const now = new Date();
+      const reached = (s: typeof surveys[number]) =>
+        s.status === 'RESPONDED' || s.status === 'SENT' || (s.status === 'EXPIRED' && s.sentAt != null);
+      const open = (s: typeof surveys[number]) => s.status === 'PENDING' || s.status === 'SENT';
+      const sent = surveys.filter(reached).length;
       const responded = surveys.filter((s) => s.status === 'RESPONDED' && s.score !== null);
-      const pending = surveys.filter((s) => s.status === 'PENDING' || s.status === 'SENT').length;
-      const expired = surveys.filter((s) => s.status === 'EXPIRED').length;
+      const pending = surveys.filter((s) => open(s) && s.expiresAt > now).length;
+      const expired = surveys.filter((s) => s.status === 'EXPIRED' || (open(s) && s.expiresAt <= now)).length;
       const skipped = surveys.filter((s) => s.status === 'SKIPPED').length;
 
       const scoreDistribution: Record<string, number> = {
@@ -222,14 +241,14 @@ export function createCsatService(prisma: TicketPrisma, pinClient: TicketPrisma 
       for (const survey of surveys) {
         const channel = survey.ticket?.channel ?? 'UNKNOWN';
         const bucket = byChannel.get(channel) ?? { sent: 0, scores: [] };
-        if (survey.status === 'SENT' || survey.status === 'RESPONDED') bucket.sent += 1;
+        if (reached(survey)) bucket.sent += 1;
         if (survey.status === 'RESPONDED' && survey.score !== null) bucket.scores.push(survey.score);
         byChannel.set(channel, bucket);
       }
 
       const byAssignee = new Map<string | null, number[]>();
       for (const survey of responded) {
-        const key = survey.ticket?.assigneeId ?? null;
+        const key = survey.resolutionAssigneeId ?? null;
         const list = byAssignee.get(key) ?? [];
         list.push(survey.score as number);
         byAssignee.set(key, list);

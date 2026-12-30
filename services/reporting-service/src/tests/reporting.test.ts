@@ -155,6 +155,7 @@ describe('the schedule runner walks tenants', () => {
       seen,
       client: {
         $queryRaw: vi.fn(async () => rows),
+        biDashboard: model('BiDashboard'),
         reportSchedule: model('ReportSchedule'),
         definitionReportSchedule: model('DefinitionReportSchedule'),
         biReportSchedule: model('BiReportSchedule'),
@@ -169,7 +170,7 @@ describe('the schedule runner walks tenants', () => {
     await runDueSchedules(client as never);
 
     expect(seen.filter((entry) => entry.endsWith(':no-tenant'))).toEqual([]);
-    for (const table of ['ReportSchedule', 'DefinitionReportSchedule', 'BiReportSchedule']) {
+    for (const table of ['BiDashboard', 'ReportSchedule', 'DefinitionReportSchedule', 'BiReportSchedule']) {
       expect(seen.filter((entry) => entry.startsWith(`${table}:`))).toEqual([
         `${table}:tenant-a`,
         `${table}:tenant-b`,

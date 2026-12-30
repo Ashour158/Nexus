@@ -9,7 +9,7 @@ import { createQueueService, type DueExecution } from '../services/queue.service
  * It used to be the one thing in this service that saw every tenant: it read the
  * due executions through a sweeper-role client, then did the work inside each
  * tenant's scope. The enumeration is now a tenant walk like the rest of the fleet -
- * `nexus_active_tenants('StepExecution')` returns the tenant ids that have rows, and
+ * `nexus_active_tenants('CadenceEnrollment')` lists tenants through the parent (executions have no tenantId), and
  * each tenant's due executions are read inside that tenant's own scope, on the
  * tenant-scoped client. No sweeper role, no cross-tenant client, no raw SQL from
  * this file.
@@ -27,7 +27,7 @@ export async function startStepRunner(
   // Which tenants have work is the only question a worker cannot ask inside a
   // tenant, and nexus_active_tenants answers it with ids and nothing else.
   const sweepDue = async (): Promise<DueExecution[]> => {
-    const tenants = await activeTenants(rawClientOf(prisma), 'StepExecution');
+    const tenants = await activeTenants(rawClientOf(prisma), 'CadenceEnrollment');
     const due: DueExecution[] = [];
     for (const tenantId of tenants) {
       const rows = await runInTenantScope({ tenantId }, () =>

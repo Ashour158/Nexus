@@ -15,6 +15,9 @@ interface NumberConfig {
   padding: number;
   resetYearly: boolean;
   nextSequence: number;
+  lastYear?: number | null;
+  gaps?: { first: number; last: number }[];
+  moreGaps?: boolean;
 }
 interface ApprovalTier {
   id: string;
@@ -27,23 +30,33 @@ interface ApprovalTier {
 }
 
 export default function QuoteSettingsPage() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const actor = useAuthStore(s => s.userId);
+  return <QuoteSettings key={JSON.stringify([tenant,actor])} />;
+}
+
+function QuoteSettings() {
   const qc = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const roles = useAuthStore((s) => s.roles);
-  const isAdmin = roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
+  const tenant = useAuthStore(s => s.tenantId);
+  const superAdmin = roles.includes('SUPER_ADMIN') && hasPermission('settings:update');
+  const isAdmin = superAdmin || roles.some((r) => r.toLowerCase() === 'admin') || hasPermission('settings:update');
 
   const cfgQuery = useQuery<NumberConfig>({
-    queryKey: ['quote-number-config'],
+    queryKey: ['quote-number-config', tenant], enabled: superAdmin && Boolean(tenant),
     queryFn: () => apiClients.finance.get<NumberConfig>('/quotes/config/numbering'),
   });
   const tiersQuery = useQuery<ApprovalTier[]>({
-    queryKey: ['quote-approval-tiers'],
+    queryKey: ['quote-approval-tiers', tenant], enabled: isAdmin && Boolean(tenant),
     queryFn: () => apiClients.finance.get<ApprovalTier[]>('/quotes/config/approval-tiers'),
   });
 
   const [cfg, setCfg] = useState<NumberConfig | null>(null);
   useEffect(() => {
-    if (cfgQuery.data) setCfg(cfgQuery.data);
+    const value = cfgQuery.data;
+    setCfg(!value ? null : value.resetYearly && value.includeYear && value.lastYear != null && value.lastYear !== new Date().getUTCFullYear()
+      ? { ...value, nextSequence: 1 } : value);
   }, [cfgQuery.data]);
 
   const saveCfg = useMutation({
@@ -87,7 +100,7 @@ export default function QuoteSettingsPage() {
   }
 
   const preview = cfg
-    ? [cfg.prefix, cfg.includeYear ? new Date().getFullYear() : null, '1'.padStart(Math.max(1, cfg.padding), '0')]
+    ? [cfg.prefix, cfg.includeYear ? new Date().getUTCFullYear() : null, String(cfg.nextSequence).padStart(Math.min(10, Math.max(1, cfg.padding)), '0')]
         .filter((x) => x !== null)
         .join(cfg.separator)
     : '…';
@@ -99,11 +112,16 @@ export default function QuoteSettingsPage() {
         <p className="text-sm text-on-surface-variant">Control quote numbering and multi-level approval thresholds.</p>
       </header>
 
-      {/* Numbering */}
+      {superAdmin && (
       <section className="rounded-xl border border-outline-variant bg-surface p-5">
         <h2 className="text-sm font-bold text-on-surface">Auto-numbering</h2>
-        <p className="mt-1 text-xs text-on-surface-variant">Next quote will be numbered <span className="font-mono font-semibold text-primary">{preview}</span>.</p>
-        {cfg ? (
+        <p className="mt-1 text-xs text-on-surface-variant">Number preview <span className="font-mono font-semibold text-primary">{preview}</span>. Issued, archived and imported numbers are skipped. Renewals share the REN series when formats match.</p>
+        {Boolean(cfgQuery.data?.gaps?.length) && <p className="mt-2 text-sm" role="status">
+          Unassigned sequences in the saved series include custom starts and skipped ranges.{' '}
+          {cfgQuery.data?.gaps?.map(({ first, last }) => first === last ? first : first + '–' + last).join(', ')}
+          {cfgQuery.data?.moreGaps ? ' (first 10 ranges shown)' : ''}
+        </p>}
+        {cfgQuery.isError ? <p role="alert">Cannot load quote numbering. <button onClick={() => void cfgQuery.refetch()}>Retry</button></p> : cfg ? (
           <div className="mt-4 grid gap-4 md:grid-cols-3">
             <label className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">
               Prefix
@@ -134,11 +152,12 @@ export default function QuoteSettingsPage() {
           <p className="mt-3 text-sm text-on-surface-variant">Loading…</p>
         )}
         <div className="mt-4">
-          <Button onClick={() => cfg && saveCfg.mutate(cfg)} isLoading={saveCfg.isPending} disabled={!cfg}>
+          {cfg?.resetYearly && !cfg.includeYear && <p role="alert">Include the year or disable annual reset to avoid duplicate numbers.</p>}
+          <Button onClick={() => cfg && saveCfg.mutate(cfg)} isLoading={saveCfg.isPending} disabled={!cfg || !Number.isSafeInteger(cfg.nextSequence) || cfg.nextSequence < 1 || cfg.nextSequence > 2147483646 || (cfg.resetYearly && !cfg.includeYear)}>
             Save numbering
           </Button>
         </div>
-      </section>
+      </section>)}
 
       {/* Approval tiers */}
       <section className="rounded-xl border border-outline-variant bg-surface p-5">

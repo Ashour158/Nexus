@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Plus, Target } from 'lucide-react';
 import { useAuthStore } from '@/stores/auth.store';
 import { useUsers } from '@/hooks/use-users';
+import { quotaWindow,type QuotaCadence } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
 import {
   CRMEmptyState,
@@ -33,7 +34,11 @@ export default function PlanningPage() {
 
 function PlanningPageContent() {
   const { accessToken: token, tenantId, userId, hasPermission } = useAuthStore();
-  const writable = hasPermission('settings:update');
+  const [month,setMonth]=useState(()=>new Date().toISOString().slice(0,7));
+  const [cadence,setCadence]=useState<QuotaCadence>('month');
+  const selectedWindow=quotaWindow(month,cadence);
+  const period=selectedWindow?.period??'';
+  const writable = hasPermission('settings:update') && selectedWindow && !selectedWindow.closed;
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [quotaId, setQuotaId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -45,7 +50,7 @@ function PlanningPageContent() {
 
   const [quotas, setQuotas] = useState<RepAttainment[]>([]);
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+
 
   const [showCreate, setShowCreate] = useState(false);
   const [ownerId, setOwnerId] = useState('');
@@ -72,6 +77,7 @@ function PlanningPageContent() {
     setMeta(undefined);
     setError('');
     setDenied(false);
+    if(!period){setError('Choose a valid month from 2000 through 2099.');setLoading(false);return;}
     setLoading(true);
     fetch('/api/planning/forecast-overrides/team-summary?partial=true&periodKey=' + encodeURIComponent(period), {
       headers: token ? { authorization: 'Bearer ' + token } : undefined, signal: controller.signal, cache: 'no-store',
@@ -92,6 +98,7 @@ function PlanningPageContent() {
 
   async function handleCreateQuota(e: React.FormEvent) {
     e.preventDefault();
+    if(!writable||meta?.period!==period||meta.frozenAt||saving)return;
     const numericTarget = Number(targetAmount);
     if (!ownerId || !Number.isFinite(numericTarget) || numericTarget <= 0) {
       notify.error('Select a team member and enter a positive quota target.');
@@ -137,15 +144,21 @@ function PlanningPageContent() {
         title="Sales Planning & Quotas"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Target period" value={cadence} disabled={saving} className="rounded-lg border border-outline-variant px-3 py-2 text-sm" onChange={e=>{
+              setCadence(e.target.value as QuotaCadence);setShowCreate(false);setHistoryId(null);
+            }}>
+              <option value="month">Monthly</option><option value="quarter">Quarterly</option><option value="year">Annual</option>
+            </select>
             <input
-              type="month"
+              type="month" min="2000-01" max="2099-12"
               className="rounded-lg border border-outline-variant px-3 py-2 text-sm"
-              value={period}
-              aria-label="Quota month" disabled={saving} onChange={(e) => { setShowCreate(false); setPeriod(e.target.value); }}
+              value={month}
+              aria-label="Quota month" disabled={saving} onChange={(e) => { setShowCreate(false); setHistoryId(null); setMonth(e.target.value); }}
             />
+            {selectedWindow&&<span className="text-sm">{period} {selectedWindow.closed?' · Closed':''}</span>}
             {writable && !meta?.frozenAt && <button
               type="button"
-              disabled={!meta}
+              disabled={meta?.period!==period||saving}
               onClick={() => { setQuotaId(null); setTargetAmount(''); setOwnerId(''); setCurrency(meta?.baseCurrency || 'USD'); setShowCreate(true); }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:opacity-90"
             >
@@ -156,7 +169,7 @@ function PlanningPageContent() {
         }
       />
 
-      {showCreate ? (
+      {showCreate && writable && meta?.period===period && !meta.frozenAt ? (
         <form
           onSubmit={(e) => void handleCreateQuota(e)}
           className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-outline-variant bg-surface p-4 sm:grid-cols-4"
@@ -197,11 +210,12 @@ function PlanningPageContent() {
               onChange={(e) => setCurrency(e.target.value)}
               className="mt-1 w-full rounded-lg border border-outline-variant bg-surface px-2.5 py-2 text-sm text-on-surface"
             >
-              {['USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR'].map((c) => (
+              {Array.from(new Set([currency,meta?.baseCurrency||'USD','USD', 'EUR', 'GBP', 'EGP', 'AED', 'SAR', 'QAR', 'BHD', 'KWD', 'OMR'])).map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
           </label>
+          {meta.baseCurrency&&currency!==meta.baseCurrency&&<p className="text-sm sm:col-span-4" role="status">Attainment will be unavailable. The forecast is in {meta.baseCurrency}.</p>}
           <div className="flex items-end gap-2">
             <button
               type="submit"

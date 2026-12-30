@@ -390,6 +390,13 @@ export function validateReportSpec(input: unknown): ValidationResult {
   };
 }
 
+// Dashboard widgets saved before the grain selector represent current deals.
+export function dashboardSpec(value: unknown) {
+  const { spec } = validateReportSpec(value);
+  if (!spec) throw new Error('Invalid dashboard widget');
+  return spec.dataset === 'deals' && spec.perRecord === undefined ? { ...spec, perRecord: true } : spec;
+}
+
 export function isValidChartType(v: unknown): v is ChartType {
   return typeof v === 'string' && CHART_TYPES.includes(v as ChartType);
 }

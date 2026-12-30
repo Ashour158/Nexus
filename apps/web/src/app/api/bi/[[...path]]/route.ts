@@ -75,7 +75,8 @@ async function handleMock(
       if (rest[2] === 'reorder' && method === 'PUT') {
         const payload = await body(req);
         const order = (payload.order ?? payload.widgetIds ?? payload.ids) as string[] | undefined;
-        const result = reorderWidgets(dashboardId, order ?? []);
+        const result = reorderWidgets(dashboardId, (order ?? []).map((item: string | { id: string }) =>
+          typeof item === 'string' ? item : item.id));
         return result ? ok(result) : notFound('Dashboard not found');
       }
       // POST /bi/dashboards/:id/widgets
@@ -155,6 +156,13 @@ async function proxy(req: NextRequest, segments: string[]): Promise<NextResponse
   }
   try {
     const res = await fetch(url, init);
+    if (res.ok && res.headers.has('content-disposition')) {
+      return new NextResponse(res.body, { status: res.status, headers: {
+        'content-type': res.headers.get('content-type') ?? 'application/octet-stream',
+        'content-disposition': res.headers.get('content-disposition')!,
+        'cache-control': 'private, no-store',
+      } });
+    }
     const text = await res.text();
     try {
       return NextResponse.json(JSON.parse(text), { status: res.status });

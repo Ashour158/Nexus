@@ -189,3 +189,31 @@ it('allows marketers only the campaign handoff, never general ticket access', ()
   }
   expect(evaluateRouteAccess(perms('MARKETING'), 'POST', '/api/v1/tickets').allowed).toBe(false);
 });
+
+it('routes contract reviewers to the support signal without granting any ticket browsing', () => {
+  const route = '/api/v1/tickets/renewal-risk';
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', route + '?contractId=a').allowed).toBe(true);
+  expect(evaluateRouteAccess(perms('CUSTOMER_SUCCESS'), 'GET', route).allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'POST', route).allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', '/api/v1/tickets').allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', '/api/v1/tickets/t1/service-ledger').allowed).toBe(false);
+});
+
+it('allows finance to read only the contribution projection of a service ticket', () => {
+  const path = '/api/v1/tickets/t-1/service-contribution';
+  expect(evaluateRouteAccess(perms('FINANCE'), 'GET', path + '?page=1').allowed).toBe(true);
+  for (const suffix of ['', '/history', '/service-ledger', '/service-contribution/detail']) {
+    expect(evaluateRouteAccess(perms('FINANCE'), 'GET', '/api/v1/tickets/t-1' + suffix).allowed).toBe(false);
+  }
+  expect(evaluateRouteAccess(perms('FINANCE'), 'POST', path).allowed).toBe(false);
+});
+
+it('allows marketing suppression without granting general contact edits or consent grants', () => {
+  const actor = perms('MARKETING');
+  const path = '/api/v1/contacts/c/consents';
+  expect(evaluateRouteAccess(actor, 'DELETE', path + '/MARKETING').allowed).toBe(true);
+  expect(evaluateRouteAccess(actor, 'DELETE', path + '/EMAIL').allowed).toBe(false);
+  expect(evaluateRouteAccess(actor, 'POST', path).allowed).toBe(false);
+  expect(evaluateRouteAccess(actor, 'PATCH', '/contacts/c').allowed).toBe(false);
+  expect(evaluateRouteAccess(perms('READ_ONLY'), 'DELETE', path + '/MARKETING').allowed).toBe(false);
+});

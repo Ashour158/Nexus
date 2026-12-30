@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DEV_PREVIEW_ENABLED, apiError, apiSuccess, getDevPreviewState } from '@/lib/server/dev-preview-data';
 
-const FINANCE_URL = `${process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'}/api/v1`;
+import {forwardCurrency} from '../forward';
 
 export async function PATCH(
   req: NextRequest,
@@ -18,6 +18,11 @@ export async function PATCH(
     if (index === -1) {
       return NextResponse.json(apiError('Currency not found', 'NOT_FOUND'), { status: 404 });
     }
+    const base=state.currencies.find(c=>c.isBase);
+    if ((body.expectedBase!==undefined && body.expectedBase!==(base?.code ?? null)) ||
+        (state.currencies[index]?.isBase && (body.isBase===false || body.isActive===false)))
+      return NextResponse.json(apiError('Refresh currency settings before retrying.'),{status:409});
+    delete body.expectedBase;
     if (body.isBase) {
       state.currencies = state.currencies.map((currency) => ({ ...currency, isBase: false }));
     }
@@ -25,13 +30,7 @@ export async function PATCH(
     return NextResponse.json(apiSuccess(state.currencies[index]));
   }
 
-  const res = await fetch(`${FINANCE_URL}/currencies/${params.id}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', Authorization: auth ?? '' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  return NextResponse.json(data, { status: res.status });
+  return forwardCurrency(auth,'PATCH',body,params.id);
 }
 
 export async function DELETE(
@@ -44,14 +43,10 @@ export async function DELETE(
 
   if (DEV_PREVIEW_ENABLED) {
     const state = getDevPreviewState();
+    if (!state.currencies.some(item=>item.id===params.id && !item.isBase)) return NextResponse.json(apiError('Select an existing non-base currency.'),{status:409});
     state.currencies = state.currencies.filter((currency) => currency.id !== params.id);
     return NextResponse.json(apiSuccess({ id: params.id, deleted: true }));
   }
 
-  const res = await fetch(`${FINANCE_URL}/currencies/${params.id}`, {
-    method: 'DELETE',
-    headers: { Authorization: auth ?? '' },
-  });
-  const data = await res.json().catch(() => ({}));
-  return NextResponse.json(data, { status: res.status });
+  return forwardCurrency(auth,'DELETE',undefined,params.id);
 }

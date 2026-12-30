@@ -71,6 +71,9 @@ const STATUS_FILTERS = ['ALL', 'DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'U
 
 export default function InvoicesPage(): JSX.Element {
   const canRead = useAuthStore(s => s.hasPermission('invoices:read'));
+  const tenant = useAuthStore(s => s.tenantId);
+  const user = useAuthStore(s => s.userId);
+  const canInvoiceOrder = useAuthStore(s => s.hasPermission('quotes:read') && s.hasPermission('invoices:create'));
   const canExport = useAuthStore(s => s.hasPermission('data:export'));
   const canUpdate = useAuthStore(s => s.hasPermission('invoices:update'));
   const { confirm, ConfirmDialog } = useConfirm();
@@ -84,7 +87,7 @@ export default function InvoicesPage(): JSX.Element {
   };
   const invoicesQuery = useQuery({
     enabled: canRead,
-    queryKey: ['invoices', 'list', 'balances', statusFilter, page],
+    queryKey: ['invoices', 'list', 'balances', tenant, user, statusFilter, page],
     queryFn: () =>
       apiClients.finance.get<{ data: Invoice[]; total: number; balances?: CurrencyBalance[] }>('/invoices', {
         params: { status: statusFilter === 'ALL' ? undefined : statusFilter, page, limit: PAGE_SIZE },
@@ -108,10 +111,10 @@ export default function InvoicesPage(): JSX.Element {
       apiClients.finance.post(`/invoices/${id}/send`, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['invoices'] });
-      notify.success('Invoice sent');
+      notify.success('Invoice issued. Customer delivery is unconfirmed.');
     },
     onError: () => {
-      notify.error('Failed to send invoice');
+      notify.error('Issue result unconfirmed. Check the invoice status before retrying.');
     },
   });
 
@@ -143,6 +146,7 @@ export default function InvoicesPage(): JSX.Element {
         description="Track billing documents from draft through collection, and act on what is outstanding."
         actions={
           <>
+            {canInvoiceOrder && <Link className="rounded bg-primary px-3 py-2 text-sm text-on-primary" href="/orders">Invoice an order</Link>}
             <Link className="text-sm font-semibold text-primary" href="/invoices/settlement">Credit &amp; settlement</Link>
              {!invoicesQuery.isError && canExport && <ExportButton module="invoices" visible={invoices} filters={{ status: statusFilter === 'ALL' ? undefined : statusFilter }} />}
             <SavedViewsControl
@@ -158,7 +162,7 @@ export default function InvoicesPage(): JSX.Element {
               icon={Wallet}
               label="Outstanding"
               value={metric('outstanding')}
-              note="sent, partial and overdue"
+              note="issued, partial and overdue"
               tone="amber"
             />
             <CRMMetricCard
@@ -181,7 +185,7 @@ export default function InvoicesPage(): JSX.Element {
       <CRMToolbar>
         <CRMFilterPills
           value={statusFilter}
-          options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s }))}
+          options={STATUS_FILTERS.map((s) => ({ value: s as string, label: s === 'SENT' ? 'Issued' : s }))}
           onChange={applyFilter}
         />
       </CRMToolbar>
@@ -202,7 +206,7 @@ export default function InvoicesPage(): JSX.Element {
             title="No invoices found"
             description={
               statusFilter === 'ALL'
-                ? 'Invoices generated from accepted quotes and orders will appear here.'
+                ? 'Open a confirmed order to create its invoice. Check the draft before issuing it.'
                 : `No invoices with status ${statusFilter}. Try a different filter.`
             }
           />
@@ -232,7 +236,7 @@ export default function InvoicesPage(): JSX.Element {
                     {inv.accountName || 'Customer unavailable'}
                   </td>
                   <td className="px-4 py-3">
-                    <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status}</CRMStatusBadge>
+                    <CRMStatusBadge tone={STATUS_TONES[inv.status] ?? 'slate'}>{inv.status === 'SENT' ? 'Issued' : inv.status}</CRMStatusBadge>
                   </td>
                   <td className="px-4 py-3 font-semibold text-on-surface">
                     {formatCurrency(inv.total, inv.currency)}
@@ -262,7 +266,7 @@ export default function InvoicesPage(): JSX.Element {
                           }}
                           disabled={sendInvoice.isPending}
                         >
-                          Send
+                          Issue invoice
                         </Button>
                       )}
                       {canUpdate && ['SENT', 'OVERDUE', 'PARTIAL'].includes(inv.status) && (

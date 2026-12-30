@@ -1,3 +1,4 @@
+import { registerReferenceRepair } from '@nexus/service-utils';
 import { startMergeConsumer } from './consumers/account-merge.js';
 import { registerPublicObjectReads } from './routes/public-object-reads.js';
 import 'dotenv/config';
@@ -81,6 +82,7 @@ await app.register(rateLimit, {
   }),
 });
 
+registerReferenceRepair(app, 'ticket-service', scopedPrisma);
 registerHealthRoutes(app, 'ticket-service', [() => checkDatabase(prisma as any)]);
 app.setErrorHandler(globalErrorHandler);
 

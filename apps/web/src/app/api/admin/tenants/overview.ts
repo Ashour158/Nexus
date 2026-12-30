@@ -27,7 +27,9 @@ export async function workspaceOverview(req: NextRequest, requestedId?: string) 
     const { data } = await response.json();
     if (data?.id !== admin.tenantId || typeof data.name !== 'string') return failure(502);
     const { id, name, slug, isActive, createdAt } = data;
-    const overview = { id, name, slug, isActive, createdAt };
+    const kind=data.settings?.workspaceKind;
+    const overview = { id, name, slug, isActive, createdAt,
+      ...((kind==='company'||kind==='business_line') && {kind}) };
     return NextResponse.json({ data: requestedId === undefined ? [overview] : overview }, { headers });
   } catch {
     return failure(502);

@@ -12,9 +12,9 @@ import {
 } from '@/hooks/use-bi';
 
 const CRON_PRESETS: Array<{ label: string; cron: string }> = [
-  { label: 'Every day at 08:00', cron: '0 8 * * *' },
-  { label: 'Every Monday at 08:00', cron: '0 8 * * 1' },
-  { label: 'First of the month at 08:00', cron: '0 8 1 * *' },
+  { label: 'Every day at 08:00 UTC', cron: '0 8 * * *' },
+  { label: 'Every Monday at 08:00 UTC', cron: '0 8 * * 1' },
+  { label: 'First of the month at 08:00 UTC', cron: '0 8 1 * *' },
   { label: 'Every hour', cron: '0 * * * *' },
 ];
 
@@ -109,6 +109,7 @@ export function ScheduleDialog({
                       → {s.recipients.join(', ')}
                       {s.nextRunAt ? ` · next ${new Date(s.nextRunAt).toLocaleString()}` : ''}
                     </p>
+                    {!s.lastError && s.deliveryStatus && <p className="text-xs font-medium">{s.deliveryStatus}</p>}
                     {s.lastError && (
                       <p className="truncate text-xs text-error">Last run failed: {s.lastError}</p>
                     )}
@@ -169,16 +170,16 @@ export function ScheduleDialog({
               </button>
             </div>
             <input
-              value={recipients}
+              aria-label="Verified recipient emails" value={recipients}
               onChange={(e) => setRecipients(e.target.value)}
               placeholder="Recipients — comma-separated emails"
               className={cn(inputCls, 'w-full')}
             />
             <div className="flex items-center justify-between gap-2">
-              <select value={format} onChange={(e) => setFormat(e.target.value)} className={inputCls}>
+              <select aria-label="Preferred download format" value={format} onChange={(e) => setFormat(e.target.value)} className={inputCls}>
                 <option value="csv">CSV</option>
                 <option value="xlsx">Excel (.xlsx)</option>
-                <option value="pdf">PDF</option>
+
               </select>
               <button
                 onClick={submit}

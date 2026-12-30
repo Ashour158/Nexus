@@ -20,7 +20,7 @@ vi.mock('@/components/onboarding/onboarding-checklist', () => ({ OnboardingCheck
 vi.mock('@/components/layout/builder-links', () => ({ BuilderLinks: () => null }));
 vi.mock('@/components/layout/navigation-locale', () => ({ useWorkspaceLabel: () => (label: string) => label }));
 vi.mock('@/components/dashboard/team-overview', () => ({ TeamOverview: () => null }));
-vi.mock('@/components/dashboard/my-day', () => ({ MyDay: () => null }));
+vi.mock('@/components/dashboard/my-day', () => ({ MyDay: ({ deals }: {deals:{name:string}[]}) => <p>Agenda {deals.map(d => d.name).join()}</p> }));
 vi.mock('@/i18n/provider', () => ({ useT: () => (_key: string, _params: unknown, fallback: string) => fallback }));
 
 const initial = useAuthStore.getState();
@@ -38,6 +38,15 @@ it('keeps both sales dashboards from loading sales data for a marketing-only mem
   expect(hooks.deals).not.toHaveBeenCalled();
   expect(hooks.activities).not.toHaveBeenCalled();
   expect(hooks.onboarding).not.toHaveBeenCalled();
+});
+
+it.each(['isError', 'isPlaceholderData'])('withholds cached deals from My Day on %s', async flag => {
+  useAuthStore.setState({tenantId:'tenant', userId:'viewer', roles:['SELLER'],permissions:['deals:read:own','activities:read:own']});
+  hooks.deals.mockReturnValue({ [flag]:true, data: { data:[{name:'Restricted'}] } });
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  render(<QueryClientProvider client={client}><Sales /></QueryClientProvider>);
+  expect(await screen.findByText(/Agenda/)).not.toHaveTextContent('Restricted');
+  hooks.deals.mockReturnValue({});
 });
 
 it('loads scoped deals without activity or setup dependencies for finance', () => {

@@ -5,6 +5,7 @@ import {
 } from '../../../node_modules/.prisma/outbox-relay-client/index.js';
 import type { Producer } from 'kafkajs';
 import type { EffectProbeRegistry } from '@nexus/service-utils';
+import { crmBatch, crmDispatchIndexes } from './crm-dispatch.js';
 
 export interface OutboxMessage {
   id: string;
@@ -58,6 +59,29 @@ function isMissingTableError(err: unknown): boolean {
   return errWithCode?.code === '42P01' || errWithCode?.meta?.code === '42P01';
 }
 
+// Kafka may time out after committing the record while the producer still
+// reports connected. Only the versioned reminder projection can safely absorb
+// both outcomes here. Never treat a generic email or push as reminder state.
+function retryActivitySchedule(
+  message: OutboxMessage & { dispatchTenant?: string },
+  headers: Record<string, unknown>,
+  error: Error,
+): boolean {
+  if (message.topic !== 'nexus.platform.notifications' ||
+      headers.source !== 'crm-service' || headers.eventType !== 'notification.requested' ||
+      typeof headers.tenantId !== 'string' || !headers.tenantId ||
+      (message.dispatchTenant !== undefined && message.dispatchTenant !== headers.tenantId)) return false;
+  const payload = message.payload as Record<string, unknown> | null;
+  if (payload?.channel !== 'reminder' || payload.source !== 'Activity' ||
+      !message.aggregateId || payload.sourceId !== message.aggregateId ||
+      typeof payload.version !== 'string' || !/^[1-9]\d{0,18}$/.test(payload.version) ||
+      BigInt(payload.version) > 9223372036854775807n ||
+      !['TASK_DUE', 'MEETING_UPCOMING', 'FOLLOWUP_OVERDUE'].includes(String(payload.reminderKey))) return false;
+  return error.name === 'KafkaJSRequestTimeoutError' ||
+    (error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ||
+    /\b(?:connection|request) (?:timeout|timed out)\b/i.test(error.message);
+}
+
 export class OutboxRelay {
   private producer: Producer;
   private services: ServiceConnection[];
@@ -72,6 +96,11 @@ export class OutboxRelay {
   private intervals: NodeJS.Timeout[] = [];
   private running = false;
   private inFlight = new Map<string, Promise<void>>();
+  private crmCursor = '';
+  private crmFair = false;
+  private crmSplit = false;
+  private crmPreferProjection = false;
+  private crmNextCheck = 0;
   /**
    * Services whose outbox table does not exist. Postgres says so with 42P01
    * (undefined_table), which retrying cannot fix - a database without an
@@ -139,12 +168,23 @@ export class OutboxRelay {
   private pollService(svc: ServiceConnection): Promise<void> {
     const active = this.inFlight.get(svc.name);
     if (active) return active;
-    const task = this.drain(svc).finally(() => this.inFlight.delete(svc.name));
+    const task = this.runPoll(svc).finally(() => this.inFlight.delete(svc.name));
     this.inFlight.set(svc.name, task);
     return task;
   }
 
-  private async drain(svc: ServiceConnection): Promise<void> {
+  private async runPoll(svc: ServiceConnection): Promise<void> {
+    // Keep the ordinary idle interval on all stores. With a full, successfully
+    // committed CRM batch, check for newly arrived work before sleeping again.
+    // Reuse the same in-flight guard and yield between batches for shutdown.
+    do {
+      const full = await this.drain(svc);
+      if (!full || !this.running || svc.name !== 'crm' || !this.crmSplit) return;
+      await new Promise<void>(resolve => setTimeout(resolve, 25));
+    } while (this.running);
+  }
+
+  private async drain(svc: ServiceConnection): Promise<boolean | undefined> {
     if (this.disabled.has(svc.name)) return;
     const batchStart = Date.now();
     // Only one sender can change a row from its observed version. A crashed
@@ -154,17 +194,37 @@ export class OutboxRelay {
       { status: 'PENDING' },
       { status: 'PROCESSING', updatedAt: { lt: new Date(Date.now() - 300_000) } },
     ] };
-    let messages: OutboxMessage[] = [];
+    let messages: (OutboxMessage & { dispatchTenant?: string; dispatchProjection?: boolean })[] = [];
     let lastErr: unknown;
 
     // Retry DB fetch with exponential backoff
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        messages = (await svc.prisma.outboxMessage.findMany({
-          where: eligible,
-          orderBy: { createdAt: 'asc' },
-          take: this.batchSize,
-        })) as OutboxMessage[];
+        if (svc.name === 'crm' && Date.now() >= this.crmNextCheck) {
+          const indexes = await crmDispatchIndexes(svc.prisma);
+          this.crmFair = indexes.ready;
+          this.crmSplit = indexes.split;
+          if (this.crmFair && !this.crmSplit) {
+            this.log.warn({ service: svc.name }, 'CRM reminder dispatch indexes unavailable, retaining tenant FIFO');
+          }
+          this.crmNextCheck = Date.now() + 60_000;
+          if (!this.crmFair) {
+            this.log.warn({ service: svc.name }, 'CRM tenant dispatch index unavailable, retaining FIFO');
+          }
+        }
+        if (svc.name === 'crm' && this.crmFair) {
+          const batch = await crmBatch(svc.prisma, this.crmCursor, this.batchSize,
+            this.crmSplit, this.crmPreferProjection);
+          this.crmPreferProjection = batch.preferProjection;
+          this.crmCursor = batch.cursor;
+          messages = batch.rows;
+        } else {
+          messages = (await svc.prisma.outboxMessage.findMany({
+            where: eligible,
+            orderBy: { createdAt: 'asc' },
+            take: this.batchSize,
+          })) as OutboxMessage[];
+        }
         lastErr = undefined;
         break;
       } catch (err) {
@@ -206,14 +266,66 @@ export class OutboxRelay {
       'Polled outbox messages'
     );
 
+    // Batch only complete, independent projection lanes. Never pull a later
+    // projection ahead of an existing lease, retry, or same-aggregate edit.
+    // The SQL selection already fences predecessors outside this page.
+    const grouped = new Set<OutboxMessage>();
+    if (svc.name === 'crm' && this.crmSplit && messages.length > 1 && messages.length <= 100) {
+      const singleOnly = new Set<string>();
+      const seen = new Map<string, boolean>();
+      for (const row of messages) {
+        const tenant = row.dispatchTenant;
+        if (tenant === undefined) continue;
+        if (row.aggregateId) {
+          const key = JSON.stringify([tenant, row.aggregateId]);
+          if (seen.has(key) && (seen.get(key) || row.dispatchProjection)) singleOnly.add(tenant);
+          seen.set(key, !!row.dispatchProjection);
+        }
+        if (row.dispatchProjection && (row.status !== 'PENDING' || row.error ||
+            row.topic !== 'nexus.platform.notifications' || !row.aggregateId)) singleOnly.add(tenant);
+      }
+      for (const row of messages) {
+        if (row.dispatchProjection && row.dispatchTenant !== undefined && !singleOnly.has(row.dispatchTenant)) {
+          grouped.add(row);
+        }
+      }
+    }
+    const projections = [...grouped];
+    const records = projections.length > 1 ? projections.map(m => this.kafkaRecord(m)) : [];
+    if (records.length < 2 || Buffer.byteLength(JSON.stringify(records)) > 256 * 1024) grouped.clear();
+
+    let delivered = 0;
     let completed = 0;
+    const blocked = new Set<string>();
+    const blockedProjections = new Set<string>();
     for (const message of messages) {
+      if (grouped.has(message)) {
+        // One send in the first projection slot. Ordinary records retain
+        // their order. On contention or uncertain ack, none of this group
+        // can be retried from the stale page, even after a successful release.
+        if (message !== projections[0]) continue;
+        if (await this.sendProjections(svc, projections, records)) {
+          delivered += projections.length;
+          completed += projections.length;
+        } else if (this.isBrokerReady && !this.isBrokerReady()) {
+          break;
+        }
+        continue;
+      }
+      const tenant = message.dispatchTenant;
+      const barriers = message.dispatchProjection ? blockedProjections : blocked;
+      if (tenant !== undefined && barriers.has(tenant)) continue;
       const claimedAt = new Date();
       const claimed = await svc.prisma.outboxMessage.updateMany({
         where: { id: message.id, updatedAt: message.updatedAt, ...eligible },
         data: { status: 'PROCESSING', updatedAt: claimedAt },
       });
-      if (claimed.count !== 1) continue;
+      if (claimed.count !== 1) {
+        // Live leases and lost compare-and-set races both mean another
+        // sender may still be working on this tenant lane's earlier message.
+        if (tenant !== undefined) barriers.add(tenant);
+        continue;
+      }
       const owner = { id: message.id, status: 'PROCESSING', updatedAt: claimedAt };
       const updates: Array<Prisma.PrismaPromise<OutboxMessage>> = [];
       let published = false;
@@ -238,7 +350,7 @@ export class OutboxRelay {
         updates.push(
           svc.prisma.outboxMessage.update({
             where: owner,
-            data: { status: 'SENT', sentAt: new Date() },
+            data: { status: 'SENT', sentAt: new Date(), error: null },
           })
         );
       } else if (this.isBrokerReady && !this.isBrokerReady()) {
@@ -257,6 +369,19 @@ export class OutboxRelay {
         );
         await svc.prisma.outboxMessage.update({ where: owner, data: { status: 'PENDING' } });
         break;
+      } else if (svc.name === 'crm' && lastError &&
+                 retryActivitySchedule(message, this.parseHeadersJson(message), lastError)) {
+        // Return the existing claim to the durable queue. Keep its original
+        // event ID and revision so a duplicate cannot re-arm a sent reminder.
+        await svc.prisma.outboxMessage.update({
+          where: owner,
+          data: { status: 'PENDING', error: 'Activity reminder publication timed out' },
+        });
+        this.log.warn({ service: svc.name, messageId: message.id },
+          'Activity reminder acknowledgement uncertain; retrying on the next poll');
+        if (tenant === undefined) break;
+        barriers.add(tenant);
+        continue;
       } else {
         // publishWithRetry already retried the Kafka send this.maxRetries times.
         // The OutboxMessage schema has no retry counter, so a persistent failure
@@ -291,6 +416,7 @@ export class OutboxRelay {
       try {
         await svc.prisma.$transaction(updates);
         completed++;
+        if (published) delivered++;
       } catch (err) {
         this.effectProbes?.recordIntervalFailure(svc.name, err);
         this.log.error({ err, service: svc.name }, 'Failed to finalize outbox claim');
@@ -305,9 +431,51 @@ export class OutboxRelay {
       { service: svc.name, count: messages.length, durationMs: duration },
       'Batch processed'
     );
+    return delivered > 0 && delivered === this.batchSize;
   }
 
-  private async publishWithRetry(message: OutboxMessage): Promise<void> {
+  // A lease must cover every row before a grouped send. Never acknowledge
+  // a partial claim. PostgreSQL rolls the whole set back on contention.
+  private async sendProjections(
+    svc: ServiceConnection, rows: OutboxMessage[],
+    records: Array<{ key: string; value: string; headers: Record<string, string> }>,
+  ) {
+    const lease = new Date();
+    const contention = new Error('Lost projection claim');
+    try {
+      await svc.prisma.$transaction(async tx => {
+        const claim = await tx.outboxMessage.updateMany({
+          where: { status: 'PENDING', OR: rows.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+          data: { status: 'PROCESSING', updatedAt: lease },
+        });
+        if (claim.count !== rows.length) throw contention;
+      });
+    } catch (error) {
+      if (error === contention) return false;
+      throw error;
+    }
+    const owner = { status: 'PROCESSING', updatedAt: lease, id: { in: rows.map(m => m.id) } };
+    try {
+      await this.producer.send({ topic: 'nexus.platform.notifications', messages: records });
+    } catch (error) {
+      // An ambiguous send may have reached Kafka. Keep stable event IDs and
+      // force the ordinary per-row retry and failure policy on the next poll.
+      await svc.prisma.outboxMessage.updateMany({
+        where: owner, data: { status: 'PENDING', error: 'Unconfirmed reminder batch' },
+      });
+      this.log.warn({ error, count: rows.length }, 'Retrying reminder projections individually');
+      return false;
+    }
+    const finalized = await svc.prisma.outboxMessage.updateMany({
+      where: owner, data: { status: 'SENT', sentAt: new Date(), error: null },
+    });
+    if (finalized.count !== rows.length) {
+      throw new Error('Reminder batch lost a lease before finalization');
+    }
+    return true;
+  }
+
+  private kafkaRecord(message: OutboxMessage) {
     const headers = this.buildHeaders(message);
     // Consumers (NexusConsumer) parse the message VALUE and dispatch on
     // `event.type`, so publish the NexusKafkaEvent envelope — not the bare
@@ -331,20 +499,18 @@ export class OutboxRelay {
       version: 1,
       source: typeof h.source === 'string' ? h.source : 'outbox-relay',
     });
-    const key = tenantId || message.id;
+    return { key: tenantId || message.id, value, headers };
+  }
+
+  private async publishWithRetry(message: OutboxMessage): Promise<void> {
+    const record = this.kafkaRecord(message);
 
     let lastErr: Error | undefined;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
         await this.producer.send({
           topic: message.topic,
-          messages: [
-            {
-              key,
-              value,
-              headers,
-            },
-          ],
+          messages: [record],
         });
         return;
       } catch (err) {

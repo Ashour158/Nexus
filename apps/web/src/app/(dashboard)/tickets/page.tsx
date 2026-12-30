@@ -19,7 +19,7 @@ import { SavedViewsControl } from '@/components/crm/SavedViewsControl';
 import { BulkWorkButton } from '@/components/crm/BulkWorkButton';
 import { ExportButton } from '@/components/export/ExportButton';
 import { Avatar } from '@/components/ui/avatar';
-import { CreateTicketModal } from '@/components/tickets/create-ticket-modal';
+import { useRouter } from 'next/navigation';
 import { TicketStatusPill, TicketPriorityPill, SlaBreachBadge } from '@/components/tickets/ticket-pills';
 import { memberLabel } from '@/components/tickets/assignee-picker';
 import { useUsers } from '@/hooks/use-users';
@@ -55,7 +55,7 @@ function TicketRegister() {
   const [assigneeId, setAssigneeId] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [createOpen, setCreateOpen] = useState(false);
+  const router = useRouter();
 
   const usersQuery = useUsers({ limit: 200 });
   const users = usersQuery.data?.data ?? [];
@@ -107,7 +107,7 @@ function TicketRegister() {
               </Button>
             </Link>
           ) : null}
-          {canCreate && <Button type="button" onClick={() => setCreateOpen(true)}>New ticket</Button>}
+          {canCreate && <Button type="button" onClick={() => router.push('/tickets/new')}>New ticket</Button>}
         </div>}
       />
 
@@ -212,7 +212,7 @@ function TicketRegister() {
                     value={row.status}
                     options={options}
                     onSave={(v) => {
-                      if (v !== row.status) transitionTicket.mutate({ id: row.id, status: v });
+                      if (v !== row.status) transitionTicket.mutate({ id: row.id, status: v, expectedUpdatedAt: row.updatedAt });
                     }}
                   >
                     <TicketStatusPill status={row.status} />
@@ -269,7 +269,7 @@ function TicketRegister() {
               icon={LifeBuoy}
               title="No tickets found"
               description={canCreate ? "Adjust your filters or create a new ticket to get started." : "Adjust your filters to find tickets."}
-              action={canCreate ? <Button onClick={() => setCreateOpen(true)}>New ticket</Button> : undefined}
+              action={canCreate ? <Button onClick={() => router.push('/tickets/new')}>New ticket</Button> : undefined}
             />
           }
         />
@@ -305,7 +305,6 @@ function TicketRegister() {
         ) : null}
       </div>
 
-      {canCreate && <CreateTicketModal open={createOpen} onClose={() => setCreateOpen(false)} />}
     </CRMModuleShell>
   );
 }

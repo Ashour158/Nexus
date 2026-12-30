@@ -90,6 +90,7 @@ run_failure() {
     SKIP_MIGRATIONS=0
     AUTO_ROLLBACK="$rollback"
     NEXUS_TARGET_COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.prod.yml)
+    NEXUS_TARGET_COMPOSE_FILES_STR="${NEXUS_TARGET_COMPOSE_FILES[*]} -f docker-compose.crm-scale.yml"
     # LAST_SNAPSHOT arrives only from the deploy's own default, evaluated here
     # exactly as the script would have done it before reaching this code. Nothing
     # else assigns it on the path where the snapshot step found nothing, which is
@@ -116,6 +117,11 @@ if grep -q 'unbound variable' <<< "$OUT"; then
   printf '%s\n' "$OUT" | sed 's/^/     /'
 else
   ok "the first-deploy failure path runs to the end without an unbound variable"
+fi
+if grep -Fq 'docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.crm-scale.yml --env-file' <<< "$OUT"; then
+  ok "recovery advice includes the active CRM overlay"
+else
+  bad_t "recovery advice lost the active CRM overlay"
 fi
 if [ "$RC" -ne 0 ]; then
   ok "the deploy still reports failure (exit ${RC})"

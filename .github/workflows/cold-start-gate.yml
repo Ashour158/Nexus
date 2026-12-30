@@ -214,6 +214,8 @@ jobs:
           NEXUS_RLS_POSTURE: ${{ inputs.rls_posture || 'policies' }}
         run: |
           set -uo pipefail
+          runner_cpus="$(docker info --format '{{.NCPU}}')" || exit 1
+          if (( runner_cpus < 4 )); then export NEXUS_CRM_CPUS="$runner_cpus"; fi
           mkdir -p .gate-logs
           timeout_arg="${{ steps.rel.outputs.timeout }}"
           migration_timeout_arg="${{ steps.rel.outputs.migration_timeout }}"

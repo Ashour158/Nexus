@@ -74,6 +74,9 @@ await consumer.subscribe([TOPICS.LEADS, TOPICS.ACCOUNTS]).catch(() => undefined)
 consumer.on('lead.created', tenantBound('lead.created', async (event) => {
   try {
     const lead = event.payload as Record<string, unknown>;
+    // CRM has already taken responsibility for manual/automatic routing. A
+    // second pass would advance round robin and could replace a chosen owner.
+    if (lead.routingManagedByCrm === true) return;
     // leads-service emits `leadId`; internal route passes `id`. Support both.
     const leadId = String(lead.leadId ?? lead.id ?? '');
     if (!leadId) return;

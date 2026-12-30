@@ -10,6 +10,7 @@ export class AuditConsumer {
   private consumer: Consumer;
   private prisma: PrismaClient;
   private running = false;
+  private stopped = false;
 
   constructor(groupId: string) {
     this.consumer = getKafkaClient().consumer({
@@ -40,9 +41,14 @@ export class AuditConsumer {
    * `restart: always` turned that into a crash loop whose /health never answered.
    */
   async start(options: { connect?: boolean } = {}): Promise<void> {
+    if (this.stopped) return;
     if (options.connect !== false) await this.consumer.connect();
-    await this.consumer.subscribe({ topic: TOPIC, fromBeginning: false });
-    this.running = true;
+    if (this.stopped) return;
+    // With no committed offset a recovering group must read retained records,
+    // including events published while the consumer was joining. Existing
+    // offsets still take precedence and AuditLog.id deduplicates redelivery.
+    await this.consumer.subscribe({ topic: TOPIC, fromBeginning: true });
+    if (this.stopped) return;
 
     await this.consumer.run({
       autoCommit: false,
@@ -64,11 +70,15 @@ export class AuditConsumer {
             offset: message.offset,
             error: err instanceof Error ? err.message : String(err),
           });
-          // Do not throw — malformed / bad messages must not crash the consumer.
-          // Offset is not committed, so the message will be retried.
+          // Returning would allow a subsequent commit to jump over this
+          // failed append. Keep this partition on the same offset for retry.
+          this.consumer.seek({ topic, partition, offset: message.offset });
+          const resume = payload.pause();
+          setTimeout(resume, 1000).unref();
         }
       },
     });
+    this.running = !this.stopped;
   }
 
   private async processMessage(message: EachMessagePayload['message']): Promise<void> {
@@ -130,13 +140,14 @@ export class AuditConsumer {
         changes: event.changes as any,
         metadata: metadata as any,
         timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
-        correlationId: message.headers?.correlationId?.toString() ?? null,
+        correlationId: message.headers?.correlationId?.toString() ?? event.correlationId ?? null,
       },
     });
     });
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     this.running = false;
     await this.consumer.disconnect();
     await this.prisma.$disconnect();

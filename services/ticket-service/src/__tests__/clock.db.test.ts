@@ -27,6 +27,9 @@ it.skipIf(!url)('holds the customer clock, cancels warnings, reopens and escalat
       firstResponseMins: 60, resolutionMins: 540, businessHoursOnly: true, holidays: ['2026-12-21'] } });
     const ticket = await service.createTicket(tenantId, 'rep', { subject: 'Issue', accountId: 'a', assigneeId: 'rep' });
     expect(ticket.entitlementId).toBeNull();
+    expect(await service.renewalRisk(tenantId, 'a')).toBe('REVIEW');
+    expect(await service.renewalRisk(tenantId, 'other')).toBe('NO_OPEN_CASES');
+    expect(await service.renewalRisk(randomUUID(), 'a')).toBe('NO_OPEN_CASES');
     expect(ticket.firstResponseDueAt?.toISOString()).toBe('2026-12-22T14:30:00.000Z');
     vi.setSystemTime(new Date('2026-12-18T21:45:00Z'));
     await service.transition(tenantId, ticket.id, 'rep', 'PENDING');
@@ -43,7 +46,9 @@ it.skipIf(!url)('holds the customer clock, cancels warnings, reopens and escalat
     expect(open?.firstResponseDueAt?.toISOString()).toBe('2026-12-22T15:45:00.000Z');
     expect(open?.resolutionDueAt?.toISOString()).toBe('2026-12-23T15:45:00.000Z');
     await service.transition(tenantId, ticket.id, 'rep', 'RESOLVED', 'DUPLICATE', 'Already handled');
+    expect(await service.renewalRisk(tenantId, 'a')).toBe('NO_OPEN_CASES');
     expect((await service.transition(tenantId, ticket.id, 'rep', 'OPEN'))?.reopenCount).toBe(1);
+    expect(await service.renewalRisk(tenantId, 'a')).toBe('ESCALATE');
     vi.setSystemTime(new Date('2026-12-22T15:46:00Z'));
     expect(await service.evaluateSlaBreaches()).toBe(1);
     const late = await service.createTicket(tenantId, 'rep', { subject: 'Late', assigneeId: 'rep' });

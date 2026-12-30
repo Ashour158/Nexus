@@ -13,6 +13,7 @@ const permissions = {
   lead: PERMISSIONS.LEADS.READ,
   deal: PERMISSIONS.DEALS.READ,
 } as const;
+const referenceIds = z.object({ ids: z.string().max(4096).regex(/^[a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+){0,99}$/) });
 const key = z.object({ id: z.string().min(1).max(128) });
 
 // A deep link or a foreign key isn't proof of access. Resolve visibility before
@@ -26,8 +27,8 @@ export function registerRecordVisibility(app: FastifyInstance, prisma: CrmPrisma
   }, async (request, reply) => {
     const jwt = request.user as JwtPayload;
     const token = request.headers.authorization;
-    const { ids } = z.object({ ids: z.string().max(4096).regex(/^[a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+){0,99}$/) }).parse(request.query);
-    const access = await buildReadAccessContext(jwt, 'account', token, prisma);
+    const { ids } = referenceIds.parse(request.query);
+    const access = await buildReadAccessContext(jwt, 'account', token, prisma, { requireCompleteTeam: true });
     const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'account', access.roles);
     reply.header('cache-control', 'private, no-store');
     if (hidden.has('name') || hidden.has('id')) return reply.send({ success:true, data:[] });
@@ -40,12 +41,38 @@ export function registerRecordVisibility(app: FastifyInstance, prisma: CrmPrisma
     return reply.send({ success:true, data:visible.map(({id,name}) => ({id,name})) });
   });
 
+  app.get('/api/v1/contacts/reference-labels', {
+    preHandler: requirePermission(PERMISSIONS.CONTACTS.READ),
+  }, async (request, reply) => {
+    const jwt = request.user as JwtPayload;
+    const token = request.headers.authorization;
+    const { ids } = referenceIds.parse(request.query);
+    const access = await buildReadAccessContext(jwt, 'contact', token, prisma, { requireCompleteTeam: true });
+    const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'contact', access.roles);
+    reply.header('cache-control', 'private, no-store');
+    if (hidden.has('id') || (hidden.has('firstName') && hidden.has('lastName'))) {
+      return reply.send({ success: true, data: [] });
+    }
+    const contacts = await prisma.contact.findMany({
+      where: { tenantId: jwt.tenantId, id: { in: ids.split(',') }, deletedAt: null, AND: [access.ownershipWhere] },
+      select: { id: true, ownerId: true, firstName: true, lastName: true },
+    });
+    const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'contact', contacts,
+      access.teamIds ?? await resolveSubordinateIds(jwt, token));
+    const data = visible.flatMap(row => {
+      const name = [hidden.has('firstName') ? null : row.firstName, hidden.has('lastName') ? null : row.lastName]
+        .filter(Boolean).join(' ').trim();
+      return name ? [{ id: row.id, name }] : [];
+    });
+    return reply.send({ success: true, data });
+  });
+
   const visibility = (resource: keyof typeof permissions) =>
     async (request: FastifyRequest, reply: FastifyReply) => {
       const { id } = key.parse(request.params);
       const jwt = request.user as JwtPayload;
       const token = request.headers.authorization;
-      const access = await buildReadAccessContext(jwt, resource, token, prisma);
+      const access = await buildReadAccessContext(jwt, resource, token, prisma, { requireCompleteTeam: true });
       const where = { id, tenantId: jwt.tenantId, deletedAt: null, AND: [access.ownershipWhere] };
       const select = { id: true, ownerId: true, territoryId: true } as const;
       const row = resource === 'contact'

@@ -32,6 +32,8 @@ function prismaThatThrows(): any {
 function prismaWithConfig(fields: string[]): any {
   return {
     reviewProcessConfig: { findFirst: vi.fn().mockResolvedValue({ fields }) },
+    $transaction: async function (this: unknown, run: (tx: unknown) => unknown) { return run(this); },
+    $queryRaw: vi.fn().mockResolvedValue([{ updatedAt: new Date(1000) }]),
     pendingChange: { create: vi.fn().mockResolvedValue({ id: 'pc-1' }) },
   };
 }
@@ -69,4 +71,17 @@ describe('interceptForReview governance posture', () => {
     const result = await interceptForReview(prisma, INPUT);
     expect(result).toBeNull();
   });
+});
+
+it('never permits a known review to fall through on stale input or a storage fault', async () => {
+  const prisma = prismaWithConfig(['firstName']);
+  for (const ifMatch of ['*', 'W/"1970-01-01T00:00:01.000Z"', '"1970-01-01T00:00:02.000Z"']) {
+    await expect(interceptForReview(prisma, { ...INPUT, ifMatch })).rejects.toMatchObject({ code: 'STALE_RECORD' });
+  }
+  expect(prisma.pendingChange.create).not.toHaveBeenCalled();
+  prisma.pendingChange.create.mockRejectedValueOnce(new Error('storage unavailable'));
+  await expect(interceptForReview(prisma, INPUT)).rejects.toThrow('storage unavailable');
+  expect(prisma.pendingChange.create).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ baseRevision: new Date(1000) }),
+  }));
 });

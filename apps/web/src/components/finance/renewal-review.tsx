@@ -1,8 +1,9 @@
 'use client';
 
 import Link from 'next/link';
+import { RenewalSupport } from './renewal-support';
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
@@ -32,7 +33,7 @@ export function renewalAgenda<T extends Term>(rows: T[], now: number) {
   };
 }
 
-type Quote = { id: string; quoteNumber: string; status: string; dealId: string; renewalContractId?: string; renewalFor?: string };
+type Quote = { id: string; version: number; quoteNumber: string; status: string; dealId: string; renewalContractId?: string; renewalFor?: string };
 type Activity = { id: string; type: string; subject: string; completedAt?: string; endDate?: string; dueDate?: string };
 const contactTypes = new Set(['CALL', 'EMAIL', 'MEETING', 'DEMO', 'NEGOTIATION', 'CONFERENCE', 'LUNCH']);
 
@@ -41,6 +42,27 @@ async function visibleInteractions(filter: Record<string, string>, signal: Abort
     params: { ...filter, status: 'COMPLETED', page, limit: 100 }, signal,
   }), signal);
   return rows.data.filter(row => contactTypes.has(row.type));
+}
+
+function PrepareTerm({ contractId, offer }: { contractId: string; offer: Quote }) {
+  const can = useAuthStore(s => s.hasPermission);
+  const qc = useQueryClient();
+  const prepare = useMutation({
+    mutationFn: () => apiClients.finance.post<{ id: string; contractNumber: string; status: string }>(
+      '/contracts/' + encodeURIComponent(contractId) + '/renewal-handoff',
+      { quoteId: offer.id, expectedVersion: offer.version }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['contracts'] }),
+  });
+  if (!can('contracts:create') || !can('contracts:update') || !can('quotes:read')) return null;
+  return <div className="space-y-1">
+    <p>Prepare the next term from the confirmed order. A separate signer must approve it. Current subscriptions stay unchanged.</p>
+    {prepare.data ? <Link className="text-primary underline" href={'/contracts?contractId=' + encodeURIComponent(prepare.data.id)}>
+      Review {prepare.data.contractNumber} · {prepare.data.status}
+    </Link> : <button type="button" className="text-primary underline" disabled={prepare.isPending} onClick={() => prepare.mutate()}>
+      {prepare.isPending ? 'Checking order…' : 'Prepare or open next contract'}
+    </button>}
+    {prepare.isError && <p role="alert">Could not confirm the next contract. Check the current offer, order and access before retrying.</p>}
+  </div>;
 }
 
 function RenewalContext({ contract }: { contract: RenewalContract }) {
@@ -80,11 +102,14 @@ function RenewalContext({ contract }: { contract: RenewalContract }) {
     },
   });
   return <div className="mt-1 space-y-1">
+    <RenewalSupport contract={contract} />
     <p>Last account or renewal contact · {last.isError ? 'Unavailable' : last.data ?? 'Checking…'}</p>
     <p>Next renewal task · {next.isError ? 'Unavailable' : next.isLoading ? 'Checking…' : next.data ?
       next.data.subject + ' · ' + (next.data.dueDate ? formatDateTime(next.data.dueDate) : 'No due date') : 'None scheduled'}</p>
     <p>Renewal quote · {!dealId ? 'Link a renewal deal first' : quotes.data?.hierarchyUnavailable ? 'Team lookup failed. Quote history incomplete.' : quotes.isError ? 'Unavailable' : quotes.isLoading ? 'Checking…' :
       offer ? <Link className="text-primary underline" href={'/quotes/' + offer.id}>{offer.quoteNumber} · {offer.status}</Link> : 'No current offer'}</p>
+    {offer?.status === 'CONVERTED' && !quotes.isError && !quotes.data?.hierarchyUnavailable &&
+      <PrepareTerm key={[tenant, actor, contract.id, offer.id, offer.version].join(':')} contractId={contract.id} offer={offer} />}
     {(last.isError || next.isError || quotes.isError || quotes.data?.hierarchyUnavailable) && <button className="underline" onClick={() => {
       if (last.isError) void last.refetch();
       if (next.isError) void next.refetch();
@@ -106,7 +131,7 @@ export function RenewalReview({ contract, now }: { contract: RenewalContract & {
       {' by '}{new Date(notice * day).toISOString().slice(0, 10)}
     </p>
     <button className="text-primary underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? 'Hide' : 'Show'} contact, task and quote
+      {expanded ? 'Hide' : 'Show'} contact, task, quote and support risk
     </button>
     {expanded && <RenewalContext contract={contract} />}
   </div>;

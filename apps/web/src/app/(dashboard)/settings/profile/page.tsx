@@ -110,13 +110,12 @@ function PersonalTab({ profile, user, onSave }: { profile: Record<string, unknow
   );
 }
 
-function ProfessionalTab({ profile, onSave }: { profile: Record<string, unknown>; onSave: (data: Record<string, unknown>) => void }) {
-  const [form, setForm] = useState({
-    jobTitle: (profile.jobTitle as string) || '',
-    department: (profile.department as string) || '',
-    employeeId: (profile.employeeId as string) || '',
-    startDate: (profile.startDate as string)?.split('T')[0] || '',
-  });
+function ProfessionalTab({ profile, email, onSave }: { email: string; profile: Record<string, unknown>; onSave: (data: Record<string, unknown>) => void }) {
+  const work = [
+    ['Work email', email], ['Job title', profile.jobTitle], ['Reports to', profile.managerName],
+    ['Department', profile.departmentName || profile.department], ['Job level',profile.levelName],
+    ['Employee number',profile.employeeId], ['Start date',String(profile.startDate ?? '').slice(0,10)],
+  ];
   const [skills, setSkills] = useState<string[]>((profile.skills as string[]) || []);
   const [skillInput, setSkillInput] = useState('');
   const [certs, setCerts] = useState<Array<{ name: string; issuer: string; year: string }>>((profile.certifications as Array<{ name: string; issuer: string; year: string }>) || []);
@@ -129,13 +128,17 @@ function ProfessionalTab({ profile, onSave }: { profile: Record<string, unknown>
   }
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onSave({ ...form, skills, certifications: certs }); }} className="space-y-6">
-      <div className="grid grid-cols-2 gap-4">
-        <input aria-label="Job title" value={form.jobTitle} onChange={(e) => setForm((f) => ({ ...f, jobTitle: e.target.value }))} placeholder="Job Title" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input aria-label="Department" value={form.department} onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))} placeholder="Department" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input aria-label="Employee id" value={form.employeeId} onChange={(e) => setForm((f) => ({ ...f, employeeId: e.target.value }))} placeholder="Employee ID" className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-        <input aria-label="Start date" type="date" value={form.startDate} onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))} className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm" />
-      </div>
+    <form onSubmit={(e) => { e.preventDefault(); onSave({ skills, certifications: certs }); }} className="space-y-6">
+      <section aria-label="Employment information">
+        <h2 className="font-semibold">Work and reporting line</h2>
+        <p className="mt-1 text-sm text-on-surface-variant">Your workspace administrator manages these details.</p>
+        <dl className="mt-4 grid gap-4 sm:grid-cols-2">
+          {work.map(([label,value]) => <div key={String(label)}>
+            <dt className="text-xs text-on-surface-variant">{String(label)}</dt>
+            <dd className="break-words font-medium">{value ? String(value) : 'Not assigned'}</dd>
+          </div>)}
+        </dl>
+      </section>
       <div className="border-t pt-4">
         <div className="mb-2 flex flex-wrap gap-2">{skills.map((skill) => <span key={skill} className="flex items-center gap-1 rounded-full bg-primary-container px-2 py-1 text-xs text-primary">{skill}<button type="button" onClick={() => setSkills((s) => s.filter((x) => x !== skill))}><X className="h-3 w-3" /></button></span>)}</div>
         <div className="flex gap-2">
@@ -186,7 +189,7 @@ function ChangePasswordForm() {
     try {
       const res = await fetch('/api/auth/change-password', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token?{ Authorization: `Bearer ${token}` }:{}), 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       const json = (await res.json().catch(() => ({}))) as { success?: boolean; error?: { message?: string } };
@@ -266,35 +269,38 @@ export default function ProfileSettingsPage() {
   const memberId = useAuthStore(s => s.userId);
   const qc = useQueryClient();
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['profile', 'me'],
-    queryFn: () => fetch('/api/auth/profile/me', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()),
+  const tenant = useAuthStore(s=>s.tenantId);
+  const { data, isLoading, isError, refetch } = useQuery({
+    enabled:!!tenant && !!memberId,
+    queryKey: ['profile', 'me',tenant,memberId],
+    queryFn: () => fetch('/api/auth/profile/me', { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then((r) => r.json()),
   });
 
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       fetch('/api/auth/profile/me', {
         method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { ...(token?{ Authorization: `Bearer ${token}` }:{}), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }).then((r) => r.json()),
     onSuccess: (res) => {
       if (res.success) {
         notify.success('Profile saved');
         qc.invalidateQueries({ queryKey: ['profile', 'me'] });
-      } else notify.error('Save failed', res.error);
+      } else notify.error('Save failed', res.error?.message || 'Check your profile fields and try again.');
     },
     onError: () => notify.error('Save failed'),
   });
 
   if (isLoading) return <div className="flex h-64 items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" /></div>;
 
-  const user = data?.data || {};
+  if(isError || !data?.data) return <div role="alert">Unable to load your profile. <button type="button" className="underline" onClick={()=>refetch()}>Retry</button></div>;
+  const user = data.data;
   const profile = user.profile || {};
 
   const panels: Record<Tab, React.ReactNode> = {
     personal: <PersonalTab profile={profile} user={user} onSave={save.mutate} />,
-    professional: <ProfessionalTab profile={profile} onSave={save.mutate} />,
+    professional: <ProfessionalTab email={user.email} profile={profile} onSave={save.mutate} />,
     security: <SecurityTab user={user} />,
   };
 

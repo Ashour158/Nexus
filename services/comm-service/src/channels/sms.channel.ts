@@ -41,7 +41,8 @@ export function createSmsChannel(log: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     timeoutMs: 10_000,
-    maxRetries: 3,
+    // The provider may already have accepted a timed-out POST. Reconcile before replay.
+    maxRetries: 0,
     circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 30_000 },
   });
 

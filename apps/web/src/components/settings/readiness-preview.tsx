@@ -1,9 +1,11 @@
 'use client';
 import Link from 'next/link';
+import { useUsers } from '@/hooks/use-users';
 import { useState, type FormEvent } from 'react';
 import { useBff } from '@/lib/use-bff';
 
 export function ReadinessPreview() {
+  const directory = useUsers({forLead:true});
   const { get, post } = useBff();
   const [result, setResult] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -20,11 +22,8 @@ export function ReadinessPreview() {
     });
     setBusy(true);
     try {
-      const [owner, people, policy, money] = await Promise.all([
+      const [owner, policy, money] = await Promise.all([
         get<{ owner: string | null }>('/bff/crm/assignment-rules?' + query),
-        get<{ id: string; firstName: string; lastName: string; email?: string }[]>(
-          '/bff/auth/users?limit=100',
-        ),
         post<{ name: string; matched: boolean }[]>('/bff/workflow/approval/policies/preview', {
           module: 'quote',
           payload: {
@@ -37,9 +36,8 @@ export function ReadinessPreview() {
         }),
         get<{ code: string; isBase: boolean }[]>('/bff/finance/currencies'),
       ]);
-      const person = Array.isArray(people.data)
-        ? people.data.find((p) => p.id === owner.data?.owner)
-        : undefined;
+      const people = owner.data?.owner ? await directory.refetch() : undefined;
+      const person = !people?.isError && people?.data?.data.find(p => p.id === owner.data?.owner);
       const currency = Array.isArray(money.data) ? money.data.find((c) => c.isBase)?.code : null;
       const active = Array.isArray(policy.data) ? policy.data : null;
       setResult([
@@ -100,6 +98,12 @@ export function ReadinessPreview() {
           </button>
         </fieldset>
       </form>
+      {result.length > 0 && !result[0].startsWith('Proposed owner') && (
+        <div className="mt-3 border-l-4 border-warning p-3" role="alert">
+          Routing needs attention. Review capacity and add an eligible fallback before enabling automatic assignment.
+          {' '}<Link className="underline" href="/leads?queue=unassigned">Review unassigned leads</Link>
+        </div>
+      )}
       <ul aria-live="polite" className="my-3 text-sm">
         {result.map((line) => (
           <li key={line}>{line}</li>

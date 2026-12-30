@@ -34,22 +34,35 @@ it('keeps partial payments open, subtracts credits and posts one event per recei
     $queryRaw: vi.fn(),
     invoice: { findFirst: () => ({ id: invoiceId, amount: 10, status: 'OPEN', currency: 'USD',
       payments, creditNotes: [{ status: 'ISSUED', amount: 2 }] }), update: vi.fn() },
-    payment: { create: vi.fn(({ data }) => { payments.push(data); return { id: String(payments.length) }; }) },
+    payment: { create: vi.fn(({ data }) => {
+      const record = { id: String(payments.length + 1), stripePaymentIntentId: null, ...data };
+      payments.push(record);
+      return record;
+    }) },
     outboxMessage: { create: vi.fn() },
   };
   const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
   await registerPaymentsRoutes(app, db as never, {} as never);
-  const pay = (amount: number, method = 'CASH', currency = 'USD') => app.inject({
+  const pay = (amount: number, method = 'CASH', currency = 'USD', reference?: string, key?: string) => app.inject({
     method: 'POST', url: '/api/v1/billing/payments',
-    payload: { invoiceId, method, amount, currency, status: 'COMPLETED' },
+    headers: key ? { 'idempotency-key': key } : {},
+    payload: { invoiceId, method, amount, currency, reference, status: 'COMPLETED' },
   });
   try {
     expect((await pay(1, 'STRIPE')).statusCode).toBe(503);
-    expect((await pay(1, 'CASH', 'EUR')).statusCode).toBe(422);
-    expect((await pay(3)).statusCode).toBe(201);
+    expect((await pay(1)).statusCode).toBe(422);
+    expect((await pay(1, 'CASH', 'USD', '   ')).statusCode).toBe(422);
+    expect((await pay(1, 'CASH', 'EUR', 'ref-1')).statusCode).toBe(422);
+    expect((await pay(3, 'CASH', 'USD', 'ref-1', 'key-1')).statusCode).toBe(201);
+    const retry = await pay(3, 'CASH', 'USD', ' REF-1 ', 'key-1');
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json()).toMatchObject({ data: { id: '1' }, replayed: true });
+    expect((await pay(4, 'CASH', 'USD', 'ref-1')).statusCode).toBe(409);
+    expect((await pay(3, 'CASH', 'USD', 'ref-2', 'key-1')).statusCode).toBe(409);
     expect(tx.invoice.update).not.toHaveBeenCalled();
-    expect((await pay(5.01)).statusCode).toBe(422);
-    expect((await pay(5)).statusCode).toBe(201);
+    expect((await pay(5.01, 'CASH', 'USD', 'ref-2')).statusCode).toBe(422);
+    expect((await pay(5, 'CASH', 'USD', 'ref-2')).statusCode).toBe(201);
+    expect((await pay(5, 'CASH', 'USD', 'ref-2')).statusCode).toBe(200);
     expect(tx.invoice.update).toHaveBeenCalledTimes(1);
     expect(tx.outboxMessage.create).toHaveBeenCalledTimes(2);
   } finally { await app.close(); }

@@ -61,7 +61,7 @@ async function proxy(req: NextRequest, { params: pendingParams }: { params: Prom
     const data = await res.json().catch(() => ({}));
     return NextResponse.json(data, { status: res.status });
   } catch {
-    return NextResponse.json(apiSuccess(null));
+    return NextResponse.json({success:false,error:{message:'Profile service unavailable.'}},{status:503});
   }
 }
 

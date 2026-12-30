@@ -79,8 +79,9 @@ function makeQuote(overrides: Record<string, unknown> = {}) {
 
 function makeUseCase(overrides: Record<string, unknown> = {}) {
   const prisma = {
-    product: { findMany: vi.fn(async () => []) },
+    product: { findMany: vi.fn(async () => [{ id: 'prod_1', currency: 'USD', cost: null }]) },
     vendorProduct: { findMany: vi.fn(async () => []) },
+    paymentSchedule: { findFirst: vi.fn(async () => null) },
     quoteApprovalTier: { findMany: vi.fn(async () => []) },
     approvalMatrixRule: { findMany: vi.fn(async () => []) },
     quoteLine: { deleteMany: vi.fn(), createMany: vi.fn() },
@@ -309,6 +310,15 @@ describe('commercial records use case', () => {
     })).rejects.toBeInstanceOf(ValidationError);
   });
 
+  it('keeps related RFQs scoped to deal, buyer, account and tenant', async () => {
+    const { useCase, prisma } = makeUseCase();
+    const links = { accountId: 'acct_1', dealId: 'deal_1', contactId: 'contact_1' };
+    await useCase.listRfqs(ctx, links);
+    expect(prisma.rFQ.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ...links, tenantId: 'tenant_1', deletedAt: null },
+    }));
+  });
+
   it('rejects RFQ creation without a dealId', async () => {
     const { useCase } = makeUseCase();
 
@@ -413,13 +423,14 @@ describe('commercial records use case', () => {
 
     const result = await useCase.convertRfq(ctx, 'rfq_1');
 
-    expect(result).toEqual({ rfqId: 'rfq_1', quoteId: 'quote_created' });
+    expect(result).toMatchObject({ rfqId: 'rfq_1', quoteId: 'quote_created', quoteNumber: expect.any(String) });
     expect(pricingEngine.calculate).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant_1', dealId: 'deal_1' }));
     expect(quotes.createQuote).toHaveBeenCalledWith('tenant_1', expect.objectContaining({
       rfqId: 'rfq_1',
       customFields: expect.objectContaining({ rfqId: 'rfq_1', approvalPolicyId: expect.any(String) }),
     }), expect.any(Object));
-    expect(prisma.rFQ.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'CONVERTED' }) }));
+    // Source ownership now moves with the quote insert, never as a second write.
+    expect(prisma.rFQ.update).not.toHaveBeenCalled();
     expect(prisma.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ aggregateId: expect.stringMatching(/rfq_1|quote_created/) }),
     }));
@@ -725,7 +736,7 @@ describe('commercial records use case', () => {
 
   it('uses the selected layout in Word and escapes customer text as XML', async () => {
     const { useCase, prisma } = makeUseCase({ prisma: {
-      quoteTemplate: { findFirst: async () => ({ id: 'tpl', body: '<h1>Offer {{quoteNumber}}</h1><p>{{terms}}</p>' }) },
+      quoteTemplate: { findFirst: async () => ({ id: 'tpl', body: '<h1>Offer {{quoteNumber}}</h1><table><tr><td>Terms</td><td>{{terms}}</td></tr></table>' }) },
       quote: { findFirst: async () => ({ ...makeQuote(), terms: '<w:object> & friends' }) },
     } });
     await useCase.renderQuoteDocument(ctx, 'quote_1', { format: 'DOCX', templateId: 'tpl' });
@@ -733,6 +744,8 @@ describe('commercial records use case', () => {
     const { data } = create.mock.calls[0]![0];
     const file = Buffer.from(String(data.contentBase64), 'base64').toString('utf8');
     expect(file).toContain('Offer ');
+    expect(file).toContain('<w:tbl>');
+    expect(file.match(/<w:tc>/g)).toHaveLength(2);
     expect(file).toContain('&lt;w:object&gt; &amp; friends');
     expect(file).not.toContain('<w:object>');
   });
@@ -860,7 +873,7 @@ describe('commercial records use case', () => {
         quote: {
           updateMany: vi.fn(async () => ({ count: 1 })),
           findFirst: vi.fn(async ({ where }) => where.dealId ? null : makeQuote({ tenantId: 'tenant_1', status: 'SENT' })),
-          update: vi.fn(async ({ where, data }) => ({ id: where.id, ...data })),
+          update: vi.fn(async ({ where, data }) => makeQuote({ id: where.id, ...data, version: 2 })),
         },
       },
     });
@@ -882,6 +895,12 @@ describe('commercial records use case', () => {
       where: expect.objectContaining({ tenantId:'tenant_1', id:{not:'quote_1'}, dealId:expect.any(String) }),
     }));
     expectOutboxEvent(prisma, 'quote.signed');
+    expectOutboxEvent(prisma, 'quote.accepted');
+    expect(prisma.outboxMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: 'quote.accepted', payload: expect.objectContaining({
+        quoteId: 'quote_1', acceptedVersion: 2, netAmount: 100, total: 100,
+      }) }),
+    }));
   });
 
   it('approves a pending quote through the CPQ transition authority', async () => {
@@ -1100,7 +1119,11 @@ describe('commercial records use case', () => {
         },
       },
       quotes: {
-        acceptQuote: vi.fn(async () => makeQuote({ id: 'quote_1', status: 'ACCEPTED' })),
+        acceptQuote: vi.fn(async (_tenant, _id, _version, onAccepted) => {
+          const accepted = makeQuote({ id: 'quote_1', status: 'ACCEPTED' });
+          await onAccepted(prisma, accepted);
+          return accepted;
+        }),
       },
     });
 

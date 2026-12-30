@@ -1,3 +1,4 @@
+import { catalogPrices, productAvailability } from '../services/product-window.js';
 import { resolveAccountTax } from '../lib/account-tax.js';
 import { precision } from '../lib/settlement-engine.js';
 import { Decimal } from 'decimal.js';
@@ -298,52 +299,73 @@ export class CpqPricingEngine {
       where: { id: { in: productIds }, tenantId: req.tenantId, isActive: true },
       include: { priceTiers: true },
     });
+    const productMap = new Map<string, ProductWithTiers>();
+    const localCosts = new Map<string, Decimal>();
     for (const row of rawProducts) {
-      if (row.currency && row.currency !== req.currency) {
+      const unavailable = productAvailability(row.customFields);
+      if (unavailable) throw new BusinessRuleError(row.name+' — '+unavailable);
+      const foreign = row.currency && row.currency !== req.currency;
+      const offer = foreign
+        ? catalogPrices(row.customFields, row.currency).find(price => price.currency === req.currency)
+        : undefined;
+      if (foreign && !offer) {
         throw new BusinessRuleError(`${row.name} is priced in ${row.currency}. Select a product in ${req.currency} or change the quote currency.`);
       }
+      const product = toProductWithTiers(row);
+      if (offer) {
+        const expired = productAvailability(offer);
+        if (expired) throw new BusinessRuleError(row.name + ' · ' + req.currency + ' — ' + expired);
+        product.listPrice = new Decimal(offer.listPrice);
+        // Tiers and floors are monetary. Keep percentage and quantity rules
+        // and use only a book denominated in this quote currency for tiers.
+        product.priceTiers = [];
+        product.pricingRules = product.pricingRules.filter(rule => rule.type !== 'FLOOR');
+        product.pricingRules.push({type:'FLOOR', floors:{ DEFAULT: offer.floor }});
+        localCosts.set(row.id, new Decimal(offer.cost));
+      }
+      productMap.set(row.id, product);
     }
-    const productMap = new Map<string, ProductWithTiers>(
-      rawProducts.map((p) => [p.id, toProductWithTiers(p)])
-    );
 
     // ── Price Books (feature 1) ────────────────────────────────────────────
-    // When a price book is supplied, load its entries so Rule-1 list price can
-    // be overridden per (product, qty tier). Absent/unresolved → falls back to
-    // Product.listPrice, i.e. exactly the previous behaviour.
+    // A selected book is a commercial commitment. Never silently use list
+    // pricing when the book is unavailable, expired or in another currency.
     const priceBookId = req.priceBookId ?? null;
     let resolvedPriceBookId: string | undefined;
     const priceBookEntries = new Map<string, PriceBookEntryRow[]>();
     if (priceBookId) {
       const book = await this.prisma.priceBook.findFirst({
         where: { id: priceBookId, tenantId: req.tenantId, isActive: true, deletedAt: null },
-        select: { id: true },
+        select: { id: true, currency: true, validFrom: true, validTo: true },
       });
-      if (book) {
-        resolvedPriceBookId = book.id;
-        const entries = await this.prisma.priceBookEntry.findMany({
-          where: {
-            tenantId: req.tenantId,
-            priceBookId: book.id,
-            productId: { in: productIds },
-          },
+      if (!book) throw new BusinessRuleError('Choose an active price book for this workspace.');
+      const now = new Date();
+      if (book.currency !== req.currency || (book.validFrom && book.validFrom > now) || (book.validTo && book.validTo < now)) {
+        throw new BusinessRuleError('Choose a current price book in the quote currency.');
+      }
+      resolvedPriceBookId = book.id;
+      const entries = await this.prisma.priceBookEntry.findMany({
+        where: {
+          tenantId: req.tenantId,
+          priceBookId: book.id,
+          productId: { in: productIds },
+        },
+      });
+      for (const entry of entries) {
+        const list = priceBookEntries.get(entry.productId) ?? [];
+        list.push({
+          minQty: entry.minQty,
+          unitPrice: new Decimal(entry.unitPrice.toString()),
+          discountPct: entry.discountPct,
         });
-        for (const entry of entries) {
-          const list = priceBookEntries.get(entry.productId) ?? [];
-          list.push({
-            minQty: entry.minQty,
-            unitPrice: new Decimal(entry.unitPrice.toString()),
-            discountPct: entry.discountPct,
-          });
-          priceBookEntries.set(entry.productId, list);
-        }
+        priceBookEntries.set(entry.productId, list);
       }
     }
 
     // ── Cost data for margin (feature 2) ───────────────────────────────────
     // Preferred cost is the preferred/active VendorProduct.costPrice; otherwise
     // Product.cost. Missing cost → line contributes no margin (undefined).
-    const costMap = await this.loadCostMap(req.tenantId, productIds, productMap);
+    const costMap = await this.loadCostMap(req.tenantId, req.currency, productIds.filter(id => !localCosts.has(id)), productMap);
+    for (const [id, cost] of localCosts) costMap.set(id, cost);
     const marginLines: MarginLineInput[] = [];
 
     // ── Load account pricing context ───────────────────────────────────────
@@ -466,6 +488,9 @@ export class CpqPricingEngine {
 
       // ── Rule 7: Floor Price Enforcement ───────────────────────────────────
       const floorPrice = this.getFloorPrice(product, accountCtx.tier);
+      if (floorPrice?.gt(listPrice)) {
+        throw new BusinessRuleError(product.name + ' has a minimum above its current selling price. Check the price book and catalog.');
+      }
       if (floorPrice && workingPrice.lt(floorPrice)) {
         floorWarnings.push(
           `${product.name}: price floored at ${req.currency} ${floorPrice.toFixed(precision(req.currency))}`
@@ -502,7 +527,7 @@ export class CpqPricingEngine {
       }
 
       // ── Rule 9: Payment Terms Discount ────────────────────────────────────
-      if (req.paymentTerms === 'NET_0' || req.paymentTerms === 'PREPAID') {
+      if (listPrice.gt(0) && (req.paymentTerms === 'NET_0' || req.paymentTerms === 'PREPAID')) {
         const payDiscount = new Decimal(EARLY_PAYMENT_DISCOUNT_PERCENT);
         workingPrice = workingPrice.times(
           new Decimal(1).minus(payDiscount.div(100))
@@ -746,6 +771,7 @@ export class CpqPricingEngine {
    */
   private async loadCostMap(
     tenantId: string,
+    currency: string,
     productIds: string[],
     productMap: Map<string, ProductWithTiers>
   ): Promise<Map<string, Decimal>> {
@@ -753,8 +779,8 @@ export class CpqPricingEngine {
     if (productIds.length === 0) return costMap;
 
     const vendorProducts = await this.prisma.vendorProduct.findMany({
-      where: { tenantId, productId: { in: productIds }, isActive: true },
-      orderBy: { isPreferred: 'desc' },
+      where: { tenantId, currency, productId: { in: productIds }, isActive: true },
+      orderBy: [{ isPreferred: 'desc' }, { id: 'asc' }],
     });
     for (const vp of vendorProducts) {
       // First write wins → preferred vendor (orderBy desc) takes precedence.

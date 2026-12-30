@@ -5,7 +5,7 @@ import { checkDiscountApproval } from '../lib/discount-approval.js';
 import type { FinancePrisma } from '../prisma.js';
 import { createDiscountRequestsService } from '../services/discount-requests.service.js';
 import { createQuotesService } from '../services/quotes.service.js';
-import { createInvoicesService } from '../services/invoices.service.js';
+import { canInvoiceOrder, createInvoicesService } from '../services/invoices.service.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
 
 type Signal = {
@@ -39,7 +39,7 @@ export async function advanceMilestone(
     where: { id: data.orderId, tenantId, accountId: data.accountId }, select: { status: true, quoteId: true },
   });
   if (!order) throw new Error('Confirmed order missing');
-  if (order.status !== 'CONFIRMED') return;
+  if (!canInvoiceOrder(order.status)) return;
   const orderId = data.orderId;
   // A replay must neither recreate a void invoice nor bypass scheduled billing.
   const invoice = await prisma.invoice.findFirst({ where: { tenantId, orderId }, select: { id: true } });
@@ -48,6 +48,7 @@ export async function advanceMilestone(
     where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
     select: { id: true },
   });
+  if (!schedule && order.quoteId && await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: order.quoteId } })) return;
   if (!schedule) await draft(orderId);
 }
 

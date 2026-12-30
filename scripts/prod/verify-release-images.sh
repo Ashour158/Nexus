@@ -9,7 +9,7 @@ services="$(nexus_compose config --services)"
 checked=0
 for service in $services; do
   case "$service" in
-    *-service|web|audit-consumer|outbox-relay) ;;
+    *-service|crm-http-2|crm-http-3|web|audit-consumer|outbox-relay) ;;
     *) continue ;;
   esac
   ids="$(nexus_compose ps --all --quiet "$service")"

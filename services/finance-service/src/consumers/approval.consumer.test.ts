@@ -63,8 +63,12 @@ describe('finance approval consumer', () => {
         })),
       },
       quote: { findFirst: vi.fn(async () => quote) },
-      product: { findMany: vi.fn(async () => []) },
+      product: { findMany: vi.fn(async () => [{
+        id: 'prod_1', currency: 'USD', cost: new Prisma.Decimal(1),
+        customFields: { currencyPrices: [{ currency: 'EGP', cost: 30, listPrice: 100, floor: 75 }] },
+      }]) },
       vendorProduct: { findMany: vi.fn(async () => []) },
+      paymentSchedule: { findFirst: vi.fn(async () => null) },
       quoteApprovalTier: { findMany: vi.fn(async () => []) },
       approvalMatrixRule: { findMany: vi.fn(async () => []) },
       quoteRevision: {
@@ -108,6 +112,7 @@ describe('finance approval consumer', () => {
         status: 'DRAFT',
         version: 2,
         total: '85.00',
+        marginTotal: 55,
         pricingBreakdown: expect.objectContaining({ appliedDiscountRequestId: 'drq_1', discountRequestId: null }),
       }),
     }));

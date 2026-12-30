@@ -1,6 +1,6 @@
 import type { Quote } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FinancePrisma } from '../prisma.js';
-import { checkDocumentCurrency, check } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, check, Money } from '../lib/settlement-engine.js';
 import { currentPolicy, fields } from './quote-pricing.js';
 import { BusinessRuleError } from '@nexus/service-utils';
 
@@ -26,6 +26,16 @@ export async function verifyQuoteRelease(db: FinancePrisma, tenantId: string, qu
   assertQuoteRelease(quote, at);
   checkDocumentCurrency(quote.currency);
   check(!quote.archivedAt && !quote.supersededById, 'Quote has been archived or superseded.');
+  const schedule = await db.paymentSchedule.findFirst({
+    where: { tenantId, quoteId: quote.id },
+    select: { currency: true, total: true, milestones: { where: { tenantId }, select: { amount: true } } },
+  });
+  if (schedule) {
+    const sum = schedule.milestones.reduce((total, row) => total.plus(row.amount.toString()), new Money(0));
+    check(schedule.currency === quote.currency && schedule.milestones.length > 0
+      && sum.eq(schedule.total.toString()) && sum.eq(quote.total.toString()),
+      'Payment schedule no longer matches this quote. Create a revision with matching milestones before release.');
+  }
   const policy = await currentPolicy(db, tenantId, quote);
   const info = fields(quote.pricingBreakdown);
   if (quote.approvalRequired || policy.level > 0) {

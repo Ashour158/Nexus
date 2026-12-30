@@ -26,6 +26,8 @@ function makePrisma() {
         if (where.id === 'cancelled') return { id: 'cancelled', status: 'CANCELLED' };
         return {
           id: where.id,
+          customFields: where.id === 'visit' ? {siteVisit:true, visitStart:'2026-02-01T10:00:00Z'} :
+            where.id === 'planned-visit' ? {siteVisit:true} : {},
           tenantId: TENANT,
           ownerId: 'u1',
           type: 'TASK',
@@ -128,6 +130,30 @@ describe('completeActivity', () => {
     prisma = makePrisma();
     producer = makeProducer();
     svc = createActivitiesService(prisma as never, producer as never);
+  });
+
+  it('server-stamps arrival and prevents completing a visit through a generic edit', async () => {
+    await expect(svc.updateActivity(TENANT, 'planned-visit', {status:'COMPLETED'})).rejects.toBeInstanceOf(BusinessRuleError);
+    const before = Date.now();
+    await svc.updateActivity(TENANT, 'planned-visit', {status:'IN_PROGRESS',customFields:{
+      visitArrival:'  Office  ',visitStart:'1999-01-01T00:00:00Z',visitDeparture:'Bypass',
+    }});
+    const fields = prisma.activity.update.mock.calls[0]![0].data.customFields as Record<string, string>;
+    expect(fields).toMatchObject({siteVisit:true,visitArrival:'Office'});
+    expect(fields.visitDeparture).toBeUndefined();
+    expect(Date.parse(fields.visitStart!)).toBeGreaterThanOrEqual(before);
+  });
+
+  it('requires arrival and departure for fulfilled visits and preserves the arrival alongside the brief', async () => {
+    await expect(svc.completeActivity(TENANT, 'planned-visit', 'FULFILLED', undefined,
+      { departure: 'Reception' })).rejects.toBeInstanceOf(BusinessRuleError);
+    await expect(svc.completeActivity(TENANT, 'visit', 'FULFILLED')).rejects.toBeInstanceOf(BusinessRuleError);
+    expect(prisma.activity.update).not.toHaveBeenCalled();
+    await svc.completeActivity(TENANT, 'visit', 'FULFILLED', undefined, {departure:'Reception', brief:'Demo given'});
+    expect(prisma.activity.update.mock.calls[0]![0].data.customFields).toMatchObject({
+      siteVisit: true, visitStart:'2026-02-01T10:00:00Z', visitDeparture:'Reception',
+      visitEnd:expect.any(String), completionBrief:'Demo given',
+    });
   });
 
   it('throws BusinessRuleError when already DONE', async () => {

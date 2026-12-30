@@ -1,7 +1,7 @@
 // Isolated pilot only. No SQL edits, external addresses, injected grants or approval policies.
 const assert = require('node:assert/strict');
 module.exports = async function walk({ actors, b, base, id }) {
-  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(base, /^http:\/\/(?:127\.0\.0\.1:\d+|localhost:3100)$/);
   const {
     SUPER_ADMIN: admin,
     SALES_REP: rep,
@@ -10,9 +10,13 @@ module.exports = async function walk({ actors, b, base, id }) {
     READ_ONLY: reader,
   } = actors;
   const call = async (actor, path, body, method = body ? 'POST' : 'GET', expected) => {
+    const cookies = await actor.p.context().cookies(base);
     const response = await actor.p.request.fetch(base + '/bff/' + path, {
       method,
-      headers: { Authorization: 'Bearer ' + actor.token, Origin: base },
+      headers: {
+        Authorization: 'Bearer ' + actor.token, Origin: base,
+        'x-csrf-token': cookies.find(cookie => cookie.name === 'csrf_token_client')?.value ?? '',
+      },
       data: body,
     });
     const result = await response.json().catch(() => ({}));
@@ -47,6 +51,10 @@ module.exports = async function walk({ actors, b, base, id }) {
     symbol: '$',
     isBase: true,
     initialBaseOnly: true,
+  });
+  await call(admin, 'finance/tax-rates/legal-entities', {
+    code: 'PILOT', legalName: 'Pilot Seller', taxRegistrationNo: 'TEST-001',
+    countryCode: 'US', baseCurrency: 'USD', complianceDriver: 'NONE', isDefault: true,
   });
   await call(
     admin,
@@ -132,7 +140,9 @@ module.exports = async function walk({ actors, b, base, id }) {
       .innerText();
   assert.equal(await metric('Quote number'), quote.quoteNumber);
   assert.equal(await metric('Currency'), 'USD');
-  assert.equal(Number(await metric('Amount')), 7500);
+  const netLabel = await dialog.getByText('Requested net before tax', { exact: true }).count()
+    ? 'Requested net before tax' : 'Amount';
+  assert.equal(Number(await metric(netLabel)), 7500);
   assert.equal(Number(await metric('Discount')), 2500);
   assert.equal(Number(await metric('Discount (%)')), 25);
   assert.equal(Number(await metric('Revision')), 2);
@@ -215,16 +225,97 @@ module.exports = async function walk({ actors, b, base, id }) {
   await won.waitFor();
   assert.match(await won.innerText(), /\$7,500(?:\.00)?\b/);
   console.log('Verified original deal, approved net, tax, order, invoice and disabled providers');
+  // Only synthetic in-app ledger entries. No external gateway or buyer email.
+  const invoicePath = 'finance/invoices/' + invoice.id;
+  const paymentPath = invoicePath + '/payments';
+  await call(finance, invoicePath + '/send', {});
+  // Exercise the issued CPQ line, including the approved discount, before collection.
+  const creditPath = invoicePath + '/credits';
+  const credit = { lineIndex: 0, reason: 'Disputed annual service', reference: 'pilot-credit-' + id };
+  await call(reader, creditPath, credit, 'POST', 403);
+  const correction = (await call(finance, creditPath, credit, 'POST', 201)).data.entry;
+  assert.equal(Number(correction.amount), 7500);
+  assert.equal(Number(correction.taxAmount), 0);
+  const duplicate = (await call(finance, creditPath, credit, 'POST', 200)).data;
+  assert.equal(duplicate.replayed, true);
+  assert.equal(duplicate.entry.id, correction.id);
+  await call(finance, creditPath, { ...credit, reason: 'Conflicting correction' }, 'POST', 409);
+  const credited = await read(finance, invoicePath);
+  assert.equal(Number(credited.outstandingAmount), 0);
+  assert.equal(Number(credited.creditedAmount), 7500);
+  assert.equal((await read(finance, paymentPath)).length, 0);
+  const reversal = { reversalOf: correction.id, reason: 'Buyer confirmed service', reference: 'pilot-reversal-' + id };
+  const adjustment = (await call(finance, creditPath, reversal, 'POST', 201)).data.entry;
+  assert.equal(Number(adjustment.amount), -7500);
+  assert.equal(adjustment.reversalOf, correction.id);
+  assert.equal((await call(finance, creditPath, reversal, 'POST', 200)).data.entry.id, adjustment.id);
+  await call(finance, creditPath, { ...reversal, reference: 'pilot-extra-' + id }, 'POST', 422);
+  const history = await read(finance, creditPath);
+  assert.equal(history.length, 2);
+  assert.equal(history.reduce((sum, entry) => sum + Number(entry.amount), 0), 0);
+  const reinstated = await read(finance, invoicePath);
+  assert.equal(reinstated.status, 'SENT');
+  assert.equal(Number(reinstated.outstandingAmount), 7500);
+  assert.equal(Number(reinstated.creditedAmount), 0);
+  assert.equal(reinstated.paidAt, null);
+  console.log('Verified discounted line credit, reversal, duplicate protection and restored receivable');
+  const deposit = { amount: 2500, currency: 'USD', method: 'BANK_TRANSFER', reference: 'pilot-deposit-' + id };
+  await call(reader, paymentPath, deposit, 'POST', 403);
+  await bill.reload();
+  await bill.getByRole('button',{name:'Record Payment',exact:true}).click();
+  await bill.getByLabel('Payment amount').fill('2500');
+  await bill.getByLabel('Payment reference').fill(deposit.reference);
+  // Let the server commit, then deliberately lose the acknowledgement.
+  const paymentUrl = base + '/bff/' + paymentPath;
+  let committed;
+  const drop = async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    committed = response.status();
+    await route.abort('failed');
+  };
+  await bill.route(paymentUrl, drop);
+  await Promise.all([
+    bill.waitForEvent('requestfailed', request => request.url() === paymentUrl && request.method() === 'POST'),
+    bill.getByRole('button',{name:'Save payment',exact:true}).click(),
+  ]);
+  await bill.unroute(paymentUrl, drop);
+  assert.equal(committed,201);
+  await bill.reload();
+  await bill.getByRole('button',{name:'Acknowledge receipt'}).click();
+  const receipts = await read(finance, paymentPath);
+  assert.equal(receipts.length,1);
+  const receipt = {data:receipts[0]};
+  console.log('Verified lost payment acknowledgement and ledger recovery after reload');
+  const replay = await call(finance, paymentPath, deposit, 'POST', 200);
+  assert.equal(replay.data.id, receipt.data.id);
+  assert.equal(replay.data.replayed, true);
+  await call(finance, paymentPath, { ...deposit, amount: 2400 }, 'POST', 409);
+  const partial = await read(finance, invoicePath);
+  assert.equal(partial.status, 'PARTIAL');
+  assert.equal(Number(partial.outstandingAmount), 5000);
+  await call(finance, paymentPath, { ...deposit, amount: 5001, reference: 'pilot-over-' + id }, 'POST', 422);
+  await call(finance, paymentPath, { ...deposit, amount: 5000, reference: 'pilot-balance-' + id }, 'POST', 201);
+  const paid = await read(finance, invoicePath);
+  await call(finance, invoicePath + '/void', {}, 'POST', 422);
+  assert.equal((await read(finance, invoicePath)).status, 'PAID');
+  assert.equal(paid.status, 'PAID');
+  assert.equal(Number(paid.paidAmount), 7500);
+  assert.equal(Number(paid.outstandingAmount), 0);
+  const payments = await read(finance, paymentPath);
+  assert.equal(payments.length, 2);
+  assert.equal(payments.reduce((sum, p) => sum + Number(p.amount), 0), Number(paid.paidAmount));
+  console.log('Verified partial collection, replay, refused overpayment and reconciled balance');
   await reader.p.goto(base + '/accounts');
   await reader.p.locator('main h1').first().waitFor();
   assert.equal(await reader.p.getByRole('button', { name: 'Import', exact: true }).count(), 0);
   await rep.p.goto(base + '/contacts');
   await rep.p.getByRole('button', { name: 'Create New Contact', exact: true }).first().click();
-  const consent = rep.p.getByLabel('I verified marketing consent for this address');
+  const consent = rep.p.getByRole('checkbox', { name: 'Consent confirmed', exact: true });
   await consent.waitFor();
   assert.equal(await consent.isChecked(), false);
   console.log('Verified consent starts unselected and viewer cannot start import');
-  await call(admin, 'crm/custom-fields', {
+  const { data: region } = await call(admin, 'crm/custom-fields', {
     name: 'Pilot region',
     fieldType: 'text',
     required: true,
@@ -242,9 +333,46 @@ module.exports = async function walk({ actors, b, base, id }) {
   assert.equal(await rep.p.getByText('Custom fields (JSON)').count(), 0);
   assert.equal(await rep.p.locator('option[value="EGP"]').count(), 1);
   console.log('Verified automatic pipeline, required stage date, EGP and tenant field');
+  // Keep the same workspace so the required field applies to the next deal.
+  assert(region.apiKey);
+  const nextDeal = {
+    ownerId: self, accountId: converted.account.id, pipelineId: pipeline.id, stageId: stages[0].id,
+    name: 'Clinic annual subscription ' + id, amount: 1000, currency: 'USD',
+    expectedCloseDate: new Date(Date.now() + 10 * 86400000).toISOString(),
+  };
+  const missing = await call(rep, 'crm/deals', nextDeal, 'POST', 422);
+  assert.equal(missing.error?.code ?? missing.code, 'VALIDATION_ERROR');
+  const { data: governed } = await call(rep, 'crm/deals', {
+    ...nextDeal, customFields: { [region.apiKey]: 'Cairo' },
+  });
+  assert.equal((await read(rep, 'crm/deals/' + governed.id)).customFields[region.apiKey], 'Cairo');
+  const { data: rfq } = await call(rep, 'finance/rfqs', {
+    title: 'Annual support request', dealId: governed.id, accountId: nextDeal.accountId, currency: 'USD',
+    lineItems: [{ productId: product.id, quantity: 1, unitPrice: 1000, listPrice: 1000 }],
+  });
+  assert(rfq.id);
+  const saved = await read(rep, 'finance/rfqs/' + rfq.id);
+  assert.equal(saved.dealId, governed.id);
+  assert.equal(saved.accountId, nextDeal.accountId);
+  console.log('Verified required custom field enforcement and RFQ after the first sale');
   await admin.p.goto(base + '/settings/setup');
   await admin.p.getByRole('button', { name: 'Preview rules' }).click();
   await admin.p.getByText(/No eligible owner matched/).waitFor();
   await admin.p.getByText(/Matching quote policies/).waitFor();
-  console.log('Verified setup policy preview');
+  await admin.p.getByRole('link',{name:'Review unassigned leads'}).waitFor();
+  await call(admin, 'crm/assignment-rules', {module:'lead', name:'Pilot fallback', strategy:'ROUND_ROBIN', assigneePool:[self], isActive:true});
+  assert.equal((await read(admin,'crm/assignment-rules?preview=lead&industry=Healthcare&country=Egypt')).owner,self);
+  await admin.p.getByRole('button', { name: 'Preview rules' }).click();
+  await admin.p.getByText(/Proposed owner/).waitFor();
+  const routed = (await call(admin,'crm/leads',{
+    firstName:'Routed',lastName:'Pilot',company:'Fallback test',email:'route'+id+'@example.test',
+    source:'MANUAL',assignmentMode:'auto',gdprConsent:true,
+  })).data;
+  assert.equal(routed.ownerId,self);
+  assert.equal((await read(rep,'crm/leads/'+routed.id)).ownerId,self);
+  console.log('Verified setup policy preview, unassigned queue and eligible fallback');
+  return {
+    'deals/[id]': dealId, 'products/[id]': product.id, 'invoices/[id]': invoice.id, 'orders/[id]': order.id,
+    'quotes/[id]': quote.id, 'rfqs/[id]': rfq.id,
+  };
 };

@@ -16,7 +16,15 @@ export const dealCount = (count: number) => `${count} ${count === 1 ? 'deal' : '
 export const closeDay = (deal: Deal) => deal.expectedCloseDate?.slice(0, 10) || '';
 export const dateLabel = (day: string) => day ? shortDate.format(new Date(day)) : 'No date';
 export const cairoDay = (instant: Date) => dayFormatter.format(instant);
-export const dueDay = (a: Activity) => a.dueDate ? cairoDay(new Date(a.dueDate)) : '';
+// Deals belong to the sales calendar shared by the whole workspace.
+// Personal tasks and meetings still use their own due instants.
+export function salesDay(instant: Date, timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(instant);
+}
+export const dueDay = (a: Activity, timeZone = 'UTC') => a.dueDate
+  ? a.dueDate.length === 10 ? a.dueDate : salesDay(new Date(a.dueDate), timeZone) : '';
 export const isComplete = (a: Activity) => ['COMPLETED', 'DONE'].includes(a.status);
 export const pending = (a: Activity) => !isComplete(a) && a.status !== 'CANCELLED';
 export const compareDates = (a: string | null, b: string | null) => (a || '9999').localeCompare(b || '9999');
@@ -26,7 +34,7 @@ export function offset(day: string, days: number) {
   return new Date(Date.parse(day) + days * dayMs).toISOString().slice(0, 10);
 }
 
-export function closeWarning(day: string, today: string) {
+export function closeWarning(day: string, today: string, workingDays: number[] = [1,2,3,4,5]) {
   if (!day) return '';
   if (day < today) {
     const days = Math.round((Date.parse(today) - Date.parse(day)) / dayMs);
@@ -34,7 +42,7 @@ export function closeWarning(day: string, today: string) {
   }
   if (day === today) return 'Closes today';
   if (day === offset(today, 1)) return 'Closes tomorrow';
-  if (new Date(day).getUTCDay() >= 5) return 'Weekend close';
+  if (!workingDays.includes(new Date(day).getUTCDay())) return 'Weekend close';
   return '';
 }
 

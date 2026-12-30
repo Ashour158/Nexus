@@ -1,3 +1,4 @@
+import { deskCase, deskKey, deskSource, verifyDeskCase, approveServiceBilling, serviceTicket, verifyServiceTicket } from '../services/service-estimates.js';
 import { commercialScope, guardOrderRecord, orderOwners, requireCancellationGrant } from '../lib/order-access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -11,7 +12,7 @@ import { createDiscountRequestsService } from '../services/discount-requests.ser
 import { CpqPricingEngine } from '../cpq/pricing-engine.js';
 import { checkDiscountApproval } from '../lib/discount-approval.js';
 import { createCommercialRecordsUseCase } from '../use-cases/commercial-records.use-case.js';
-import { createFulfillmentService } from '../services/fulfillment.service.js';
+import { createFulfillmentService, deliveryUnits, unitRetirement } from '../services/fulfillment.service.js';
 
 const OrderListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -28,6 +29,7 @@ const OrderListQuerySchema = z.object({
 const DeliveredQtySchema = z.record(z.string(), z.coerce.number().positive());
 
 const CreateFulfillmentSchema = z.object({
+  units: deliveryUnits.optional(),
   deliveredQtyByLine: DeliveredQtySchema.default({}),
   status: z.enum(['PENDING', 'PARTIAL', 'FULFILLED', 'CANCELLED']).optional(),
   deliveredAt: z.string().datetime().optional(),
@@ -39,6 +41,7 @@ const CreateFulfillmentSchema = z.object({
 
 const UpdateFulfillmentSchema = z
   .object({
+    units: z.never().optional(),
     deliveredQtyByLine: DeliveredQtySchema.optional(),
     status: z.enum(['PENDING', 'PARTIAL', 'FULFILLED', 'CANCELLED']).optional(),
     deliveredAt: z.string().datetime().nullable().optional(),
@@ -136,6 +139,62 @@ export async function registerOrdersRoutes(
         }
       );
 
+      r.get('/service-estimates/by-desk/:caseId', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.READ), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        const { caseId } = deskCase.pick({ caseId: true }).parse(request.params);
+        const { accountId, contactId } = z.object({
+          accountId: z.string().min(1).max(128), contactId: deskCase.shape.contactId,
+        }).strict().parse(request.query);
+        const jwt = request.user as JwtPayload;
+        const current = await verifyDeskCase(accountId, { caseId, contactId }, request.headers.authorization);
+        const estimate = await prisma.serviceEstimate.findFirst({
+          where: { tenantId: jwt.tenantId, ticketId: deskKey(current.source) },
+        });
+        if (!estimate) return { success: true, data: { ...current, linked: false } };
+        const saved = deskSource.parse(estimate.deskSource);
+        if (estimate.accountId !== accountId || saved.contactId !== contactId || saved.caseId !== caseId ||
+            saved.deskTenantId !== current.source.deskTenantId || saved.pairId !== current.source.pairId ||
+            saved.epoch !== current.source.epoch) throw new ForbiddenError();
+        await guardOrderRecord(prisma, jwt, estimate.quoteId, PERMISSIONS.QUOTES.READ, 'quote');
+        return { success: true, data: { ...current, linked: true, quoteId: estimate.quoteId } };
+      });
+
+      r.get('/service-estimates/by-ticket/:ticketId', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.READ), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        const { ticketId } = z.object({ ticketId: serviceTicket }).parse(request.params);
+        const jwt = request.user as JwtPayload;
+        const tenantId = jwt.tenantId;
+        const row = await prisma.serviceEstimate.findFirst({ where: { tenantId, ticketId } });
+        if (!row) return reply.send({ success: true, data: { linked: false } });
+        await verifyServiceTicket(tenantId, ticketId, row.accountId, request.headers.authorization);
+        await guardOrderRecord(prisma, jwt, row.quoteId, PERMISSIONS.QUOTES.READ, 'quote');
+        const quote = await prisma.quote.findFirstOrThrow({ where: { tenantId, id: row.quoteId },
+          select: { id: true, quoteNumber: true, status: true, currency: true, total: true } });
+        const order = await prisma.salesOrder.findFirst({ where: { tenantId, quoteId: quote.id, status: { not: 'CANCELLED' } },
+          select: { id: true, orderNumber: true, status: true } });
+        if (order) await guardOrderRecord(prisma, jwt, order.id, PERMISSIONS.QUOTES.READ);
+        const invoice = order && checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)
+          ? await prisma.invoice.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'VOID' } },
+            select: { id: true, invoiceNumber: true, status: true, total: true, paidAmount: true, creditedAmount: true } }) : null;
+        return reply.header('Cache-Control', 'private, no-store').send({
+          success: true, data: { linked: true, quote, order, approvedAt: row.approvedAt, invoice },
+        });
+      });
+
+      r.post('/orders/:id/service-approval', {
+        preHandler: [requirePermission(PERMISSIONS.QUOTES.APPROVE), requirePermission(PERMISSIONS.TICKETS.READ)],
+      }, async (request, reply) => {
+        const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
+        const { updatedAt } = z.object({ updatedAt: z.string().datetime() }).strict().parse(request.body);
+        const jwt = request.user as JwtPayload;
+        await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+        const data = await approveServiceBilling(prisma, jwt.tenantId, id, jwt.sub, request.headers.authorization, updatedAt);
+        return reply.send({ success: true, data });
+      });
+
       r.get(
         '/orders/:id',
         { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) },
@@ -144,14 +203,31 @@ export async function registerOrdersRoutes(
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.READ);
           const order = await commercial.getOrder(engineContextFromJwt(request.id, jwt), id);
+          const estimate = order.quoteId && await prisma.serviceEstimate.findFirst({
+            where: { tenantId: jwt.tenantId, quoteId: order.quoteId },
+          });
+          const maySeeTicket = checkPermission(jwt.permissions ?? [], PERMISSIONS.TICKETS.READ);
+          const source = estimate && estimate.deskSource && maySeeTicket ? deskSource.parse(estimate.deskSource) : null;
+          // A disconnected Desk must never prevent finance from reading its own order.
+          const caseView = source && estimate ? await verifyDeskCase(estimate.accountId, source, request.headers.authorization, source)
+            .catch(() => null) : null;
+          const serviceEstimate = estimate ? { approvedAt: estimate.approvedAt,
+            canRelease: estimate.requestedById !== jwt.sub && order.ownerId !== jwt.sub &&
+              (!estimate.deskSource || Boolean(caseView?.resolvedAt && ['RESOLVED', 'CLOSED'].includes(caseView.status))),
+            ...(maySeeTicket && (estimate.deskSource
+              ? { deskCase: caseView ? { number: caseView.number, status: caseView.status } : null }
+              : { ticketId: estimate.ticketId })) } : null;
           if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.INVOICES.READ)) {
-            return reply.send({success:true,data:order});
+            return reply.send({success:true,data:{...order,serviceEstimate}});
           }
           const invoice = await prisma.invoice.findFirst({
             where:{tenantId:jwt.tenantId,orderId:id,status:{not:'VOID'},paymentMilestoneId:null},
             select:{id:true,invoiceNumber:true},
           });
-          return reply.send({ success: true, data:{...order,invoice} });
+          const serviceAdvances = estimate && !invoice && checkPermission(jwt.permissions ?? [],PERMISSIONS.INVOICES.UPDATE)
+            ? await prisma.serviceAdvance.findMany({where:{tenantId:jwt.tenantId,orderId:id,invoiceId:null},
+              orderBy:{createdAt:'asc'},select:{refundRecordedBy:true,refundAt:true,refundReference:true,refundReason:true,id:true,reference:true,currency:true,amount:true,status:true,receivedAt:true,recordedBy:true}}) : undefined;
+          return reply.send({ success: true, data:{...order,invoice,serviceEstimate,serviceAdvances} });
         }
       );
 
@@ -234,8 +310,25 @@ export async function registerOrdersRoutes(
           if (!parsed.success) throw new ValidationError('Invalid body', parsed.error.flatten());
           const jwt = request.user as JwtPayload;
           await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
+          if (parsed.data.units?.some(unit => unit.warrantyUntil || unit.maintenanceIntervalDays)) {
+            requireCancellationGrant(jwt);
+            await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+          }
           const result = await fulfillment.createFulfillment(engineContextFromJwt(request.id, jwt), id, parsed.data);
           return reply.code(201).send({ success: true, data: result });
+        }
+      );
+
+      r.post(
+        '/orders/:id/units/:unitId/return',
+        { preHandler: [requirePermission(PERMISSIONS.QUOTES.UPDATE), requirePermission(PERMISSIONS.QUOTES.APPROVE)] },
+        async (request, reply) => {
+          const { id, unitId } = z.object({ id: z.string().min(1), unitId: z.string().cuid() }).parse(request.params);
+          const jwt = request.user as JwtPayload;
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.UPDATE);
+          await guardOrderRecord(prisma, jwt, id, PERMISSIONS.QUOTES.APPROVE);
+          const result = await fulfillment.retireUnit(engineContextFromJwt(request.id, jwt), id, unitId, unitRetirement.parse(request.body));
+          return reply.send({ success: true, data: result });
         }
       );
 

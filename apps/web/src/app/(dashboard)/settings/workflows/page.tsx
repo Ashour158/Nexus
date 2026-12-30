@@ -1,11 +1,11 @@
 'use client';
+import { WorkflowFields, actionDefaults } from '@/components/workflow-fields';
 
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { WorkflowPreview } from '@/components/workflow-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { apiClients } from '@/lib/api-client';
 import { formatDateTime } from '@/lib/format';
 
@@ -195,7 +195,7 @@ export default function SettingsWorkflowsPage(): JSX.Element {
             ) : null}
             {step === 3 ? (
               <>
-                <select value={actionType} onChange={(e) => setActionType(e.target.value)} className="h-9 w-full rounded-md border border-outline-variant px-3 text-sm">
+                <select value={actionType} onChange={e => {setActionType(e.target.value);setActionConfig(JSON.stringify(actionDefaults(e.target.value)));}} className="h-9 w-full rounded-md border border-outline-variant px-3 text-sm">
                   <option value="EMAIL">Send Email</option>
                   <option value="CREATE_ACTIVITY">Create Activity</option>
                   <option value="CREATE_TASK">Create Task</option>
@@ -203,8 +203,8 @@ export default function SettingsWorkflowsPage(): JSX.Element {
                   <option value="SET_FIELD">Set Field</option>
                   <option value="WEBHOOK">Webhook</option>
                 </select>
-                {!safeJson(actionConfig) && <p role="alert">Enter valid JSON settings as an object before continuing.</p>}
-                <Textarea rows={5} value={actionConfig} onChange={(e) => setActionConfig(e.target.value)} />
+                {!safeJson(actionConfig) && <p role="alert">Check the action settings before continuing.</p>}
+                <WorkflowFields key={actionType} value={actionConfig} change={setActionConfig} rawLabel="Action configuration" legend="Action settings" />
               </>
             ) : null}
             {step === 4 ? (

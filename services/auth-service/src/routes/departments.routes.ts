@@ -56,6 +56,14 @@ export async function registerDepartmentsRoutes(
 
   const UpdateSchema = CreateSchema.partial();
 
+  async function validHead(tenantId: string, headUserId?: string | null) {
+    if (!headUserId) return true;
+    return Boolean(await prisma.user.findFirst({
+      where: { id: headUserId, tenantId, isActive: true, identitySyncPending: false },
+      select: { id: true },
+    }));
+  }
+
   // Walk parent links up from `startParentId`; returns true if `targetId` is
   // reachable (i.e. setting target's parent to startParentId would form a cycle).
   async function wouldCycle(
@@ -110,6 +118,13 @@ export async function registerDepartmentsRoutes(
           const jwt = req.user as JwtPayload;
           const body = CreateSchema.parse(req.body);
 
+          if (!(await validHead(jwt.tenantId, body.headUserId))) {
+            return reply.code(422).send({
+              success: false,
+              error: { code: 'INVALID_DEPARTMENT_HEAD', message: 'Choose an active employee in this workspace.', requestId: req.id },
+            });
+          }
+
           if (body.parentDepartmentId) {
             const parent = await (prisma as any).department.findFirst({
               where: { id: body.parentDepartmentId, tenantId: jwt.tenantId },
@@ -157,6 +172,13 @@ export async function registerDepartmentsRoutes(
             return reply.code(404).send({
               success: false,
               error: { code: 'NOT_FOUND', message: 'Department not found', requestId: req.id },
+            });
+          }
+
+          if (!(await validHead(jwt.tenantId, body.headUserId))) {
+            return reply.code(422).send({
+              success: false,
+              error: { code: 'INVALID_DEPARTMENT_HEAD', message: 'Choose an active employee in this workspace.', requestId: req.id },
             });
           }
 

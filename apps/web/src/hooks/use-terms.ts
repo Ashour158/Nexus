@@ -1,33 +1,29 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { workspaceTerms } from '@/lib/workspace-terms';
 import { useAuthStore } from '@/stores/auth.store';
 
 export function useTerm(key: string, fallback: string) {
   const tenant = useAuthStore((s) => s.tenantId);
-  const [entry, setEntry] = useState<{ tenant: string; name: string }>();
+  const user = useAuthStore((s) => s.userId);
+  const [entry, setEntry] = useState<{ tenant: string; user: string; key: string; name: string }>();
   useEffect(() => {
-    if (!tenant) return;
-    let controller: AbortController;
-    const refresh = () => {
-      controller?.abort();
-      controller = new AbortController();
-      const signal = controller.signal;
-      void fetch('/bff/auth/me/workspace-navigation', { signal, cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((body) => {
-          const label = body?.data?.[key];
-          if (!signal.aborted) setEntry({ tenant, name: typeof label === 'string' ? label.trim() : '' });
-        })
-        .catch(() => {});
+    if (!tenant || !user) return;
+    let revision = 0;
+    const refresh = (change?: Event) => {
+      const current = ++revision;
+      void workspaceTerms(tenant, user, change).then(terms => {
+        if (revision === current) setEntry({ tenant, user, key, name: terms[key] ?? '' });
+      });
     };
     refresh();
     window.addEventListener('nexus-navigation', refresh);
     return () => {
-      controller.abort();
+      revision++;
       window.removeEventListener('nexus-navigation', refresh);
     };
-  }, [tenant, key]);
-  return (entry && entry.tenant === tenant && entry.name) || fallback;
+  }, [tenant, user, key]);
+  return (entry && entry.tenant === tenant && entry.user === user && entry.key === key && entry.name) || fallback;
 }
 export function useDealTerms() {
   const plural = useTerm('termDeals', 'Deals');

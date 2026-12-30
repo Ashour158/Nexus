@@ -9,7 +9,8 @@ const TerritoryBody = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
   type: z.enum(['GEOGRAPHIC', 'INDUSTRY', 'ACCOUNT_SIZE', 'CUSTOM']),
-  ownerIds: z.array(z.string().cuid()).default([]),
+  ownerIds: z.array(z.string().cuid().or(z.string().uuid())).max(500)
+    .refine(ids => new Set(ids).size === ids.length, 'Select each employee once').default([]),
   teamId: z.string().optional(),
   priority: z.number().int().default(0),
   isDefault: z.boolean().default(false),

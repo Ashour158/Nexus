@@ -171,9 +171,15 @@ export async function registerCpqTransitionRoutes(
               permissions.push(PERMISSIONS.QUOTES.SEND);
             }
             await guardOrderRecord(prisma, jwt, command.entityId, permissions, 'quote');
-          } else if (command.entity === 'rfq' && command.action === 'CONVERT_TO_QUOTE') {
-            if (!checkPermission(jwt.permissions ?? [], PERMISSIONS.QUOTES.CREATE)) throw new ForbiddenError();
-            await guardOrderRecord(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.CREATE, 'rfq');
+          } else if (command.entity === 'rfq') {
+            const permissions: string[] = [PERMISSIONS.QUOTES.UPDATE];
+            const required = command.action === 'CONVERT_TO_QUOTE' ? PERMISSIONS.QUOTES.CREATE
+              : command.action === 'SUBMIT_FOR_REVIEW' ? PERMISSIONS.QUOTES.SEND : undefined;
+            if (required) {
+              if (!checkPermission(jwt.permissions ?? [], required)) throw new ForbiddenError();
+              permissions.push(required);
+            }
+            await guardOrderRecord(prisma, jwt, command.entityId, permissions, 'rfq');
           } else if (command.entity === 'drq') {
             await guardQuoteChild(prisma, jwt, command.entityId, PERMISSIONS.QUOTES.UPDATE, 'discount');
           }

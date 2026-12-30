@@ -77,13 +77,18 @@ export async function registerCsatRoutes(
       const { tenantId } = ctx(request);
       const { id } = z.object({ id: z.string().min(1) }).parse(request.params);
       const survey = await tickets.getCsat(tenantId, id);
+      if (survey === null && (request.query as {optional?:string}).optional === 'true') {
+        return reply.send({ success: true, data: null });
+      }
       if (survey === null) {
         return reply.code(404).send({
           success: false,
           error: { code: 'NOT_FOUND', message: 'Ticket not found', requestId: request.id },
         });
       }
-      return reply.send({ success: true, data: survey });
+      // A staff reader must never receive the customer response credential.
+      const { id: surveyId, status, score, sentAt, respondedAt, expiresAt, createdAt } = survey;
+      return reply.send({ success: true, data: { id: surveyId, status, score, sentAt, respondedAt, expiresAt, createdAt } });
     }
   );
 

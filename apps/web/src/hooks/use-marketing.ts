@@ -99,6 +99,10 @@ export interface CampaignReturn {
   roiPercent:string | null;
 }
 export interface AttributionPortfolio {
+  reconciliation?: {
+    verifiedWins: number; unpricedWins: number; source: Record<string, string>;
+    unallocated: Record<string, string>; outsidePortfolio: Record<string, string>;
+  };
   rows: AttributionSummaryRow[];
   portfolio: { deals: number; excluded: number; byCurrency: Record<string, string> };
 }
@@ -236,9 +240,9 @@ export function useCreateJourney() {
 export function useLaunchJourney() {
   const { tr, explain, locale } = useMarketingCopy();
   const qc = useQueryClient();
-  return useMutation<{ enrolled: number; failed: number; audience: number; unchanged?: number }, Error, string>({
-    mutationFn: (id) => apiClients.campaigns.post(`/marketing/journeys/${id}/launch`, {}),
-    onSuccess: (result, id) => {
+  return useMutation<{ enrolled: number; failed: number; audience: number; unchanged?: number }, Error, {id:string; evaluatedAt:string}>({
+    mutationFn: ({id,evaluatedAt}) => apiClients.campaigns.post(`/marketing/journeys/${id}/launch`, { evaluatedAt }),
+    onSuccess: (result, {id}) => {
       qc.invalidateQueries({ queryKey: marketingKeys.journeys });
       qc.invalidateQueries({ queryKey: marketingKeys.enrollments(id) });
       if (result.unchanged || result.failed) {

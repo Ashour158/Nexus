@@ -8,7 +8,12 @@ vi.mock('@/hooks/use-tickets', () => ({
   TICKET_PRIORITIES: ['MEDIUM'], TICKET_CHANNELS: ['WEB'],
   useCreateTicket: () => ({mutate: submit, isPending: false}),
 }));
-vi.mock('@/hooks/use-accounts', () => ({useAccounts: () => ({data:{data:[]}})}));
+vi.mock('@/hooks/use-accounts', () => ({useAccounts: () => ({data:{data:[{id:'a',name:'Acme'},{id:'b',name:'Beta'}]}})}));
+vi.mock('@/hooks/use-contacts', () => ({
+  useContacts: ({accountId}: {accountId?: string}) => ({
+    data: { data: accountId ? [{id:accountId+'-person', firstName:accountId, lastName:'Buyer'}] : [] },
+  }),
+}));
 vi.mock('@/stores/auth.store', () => ({useAuthStore: () => false}));
 
 it('submits a campaign handoff once before pending state renders and allows a retry on error', () => {
@@ -47,4 +52,16 @@ it('keeps the offline draft, never sends on reconnect, and admits a single manua
   expect(submit).toHaveBeenCalledTimes(1);
   network.mockRestore();
   expect(submit).toHaveBeenCalledWith(expect.objectContaining({ subject: 'Broken pump' }), expect.anything());
+});
+
+it('clears the previous buyer and scopes the contact picker when the account changes', () => {
+  render(<CreateTicketModal open onClose={vi.fn()} />);
+  const choose = (value: string) => fireEvent.change(screen.getByLabelText('Matching accounts'), {target:{value}});
+  choose('a');
+  fireEvent.change(screen.getByLabelText('Matching contacts'), {target:{value:'a-person'}});
+  expect(screen.getByLabelText('Matching contacts')).toHaveValue('a-person');
+  choose('b');
+  expect(screen.getByLabelText('Matching contacts')).toHaveValue('');
+  expect(screen.queryByRole('option', { name: /a Buyer/ })).toBeNull();
+  expect(screen.getByRole('option', { name: /b Buyer/ })).toBeTruthy();
 });

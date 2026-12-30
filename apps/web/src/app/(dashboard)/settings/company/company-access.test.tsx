@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   save: vi.fn(), roles: ['ADMIN'],
 }));
 vi.mock('@/hooks/use-org', () => ({
-  useCompany: () => ({ data: fixture.company }),
+  useCompany: () => ({ data: fixture.company, reporting: {data: "EGP"} }),
   useUpsertCompany: () => ({ mutateAsync: fixture.save }),
 }));
 vi.mock('@/hooks/use-pipelines', () => ({
@@ -28,7 +28,7 @@ afterEach(() => { cleanup(); fixture.roles = ['ADMIN']; });
 it('keeps saved company values available alongside governed choices', () => {
   render(<Company />);
   for (const [label, previous, next] of [
-    ['Industry', 'Specialty', 'Healthcare'], ['Country', 'EG', 'Egypt'], ['Currency', 'OLD', 'KWD'],
+    ['Industry', 'Specialty', 'Healthcare'], ['Country', 'EG', 'Egypt'],
   ]) {
     const select = screen.getByRole('combobox', { name: label }) as HTMLSelectElement;
     expect(select.value).toBe(previous);
@@ -37,6 +37,9 @@ it('keeps saved company values available alongside governed choices', () => {
     fireEvent.change(select, { target: { value: previous } });
     expect(select.value).toBe(previous);
   }
+  expect(screen.getByText('EGP')).toBeTruthy();
+  expect(screen.getByText(/Previous profile value OLD/)).toBeTruthy();
+  expect(screen.getByRole('link',{name:'Manage currency and rates'}).getAttribute('href')).toBe('/settings/currencies');
   expect(screen.getByRole('link', { name: 'Sales pipelines and stages' }).getAttribute('href')).toBe('/settings/company/pipelines');
 });
 

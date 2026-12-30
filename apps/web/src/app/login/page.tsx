@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { NexusMark } from '@/components/ui/nexus-mark';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -10,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { useAuthStore } from '@/stores/auth.store';
 import { resumeExpiredForm } from '@/hooks/use-expiry-draft';
 import { establishSession } from '@/lib/auth-session';
-import { useT } from '@/i18n/provider';
+import { useI18n, useT } from '@/i18n/provider';
 
 interface Workspace {
   tenantId: string;
@@ -33,6 +34,7 @@ function returnPath(value: string | null) {
 
 export default function LoginPage() {
   const t = useT();
+  const { locale } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
   const setSession = useAuthStore((s) => s.setSession);
@@ -134,6 +136,14 @@ export default function LoginPage() {
       // 0 or 1 workspace: log in as today (single slug when known).
       await doLogin(found[0]?.slug);
     } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 429) {
+        const header = String(err.response.headers['retry-after'] ?? '');
+        const seconds = /^\d+$/.test(header) ? Number(header) : Math.ceil((Date.parse(header) - Date.now()) / 1000);
+        setError(Number.isFinite(seconds) && seconds > 0
+          ? locale === 'ar' ? `حاول تسجيل الدخول مجددًا بعد ${seconds} ثانية.` : `Try signing in again in ${seconds} seconds.`
+          : locale === 'ar' ? 'محاولات كثيرة. حاول لاحقًا.' : 'Too many attempts. Please try again later.');
+        return;
+      }
       const message =
         axios.isAxiosError(err) && err.response?.data?.error
           ? String(err.response.data.error)
@@ -229,6 +239,7 @@ export default function LoginPage() {
             )}
           </FormField>
 
+          <Link className="inline-block font-medium text-primary underline" href="/forgot-password">Forgot password?</Link>
           {multiWorkspace ? (
             <FormField
               label={t('auth.workspace')}

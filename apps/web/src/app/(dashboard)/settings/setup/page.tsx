@@ -199,7 +199,8 @@ export default function SetupPage() {
             ))}
           </ul>
           {canConfigurePipeline && <p className="mt-3 text-sm">
-            {currency.data ? 'Forecast base currency · ' + currency.data
+            {currency.isError ? <>Could not verify your base currency. <button type="button" className="underline" onClick={() => void currency.refetch()}>Retry</button></>
+              : currency.data ? 'Forecast base currency · ' + currency.data
               : currency.isLoading ? 'Checking forecast currency…'
               : 'Set an active base currency before installing a pipeline. Without it, forecasts exclude existing deals.'}
             {' '}<Link href="/settings/currencies" className="underline">Review currency setup</Link>
@@ -212,7 +213,7 @@ export default function SetupPage() {
             <Button
               onClick={() => applyTemplate.mutate(active.id)}
               isLoading={applyTemplate.isPending}
-              disabled={!canConfigurePipeline || !currency.data || applyTemplate.isPending}
+              disabled={!canConfigurePipeline || !currency.data || currency.isError || currency.isFetching || applyTemplate.isPending}
             >
               {!canConfigurePipeline ? 'Super administrator required' : applyTemplate.isPending ? 'Applying…' : 'Apply this template'}
             </Button>

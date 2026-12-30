@@ -62,9 +62,27 @@ resolve_posture() {
   else printf 'off'; fi
 }
 
+# Resolve after --env-file parsing, including in deploy subprocesses. Default to
+# one instance. Refuse invalid values rather than silently collapsing a cluster.
+crm_replica_count() {
+  local count
+  count="$(dotenv_value NEXUS_CRM_REPLICAS "$NEXUS_ENV_FILE")" || return 1
+  case "${count:-1}" in
+    1) printf 1 ;;
+    3)
+      [[ "$NEXUS_TARGET_KIND" == vps ]] || { fail "CRM scaling requires the VPS compose target"; return 1; }
+      printf 3 ;;
+    *) fail "NEXUS_CRM_REPLICAS must be 1 or 3"; return 1 ;;
+  esac
+}
+
 nexus_compose() {
+  local count
+  local -a files=("${NEXUS_TARGET_COMPOSE_FILES[@]}")
+  count="$(crm_replica_count)" || return 1
+  if [[ "$count" == 3 ]]; then files+=(-f docker-compose.crm-scale.yml); fi
   docker compose \
-    "${NEXUS_TARGET_COMPOSE_FILES[@]}" \
+    "${files[@]}" \
     --env-file "$NEXUS_ENV_FILE" \
     --profile "$NEXUS_COMPOSE_PROFILE" \
     "$@"

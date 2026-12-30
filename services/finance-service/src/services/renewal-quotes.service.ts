@@ -2,9 +2,9 @@ import { resolveAccountTax } from '../lib/account-tax.js';
 import { z } from 'zod';
 import { NotFoundError } from '@nexus/service-utils';
 import type { FinancePrisma } from '../prisma.js';
-import { checkBillingCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
+import { checkDocumentCurrency, check, dayNumber, Money, numeric, precision, recurringCharge, storable, uplift } from '../lib/settlement-engine.js';
 import { recordSettlement, type SettlementTx } from '../lib/settlement-events.js';
-import { allocateDocumentNumber } from '../lib/document-sequence.js';
+import { allocateQuoteNumber } from './quote-numbering.js';
 
 export const termsBody = z.object({
   renewalNoticeDays: z.number().int().min(0).max(3650),
@@ -22,7 +22,7 @@ async function contractForUpdate(tx: SettlementTx, tenantId: string, id: string)
   await tx.$queryRaw`SELECT id FROM "Contract" WHERE "tenantId"=${tenantId} AND id=${id} FOR UPDATE`;
   const row = await tx.contract.findFirst({ where: { tenantId, id, deletedAt: null } });
   if (!row) throw new NotFoundError('Contract', id);
-  checkBillingCurrency(row.currency);
+  checkDocumentCurrency(row.currency);
   return row;
 }
 
@@ -82,10 +82,11 @@ export async function coTermSubscription(
     const months = { MONTHLY: 1, QUARTERLY: 3, ANNUAL: 12 }[input.billingPeriod];
     const proration = recurringCharge(start, effective, master.endDate, months, difference.toString(), master.currency);
     const prior = fields(old?.customFields);
-    const renewalDelta = new Money(prior.renewalDelta ?? 0).plus(difference).toFixed(2);
+    const scale = precision(master.currency);
+    const renewalDelta = new Money(prior.renewalDelta ?? 0).plus(difference).toFixed(scale);
     const change = {
       planName: input.planName, quantity: input.quantity, unitPrice, endDate: master.endDate,
-      mrr: full.div(months).toFixed(2), arr: full.times(12).div(months).toFixed(2),
+      mrr: full.div(months).toFixed(scale), arr: full.times(12).div(months).toFixed(scale),
       customFields: { ...prior, renewalDelta, ...proration, effectiveDate: input.effectiveDate, billingPeriodStart: input.billingPeriodStart },
     };
     const subscription = old
@@ -138,8 +139,7 @@ export async function generateRenewal(
     const taxAmount = new Money(subtotal).times(fraction).toFixed(scale);
     const total = new Money(subtotal).plus(taxAmount).toFixed(scale);
     check(new Money(total).gt(0), 'Renewal requires a positive contract value.');
-    const year = now.getUTCFullYear();
-    const sequence = await allocateDocumentNumber(tx, tenantId, 'renewal-quote', String(year));
+    const quoteNumber = await allocateQuoteNumber(tx, tenantId, now.getUTCFullYear());
     const name = 'Renewal · ' + contract.name;
     const line = {
       id: contract.id, productName: contract.name, description: name, quantity: 1,
@@ -151,7 +151,7 @@ export async function generateRenewal(
     const quote = await tx.quote.create({ data: {
       tenantId, accountId: contract.accountId, ownerId: contract.ownerId, dealId: contract.renewalDealId,
       renewalContractId: id, renewalFor: end, currency: contract.currency, name,
-      quoteNumber: 'REN-' + year + '-' + String(sequence).padStart(6, '0'), status: 'DRAFT',
+      quoteNumber, status: 'DRAFT',
       validUntil, expiresAt: validUntil, total, subtotal, taxAmount, lineItems: [line], terms: contract.terms,
       // Require review and repricing before any outbound communication.
       approvalRequired: true, requiredApprovalLevel: 1,

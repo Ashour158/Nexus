@@ -1,6 +1,7 @@
 import {registerFieldHistoryRoutes} from './field-history.routes.js';
 import {registerCoreLoopRoutes} from './core-loop.routes.js';
 import {registerAccountsRoutes} from './accounts.routes.js';
+import { createTenantScopedClient, runInTenantScope } from '@nexus/service-utils';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,8 +32,10 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       datasources: { db: { url: url! } },
       log: [{ emit: 'event', level: 'query' }],
     });
+    let bindings = 0;
     const reads: string[] = [];
     db.$on('query', ({ query }) => {
+      if (query.startsWith('SELECT set_config(')) bindings++;
       if (/^SELECT .*FROM (?:"public"\.)?"Deal"/.test(query)) reads.push(query);
     });
     const tenantId = 'qa-' + randomUUID();
@@ -86,6 +89,39 @@ describe.skipIf(!url)('sales dashboard HTTP snapshot on a QA database', () => {
       expect(scored).not.toHaveProperty('aiInsights');
       expect(scored).not.toHaveProperty('territoryId');
       expect(data.openTotals).toEqual({ EGP: 450001, USD: 2500 });
+      // The deployed client binds RLS in an interactive transaction. Check
+      // actual SQL rather than counting mock calls or timing a local machine.
+      const scopedApp = Fastify();
+      scopedApp.addHook('preHandler', (request, _reply, done) => {
+        Object.assign(request, { user: { tenantId, sub: ownerId, roles: ['REP'],
+          permissions: ['accounts:read:own', 'deals:read:own'] } });
+        runInTenantScope({ tenantId }, done);
+      });
+      const scoped = createTenantScopedClient(db, { onMissingTenant: 'throw' });
+      try {
+        await registerDealsRoutes(scopedApp, scoped as never, { publish: vi.fn() } as never);
+        const readScoped = (suffix = '') =>
+          scopedApp.inject({ method: 'GET', url: '/api/v1/deals?view=salesSnapshot&page=1&limit=100' + suffix });
+        bindings = 0;
+        const portfolio = await readScoped();
+        expect(portfolio.statusCode, portfolio.payload.slice(0, 160)).toBe(200);
+        expect(portfolio.json().data).toEqual(data);
+        expect(bindings).toBe(1);
+        bindings = 0;
+        const dashboard = await readScoped('&projection=dashboard');
+        expect(dashboard.statusCode).toBe(200);
+        expect(dashboard.json().data.data.every((deal: { accountName?: string }) => deal.accountName === 'QA Company')).toBe(true);
+        expect(bindings).toBe(2);
+        const deny = await db.fieldPermission.create({ data: {
+          tenantId, roleName: 'REP', module: 'deal', field: 'amount', canRead: false, canEdit: false,
+        } });
+        const restricted = await readScoped();
+        expect(restricted.json().data.openTotals).toEqual({});
+        expect(restricted.payload).not.toContain('"amount":');
+        await db.fieldPermission.delete({ where: {id: deny.id} });
+      } finally {
+        await scopedApp.close();
+      }
       const reportUrl = '/api/v1/deals?view=salesSnapshot&projection=report';
       const report = await app.inject({ method: 'GET', url: reportUrl });
       expect(report.json().data.openTotals).toEqual(data.openTotals);

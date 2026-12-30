@@ -33,7 +33,11 @@ beforeAll(async () => {
       if (req.url === '/api/v1/internal/rates/exchange-rates') {
         return send(200, {
           success: true,
-          data: [{ fromCurrency: 'EUR', toCurrency: 'USD', rate: '0.875', effectiveFrom: '2026-01-01T00:00:00.000Z' }],
+          data: [
+            { fromCurrency: 'EUR', toCurrency: 'USD', rate: '0.875', source: 'treasury', effectiveFrom: '2026-01-01T00:00:00.000Z' },
+            { fromCurrency: 'EUR', toCurrency: 'USD', rate: '9', effectiveFrom: '2026-01-02', effectiveTo: 'invalid' },
+            { fromCurrency: 'EUR', toCurrency: 'USD', rate: '8', effectiveFrom: '2099-01-01' },
+          ],
         });
       }
       return send(404, { success: false });
@@ -56,6 +60,9 @@ describe('rates come from the internal surface', () => {
     const converted = await rates.convertToBase('tenant-1', 1000, 'EUR');
 
     expect(converted.baseAmount).toBe(875);
+    expect((await rates.snapshot('tenant-1')).evidence.EUR).toEqual({
+      source: 'treasury', rate: '0.875', effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null,
+    });
     expect(seen.some((line) => line.includes('/api/v1/internal/rates/currencies'))).toBe(true);
     expect(seen.every((line) => line.includes('svc=mesh-secret'))).toBe(true);
   });

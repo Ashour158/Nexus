@@ -35,11 +35,15 @@ export async function PATCH(req: NextRequest, { params: pendingParams }: { param
   const params = await pendingParams;
   const auth = req.headers.get('authorization');
   if (!auth && !DEV_PREVIEW_ENABLED) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  const revision = req.headers.get('if-match');
   const body = await req.json();
   if (DEV_PREVIEW_ENABLED) {
     const account = getDevPreviewState().accounts.find((item) => item.id === params.id);
     if (!account) return NextResponse.json(apiError('Account not found', 'NOT_FOUND'), { status: 404 });
-    const now = new Date().toISOString();
+    if (revision !== null && revision !== JSON.stringify(account.updatedAt)) {
+      return NextResponse.json(apiError('This record changed. Refresh and review before retrying.', 'STALE_RECORD'), { status: 412 });
+    }
+    const now = new Date(Math.max(Date.now(), (Date.parse(String(account.updatedAt)) || 0) + 1)).toISOString();
     const previous = { ...account };
     const merged = { ...account, ...body, id: account.id, tenantId: account.tenantId, updatedAt: now };
     const validation = validateDevObject('account', merged as Record<string, unknown>);
@@ -108,6 +112,7 @@ export async function PATCH(req: NextRequest, { params: pendingParams }: { param
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
+      ...(revision !== null ? { 'If-Match': revision } : {}),
       authorization: auth ?? '',
       'x-tenant-id': req.headers.get('x-tenant-id') ?? 'default',
     },

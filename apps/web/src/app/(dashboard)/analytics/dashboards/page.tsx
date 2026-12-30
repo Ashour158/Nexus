@@ -8,6 +8,7 @@ import { cn } from '@/lib/cn';
 import { useCreateDashboard, useDashboards, useDeleteDashboard } from '@/hooks/use-bi';
 
 export default function DashboardsListPage(): ReactElement {
+  const userId = useAuthStore(s => s.userId);
   const canWrite = useAuthStore(s => s.hasPermission('analytics:export'));
   const { data: dashboards, isLoading, error } = useDashboards();
   const createDashboard = useCreateDashboard();
@@ -79,7 +80,7 @@ export default function DashboardsListPage(): ReactElement {
                   <p className="mt-1 line-clamp-2 text-sm text-on-surface-variant">{dashboard.description}</p>
                 )}
                 <div className="mt-3 flex items-center gap-3 text-xs text-on-surface-variant">
-                  <span>{dashboard.widgets?.length ?? 0} widgets</span>
+                  <span>{dashboard._count?.widgets ?? dashboard.widgets?.length ?? 0} widgets</span>
                   {dashboard.shared && (
                     <span className="inline-flex items-center gap-1 text-success">
                       <Share2 className="h-3 w-3" /> Shared
@@ -87,7 +88,7 @@ export default function DashboardsListPage(): ReactElement {
                   )}
                 </div>
               </Link>
-              {canWrite && <button
+              {canWrite && userId && dashboard.ownerId === userId && <button
                 onClick={() => {
                   if (confirm(`Delete "${dashboard.name}"?`)) deleteDashboard.mutate(dashboard.id);
                 }}

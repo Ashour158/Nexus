@@ -19,7 +19,7 @@ function isAdmin(jwt: JwtPayload): boolean {
  */
 function stripHash<T>(row: T): T {
   if (row && typeof row === 'object') {
-    const { passwordHash: _passwordHash, mfaSecret: _mfaSecret, ...safe } = row as Record<string, unknown>;
+    const { passwordHash: _passwordHash, mfaSecret: _mfaSecret, bookingToken: _bookingToken, keycloakId: _keycloakId, ...safe } = row as Record<string, unknown>;
     return safe as T;
   }
   return row;
@@ -35,7 +35,18 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
         include: { profile: true, userRoles: { include: { role: true } } },
       });
       if (!user) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Resource not found', requestId: req.id } });
-      return reply.send({ success: true, data: stripHash(user) });
+      const profile = user.profile;
+      const tenantId=jwt.tenantId;
+      const [manager, department, level] = await Promise.all([
+        profile?.managerId ? prisma.user.findFirst({where:{tenantId,id:profile.managerId,isActive:true},select:{firstName:true,lastName:true}}) : null,
+        profile?.departmentId ? prisma.department.findFirst({where:{tenantId,id:profile.departmentId},select:{name:true}}) : null,
+        profile?.levelId ? prisma.level.findFirst({where:{tenantId,id:profile.levelId},select:{name:true}}) : null,
+      ]);
+      reply.header('Cache-Control','private, no-store');
+      return reply.send({ success: true, data: {...stripHash(user),profile:profile ? {
+        ...profile,managerName: manager ? [manager.firstName,manager.lastName].join(' ') : null,
+        departmentName:department?.name ?? null,levelName:level?.name ?? null
+      } : null} });
     });
 
     r.get('/profile/users/:id', async (req, reply) => {
@@ -54,6 +65,20 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
     });
 
     const ProfileUpdateSchema = z.object({
+      bio:z.string().max(2000).optional(),
+      dateOfBirth:z.union([z.literal(''),z.string().date()]).transform(v=>v ? new Date(v) : null).optional(),
+      nationality:z.string().max(120).optional(),
+      personalEmail:z.union([z.literal(''),z.string().email().max(320)]).optional(),
+      linkedInUrl:z.union([z.literal(''),z.string().url().max(2048).regex(/^https:\/\//i)]).optional(),
+      twitterHandle:z.string().max(100).optional(),
+      githubHandle:z.string().max(100).optional(),
+      country:z.string().max(120).optional(),
+      city:z.string().max(120).optional(),
+      address:z.string().max(500).optional(),
+      skills:z.array(z.string().trim().min(1).max(120)).max(100).optional(),
+      certifications:z.array(z.object({
+        name:z.string().trim().min(1).max(200),issuer:z.string().max(200),year:z.string().regex(/^(?:\d{4})?$/),
+      }).strict()).max(100).optional(),
       firstName: z.string().min(1).max(100).optional(),
       lastName: z.string().min(1).max(100).optional(),
       phone: z.string().max(50).optional(),
@@ -150,8 +175,11 @@ export async function registerProfileRoutes(app: FastifyInstance, prisma: AuthPr
         (prisma as any).user.count({ where: { tenantId: jwt.tenantId, isActive: true } }),
         (prisma as any).user.findMany({
           where: { tenantId: jwt.tenantId, isActive: true },
-          include: { profile: true, userRoles: { include: { role: true } } },
-          orderBy: [{ firstName: 'asc' }],
+          // The directory must never disclose HR fields, personal contact data or authentication state.
+          select: { id:true, email:true, firstName:true,lastName:true,avatarUrl:true,
+            profile:{select:{jobTitle:true,department:true,departmentId:true,managerId:true}},
+            userRoles:{select:{role:{select:{id:true,name:true}}}} },
+          orderBy: [{ firstName: 'asc' },{id:'asc'}],
           skip: (page - 1) * limit,
           take: limit,
         }),

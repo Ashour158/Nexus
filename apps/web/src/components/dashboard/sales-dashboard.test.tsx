@@ -2,9 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Activity } from '@nexus/shared-types';
-import { cairoDay, closePeriods, inPeriod, registerUrl, stageInfo, type SalesDeal } from './sales-model';
+import { closeLabel } from '@/components/deals/register-data';
+import { salesDay, closeWarning, cairoDay, closePeriods, inPeriod, registerUrl, stageInfo, type SalesDeal } from './sales-model';
 import { TeamOverview } from './team-overview';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
 import { MyDay } from './my-day';
+import { useAuthStore } from '@/stores/auth.store';
 
 function renderDay() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -21,9 +24,13 @@ const deals = [
     amount: '200000', stageId: 's2', stage: { name: 'Discovery' }, expectedCloseDate: null },
 ] as SalesDeal[];
 const stages = stageInfo(deals, []);
-const mock = vi.hoisted(() => ({ reschedule: vi.fn(), complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
+const mock = vi.hoisted(() => ({ leads: vi.fn(), approvals: vi.fn(), reschedule: vi.fn(), complete: vi.fn(), note: vi.fn(), change: vi.fn(), tasks: [] as Activity[], calendar: vi.fn(), steps: vi.fn() }));
+vi.mock('@/components/approvals/ApprovalDetailDrawer', () => ({
+  ApprovalDetailDrawer: ({ requestId }: { requestId: string }) => <div role="dialog">{requestId}</div>,
+}));
 vi.mock('@/lib/api-client', () => ({ apiClients: {
   integration: { get: mock.calendar }, cadence: { get: mock.steps },
+  leads: { get: mock.leads }, workflow: { get: mock.approvals },
   telephony: { get: async () => [] },
 } }));
 vi.mock('@/hooks/use-activities', () => ({
@@ -34,15 +41,53 @@ vi.mock('@/hooks/use-activities', () => ({
 }));
 vi.mock('@/hooks/use-deals', () => ({ useDeal: () => ({}), useUpdateDeal: () => ({ mutateAsync: vi.fn() }) }));
 vi.mock('@/hooks/use-contacts', () => ({ useContact: () => ({}) }));
+vi.mock('@/hooks/use-users', () => ({ useUsers: () => ({ data: { data: [
+  { id: 'other', firstName: 'Amina', isActive: true },
+  { id: 'inactive', firstName: 'Former', isActive: false },
+] } }) }));
 vi.mock('@/hooks/use-notes', () => ({ useCreateNote: () => ({ mutateAsync: mock.note }) }));
 
 describe('sales dashboard', () => {
   beforeEach(() => {
     mock.calendar.mockResolvedValue([]);
+    mock.leads.mockResolvedValue({ data: [], total: 0 });
+    mock.approvals.mockResolvedValue({ data: [], total: 0 });
     mock.steps.mockResolvedValue([]);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ connected: false })));
   });
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('allows own-scope scheduling but reserves reassignment for team scope', () => {
+    vi.spyOn(useAuthStore.getState(), 'hasPermission').mockImplementation(key => key === 'activities:update');
+    mock.tasks = [{ id: 'a', type: 'TASK', status: 'PLANNED', subject: 'Follow up', ownerId: 'owner', updatedAt: today }] as Activity[];
+    renderDay();
+    expect(screen.getByRole('button', {name:'Reschedule'})).toBeInTheDocument();
+    expect(screen.queryByRole('button', {name:'Reassign'})).toBeNull();
+    expect(mock.leads).not.toHaveBeenCalled();
+    expect(mock.approvals).not.toHaveBeenCalled();
+  });
+
+  it('hides all task writes when update access is denied', () => {
+    vi.spyOn(useAuthStore.getState(), 'hasPermission').mockReturnValue(false);
+    mock.tasks = [{ id: 'a', type: 'TASK', status: 'PLANNED', subject: 'Read only', ownerId: 'owner', updatedAt: today }] as Activity[];
+    renderDay();
+    expect(screen.queryByRole('button', {name:/Reschedule|Reassign|Mark done/})).toBeNull();
+  });
+
+  it('requires confirmation of a versioned handoff and leaves selection on a failed write', async () => {
+    mock.tasks = [{ id: 'a', type: 'TASK', status: 'PLANNED', subject: 'Transfer me', ownerId: 'owner', updatedAt: today }] as Activity[];
+    mock.change.mockRejectedValueOnce(new Error('Conflict')).mockResolvedValueOnce({id:'a', ownerId:'other'});
+    renderDay();
+    expect(screen.queryByText(/Former/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('New owner'), {target:{value:'other'}});
+    fireEvent.click(screen.getByRole('button', {name:'Reassign'}));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('heading',{name:'Transfer me'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'Reassign'}));
+    await screen.findByText('Reassigned · Transfer me');
+    expect(mock.change).toHaveBeenCalledWith({id:'a', data:{ownerId:'other'}, updatedAt:today});
+    mock.change.mockClear();
+  });
 
   it('combines local meetings, due steps and unread replies in a selectable workspace', async () => {
     mock.tasks = [];
@@ -68,6 +113,80 @@ describe('sales dashboard', () => {
     expect(screen.getByDisplayValue('a@example.org')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Re: Updated terms')).toBeInTheDocument();
   });
+
+  it('ranks across sources, filters owners and advances after rescheduling', async () => {
+    const at = today + 'T08:00:00';
+    mock.tasks = [
+      { id: 'call', ownerId: 'owner', type: 'CALL', status: 'PLANNED', subject: 'Call buyer', dueDate: at },
+      { id: 'task', ownerId: 'owner', type: 'TASK', status: 'PLANNED', subject: 'Send offer', dueDate: at, priority: 'URGENT' },
+    ] as Activity[];
+    mock.leads.mockResolvedValue({ data: [
+      { id: 'l', firstName: 'Nora', ownerId: 'owner', firstTouchDueAt: at },
+      { id: 'x', firstName: 'Private', ownerId: 'other', firstTouchDueAt: at },
+    ], total: 2 });
+    mock.calendar.mockResolvedValue([{ id: 'm', summary: 'Starting soon', startAt: today + 'T09:05:00' }]);
+    mock.approvals.mockResolvedValue({ data: [
+      { id: 'a', module: 'Discount', createdAt: at, status: 'PENDING', tenantId: 'test-tenant',
+        steps: [{ order: 1, status: 'PENDING', approverId: 'owner' }] },
+      { id: 'b', module: 'Secret', createdAt: at, status: 'PENDING', tenantId: 'other' },
+    ], total: 2 });
+    renderDay();
+    await screen.findByRole('heading', {name:'Starting soon'});
+    expect(screen.queryByText(/Private|Secret/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name:'Next item'}));
+    expect(screen.getByRole('heading', {name:'Send offer'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'+30 min'}));
+    await screen.findByRole('heading', {name:'Starting soon'});
+    fireEvent.click(screen.getByRole('button', {name:/Nora/}));
+    expect(screen.getByRole('link', {name:'Open original'})).toHaveAttribute('href','/leads/l');
+    fireEvent.click(screen.getByRole('button', {name:/Call buyer/}));
+    expect(screen.getByRole('button', {name:'Log Call'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:/Discount/}));
+    expect(screen.getByRole('button', {name:'Review request'})).toBeInTheDocument();
+    mock.reschedule.mockClear();
+  });
+
+  it.each([['en', 'Escalated', 'Review request'], ['ar', 'طلب مُصعّد', 'مراجعة الطلب']])(
+    'shows only actionable approval steps in %s and discards a revoked review',
+    async (locale, escalation, review) => {
+      mock.tasks = [];
+      const step = { order: 1, status: 'PENDING', approverId: 'owner' };
+      const base = { status: 'PENDING', tenantId: 'test-tenant', createdAt: today + 'T08:00:00',
+        requestedBy: 'rep', module: 'quote', steps: [step] };
+      const expired = { ...step, delegatedUntil: new Date(today + 'T08:59:59').toISOString(), delegatedFrom: 'other' };
+      const data = [
+        { ...base, id: 'valid', status: 'ESCALATED', recordId: 'private-key',
+          data: { customerName: 'Nile Foods', quoteNumber: 'Q-402' }, steps: [{ ...expired, delegatedFrom: 'owner', approverId: 'other' }] },
+        { ...base, id: 'future', steps: [{ ...step, approverId: 'other' }, { ...step, order: 2 }] },
+        { ...base, id: 'own', requestedBy: 'owner' },
+        { ...base, id: 'own-quote', data: { ownerId: 'owner' } },
+        { ...base, id: 'second-vote', steps: [step, { ...step, status: 'APPROVED' }] },
+        { ...base, id: 'expired', steps: [expired] },
+        { ...base, id: 'unknown', steps: undefined },
+        { ...base, id: 'wrong-tenant', tenantId: 'other' },
+      ];
+      mock.approvals.mockResolvedValue({ data, total: data.length });
+      const client = new QueryClient();
+      const access = vi.spyOn(useAuthStore.getState(), 'hasPermission').mockReturnValue(true);
+      const workspace = () => <QueryClientProvider client={client}><NavigationLocale.Provider value={locale}>
+        <MyDay userId="owner" today={today} now={new Date(today + 'T09:00:00')} currency="EGP" deals={deals} stages={stages} />
+      </NavigationLocale.Provider></QueryClientProvider>;
+      const view = render(workspace());
+      expect(await screen.findByRole('heading', { name: /Nile Foods.*Q-402/ })).toHaveTextContent(escalation);
+      expect(screen.queryByText('private-key')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Next item|العنصر التالي/ })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: review }));
+      expect(screen.getByRole('dialog')).toHaveTextContent('valid');
+      access.mockImplementation(key => key !== 'approvals:decide');
+      view.rerender(workspace());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: review })).toBeNull();
+      access.mockReturnValue(true);
+      view.rerender(workspace());
+      await screen.findByRole('button', { name: review });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  );
 
   it('does not request threads when disconnected', async () => {
     mock.tasks = [];
@@ -183,4 +302,19 @@ describe('sales dashboard', () => {
     expect(mock.note).toHaveBeenCalledWith(expect.objectContaining({ dealId: 'd1', content: 'Revised quote delivered' }));
     expect(mock.complete).toHaveBeenCalledTimes(2);
   });
+});
+
+it('agrees on close-day warnings across dashboard and register at a tenant midnight', () => {
+  const instant = new Date('2026-12-27T21:30:00Z');
+  expect(salesDay(new Date('2026-03-08T04:30Z'), 'America/New_York')).toBe('2026-03-07');
+  expect(salesDay(new Date('2026-03-09T04:30Z'), 'America/New_York')).toBe('2026-03-09');
+  const date = '2026-12-27';
+  const dubai = salesDay(instant, 'Asia/Dubai');
+  const cairo = salesDay(instant, 'Africa/Cairo');
+  expect(closeWarning(date, dubai)).toBe('1 day past close');
+  expect(closeLabel(date, true, dubai).late).toBe(1);
+  expect(closeWarning(date, cairo)).toBe('Closes today');
+  expect(closeLabel(date, true, cairo).late).toBe(0);
+  expect(closeWarning('2027-01-01', cairo, [0,1,2,3,4])).toBe('Weekend close');
+  expect(closeWarning('2027-01-01', cairo, [1,2,3,4,5])).toBe('');
 });

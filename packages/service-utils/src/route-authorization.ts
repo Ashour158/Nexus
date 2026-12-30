@@ -115,6 +115,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   'deal-dedup': 'deals',
   'deal-dedup-merge': 'deals',
   pipelines: 'deals',
+  'personal-progress': 'deals',
   forecast: 'deals',
   forecasts: 'deals',
   quotas: 'deals',
@@ -141,6 +142,8 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   // inherit the ticket permissions instead of inventing new strings no role
   // grants. (`knowledge` deliberately stays unmapped: KB reads are gated
   // in-handler by requireAnyPermission because they serve two audiences.)
+  'service-estimates': 'quotes',
+  'desk-bridge': 'tickets',
   csat: 'tickets',
   queues: 'tickets',
   'support-queues': 'tickets',
@@ -236,8 +239,41 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   // Never extend these grants to the connector catalog or management routes.
   const calendarPath = rawPath.split(/[?#]/)[0]?.replace(/^\/api\/v1/, '');
   // Engagement events do not edit the article. All other mutations retain their normal guards.
+  if (method.toUpperCase() === 'DELETE' && /^\/contacts\/[^/]+\/consents\/MARKETING$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['contacts'], read: [],
+      write: [PERMISSIONS.CONTACTS.UPDATE, PERMISSIONS.MARKETING_CONSENT.WITHDRAW] };
+  }
   if (method.toUpperCase() === 'POST' && /^\/knowledge\/articles\/[^/]+\/(view|helpful)$/.test(calendarPath ?? '')) {
     return { enforced: true, kind, resources: ['knowledge'], read: [], write: [PERMISSIONS.KNOWLEDGE.READ] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/orders\/[^/]+\/service-approval$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['quotes'], read: [], write: [PERMISSIONS.QUOTES.APPROVE] };
+  }
+  // Financial statement only. Ticket service requires invoice read as well.
+  if (method.toUpperCase() === 'GET' && /^\/tickets\/[a-zA-Z0-9_-]+\/service-contribution$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['billing'], read: [PERMISSIONS.BILLING.READ], write: [] };
+  }
+  // Only the risk classification is available to contract readers. Ticket
+  // routes also re-authorize the linked contract and account as this user.
+  if (kind === 'read' && calendarPath === '/tickets/renewal-risk') {
+    return { enforced: true, kind, resources: ['contracts'], read: [PERMISSIONS.CONTRACTS.READ], write: [] };
+  }
+  // This handoff does not modify the account. The CRM route additionally requires
+  // the seller role, tenant opt-in, a named actor and access to a confirmed contact.
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/intake(?:\/recover)?$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['accounts'], read: [], write: [PERMISSIONS.ACCOUNTS.READ] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/reply$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.UPDATE] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk\/disconnect$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['integrations'], read: [], write: [PERMISSIONS.INTEGRATIONS.MANAGE] };
+  }
+  if (method.toUpperCase() === 'POST' && /^\/accounts\/[^/]+\/desk(?:\/recover)?$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['tickets'], read: [], write: [PERMISSIONS.TICKETS.CREATE] };
+  }
+  if (method.toUpperCase() === 'PATCH' && /^\/accounts\/[^/]+\/desk\/referrals\/[^/]+$/.test(calendarPath ?? '')) {
+    return { enforced: true, kind, resources: ['deals'], read: [], write: [PERMISSIONS.DEALS.UPDATE] };
   }
   // This create-only action accepts a verified campaign member, never a
   // general ticket payload. The ticket service verifies visibility and tenant.

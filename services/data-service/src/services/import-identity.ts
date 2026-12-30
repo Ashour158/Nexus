@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import type { DataPrisma } from '../prisma.js';
 
 export function externalKey(tenantId: string, module: string, value: unknown) {
+  if (typeof value === 'string' && value.trim().toUpperCase() === 'REPLACE_WITH_EXTERNAL_ID') {
+    throw new Error('Replace externalId with a unique, stable source ID for each row or skip this column.');
+  }
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,149}$/.test(value.trim())) {
     throw new Error('externalId requires 1–150 letters, digits or . _ : / - starting with a letter or digit.');
   }

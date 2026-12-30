@@ -219,6 +219,26 @@ describe('createDeal', () => {
     prisma.deal.create.mockResolvedValue(makeDeal());
   }
 
+  it('applies a newly required deal field before the RFQ deal can be inserted', async () => {
+    primeOk(ctx.prisma);
+    const draft = {
+      name: 'Clinic annual subscription', accountId: 'acc_1', ownerId: 'user_1',
+      pipelineId: 'pipe_1', stageId: 'stage_1', amount: 1000, currency: 'USD',
+      tags: [], contactIds: [], customFields: {},
+    };
+    ctx.prisma.customFieldDefinition.findMany.mockResolvedValue([
+      { apiKey: 'pilot_region', fieldType: 'text', required: true, options: [] },
+    ]);
+    await expect(ctx.service.createDeal(TENANT, draft)).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR', statusCode: 422,
+    });
+    expect(ctx.prisma.deal.create).not.toHaveBeenCalled();
+    const customFields = { pilot_region: 'Cairo' };
+    await ctx.service.createDeal(TENANT, { ...draft, customFields });
+    expect(ctx.prisma.deal.create).toHaveBeenCalledTimes(1);
+    expect(ctx.prisma.deal.create.mock.calls[0][0].data).toMatchObject({ tenantId: TENANT, customFields });
+  });
+
   it('rejects a CLOSED category for an open deal on both create and edit', async () => {
     primeOk(ctx.prisma);
     ctx.prisma.deal.findFirst.mockResolvedValue(makeDeal());

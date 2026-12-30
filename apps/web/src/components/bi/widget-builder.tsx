@@ -56,11 +56,13 @@ export function WidgetBuilder({
   onCancel,
   onSave,
   saving,
+  saveError,
 }: {
   initial?: WidgetDraft;
   onCancel: () => void;
   onSave: (draft: WidgetDraft) => void;
   saving?: boolean;
+  saveError?: string;
 }): ReactElement {
   const [title, setTitle] = useState(initial?.title ?? '');
   const [dataset, setDataset] = useState<Dataset>(initial?.spec.dataset ?? 'deals');
@@ -111,11 +113,13 @@ export function WidgetBuilder({
     [measures]
   );
 
+  const incompleteFilter = filters.some(f => !f.field || !f.value.trim() ||
+    (f.op === 'in' && f.value.split(',').some(item => !item.trim())));
   const spec: ReportSpec | null = useMemo(() => {
     const validMeasures = measures.filter((m) => m.field);
     const validCalcs = calcs.filter((c) => c.alias.trim() && c.formula.trim());
     if (nativeCurrency && (!/^[A-Z]{3}$/.test(nativeCurrency) || joins.length)) return null;
-    if (validMeasures.length === 0) return null;
+    if (incompleteFilter || validMeasures.length === 0) return null;
     const validJoins: ReportSpecJoin[] = joins
       .filter((j) => j.dataset && j.on)
       .map((j) => ({ dataset: j.dataset, on: j.on }));
@@ -140,11 +144,11 @@ export function WidgetBuilder({
         .map((d) => ({ field: d.field, ...(d.timeGrain ? { timeGrain: d.timeGrain } : {}) })),
       filters: filters
         .filter((f) => f.field && f.value !== '')
-        .map<ReportSpecFilter>((f) => ({ field: f.field, op: f.op, value: f.value })),
+        .map<ReportSpecFilter>((f) => ({ field: f.field, op: f.op, value: f.op === 'in' ? f.value.split(',').map(item => item.trim()) : f.value })),
     };
     if (limit && Number(limit) > 0) built.limit = Number(limit);
     return built;
-  }, [dataset, joins, measures, calcs, dimensions, filters, limit, supportsRecords, records, nativeCurrency]);
+  }, [dataset, joins, measures, calcs, dimensions, filters, incompleteFilter, limit, supportsRecords, records, nativeCurrency]);
 
   const preview = useQueryPreview(spec, Boolean(spec));
 
@@ -541,7 +545,7 @@ export function WidgetBuilder({
                             )
                           )
                         }
-                        placeholder="value"
+                        placeholder={f.op === 'in' ? 'a, b, c' : 'value'}
                         className={cn(inputCls, 'w-24')}
                       />
                       <RemoveBtn onClick={() => setFilters((p) => p.filter((_, i) => i !== index))} />
@@ -569,7 +573,7 @@ export function WidgetBuilder({
             <div className="min-h-[280px] rounded-xl border border-outline-variant bg-surface-container-low/50 p-4">
               {!spec ? (
                 <div className="flex h-[260px] items-center justify-center text-sm text-on-surface-variant">
-                  {nativeCurrency && (nativeCurrency.length!==3 || joins.length>0) ? 'Use a three-letter currency code without joins.' : 'Add a measure to preview'}
+                  {incompleteFilter ? 'Complete each filter or remove it. Separate list values with commas.' : nativeCurrency && (nativeCurrency.length!==3 || joins.length>0) ? 'Use a three-letter currency code without joins.' : 'Add a measure to preview'}
                 </div>
               ) : preview.isLoading ? (
                 <div className="flex h-[260px] items-center justify-center text-sm text-on-surface-variant">
@@ -593,6 +597,7 @@ export function WidgetBuilder({
           >
             Cancel
           </button>
+          {saveError && <span role="alert" className="text-sm text-error">{saveError}</span>}
           <button
             disabled={!canSave || saving}
             onClick={() => spec && onSave({ title: title.trim(), chartType, spec })}

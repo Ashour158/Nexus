@@ -60,10 +60,16 @@ describe('Migration', () => {
 
 it('offers three distinct starter files and recognizes deal fields', () => {
   expect(starters).toHaveLength(3);
-  for (const entity of ['accounts', 'contacts', 'deals'] as const) {
+  for (const entity of ['leads', 'accounts', 'contacts', 'deals', 'tasks', 'activities'] as const) {
     const files = starters.map(example => starterCsv(entity, example));
     expect(new Set(files).size).toBe(3);
-    for (const file of files) expect(mappingError(entity, readCsv(file).headers.map(h => suggestTarget(entity, h)))).toBe('');
+    for (const file of files) {
+      const { headers, rows } = readCsv(file);
+      expect(headers).toContain('externalId');
+      expect(headers).not.toContain('probability');
+      expect(rows[0]![headers.indexOf('externalId')]).toBe('REPLACE_WITH_EXTERNAL_ID');
+      expect(mappingError(entity, headers.map(h => suggestTarget(entity, h)))).toBe('');
+    }
   }
   expect(suggestTarget('deals', 'Opportunity Name')).toBe('name');
   expect(mappingError('deals', ['name', 'amount', 'currency'])).toContain('accountId');

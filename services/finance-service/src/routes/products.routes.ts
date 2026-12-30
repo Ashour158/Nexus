@@ -12,7 +12,7 @@ import {
   UpdateProductSchema,
 } from '@nexus/validation';
 import type { FinancePrisma } from '../prisma.js';
-import { createProductsService } from '../services/products.service.js';
+import { catalogView, createProductsService } from '../services/products.service.js';
 import { NexusCache } from '@nexus/cache';
 
 export async function registerProductsRoutes(
@@ -45,7 +45,7 @@ export async function registerProductsRoutes(
               ),
             300_000
           );
-          return reply.send({ success: true, data: result });
+          return reply.send({ success: true, data: { ...result, data: result.data.map(row => catalogView(row, jwt.permissions ?? [])) } });
         }
       );
 
@@ -60,7 +60,7 @@ export async function registerProductsRoutes(
           const jwt = request.user as JwtPayload;
           const product = await products.createProduct(jwt.tenantId, parsed.data);
           await cache.invalidatePattern(`products:${jwt.tenantId}:*`);
-          return reply.code(201).send({ success: true, data: product });
+          return reply.code(201).send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 
@@ -76,7 +76,7 @@ export async function registerProductsRoutes(
             () => products.getProductById(jwt.tenantId, id),
             300_000
           );
-          return reply.send({ success: true, data: product });
+          return reply.send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 
@@ -93,7 +93,7 @@ export async function registerProductsRoutes(
           const product = await products.updateProduct(jwt.tenantId, id, parsed.data);
           await cache.del(`product:${jwt.tenantId}:${id}`);
           await cache.invalidatePattern(`products:${jwt.tenantId}:*`);
-          return reply.send({ success: true, data: product });
+          return reply.send({ success: true, data: catalogView(product, jwt.permissions ?? []) });
         }
       );
 

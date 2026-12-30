@@ -1,8 +1,9 @@
+import { publicOrigin } from '../lib/public-origin.js';
 import { requireRoleCeiling } from '../lib/role-grants.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import {
-  BusinessRuleError,
+  BusinessRuleError, checkPermission, PERMISSIONS,
   ConflictError,
   NotFoundError,
   ValidationError,
@@ -25,7 +26,24 @@ export const DEFAULT_INVITE_ROLE = 'SALES_REP';
 
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
 
-export interface CreateInvitationInput {
+interface Placement {
+  departmentId?: string | null;
+  levelId?: string | null;
+  managerId?: string | null;
+  jobTitle?: string | null;
+}
+
+async function checkPlacement(tx: Pick<AuthPrisma,'department'|'level'|'user'>, tenantId:string, placement: Placement) {
+  const { departmentId, levelId, managerId } = placement;
+  if (departmentId && !await tx.department.findFirst({where:{tenantId,id:departmentId},select:{id:true}}))
+    throw new ValidationError('Select an existing department in this workspace.');
+  if (levelId && !await tx.level.findFirst({where:{tenantId,id:levelId},select:{id:true}}))
+    throw new ValidationError('Select an existing job level in this workspace.');
+  if (managerId && !await tx.user.findFirst({where:{tenantId,id:managerId,isActive:true},select:{id:true}}))
+    throw new ValidationError('Select an active manager in this workspace.');
+}
+
+export interface CreateInvitationInput extends Placement {
   email: string;
   firstName?: string;
   lastName?: string;
@@ -71,7 +89,7 @@ export interface InvitationsServiceDeps {
   now?: () => Date;
 }
 
-interface InvitationRow {
+interface InvitationRow extends Placement {
   id: string;
   tenantId: string;
   email: string;
@@ -151,10 +169,10 @@ function toSummary(row: InvitationRow, now: Date): InvitationSummary {
  */
 export function createInvitationsService(deps: InvitationsServiceDeps) {
   const now = deps.now ?? (() => new Date());
-  const frontendUrl = (deps.frontendUrl ?? process.env.FRONTEND_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+
 
   function acceptUrl(token: string): string {
-    return `${frontendUrl}/accept-invitation?token=${encodeURIComponent(token)}`;
+    return `${publicOrigin(deps.frontendUrl)}/accept-invitation?token=${encodeURIComponent(token)}`;
   }
 
   /**
@@ -245,10 +263,23 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           where: { tenantId, pendingEmail: email },
         });
 
+        const placement = {
+          departmentId: input.departmentId ?? open?.departmentId ?? null,
+          levelId: input.levelId ?? open?.levelId ?? null,
+          managerId: input.managerId ?? open?.managerId ?? null,
+          jobTitle: input.jobTitle ?? open?.jobTitle ?? null,
+        };
+        if (Object.values(placement).some(Boolean)) {
+          if (!checkPermission(held ?? [],PERMISSIONS.USERS.UPDATE))
+            throw new BusinessRuleError('Updating the reporting structure requires user management access.');
+          await checkPlacement(tx,tenantId,placement);
+        }
+
         const invitation = open
           ? await tx.invitation.update({
-              where: { id: open.id },
+              where: { id: open.id, tenantId, acceptedAt: null, revokedAt: null },
               data: {
+                ...placement,
                 tokenHash,
                 roleIds,
                 firstName: input.firstName ?? open.firstName,
@@ -263,6 +294,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
               data: {
                 tenantId,
                 email,
+                ...placement,
                 pendingEmail: email,
                 firstName: input.firstName ?? null,
                 lastName: input.lastName ?? null,
@@ -281,7 +313,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             action: open ? 'INVITATION_RESENT' : 'INVITATION_CREATED',
             resource: 'invitation',
             resourceId: invitation.id,
-            newValue: { email, roleIds, expiresAt: expiresAt.toISOString(), sendCount: invitation.sendCount },
+            newValue: { email, roleIds, ...placement, expiresAt: expiresAt.toISOString(), sendCount: invitation.sendCount },
           },
         });
 
@@ -391,20 +423,29 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
     /** Invitations for this organisation, newest first, optionally filtered. */
     async listInvitations(
       tenantId: string,
-      filters: { status?: InvitationStatus; email?: string } = {}
-    ): Promise<InvitationSummary[]> {
+      filters: { status?: InvitationStatus; email?: string; page?: number; limit?: number } = {}
+    ) {
       const at = now();
-      const rows = (await deps.prisma.invitation.findMany({
-        where: {
-          tenantId,
-          ...(filters.email ? { email: normaliseEmail(filters.email) } : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-      })) as unknown as InvitationRow[];
-
-      const summaries = rows.map((row) => toSummary(row, at));
-      return filters.status ? summaries.filter((row) => row.status === filters.status) : summaries;
+      const page = filters.page ?? 1;
+      const limit = filters.limit ?? 50;
+      const byStatus = {
+        ACCEPTED: { acceptedAt: { not: null } },
+        REVOKED: { acceptedAt: null, revokedAt: { not: null } },
+        PENDING: { acceptedAt: null, revokedAt: null, expiresAt: { gt: at } },
+        EXPIRED: { acceptedAt: null, revokedAt: null, expiresAt: { lte: at } },
+      };
+      const where = {
+        tenantId,
+        ...(filters.email ? { email: normaliseEmail(filters.email) } : {}),
+        ...(filters.status ? byStatus[filters.status] : {}),
+      };
+      return deps.prisma.$transaction(async tx => {
+        const total = await tx.invitation.count({ where });
+        const rows = await tx.invitation.findMany({
+          where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * limit, take: limit,
+        });
+        return { invitations: rows.map(row => toSummary(row as unknown as InvitationRow, at)), total, page, limit };
+      }, { isolationLevel: 'RepeatableRead' });
     },
 
     /** Revoke a pending invitation. Accepted invitations cannot be revoked. */
@@ -423,7 +464,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
       const at = now();
       const updated = (await deps.prisma.$transaction(async (tx) => {
         const invitation = await tx.invitation.update({
-          where: { id: row.id },
+          where: { id: row.id, tenantId, acceptedAt: null, revokedAt: null },
           // Clearing pendingEmail frees the (tenant, email) slot so the address
           // can be invited again, while the row keeps its history.
           data: { revokedAt: at, pendingEmail: null },
@@ -536,8 +577,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
         {
           const row = (await tx.invitation.findUnique({
             where: { tokenHash },
-            include: { tenant: { select: { id: true, slug: true, name: true } } },
-          })) as unknown as (InvitationRow & { tenant: { id: string; slug: string; name: string } }) | null;
+          })) as unknown as InvitationRow | null;
 
           if (!row) throw new NotFoundError('Invitation', 'token');
 
@@ -547,6 +587,8 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             row.tenantId
           );
 
+          const tenant = await tx.tenant.findUnique({ where: { id: row.tenantId }, select: { slug: true } });
+          if (!tenant) throw new NotFoundError('Tenant', row.tenantId);
           const status = invitationStatus(row, at);
           if (status === 'REVOKED') {
             throw new BusinessRuleError('This invitation was withdrawn. Ask the person who invited you for a new one.');
@@ -572,7 +614,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             where: { id: { in: row.roleIds }, tenantId: row.tenantId },
             select: { id: true },
           });
-          if (roles.length === 0) {
+          if (!roles.length || roles.length !== row.roleIds.length) {
             throw new BusinessRuleError(
               'The roles on this invitation no longer exist in this organisation. Ask the person who invited you to re-send it.'
             );
@@ -588,6 +630,10 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           // leaves this function.
           const passwordHash = await hashPassword(input.password);
 
+          const {departmentId,levelId,managerId,jobTitle} = row;
+          await checkPlacement(tx,row.tenantId,row);
+          const profile = (departmentId || levelId || managerId || jobTitle)
+            ? {create:{tenantId:row.tenantId,departmentId,levelId,managerId,jobTitle}} : undefined;
           const user = await tx.user.create({
             data: {
               tenantId: row.tenantId,
@@ -599,6 +645,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
               emailVerified: true,
               isActive: true,
               mustChangePassword: false,
+              profile,
               bookingToken: randomBytes(16).toString('hex'),
               userRoles: { create: roles.map((role) => ({ roleId: role.id })) },
             },
@@ -606,7 +653,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
           });
 
           await tx.invitation.update({
-            where: { id: row.id },
+            where: { id: row.id, tokenHash, acceptedAt: null, revokedAt: null, expiresAt: { gt: now() } },
             data: { acceptedAt: at, acceptedBy: user.id, pendingEmail: null },
           });
 
@@ -621,7 +668,7 @@ export function createInvitationsService(deps: InvitationsServiceDeps) {
             },
           });
 
-          return { user, tenantSlug: row.tenant.slug };
+          return { user, tenantSlug: tenant.slug };
         }
       });
 

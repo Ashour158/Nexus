@@ -25,7 +25,7 @@ const bi = apiClients.bi;
 // Flexible query engine (analytics-service)
 // ---------------------------------------------------------------------------
 
-function useBiActor() {
+export function useBiActor() {
   return useAuthStore(s => JSON.stringify([s.tenantId, s.userId, s.roles, s.permissions]));
 }
 
@@ -82,12 +82,18 @@ export function useQueryPreview(spec: ReportSpec | null, enabled: boolean) {
 
 // ---------------------------------------------------------------------------
 // Dashboards (reporting-service)
+export function widgetOrder(widgets: BiWidget[]) {
+  return widgets.map(({ id, updatedAt }, sortOrder) => ({ id, sortOrder, updatedAt }));
+}
+
 export function readDashboard(dashboard: BiDashboard & { isShared?: boolean }): BiDashboard {
   return {
     ...dashboard,
     shared: dashboard.isShared ?? dashboard.shared ?? false,
     // A missing grain predates the selector. Explicit event-history choices survive.
-    widgets: (dashboard.widgets ?? []).map(widget => widget.spec?.dataset === 'deals' && widget.spec.perRecord === undefined
+    widgets: [...(dashboard.widgets ?? [])]
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+      .map(widget => widget.spec?.dataset === 'deals' && widget.spec.perRecord === undefined
       ? { ...widget, spec: { ...widget.spec, perRecord: true } }
       : widget),
   };
@@ -123,8 +129,8 @@ export function useCreateDashboard() {
 export function useUpdateDashboard(id: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: Partial<Pick<BiDashboard, 'name' | 'description' | 'shared'>>) =>
-      bi.patch<BiDashboard>(`/dashboards/${id}`, { name: patch.name, description: patch.description, isShared: patch.shared }).then(readDashboard),
+    mutationFn: (patch: Partial<Pick<BiDashboard, 'name' | 'description' | 'shared' | 'scheduleCron'>>) =>
+      bi.patch<BiDashboard>(`/dashboards/${id}`, { name: patch.name, description: patch.description, isShared: patch.shared, scheduleCron: patch.scheduleCron }).then(readDashboard),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['bi', 'dashboard', id] });
       qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] });
@@ -145,9 +151,12 @@ export function useDeleteDashboard() {
 export function useAddWidget(dashboardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { title: string; chartType: ChartType; spec: ReportSpec }) =>
+    mutationFn: (input: { title: string; chartType: ChartType; spec: ReportSpec; sortOrder: number }) =>
       bi.post<BiWidget>(`/dashboards/${dashboardId}/widgets`, input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] }),
+    ]),
   });
 }
 
@@ -159,9 +168,12 @@ export function useUpdateWidget(dashboardId: string) {
       patch,
     }: {
       widgetId: string;
-      patch: Partial<Pick<BiWidget, 'title' | 'chartType' | 'spec' | 'position'>>;
+      patch: Partial<Pick<BiWidget, 'title' | 'chartType' | 'spec' | 'position' | 'updatedAt'>>;
     }) => bi.patch<BiWidget>(`/dashboards/${dashboardId}/widgets/${widgetId}`, patch),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] }),
+    ]),
   });
 }
 
@@ -170,16 +182,22 @@ export function useDeleteWidget(dashboardId: string) {
   return useMutation({
     mutationFn: (widgetId: string) =>
       bi.delete<{ deleted: boolean }>(`/dashboards/${dashboardId}/widgets/${widgetId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] }),
+    ]),
   });
 }
 
 export function useReorderWidgets(dashboardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (order: string[]) =>
-      bi.put<BiWidget[]>(`/dashboards/${dashboardId}/widgets/reorder`, { order }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+    mutationFn: (widgets: BiWidget[]) =>
+      bi.put<void>(`/dashboards/${dashboardId}/widgets/reorder`, { order: widgetOrder(widgets) }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboard', dashboardId] }),
+      qc.invalidateQueries({ queryKey: ['bi', 'dashboards'] }),
+    ]),
   });
 }
 
@@ -263,10 +281,11 @@ export function useDeleteReportSchedule(reportId: string) {
 export async function downloadReportExport(
   reportId: string,
   format: ExportFormat,
-  reportName: string
+  reportName: string,
+  resource: 'reports' | 'dashboards' = 'reports'
 ): Promise<void> {
   const token = useAuthStore.getState().accessToken;
-  const res = await fetch(`${BASE_URLS.bi}/reports/${reportId}/export?format=${format}`, {
+  const res = await fetch(`${BASE_URLS.bi}/${resource}/${reportId}/export?format=${format}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   });
   if (!res.ok) {
@@ -280,6 +299,8 @@ export async function downloadReportExport(
     throw new Error(message);
   }
   const blob = await res.blob();
+  if (token !== useAuthStore.getState().accessToken) throw new Error('Session changed. Retry export.');
+  if (format === 'xlsx' && !blob.type.includes('spreadsheetml.sheet')) throw new Error('Invalid workbook response.');
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

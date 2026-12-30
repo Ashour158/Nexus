@@ -1,7 +1,10 @@
 'use client';
+import { ServiceWorkspace } from '@/components/layout/service-workspace';
 
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useAuthStore } from '@/stores/auth.store';
+import { useDepartments, useLevels } from '@/hooks/use-org';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -116,9 +119,37 @@ function RoleMultiSelect({
   );
 }
 
+const blankPlacement = {departmentId:'', managerId:'', jobTitle:'', levelId:''};
+function PlacementFields({value,change}:{value:typeof blankPlacement;change:(next:typeof blankPlacement)=>void}) {
+  const departments=useDepartments(false);
+  const levels=useLevels();
+  const managers=useUsers({isActive:true, limit:100});
+  const fields = [
+    ['departmentId','Department',departments.data ?? []],
+    ['levelId','Job level',levels.data ?? []],
+    ['managerId','Reports to',(managers.data?.data ?? []).map(u=>({id:u.id,name:u.firstName+' '+u.lastName+' · '+u.email}))],
+  ] as const;
+  return <fieldset className="space-y-3 border-t border-outline-variant pt-3">
+    <legend className="font-semibold">Work assignment</legend>
+    <label className="block text-sm">Job title
+      <Input maxLength={128} value={value.jobTitle} onChange={e=>change({...value,jobTitle:e.target.value})}/>
+    </label>
+    {fields.map(([key,label,options])=><label className="block text-sm" key={key}>{label}
+      <select className="block w-full rounded border border-outline-variant bg-surface p-2" value={value[key]} onChange={e=>change({...value,[key]:e.target.value})}>
+        <option value="">Not assigned</option>
+        {options.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+      </select>
+    </label>)}
+    {(departments.isError || levels.isError || managers.isError) && <p role="alert">Some assignment choices could not be loaded.</p>}
+    <p className="text-xs">Service department membership does not grant Desk access. Invite agents separately after activation.</p>
+  </fieldset>;
+}
+
 export default function SettingsUsersPage(): JSX.Element {
   const [search, setSearch] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [placement,setPlacement]=useState(blankPlacement);
+  const canPlace = useAuthStore(s=>s.hasPermission('users:update'));
   const [inviteFirst, setInviteFirst] = useState('');
   const [inviteLast, setInviteLast] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
@@ -132,9 +163,23 @@ export default function SettingsUsersPage(): JSX.Element {
   const rolesQuery = useRoles();
   const [invitationNotice, setInvitationNotice] = useState('');
   const inviteUser = useSendInvitation();
+  const [pendingPage, setPendingPage] = useState(1);
+  const [pendingEmail, setPendingEmail] = useState('');
+  const cache = useQueryClient();
+  const inviteParams = new URLSearchParams({ status: 'PENDING', page: String(pendingPage), limit: '25' });
+  if (pendingEmail) inviteParams.set('email', pendingEmail);
+  const revoke = useMutation({
+    mutationFn: (id: string) => apiClients.auth.delete('/invitations/' + encodeURIComponent(id)),
+    onSuccess: () => {
+      setInvitationNotice('Invitation revoked. The old link can no longer be used.');
+      setPendingPage(1);
+      void cache.invalidateQueries({ queryKey: ['invitations'] });
+    },
+    onError: () => setInvitationNotice('Unable to confirm revocation. Reload the list before trying again.'),
+  });
   const pending = useQuery({
-    queryKey:['invitations','pending'],
-    queryFn:()=>apiClients.auth.get<{invitations:{id:string;email:string;roleIds:string[];expiresAt:string}[]}>('/invitations?status=PENDING'),
+    queryKey:['invitations','pending',pendingPage,pendingEmail],
+    queryFn:()=>apiClients.auth.get<{invitations:{id:string;email:string;roleIds:string[];expiresAt:string}[];total:number}>('/invitations?'+inviteParams),
   });
   const assignRoles = useAssignUserRoles();
   const updateUser = useUpdateUser();
@@ -181,6 +226,7 @@ export default function SettingsUsersPage(): JSX.Element {
           + Invite User
         </Button>
       </header>
+      <ServiceWorkspace manage />
 
       <section className="rounded-lg border border-outline-variant bg-surface p-4">
         <div className="flex items-center gap-4 pb-3">
@@ -306,7 +352,7 @@ export default function SettingsUsersPage(): JSX.Element {
 
       {resetResult ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
-          <div className="w-full max-w-md rounded-lg bg-surface p-4 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-lg bg-surface p-5 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">Temporary password</h2>
             <p className="mt-2 text-sm text-on-surface-variant">
               Share this one-time password with <span className="font-medium">{resetResult.email}</span>. They
@@ -334,23 +380,42 @@ export default function SettingsUsersPage(): JSX.Element {
       ) : null}
 
       {pending.isError && <p role="alert">Pending invitations could not be loaded.</p>}
-      {!!pending.data?.invitations.length && <section className="rounded-lg border p-4">
-        <h2 className="font-semibold">Pending invitations</h2>
-        {pending.data.invitations.map(item=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
+      <section className="rounded-lg border p-4">
+        <h2 className="font-semibold">Pending invitations {pending.data && '('+pending.data.total+')'}</h2>
+        <form className="my-2 flex flex-wrap items-end gap-2" onSubmit={event=>{
+          event.preventDefault();
+          setPendingEmail(String(new FormData(event.currentTarget).get('email')).trim());
+          setPendingPage(1);
+        }}>
+          <label>Invitation email<Input type="email" name="email" placeholder="Exact email address" /></label>
+          <Button type="submit">Find invitation</Button>
+          <Button type="reset" variant="secondary" onClick={()=>{setPendingPage(1);setPendingEmail('');}}>Clear</Button>
+        </form>
+        {pending.isLoading && <p role="status">Loading invitations…</p>}
+        {pending.data?.total === 0 && <p>No pending invitations found.</p>}
+        {pending.data?.invitations.map(item=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
           <span>{item.email} · Expires {new Date(item.expiresAt).toLocaleDateString()}</span>
-          <Button type="button" disabled={inviteUser.isPending} onClick={()=>{
+          <Button type="button" disabled={inviteUser.isPending || revoke.isPending} onClick={()=>{
             if (!window.confirm('Replace the previous link and queue another invitation for '+item.email+'?')) return;
             inviteUser.mutate({email:item.email, roleIds:item.roleIds},{
               onSuccess:()=>setInvitationNotice('Replacement invitation queued for '+item.email+'. Delivery depends on the mail connection.'),
               onError:()=>setInvitationNotice('Unable to resend invitation. Check access and mail configuration.'),
             });
           }}>Resend invitation</Button>
+          <Button variant="secondary" type="button" disabled={revoke.isPending || inviteUser.isPending} onClick={()=>{
+            if (window.confirm('Revoke the invitation for '+item.email+'? Their current link will stop working.')) revoke.mutate(item.id);
+          }}>Revoke invitation</Button>
         </div>)}
-      </section>}
+        {(pendingPage > 1 || (pending.data?.total ?? 0) > 25) && <div className="flex items-center gap-3 pt-3">
+          <Button type="button" disabled={pendingPage===1} onClick={()=>setPendingPage(pendingPage-1)}>Previous invitations</Button>
+          <span>Page {pendingPage}</span>
+          <Button type="button" disabled={pendingPage*25 >= (pending.data?.total ?? 0)} onClick={()=>setPendingPage(pendingPage+1)}>Next invitations</Button>
+        </div>}
+      </section>
       {invitationNotice && <p role="status">{invitationNotice}</p>}
       {inviteOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
-          <div className="w-full max-w-md rounded-lg bg-surface p-4 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-lg bg-surface p-5 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">Invite User</h2>
             {inviteUser.isError && <p role="alert">Invitation failed. Check the email address, existing membership and role.</p>}
             <div className="mt-3 space-y-3">
@@ -358,6 +423,7 @@ export default function SettingsUsersPage(): JSX.Element {
               <Input placeholder="Last name" value={inviteLast} onChange={(e) => setInviteLast(e.target.value)} />
               <Input placeholder="Email" type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} />
               <select
+                aria-label="Role"
                 value={inviteRoleId}
                 onChange={(e) => setInviteRoleId(e.target.value)}
                 className="h-9 w-full rounded-md border border-outline-variant bg-surface px-3 text-sm"
@@ -369,9 +435,10 @@ export default function SettingsUsersPage(): JSX.Element {
                   </option>
                 ))}
               </select>
+              {canPlace && <PlacementFields value={placement} change={setPlacement} />}
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setInviteOpen(false)}>
+              <Button type="button" variant="secondary" onClick={() => {setPlacement(blankPlacement);setInviteOpen(false);}}>
                 Cancel
               </Button>
               <Button
@@ -381,6 +448,12 @@ export default function SettingsUsersPage(): JSX.Element {
                 onClick={async () => {
                   try {
                     await inviteUser.mutateAsync({
+                    ...(canPlace && {
+                      jobTitle:placement.jobTitle.trim() || undefined,
+                      managerId:placement.managerId || undefined,
+                      levelId:placement.levelId || undefined,
+                      departmentId:placement.departmentId || undefined,
+                    }),
                     firstName: inviteFirst.trim() || undefined,
                     lastName: inviteLast.trim() || undefined,
                     email: inviteEmail.trim(),
@@ -391,6 +464,7 @@ export default function SettingsUsersPage(): JSX.Element {
                   }
                   setInvitationNotice('Invitation queued for ' + inviteEmail.trim() + '. Delivery depends on your mail connection.');
                   setInviteOpen(false);
+                  setPlacement(blankPlacement);
                   setInviteFirst('');
                   setInviteLast('');
                   setInviteEmail('');

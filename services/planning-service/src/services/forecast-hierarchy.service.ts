@@ -5,11 +5,12 @@ import type { OrgNode } from '../lib/org-subtree.js';
 import { readLedger, type Ledger, type RepRow } from './forecast-ledger.js';
 
 function metrics(rows: RepRow[], currency: string | null) {
+  const scale = (code: string | null) => ['KWD','BHD','OMR','JOD','TND'].includes(code ?? '') ? 3 : ['JPY','KRW'].includes(code ?? '') ? 0 : 2;
+  const quotaCurrency = rows.length === 1 ? rows[0]?.quotaCurrency ?? currency : currency;
   function sum(field: 'finalForecast' | 'bestCase' | 'openPipeline' | 'weighted' | 'aiWeighted' | 'actual' | 'quota') {
     if (rows.some(row => row[field] == null)) return null;
-    return rows.reduce((acc, row) => acc.plus(row[field]!), new Decimal(0)).toFixed(2);
+    return rows.reduce((acc, row) => acc.plus(row[field]!), new Decimal(0)).toFixed(scale(field === 'quota' ? quotaCurrency : currency));
   }
-  const quotaCurrency = rows.length === 1 ? rows[0]?.quotaCurrency ?? currency : currency;
   const quota = rows.length && rows.every(row => row.quotaCurrency === quotaCurrency) ? sum('quota') : null;
   const actual = sum('actual');
   const comparable = currency && quotaCurrency === currency && quota != null && actual != null && Number(quota) > 0;
@@ -17,7 +18,7 @@ function metrics(rows: RepRow[], currency: string | null) {
     commit: sum('finalForecast'), bestCase: sum('bestCase'), pipeline: sum('openPipeline'),
     weighted: sum('weighted'), aiWeighted: sum('aiWeighted'), actual, quota, quotaCurrency, repCount: rows.length,
     attainmentPct: comparable ? new Decimal(actual!).div(quota!).mul(100).toFixed(2) : null,
-    gapToQuota: comparable ? Decimal.max(new Decimal(quota!).minus(actual!), 0).toFixed(2) : null,
+    gapToQuota: comparable ? Decimal.max(new Decimal(quota!).minus(actual!), 0).toFixed(scale(currency)) : null,
   };
 }
 
@@ -53,7 +54,8 @@ export function buildHierarchy(ledger: Ledger) {
     if (!seen.has(rep.repId)) tree.push(...build({ userId: rep.repId, name: rep.repName }, []));
   }
   return {
-    period, baseCurrency, asOf, fxAsOf, orgChartAvailable: chart.length > 0, degraded: Boolean(degradedReasons.length),
+    period, baseCurrency, asOf, fxAsOf, fxEvidence: ledger.fxEvidence ?? {},
+    orgChartAvailable: chart.length > 0, degraded: Boolean(degradedReasons.length),
     degradedReasons, tree, grandTotal: metrics(reps, baseCurrency), unassigned: ledger.unassigned,
   };
 }

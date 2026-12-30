@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirm } from '@/hooks/use-confirm';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
@@ -47,6 +47,7 @@ interface ForecastSummary {
   own: { commitTotal: number; bestCaseTotal: number; pipelineTotal: number };
   baseCurrency?: string | null;
   fxAsOf?: string | null;
+  fxEvidence?: Record<string, { rate: string; source: string | null; effectiveFrom: string | null; effectiveTo: string | null }>;
   unresolved?: Record<string, number>;
   pipeline: number;
   weighted: number;
@@ -68,10 +69,18 @@ type TeamRepRow = {
   adjustedAt: string | null;
   override: number | null;
   attainment: number | null;
+  reason?: string | null;
   submitted: boolean;
 };
 
 type TeamSummaryPayload = {
+  accuracyUnavailable?: string | null;
+  accuracy?: {
+    wonAtFrozenRates?: number | null; won: number; sellerAbsoluteError: number; managerAbsoluteError: number; excluded: number;
+    sellerWape: number | null; managerWape: number | null;
+    asOf: string; fxAsOf: string; wonSince: string;
+    rows: { repId: string; won: number; sellerDelta: number; managerDelta: number }[];
+  } | null;
   baseCurrency: string | null;
   frozenAt?: string | null;
   reps: TeamRepRow[];
@@ -105,6 +114,7 @@ export default function ForecastPage() {
 
 function AuthorizedForecastPage() {
   // The HttpOnly session survives reloads even when the in-memory token is empty.
+  const accessToken = useAuthStore(s=>s.accessToken);
   const tenantId = useAuthStore((s) => s.tenantId);
   const userId = useAuthStore((s) => s.userId);
   const [data, setData] = useState<ForecastSummary | null>(null);
@@ -118,11 +128,38 @@ function AuthorizedForecastPage() {
   const { confirm, ConfirmDialog } = useConfirm();
   const canFreeze = useAuthStore(s => s.hasPermission('settings:update') && s.hasPermission('reports:read:all')
     && s.hasPermission('deals:read:all') && s.hasPermission('users:read'));
+  const canReadSettings = useAuthStore(s => s.hasPermission('settings:read'));
   const canManage = useAuthStore(s => s.hasPermission('deals:assign'));
   const [periods] = useState(() => periodOptions(new Date()));
   const [period, setPeriod] = useState(periods[0]);
+  useEffect(()=>{
+    const requested=new URLSearchParams(window.location.search).get('period');
+    if(requested && periods.includes(requested))setPeriod(requested);
+  },[periods]);
   const locked = periods.indexOf(period) >= 4 || Boolean(teamData?.frozenAt);
   const missing = Object.entries(data?.unresolved ?? {});
+  const canReconcile = useAuthStore(s => s.hasPermission('settings:update'));
+  const cache = useQueryClient();
+  const reconciliation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch('/api/analytics/admin/rebuild', {
+        method: 'POST',
+        headers: { ...authHeaders, 'x-confirm-reconciliation': 'deals' },
+      });
+      if (res.status === 403) throw new Error('Workspace settings permission is required.');
+      if (res.status === 401) throw new Error('Your session expired. Sign in again.');
+      if (!res.ok && res.status !== 409) throw new Error('Could not verify the pipeline. Check service availability and try again.');
+      const { data, success } = await res.json();
+      if (!data) throw new Error('No reconciliation results returned.');
+      return { matched: res.ok && success === true, summary:
+        [data.open + ' open', data.closed + ' closed', data.rebuilt + ' refreshed',
+          data.mismatches + ' differences', data.orphaned + ' without a CRM record'].join(' · ') };
+    },
+    onSuccess: () => {
+      setRevision(value => value + 1);
+      void cache.invalidateQueries({ queryKey: ['analytics'] });
+    },
+  });
   const [revision, setRevision] = useState(0);
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -134,9 +171,10 @@ function AuthorizedForecastPage() {
 
   const authHeaders = useMemo(() => {
     const h: Record<string, string> = {};
+    if (accessToken) h.Authorization = 'Bearer ' + accessToken;
     if (tenantId) h['x-tenant-id'] = tenantId;
     return h;
-  }, [tenantId]);
+  }, [tenantId, accessToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -148,7 +186,7 @@ function AuthorizedForecastPage() {
     setSubmitPipeline('');
     setSubmitNotes('');
     setForecastError(null);
-    fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders })
+    fetch(`/api/crm/forecast?period=${period}`, { headers: authHeaders, cache: 'no-store' })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -180,7 +218,7 @@ function AuthorizedForecastPage() {
     return () => {
       cancelled = true;
     };
-  }, [period, authHeaders]);
+  }, [period, authHeaders, revision]);
 
   useEffect(() => {
     if (!userId || !canRead) {
@@ -217,7 +255,6 @@ function AuthorizedForecastPage() {
     !currency || n == null || !Number.isFinite(Number(n)) ? 'Unavailable' : new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency,
-      maximumFractionDigits: 2,
     }).format(Number(n));
 
   // The upstream payload is only partially trusted: `/api/crm/forecast` can
@@ -272,7 +309,7 @@ function AuthorizedForecastPage() {
     let cancelled = false;
     setHistoryLoading(true);
     setHistoryError(null);
-    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders })
+    fetch(`/api/forecast/history?period=${encodeURIComponent(period)}`, { headers: authHeaders, cache: 'no-store' })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Could not load submission history');
@@ -330,7 +367,7 @@ function AuthorizedForecastPage() {
       <CRMPageHeader
         icon={Gauge}
         title="Sales Forecast"
-        description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates as of ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
+        description={data?.baseCurrency ? 'Base currency ' + data.baseCurrency + ' · Rates checked ' + (data.fxAsOf?.slice(0, 10) ?? 'unavailable') : 'Base currency unavailable'}
         actions={<select
           aria-label="Forecast period"
           value={period}
@@ -350,11 +387,28 @@ function AuthorizedForecastPage() {
         ) : undefined}
       />
 
+      {data?.baseCurrency && data.fxEvidence && Object.keys(data.fxEvidence).length > 0 && (
+        <details className="mb-4 text-sm">
+          <summary className="cursor-pointer text-primary">Exchange rates used in this forecast</summary>
+          <ul className="mt-2 space-y-1">
+            {Object.entries(data.fxEvidence).map(([currency, fx]) => (
+              <li key={currency}>
+                <bdi>1 {currency} = {fx.rate} {data.baseCurrency}</bdi>
+                {' · '}{fx.source || 'Source unspecified'}
+                {' · '}{fx.effectiveFrom ? 'Effective from ' + fx.effectiveFrom.slice(0, 10) : 'Start date unavailable'}
+                {fx.effectiveTo && ' until ' + fx.effectiveTo.slice(0, 10)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {tenantId && userId && <PipelineInspection key={tenantId + '/' + userId} tenant={tenantId} user={userId} />}
       {data && (!data.baseCurrency || missing.length > 0) && (
         <p role="alert" className="mb-4 rounded-lg border border-warning px-4 py-3 text-sm">
           {!data.baseCurrency ? 'Confirm a base currency before forecasting.' : 'Some currencies cannot be converted.'}
-          {' '}Ask a finance administrator to <a className="underline" href="/settings/currencies">review base currency and rates</a>.
+          {' '}{canReadSettings ? <a className="underline" href="/settings/currencies">Review base currency and rates</a>
+            : 'Ask your finance administrator to confirm the base currency and exchange rates.'}
+          {' '}<button className="underline" disabled={loading} onClick={() => setRevision(r=>r+1)}>Refresh forecast</button>
           {' '}Reload this forecast after setup to recalculate existing deals.
         </p>
       )}
@@ -466,6 +520,27 @@ function AuthorizedForecastPage() {
                   if (await confirm({ title: 'Freeze ' + period + '?', confirmLabel: 'Freeze period',
                     message: 'This permanently locks submissions, overrides and targets for everyone in this period. Reports will use the captured hierarchy, rates and amounts.' })) freezeMutation.mutate(period);
                 }}>Freeze period</button>}
+              {teamData.accuracy ? <details className="mt-4 rounded-md border border-outline-variant p-3">
+                <summary className="cursor-pointer font-medium">Forecast error against booked wins since freeze</summary>
+                <p className="mt-2">Current deal ownership and rates as of {new Date(teamData.accuracy.fxAsOf).toLocaleString()}.
+                  {' '}Compared {teamData.accuracy.rows.length} submissions. Excluded {teamData.accuracy.excluded} sellers.</p>
+                <p>{teamData.accuracy.wonAtFrozenRates == null
+                  ? 'Frozen-rate comparison unavailable. Original booking amounts or captured rates are missing.'
+                  : <>Won at frozen rates {fmt(teamData.accuracy.wonAtFrozenRates, teamData.baseCurrency)}
+                    {' '}· At current rates {fmt(teamData.accuracy.won, teamData.baseCurrency)}.
+                    {' '}Frozen rates apply to currency subtotals rounded per seller. Current rates apply per deal.</>}</p>
+                <p>Absolute error as a share of booked wins · Seller {teamData.accuracy.sellerWape == null ? '—' : teamData.accuracy.sellerWape + '%'}
+                  {' '}· After overrides {teamData.accuracy.managerWape == null ? '—' : teamData.accuracy.managerWape + '%'}</p>
+                <p>Positive differences indicate an overestimate. Percentages require positive total bookings.</p>
+                <ul className="mt-2 divide-y divide-outline-variant">
+                  {teamData.accuracy.rows.map(r => <li className="py-2" key={r.repId}>
+                    <strong>{teamData.reps.find(rep => rep.repId === r.repId)?.repName}</strong>
+                    {' '}· Won {fmt(r.won, teamData.baseCurrency)} · Seller difference {fmt(r.sellerDelta, teamData.baseCurrency)}
+                    {' '}· After overrides {fmt(r.managerDelta, teamData.baseCurrency)}
+                  </li>)}
+                </ul>
+              </details> : teamData.accuracyUnavailable &&
+                <p className="mt-2 text-sm" role="status">Forecast comparison · {teamData.accuracyUnavailable}</p>}
               {teamData.frozenAt && <p>Team forecast frozen {new Date(teamData.frozenAt).toLocaleString()}. The CRM overview shows current deals.</p>}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
@@ -493,7 +568,7 @@ function AuthorizedForecastPage() {
                   <tbody>
                     {reps.map((rep) => (
                       <tr key={period + rep.repId} className="border-t border-outline-variant hover:bg-surface-container-low">
-                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}</td>
+                        <td className="px-4 py-3 font-medium text-on-surface">{rep.repName} · {rep.submitted ? 'Submitted' : 'Live'}{rep.reason && <p className="text-xs text-warning">{rep.reason}</p>}</td>
                         <td className="px-4 py-3 text-end text-on-surface"> {rep.submitted ? fmt(rep.repCommit, teamData.baseCurrency) : 'Not submitted'}</td>
                         <td className="px-4 py-3 text-end">{rep.override == null ? '—' :
                           (rep.adjustmentDelta > 0 ? '+' : '') + fmt(rep.adjustmentDelta, teamData.baseCurrency)}</td>
@@ -651,6 +726,29 @@ function AuthorizedForecastPage() {
       ) : null}
 
       {canReadAll && <AnalyticsForecastSection />}
+      {canReadAll && canReconcile && (
+        <section aria-label="Pipeline reconciliation" className="rounded-xl border border-outline-variant p-4 text-sm">
+          <h2 className="font-semibold">Missing deals in the workspace pipeline?</h2>
+          <p className="my-2 text-on-surface-variant">
+            Refresh analytics from CRM and compare the open and closed deals in this workspace.
+            Deal records and frozen forecasts stay unchanged.
+          </p>
+          <button type="button" className="font-medium text-primary underline disabled:opacity-60"
+            disabled={reconciliation.isPending} onClick={async () => {
+              if (await confirm({ title: 'Reconcile workspace pipeline?', confirmLabel: 'Refresh and compare',
+                message: 'This updates analytics for everyone in your workspace. Review any differences before using the totals.' })) {
+                reconciliation.mutate();
+              }
+            }}>
+            {reconciliation.isPending ? 'Reconciling…' : 'Reconcile pipeline'}
+          </button>
+          {reconciliation.data && <p className="mt-2" role={reconciliation.data.matched ? 'status' : 'alert'}>
+            {reconciliation.data.matched ? 'Pipeline matches CRM. ' : 'Review differences before relying on these totals. '}
+            {reconciliation.data.summary}
+          </p>}
+          {reconciliation.isError && <p className="mt-2" role="alert">{reconciliation.error.message}</p>}
+        </section>
+      )}
     </CRMModuleShell>
   );
 }

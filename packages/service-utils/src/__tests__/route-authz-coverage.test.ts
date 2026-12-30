@@ -72,6 +72,7 @@ const KNOWN_UNMAPPED: ReadonlyArray<[string, string]> = [
   ['chat', 'chatbot conversation surface'],
   ['coding-rules', 'metadata-service config'],
   ['commissions', 'finance commission read models, permission-gated in-handler'],
+  ['service-workspace', 'Self-service grant status and acceptance only. Agent list, invitation and revocation require SUPER_ADMIN in the handler.'],
   ['company', 'auth-service tenant profile, permission-gated in-handler'],
   ['config', 'metadata-service config'],
   ['connection', 'email-sync provider connection'],

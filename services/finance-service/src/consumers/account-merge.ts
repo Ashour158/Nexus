@@ -15,7 +15,8 @@ export async function startMergeConsumer(prisma: FinancePrisma) {
     await runInTenantScope({tenantId}, () => prisma.$transaction(async tx => {
       await tx.quote.updateMany(update);
       await tx.salesOrder.updateMany(update);
-      await tx.contract.updateMany(update);
+      // Account identity is part of the contract a signer reviews.
+      await tx.contract.updateMany({ ...update, data: { accountId, version: { increment: 1 } } });
       await tx.invoice.updateMany(update);
     }));
   });

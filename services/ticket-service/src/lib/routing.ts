@@ -182,7 +182,10 @@ export async function resolveRoute(
     }),
   ]);
 
-  const rule = pickRule(rules as unknown as RoutingRuleLike[], ticket);
+  // A rule targeting a retired queue must not shadow the next eligible rule
+  // or strand a ticket which could have reached the channel default.
+  const activeQueues = new Set(queues.map(q => q.id));
+  const rule = pickRule(rules.filter(r => activeQueues.has(r.queueId)) as unknown as RoutingRuleLike[], ticket);
   let queue = rule
     ? (queues.find((q) => q.id === rule.queueId) ?? null)
     : pickFallbackQueue(queues as unknown as QueueLike[], ticket.channel);
@@ -217,6 +220,7 @@ export async function resolveRoute(
         deletedAt: null,
         status: { in: OPEN_STATUSES as unknown as never[] },
         assigneeId: { in: queueLike.memberIds },
+        ...(excludeTicketId ? { id: { not: excludeTicketId } } : {}),
       },
       _count: { _all: true },
     });

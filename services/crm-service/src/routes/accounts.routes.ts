@@ -1,3 +1,5 @@
+import { registerAccountCodeRecovery } from './account-code-recovery.js';
+import { renewalAccountParams } from '../lib/desk-renewal.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { accountIdentityKeys } from '../services/dedup.service.js';
 import { getReadBlockedFields, maskFieldPermissions } from '../lib/write-guards.js';
@@ -7,6 +9,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
+  isTenantScopedClient,
+  resolveRecordScope,
+  NotFoundError,
   PERMISSIONS,
   requirePermission,
   ValidationError,
@@ -29,7 +34,7 @@ import { createCustomerRecordsUseCase } from '../use-cases/customer-records.use-
 import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
 import { interceptForReview } from '../lib/review-process.js';
 import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
-import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
+import { canReadAccountDetail, filterReadableRecords } from '../lib/sharing.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
 import { fileRecycleItem } from '../lib/internal-services.js';
@@ -80,6 +85,7 @@ export async function registerAccountsRoutes(
         restore: async () => undefined,
       },
       account: {
+        assertArchivable: accounts.assertArchivable,
         create: (tenantId, data) => accounts.createAccount(tenantId, data as never),
         get: (tenantId, id) => accounts.getAccountById(tenantId, id) as Promise<Record<string, unknown>>,
         update: (tenantId, id, updates, userId, userName, roles, ifMatch) => accounts.updateAccount(tenantId, id, updates as never, userId, userName, roles, ifMatch),
@@ -119,11 +125,12 @@ export async function registerAccountsRoutes(
 
   await app.register(
     async (r) => {
+      registerAccountCodeRecovery(r, prisma);
       r.get(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const parsed = AccountListQuerySchema.safeParse(request.query);
+          const parsed = AccountListQuerySchema.extend({ portfolio: z.literal('true').optional(), customerKind: z.enum(['INDIVIDUAL', 'ORGANIZATION']).optional() }).safeParse(request.query);
           if (!parsed.success) {
             throw new ValidationError('Invalid query', parsed.error.flatten());
           }
@@ -132,7 +139,14 @@ export async function registerAccountsRoutes(
           const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
           const team = await resolveSubordinateIds(jwt, request.headers.authorization);
           const admin = jwt.roles?.some(role => role === 'SUPER_ADMIN' || role === 'ADMIN');
+          const hidden = await getReadBlockedFields(prisma, jwt.tenantId, 'account', jwt.roles ?? []);
+          if (['industry','tier','status','ownerId','type'].some(key => hidden.has(key) && q[key as keyof typeof q]) ||
+              (q.customerKind && (hidden.has('accountKind') || hidden.has('status'))) ||
+              (q.sortBy && hidden.has(q.sortBy))) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'This filter or sort is unavailable.'}});
+          }
           const result = await accounts.listAccounts(jwt.tenantId, {
+            customerKind: q.customerKind,
             ownerId: q.ownerId,
             type: q.type,
             tier: q.tier,
@@ -144,7 +158,8 @@ export async function registerAccountsRoutes(
             limit: q.limit,
             sortBy: q.sortBy,
             sortDir: q.sortDir,
-          }, access, admin ? undefined : rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', rows, team));
+          }, access, admin ? undefined : rows => filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', rows, team),
+          q.portfolio ? hidden : undefined);
           return reply.send({ success: true, data: result });
         }
       );
@@ -184,11 +199,19 @@ export async function registerAccountsRoutes(
         '/accounts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateAccountSchema.safeParse(request.body);
+          // Preserve the existing owner contract for third parties. Accept a
+          // legacy key only when it matches the authenticated caller exactly.
+          const caller = (request.user as JwtPayload).sub;
+          const parsed = CreateAccountSchema.extend({
+            ownerId: z.union([CreateAccountSchema.shape.ownerId, z.literal(caller)]),
+          }).safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.code?.trim() && !jwt.roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Only a Super Admin can supply a reference when creating an account.'}});
+          }
           await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const account = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
@@ -220,7 +243,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/health',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
           const insight = await accounts.getAccountHealth(jwt.tenantId, id);
           return reply.send({ success: true, data: insight });
@@ -246,7 +269,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/contacts',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = ContactsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.CONTACTS.READ)(request,reply);
@@ -267,7 +290,7 @@ export async function registerAccountsRoutes(
         '/accounts/:id/deals',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const q = DealsForAccountQuerySchema.parse(request.query);
           const jwt = request.user as JwtPayload;
           await requirePermission(PERMISSIONS.DEALS.READ)(request,reply);
@@ -427,22 +450,28 @@ export async function registerAccountsRoutes(
         '/accounts/:id',
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.READ) },
         async (request, reply) => {
-          const { id } = IdParamSchema.parse(request.params);
+          const { id } = await renewalAccountParams(prisma, request);
           const jwt = request.user as JwtPayload;
-          const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization, prisma);
-          const account = await accounts.getAccountById(jwt.tenantId, id, access);
-          // Record-level sharing (fail-closed): deny read if not accessible.
-          if (account) {
-            const allowed = await canAccessRecord(
-              prisma, jwt.tenantId, jwt, 'account',
-              account as unknown as Record<string, unknown>, 'read',
-              await resolveSubordinateIds(jwt, request.headers.authorization)
-            );
-            if (!allowed) {
-              return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
-            }
+          const own = resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own';
+          const detail = async (db: CrmPrisma) => {
+            const account = await db.account.findFirst({ where: { id, tenantId: jwt.tenantId, deletedAt: null } });
+            if (!account) throw new NotFoundError('Account', id);
+            const access = await buildReadAccessContext(jwt, 'account', request.headers.authorization,
+              undefined, { requireCompleteTeam: true });
+            // Only explicit grants extend own scope. Team lookup stays outside pooled transactions.
+            const subordinates = !own && account.ownerId !== jwt.sub
+              ? access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
+              : undefined;
+            if (!await canReadAccountDetail(db, jwt, account, subordinates)) return null;
+            return maskFieldPermissions(db, jwt.tenantId, 'account', account, access.roles);
+          };
+          const data = own && isTenantScopedClient(prisma)
+            ? await prisma.$transaction(tx => detail(tx as unknown as CrmPrisma))
+            : await detail(prisma);
+          if (!data) {
+            return reply.code(403).send({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have read access to this record', requestId: request.id } });
           }
-          return reply.send({ success: true, data: account });
+          return reply.send({ success: true, data });
         }
       );
 
@@ -456,16 +485,30 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
-          await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
-          // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          // Runs BEFORE the review intercept and the write.
-          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization);
+          if (parsed.data.code !== undefined) throw new ValidationError('Issued account codes cannot be changed.');
+          const authorize = async (db: CrmPrisma) => {
+            await requireEditableInput(db, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
+            return guardRecordWrite(db, jwt, 'account', id, request.headers.authorization);
+          };
+          // Keep all guards and share one tenant binding on owner edits. Pin ownership
+          // for these reads so a concurrent transfer cannot trigger HTTP inside the transaction.
+          const local = isTenantScopedClient(prisma) &&
+            resolveRecordScope(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) === 'own'
+            ? await prisma.$transaction(async tx => {
+              const owned = await tx.account.findFirst({
+                where: { id, tenantId: jwt.tenantId, ownerId: jwt.sub, deletedAt: null }, select: { id: true },
+              });
+              return owned ? authorize(tx as unknown as CrmPrisma) : undefined;
+            }, { isolationLevel: 'RepeatableRead' })
+            : undefined;
+          const guard = local ?? await authorize(prisma);
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.
           const review = await interceptForReview(prisma, {
+            ifMatch: request.headers['if-match'],
             tenantId: jwt.tenantId,
             module: 'account',
             recordId: id,
@@ -481,12 +524,15 @@ export async function registerAccountsRoutes(
             id,
             data: parsed.data as Record<string, unknown>,
           });
-          return reply.send({ success: true, data: account });
+          const data = await maskFieldPermissions(prisma, jwt.tenantId, 'account', account as Record<string, unknown>, jwt.roles ?? []);
+          return reply.send({ success: true, data });
         }
       );
 
-      r.delete(
-        '/accounts/:id',
+      // Both names address the same source. Always enforce sharing, archive
+      // eligibility, audit and recycling on the legacy company URL as well.
+      for (const path of ['/accounts/:id', '/companies/:id']) r.delete(
+        path,
         { preHandler: requirePermission(PERMISSIONS.ACCOUNTS.DELETE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
@@ -545,7 +591,7 @@ export async function registerAccountsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'account', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

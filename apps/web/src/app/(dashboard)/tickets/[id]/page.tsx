@@ -1,11 +1,14 @@
 'use client';
 
 import { MentionPicker, mentionedIds, type Mention } from '@/components/mention-picker';
+import { ServiceEstimatePanel } from '@/components/tickets/service-estimate';
+import { ServiceLedger } from '@/components/tickets/service-ledger';
 import { RecordTab } from '@/components/layout/record-tabs';
 import { useQuery } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { AccountChoice, ContactChoice } from '@/components/tickets/create-ticket-modal';
-import { useEffect, useState, useRef } from 'react';
+import { NavigationLocale } from '@/components/layout/navigation-locale';
+import { useContext, useEffect, useState, useRef } from 'react';
 import { useContact } from '@/hooks/use-contacts';
 import { useCampaign } from '@/hooks/use-campaigns';
 import { useAccount } from '@/hooks/use-accounts';
@@ -67,8 +70,11 @@ function TicketCorrection({ticket}: {ticket: Ticket}) {
     <label>Description<textarea name="description" defaultValue={ticket.description ?? ''}/></label>
     <label>Requester email<input type="email" name="email" defaultValue={ticket.requesterEmail ?? ''}/></label>
     <label htmlFor="ticket-account">Account</label>
-    <AccountChoice {...{search,setSearch,accountId,setAccountId}}/>
-    <ContactChoice {...{contactId,setContactId}}/>
+    <AccountChoice {...{search,setSearch,accountId}} setAccountId={id => {
+      if (id !== accountId) setContactId('');
+      setAccountId(id);
+    }}/>
+    <ContactChoice key={accountId} {...{accountId,contactId,setContactId}}/>
     <Button type="submit" disabled={update.isPending}>Save changes</Button>
     <Button type="button" variant="outline" onClick={()=>setOpen(false)}>Cancel</Button>
   </form>;
@@ -105,8 +111,24 @@ function TicketLinks({contactId, campaignId}: {contactId?: string | null; campai
   </>;
 }
 
+function FinanceStatement() {
+  const params = useParams();
+  const ar = useContext(NavigationLocale) === 'ar';
+  const users = useUsers();
+  return <main className="p-6">
+    <h1 className="text-xl font-semibold">{ar ? 'مساهمة الخدمة' : 'Service contribution'}</h1>
+    <p>{ar ? 'عرض مالي للقراءة فقط دون سجل التذكرة.' : 'Read-only financial statement. Ticket history is restricted.'}</p>
+    <ServiceLedger ticketId={params.id as string} userName={id => {
+      const person = users.data?.data.find(u => u.id === id);
+      return person ? memberLabel(person) : ar ? 'عضو في الفريق' : 'Team member';
+    }} />
+  </main>;
+}
+
 export default function TicketDetailPage() {
   const canRead = useAuthStore((s) => s.hasPermission('tickets:read'));
+  const canReconcile = useAuthStore(s => s.hasPermission('invoices:read') && s.hasPermission('billing:read'));
+  if (!canRead && canReconcile) return <FinanceStatement />;
   if (!canRead) {
     return <div className="p-6"><EmptyState icon="Lock" title="Ticket access required"
       description="You do not have permission to view tickets." /></div>;
@@ -124,6 +146,13 @@ function TicketDetailPageContent() {
   const canUpdate = useAuthStore((s) => s.hasPermission('tickets:update'));
   const canAssign = useAuthStore((s) => s.hasPermission('tickets:assign'));
   const ticketQuery = useTicket(ticketId);
+  const survey = useQuery({
+    queryKey: ['ticket-satisfaction',ticketId,ticketQuery.data?.updatedAt],
+    enabled: Boolean(ticketQuery.data?.resolvedAt || ticketQuery.data?.reopenCount),
+    retry: false,
+    queryFn: () => apiClients.tickets.get<{status:string;score:number|null;respondedAt:string|null} | null>(
+      '/csat/tickets/' + encodeURIComponent(ticketId) + '?optional=true'),
+  });
   const canReadAccount = useAuthStore(s => s.hasPermission('accounts:read'));
   const account = useAccount(canReadAccount ? ticketQuery.data?.accountId ?? '' : '');
   const usersQuery = useUsers({ limit: 100 });
@@ -136,6 +165,7 @@ function TicketDetailPageContent() {
 
   const transition = useTransitionTicket();
   const [finish, setFinish] = useState<TicketStatus | null>(null);
+  const [finishRevision, setFinishRevision] = useState('');
   const [disposition, setDisposition] = useState('ANSWERED');
   const [resolution, setResolution] = useState('');
   const finishing = useRef(false);
@@ -229,9 +259,13 @@ function TicketDetailPageContent() {
                 disabled={transition.isPending || nextStatuses.length === 0}
                 onChange={(e) => {
                   const to = e.target.value as TicketStatus;
-                  if (to === 'RESOLVED' || (to === 'CLOSED' && !ticket.resolvedAt)) { setFinish(to); return; }
+                  if (to === 'RESOLVED' || (to === 'CLOSED' && !ticket.resolvedAt)) {
+                    setFinishRevision(ticket.updatedAt);
+                    setFinish(to);
+                    return;
+                  }
                   setFinish(null);
-                  if (to) transition.mutate({ id: ticket.id, status: to });
+                  if (to) transition.mutate({ id: ticket.id, status: to, expectedUpdatedAt: ticket.updatedAt });
                 }}
               >
                 <option value="">{nextStatuses.length ? 'Select…' : 'No moves'}</option>
@@ -256,14 +290,17 @@ function TicketDetailPageContent() {
                 <textarea className="w-full rounded border p-2" maxLength={1000} value={resolution} onChange={e=>setResolution(e.target.value)} placeholder="Describe the outcome in at least five characters" />
               </label>
               {!ticket.assigneeId && <p>Assign a resolver first.</p>}
+              {finishRevision !== ticket.updatedAt && (
+                <p role="alert">This ticket changed while you were writing. Review the latest details and select the status again. Your note will be kept.</p>
+              )}
               {disposition === 'ANSWERED' ? !ticket.firstRespondedAt && <p>Save a public reply before marking this answered.</p> : <p>Exception recorded in history. No new satisfaction survey will be requested.</p>}
               <div className="flex gap-4">
                 <button type="button" className="rounded bg-primary px-3 py-2 text-white disabled:opacity-50"
-                  disabled={!ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
+                  disabled={finishRevision !== ticket.updatedAt || !ticket.assigneeId || (disposition === 'ANSWERED' && !ticket.firstRespondedAt) || resolution.trim().length < 5 || transition.isPending}
                   onClick={()=>{
                     if (finishing.current) return;
                     finishing.current = true;
-                    transition.mutate({id: ticket.id, status: finish, disposition, resolution: resolution.trim()}, {
+                    transition.mutate({id: ticket.id, status: finish, expectedUpdatedAt: finishRevision, disposition, resolution: resolution.trim()}, {
                       onSuccess:()=>{setFinish(null);setDisposition('ANSWERED');setResolution('');},
                       onSettled:()=>{ finishing.current = false; },
                     });
@@ -322,9 +359,19 @@ function TicketDetailPageContent() {
                 <CommentsTab key={ticket.id + ':' + canUpdate} ticketId={ticket.id} userName={userName}
                   canUpdate={canUpdate} hasAccount={Boolean(ticket.accountId)} />
               </div>
+              {tab === 'history' && (ticket.resolvedAt || ticket.reopenCount > 0) && (
+                <p role="status" className="mb-3 text-sm">Customer satisfaction · {survey.isError
+                  ? 'Could not retrieve survey status' : survey.isLoading ? 'Checking…'
+                  : !survey.data ? 'No survey requested'
+                  : survey.data.status === 'RESPONDED' ? 'Responded · ' + survey.data.score + ' / 5'
+                  : survey.data.status === 'PENDING' ? 'Requested · delivery unconfirmed'
+                  : survey.data.status === 'EXPIRED' ? 'Expired' : survey.data.status}</p>
+              )}
               {tab === 'history' && <HistoryTab ticketId={ticket.id} userName={userName} />}
             </div>
           </div>
+          {ticket.accountId && <ServiceEstimatePanel ticketId={ticket.id} />}
+          <ServiceLedger ticketId={ticket.id} userName={userName} />
         </div>
 
         {/* Sidebar: requester / account / SLA */}

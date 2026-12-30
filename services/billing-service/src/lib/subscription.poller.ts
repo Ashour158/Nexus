@@ -1,24 +1,22 @@
 import { runInTenantScope } from '@nexus/service-utils';
 import { advancePeriod } from './billing-period.js';
-import { Decimal } from 'decimal.js';
 import { NexusProducer, TOPICS } from '@nexus/kafka';
 import type { BillingPrisma } from '../prisma.js';
 import {
   billingCurrencies, aggregateUnbilledUsage,
-  computeInvoiceBalance,
   computeTax,
   money,
   resolveTaxRatePercent,
   toDecimal,
 } from './billing-math.js';
 import { attemptDunningCharge, getStripe } from './stripe.js';
+import { collectibleInvoices, lockInvoice, lockSubscription, overdueWhere, reconcileDunning } from './settlement.js';
 
 /**
  * Subscription lifecycle poller (COM-05): renewals + dunning.
  *
- * FAIL-SAFE + reentrancy-guarded, mirroring quote-expiry.poller. Every mutation
- * is *claimed* with `updateMany(where: <expected precondition>)` so a concurrent
- * tick / restart that already acted sees `count === 0` and never double-fires.
+ * Renewal claims use optimistic updates. Dunning decisions share a subscription
+ * lock with receipt and credit writers and commit events in the same transaction.
  * Renewal invoices carry a deterministic number (`SUB-<sub>-<periodEnd>`) so the
  * unique `[tenantId, number]` constraint makes re-invoicing a period a no-op.
  *
@@ -35,8 +33,8 @@ import { attemptDunningCharge, getStripe } from './stripe.js';
  * invoiced tax-free. finance-service remains the canonical tax authority.
  *
  * Dunning performs a REAL payment retry (`stripe.invoices.pay()`) against the
- * customer's stored payment method when STRIPE_SECRET_KEY is set; a successful
- * collection recovers the subscription to ACTIVE. When Stripe is unconfigured
+ * customer's stored payment method when Stripe is enabled. Recovery requires
+ * clearing all overdue balances for this subscription. When Stripe is unconfigured
  * (stub mode) the retry is event-only, exactly as before — no external call.
  */
 
@@ -81,56 +79,49 @@ export interface SubscriptionPoller {
 // ─── Pass 1: detect overdue invoices → PAST_DUE ─────────────────────────────────
 async function detectPastDue(
   prisma: BillingPrisma,
-  producer: NexusProducer,
   log: LoggerLike,
   now: Date,
   tenantId: string
 ): Promise<number> {
   const overdue = await prisma.invoice.findMany({
     where: {
-      tenantId,
-      status: { in: ['OPEN', 'PAST_DUE'] },
-      deletedAt: null,
-      subscriptionId: { not: null },
-      dueDate: { not: null, lt: now },
+      ...overdueWhere(tenantId, now),
+      subscription: { is: { tenantId, status: { in: ['ACTIVE', 'TRIALING'] }, deletedAt: null } },
     },
-    include: { payments: true, creditNotes: true },
+    select: { subscriptionId: true },
+    distinct: ['subscriptionId'],
     take: MAX_PER_TICK,
   });
 
   let count = 0;
-  for (const inv of overdue) {
+  for (const { subscriptionId } of overdue) {
+    if (!subscriptionId) continue;
     try {
-      const balance = computeInvoiceBalance(inv);
-      if (new Decimal(balance.outstanding).lessThanOrEqualTo(0)) continue; // settled
-      if (!inv.subscriptionId) continue;
-
-      // Claim: only flip an ACTIVE/TRIALING subscription into PAST_DUE.
-      const claim = await prisma.subscription.updateMany({
-        where: {
-          id: inv.subscriptionId,
-          status: { in: ['ACTIVE', 'TRIALING'] },
-          deletedAt: null,
-        },
-        data: { status: 'PAST_DUE', pastDueSince: now, dunningAttempts: 0, lastDunningAt: null },
-      });
-      if (claim.count === 0) continue;
-
-      if (inv.status !== 'PAST_DUE') {
-        await prisma.invoice.updateMany({
-          where: { id: inv.id, status: 'OPEN' },
-          data: { status: 'PAST_DUE' },
+      const committed = await prisma.$transaction(async tx => {
+        const sub = await lockSubscription(tx, tenantId, subscriptionId);
+        if (!sub || !['ACTIVE', 'TRIALING'].includes(sub.status)) return false;
+        const [due] = await collectibleInvoices(tx, tenantId, subscriptionId, now);
+        if (!due) return false;
+        const invoiceId = due.invoice.id;
+        await tx.subscription.update({
+          where: { tenantId, id: subscriptionId, status: sub.status },
+          data: { status: 'PAST_DUE', preDunningStatus: sub.status, pastDueSince: now,
+            dunningAttempts: 0, lastDunningAt: null, dunningExpiredAt: null },
         });
-      }
-      count += 1;
-
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.past_due',
-        tenantId: inv.tenantId,
-        payload: { subscriptionId: inv.subscriptionId, invoiceId: inv.id, outstanding: balance.outstanding },
+        await tx.invoice.updateMany({
+          where: { tenantId, id: invoiceId, status: 'OPEN' }, data: { status: 'PAST_DUE' },
+        });
+        await tx.outboxMessage.create({ data: {
+          tenantId, topic: TOPICS.PAYMENTS, key: subscriptionId, aggregateId: subscriptionId,
+          eventType: 'subscription.past_due',
+          headers: { tenantId, eventType: 'subscription.past_due', source: 'billing-service' },
+          payload: { tenantId, subscriptionId, invoiceId, outstanding: due.balance.outstanding },
+        } });
+        return true;
       });
+      if (committed) count++;
     } catch (err) {
-      log.warn({ err, invoiceId: inv.id }, 'detectPastDue: skipping invoice');
+      log.warn({ err, subscriptionId }, 'detectPastDue: skipping subscription');
     }
   }
   return count;
@@ -315,7 +306,17 @@ export async function cancelSubscription(prisma: BillingPrisma, tenantId: string
         ...(reason === 'cancel_at_period_end' && { cancelAtPeriodEnd: true, currentPeriodEnd: { lte: now } }) },
       data: { status: 'CANCELLED', autoRenew: false, cancelledAt: now, cancelAtPeriodEnd: false },
     });
-    if (!claim.count) return false;
+    if (!claim.count) {
+      // An explicit cancellation remains final even if the dunning worker
+      // expired this period first. Do not issue a second cancellation event.
+      if (reason !== 'cancel_at_period_end') {
+        await tx.subscription.updateMany({
+          where: { tenantId, id, deletedAt: null, status: 'EXPIRED', dunningExpiredAt: { not: null } },
+          data: { dunningExpiredAt: null, preDunningStatus: null, autoRenew: false },
+        });
+      }
+      return false;
+    }
     const eventType = 'subscription.cancelled';
     await tx.outboxMessage.create({ data: {
       tenantId, topic: TOPICS.PAYMENTS, aggregateId: id, key: id, eventType: 'subscription.cancelled',
@@ -345,123 +346,92 @@ async function cancelAtPeriodEnd(prisma: BillingPrisma, log: LoggerLike, now: Da
 // ─── Pass 5: dunning ────────────────────────────────────────────────────────────
 async function runDunning(
   prisma: BillingPrisma,
-  producer: NexusProducer,
   log: LoggerLike,
   now: Date,
   tenantId: string
 ): Promise<{ retries: number; expired: number }> {
   const pastDue = await prisma.subscription.findMany({
-    where: {
-      tenantId, status: 'PAST_DUE', deletedAt: null },
+    where: { tenantId, status: 'PAST_DUE', deletedAt: null },
+    select: { id: true, dunningAttempts: true },
     take: MAX_PER_TICK,
   });
-
-  // Real charge retries when configured; null → event-only (stub) behaviour.
   const stripe = getStripe(log);
-
   let retries = 0;
   let expired = 0;
-
-  for (const sub of pastDue) {
+  for (const candidate of pastDue) {
+    const subscriptionId = candidate.id;
     try {
-      const since = sub.pastDueSince ?? sub.updatedAt;
-      const daysElapsed = (now.getTime() - since.getTime()) / DAY_MS;
-      const attempts = sub.dunningAttempts;
+      const result = await prisma.$transaction(async tx => {
+        const locked = await lockSubscription(tx, tenantId, subscriptionId);
+        if (locked?.status !== 'PAST_DUE' || locked.dunningAttempts !== candidate.dunningAttempts) return;
+        const debt = await reconcileDunning(tx, tenantId, subscriptionId, now);
+        if (!debt) return;
 
-      // Terminal: all scheduled retries elapsed → expire.
-      if (attempts >= DUNNING_RETRY_DAYS.length) {
-        const lastDay = DUNNING_RETRY_DAYS[DUNNING_RETRY_DAYS.length - 1];
-        if (daysElapsed >= lastDay) {
-          const claim = await prisma.subscription.updateMany({
-            where: { id: sub.id, status: 'PAST_DUE', dunningAttempts: attempts },
-            data: { status: 'EXPIRED', cancelledAt: now },
+        const { sub, due } = debt;
+        const since = sub.pastDueSince ?? sub.updatedAt;
+        const daysElapsed = (now.getTime() - since.getTime()) / DAY_MS;
+        const attempts = sub.dunningAttempts;
+        const maxAttempts = DUNNING_RETRY_DAYS.length;
+        const envelope = { tenantId, key: subscriptionId, aggregateId: subscriptionId };
+        const headers = { tenantId, source: 'billing-service' };
+
+        if (attempts >= maxAttempts) {
+          // Give the final day-seven attempt its settlement window.
+          if (daysElapsed < DUNNING_RETRY_DAYS[maxAttempts - 1] + 1) return;
+          await tx.subscription.update({
+            where: { tenantId, id: subscriptionId, status: 'PAST_DUE' },
+            data: { status: 'EXPIRED', cancelledAt: now, dunningExpiredAt: now },
           });
-          if (claim.count === 0) continue;
-          expired += 1;
-          await producer.publish(TOPICS.PAYMENTS, {
-            type: 'subscription.dunning',
-            tenantId: sub.tenantId,
-            payload: { subscriptionId: sub.id, phase: 'final', outcome: 'expired', attempts },
-          });
-          await producer.publish(TOPICS.PAYMENTS, {
-            type: 'subscription.cancelled',
-            tenantId: sub.tenantId,
-            payload: { subscriptionId: sub.id, reason: 'dunning_exhausted' },
-          });
+          await tx.outboxMessage.create({ data: {
+            ...envelope, topic: TOPICS.PAYMENTS, eventType: 'subscription.dunning',
+            headers: { ...headers, eventType: 'subscription.dunning' },
+            payload: { tenantId, subscriptionId, phase: 'final', outcome: 'expired', attempts },
+          } });
+          await tx.outboxMessage.create({ data: {
+            ...envelope, topic: TOPICS.PAYMENTS, eventType: 'subscription.cancelled',
+            headers: { ...headers, eventType: 'subscription.cancelled' },
+            payload: { tenantId, subscriptionId, reason: 'dunning_exhausted' },
+          } });
+          return 'expired';
         }
-        continue;
-      }
-
-      // Is the next scheduled retry due?
-      const dueDay = DUNNING_RETRY_DAYS[attempts];
-      if (daysElapsed < dueDay) continue;
-
-      // Claim the attempt increment so concurrent ticks fire it once.
-      const claim = await prisma.subscription.updateMany({
-        where: { id: sub.id, status: 'PAST_DUE', dunningAttempts: attempts },
-        data: { dunningAttempts: attempts + 1, lastDunningAt: now },
-      });
-      if (claim.count === 0) continue;
-      retries += 1;
-
-      // Real collection attempt against the stored Stripe payment method. In
-      // stub mode (no key) this is skipped and the retry is event-only.
-      const charge = stripe
-        ? await attemptDunningCharge(stripe, prisma, log, {
-            tenantId: sub.tenantId,
-            subscriptionId: sub.id,
-            attempt: attempts + 1,
-            now,
-          })
-        : { attempted: false, recovered: false, stripePaymentIntentId: null, amountPaid: null, currency: null };
-
-      if (charge.recovered) {
-        // Collection succeeded → recover the subscription to ACTIVE and clear
-        // dunning bookkeeping. Guarded so a concurrent tick can't double-apply.
-        const recover = await prisma.subscription.updateMany({
-          where: { id: sub.id, status: 'PAST_DUE' },
-          data: { status: 'ACTIVE', pastDueSince: null, dunningAttempts: 0, lastDunningAt: now },
+        const scheduledDay = DUNNING_RETRY_DAYS[attempts];
+        if (daysElapsed < scheduledDay) return;
+        const attempt = attempts + 1;
+        await tx.subscription.update({
+          where: { tenantId, id: subscriptionId, status: 'PAST_DUE' },
+          data: { dunningAttempts: attempt, lastDunningAt: now },
         });
-        if (recover.count > 0) {
-          await producer.publish(TOPICS.PAYMENTS, {
-            type: 'subscription.dunning',
-            tenantId: sub.tenantId,
-            payload: {
-              subscriptionId: sub.id,
-              phase: 'retry',
-              attempt: attempts + 1,
-              maxAttempts: DUNNING_RETRY_DAYS.length,
-              outcome: 'recovered',
-            },
-          });
-        }
-        continue; // recovered — no failure events
-      }
 
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.payment_retry',
-        tenantId: sub.tenantId,
-        payload: {
-          subscriptionId: sub.id,
-          attempt: attempts + 1,
-          maxAttempts: DUNNING_RETRY_DAYS.length,
-          scheduledDay: dueDay,
-          charged: charge.attempted,
-        },
-      });
-      await producer.publish(TOPICS.PAYMENTS, {
-        type: 'subscription.dunning',
-        tenantId: sub.tenantId,
-        payload: {
-          subscriptionId: sub.id,
-          phase: 'retry',
-          attempt: attempts + 1,
-          maxAttempts: DUNNING_RETRY_DAYS.length,
-          outcome: charge.attempted ? 'failed' : 'scheduled',
-        },
-      });
+        const target = due.find(d => d.invoice.stripeInvoiceId);
+        let charged = false;
+        if (stripe && target?.invoice.stripeInvoiceId) {
+          const { invoice, balance } = target;
+          await lockInvoice(tx, tenantId, invoice.id);
+          const charge = await attemptDunningCharge(stripe, tx, log, {
+            tenantId, subscriptionId, attempt, now, invoiceId: invoice.id,
+            stripeInvoiceId: target.invoice.stripeInvoiceId, currency: invoice.currency, outstanding: balance.outstanding,
+          });
+          // Settlement rechecks all other invoices before clearing dunning.
+          if (charge.recovered) return 'retried';
+          charged = charge.attempted;
+        }
+        await tx.outboxMessage.create({ data: {
+          ...envelope, topic: TOPICS.PAYMENTS, eventType: 'subscription.payment_retry',
+          headers: { ...headers, eventType: 'subscription.payment_retry' },
+          payload: { tenantId, subscriptionId, attempt, maxAttempts, scheduledDay, charged },
+        } });
+        await tx.outboxMessage.create({ data: {
+          ...envelope, topic: TOPICS.PAYMENTS, eventType: 'subscription.dunning',
+          headers: { ...headers, eventType: 'subscription.dunning' },
+          payload: { tenantId, subscriptionId, phase: 'retry', attempt, maxAttempts,
+            outcome: charged ? 'failed' : 'scheduled' },
+        } });
+        return 'retried';
+      }, { timeout: 12_000 });
+      if (result === 'expired') expired++;
+      if (result === 'retried') retries++;
     } catch (err) {
-      log.warn({ err, subscriptionId: sub.id }, 'runDunning: skipping subscription');
+      log.warn({ err, subscriptionId }, 'runDunning: skipping subscription');
     }
   }
   return { retries, expired };
@@ -469,16 +439,15 @@ async function runDunning(
 
 async function tick(
   prisma: BillingPrisma,
-  producer: NexusProducer,
   log: LoggerLike,
-  tenantId: string
+  tenantId: string,
+  now: Date
 ): Promise<PollerCounts> {
-  const now = new Date();
-  const pastDue = await detectPastDue(prisma, producer, log, now, tenantId);
+  const pastDue = await detectPastDue(prisma, log, now, tenantId);
   const trialsConverted = await billDue(prisma, log, now, tenantId, true);
   const renewed = await billDue(prisma, log, now, tenantId, false);
   const cancelled = await cancelAtPeriodEnd(prisma, log, now, tenantId);
-  const dunning = await runDunning(prisma, producer, log, now, tenantId);
+  const dunning = await runDunning(prisma, log, now, tenantId);
   return {
     pastDue,
     trialsConverted,
@@ -491,9 +460,9 @@ async function tick(
 
 export function startSubscriptionPoller(
   prisma: BillingPrisma,
-  producer: NexusProducer,
+  _producer: NexusProducer,
   sweepTenants: () => Promise<string[]>,
-  opts: { intervalMs?: number; log?: LoggerLike } = {}
+  opts: { intervalMs?: number; log?: LoggerLike; now?: () => Date } = {}
 ): SubscriptionPoller {
   const intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS;
   const log = opts.log ?? noopLogger;
@@ -520,7 +489,7 @@ export function startSubscriptionPoller(
       const total: PollerCounts = { ...empty };
       for (const tenantId of tenants) {
         const counts = await runInTenantScope({ tenantId }, () =>
-          tick(prisma, producer, log, tenantId)
+          tick(prisma, log, tenantId, opts.now?.() ?? new Date())
         );
         total.pastDue += counts.pastDue;
         total.trialsConverted += counts.trialsConverted;

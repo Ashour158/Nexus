@@ -68,8 +68,10 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
       workflowId: string,
       triggerType: string,
       triggerPayload: Record<string, unknown>,
-      eventId: string | undefined
+      eventId: string | undefined,
+      timer?: { tx: Pick<WorkflowPrisma, 'workflowExecution'>; dueAt: Date }
     ): Promise<WorkflowExecutionRow | null> {
+      const store = timer?.tx ?? prisma;
       const triggerEventId = typeof eventId === 'string' ? eventId.trim() : '';
       // No event id means no identity to dedupe on (the framework falls back to
       // the Kafka offset, which the handler does not receive). Create as before
@@ -81,11 +83,14 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         // the decision once in run history, without executing any nodes.
         if ((error as { code?: string } | null)?.code !== 'PLAN_LIMIT_REACHED') throw error;
         try {
-          await prisma.workflowExecution.create({
+          await store.workflowExecution.create({
             data: {
               tenantId, workflowId, triggerType, triggerEventId: triggerEventId || null,
               triggerPayload: {}, status: 'FAILED', completedAt: new Date(),
-              error: 'Workflow run limit reached. Review workspace usage before starting a new run.',
+              error: ['missing_plan','disabled_plan','missing_metric'].includes(
+                (error as { details?: { reason?: string } }).details?.reason ?? '')
+                ? 'Workflow runs are not enabled. Ask a workspace administrator to check the subscription and plan configuration.'
+                : 'Workflow run limit reached. Review workspace usage before starting a new run.',
             },
           });
         } catch (writeError) {
@@ -94,7 +99,7 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         return null;
       }
       if (triggerEventId.length === 0) {
-        return prisma.workflowExecution.create({
+        return store.workflowExecution.create({
           data: {
             tenantId,
             workflowId,
@@ -105,14 +110,17 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         });
       }
       try {
-        return await prisma.workflowExecution.create({
+        return await store.workflowExecution.create({
           data: {
             tenantId,
             workflowId,
             triggerType,
             triggerPayload: triggerPayload as object,
             triggerEventId,
-            status: 'RUNNING',
+            // A committed timer remains discoverable by the normal resume sweep
+            // if the scheduling worker disappears before dispatch.
+            status: timer ? 'PAUSED' : 'RUNNING',
+            ...(timer ? { resumeAt: timer.dueAt } : {}),
           },
         });
       } catch (err) {
@@ -121,6 +129,10 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
         if ((err as { code?: string } | null)?.code === 'P2002') return null;
         throw err;
       }
+    },
+
+    async resumeDueExecution(executionId:string) {
+      await executor.resume(executionId);
     },
 
     async runExecution(executionId: string) {
@@ -132,55 +144,26 @@ export function createExecutionsService(prisma: WorkflowPrisma, producer: NexusP
      * following the approved/rejected branch. Delegates idempotency + branch
      * selection to the executor. Returns true when a resume was performed.
      */
-    async resumeFromApproval(executionId: string, outcome: 'approved' | 'rejected') {
-      return executor.resumeFromApproval(executionId, outcome);
+    async resumeFromApproval(executionId:string,outcome:'approved'|'rejected',nodeId:string) {
+      return executor.resumeFromApproval(executionId,outcome,nodeId);
     },
 
-    /**
-     * Correlate an approval event back to the PAUSED workflow execution that
-     * created it. We only ever edit workflow-service, so we cannot guarantee
-     * the approval-service echoes our `workflowExecutionId` back in the event.
-     * Two strategies, most reliable first:
-     *   1. An explicit workflowExecutionId carried in the event payload (or its
-     *      nested `data` / `metadata`). Verified to be a PAUSED execution.
-     *   2. The approval `requestId`: the APPROVAL_REQUEST node stored the
-     *      approval-service request id on its WorkflowStep output as
-     *      `approvalRequestId`. Find that step, then its PAUSED execution.
-     */
-    async findPausedExecutionForApproval(
-      tenantId: string,
-      payload: Record<string, unknown>
-    ): Promise<string | null> {
-      const nested = (payload.data ?? payload.metadata) as Record<string, unknown> | undefined;
-      const explicit =
-        (payload.workflowExecutionId as string | undefined) ??
-        (nested?.workflowExecutionId as string | undefined);
-
-      if (typeof explicit === 'string' && explicit.length > 0) {
-        const exec = await prisma.workflowExecution.findFirst({
-          where: { id: explicit, tenantId, status: 'PAUSED' },
-          select: { id: true },
-        });
-        if (exec) return exec.id;
-      }
-
-      const requestId =
-        (payload.requestId as string | undefined) ??
-        (payload.approvalRequestId as string | undefined) ??
-        (nested?.requestId as string | undefined);
-      if (typeof requestId !== 'string' || requestId.length === 0) return null;
-
-      // The approval node persisted `approvalRequestId` on its step output.
-      const step = await prisma.workflowStep.findFirst({
-        where: {
-          nodeType: 'APPROVAL_REQUEST',
-          execution: { tenantId, status: 'PAUSED' },
-          output: { path: ['approvalRequestId'], equals: requestId },
-        },
-        orderBy: { startedAt: 'desc' },
-        select: { executionId: true },
+    // Only the stored request on the currently parked step can authorize a resume.
+    // An execution ID alone is ambiguous when approvals occur in sequence.
+    async findPausedExecutionForApproval(tenantId:string,payload:Record<string,unknown>) {
+      const nested=(payload.data??payload.metadata) as Record<string,unknown>|undefined;
+      const explicit=payload.workflowExecutionId??nested?.workflowExecutionId;
+      const requestId=payload.requestId??payload.approvalRequestId;
+      if(typeof requestId!=='string'||!requestId.trim())return null;
+      const step=await prisma.workflowStep.findFirst({
+        where:{nodeType:'APPROVAL_REQUEST',status:'COMPLETED',
+          execution:{tenantId,status:'PAUSED',...(typeof explicit==='string'&&{id:explicit})},
+          output:{path:['approvalRequestId'],equals:requestId}},
+        orderBy:{startedAt:'desc'},
+        select:{executionId:true,nodeId:true,execution:{select:{currentNodeId:true}}},
       });
-      return step?.executionId ?? null;
+      if(!step||step.nodeId!==step.execution.currentNodeId)return null;
+      return {executionId:step.executionId,nodeId:step.nodeId};
     },
 
     async listExecutions(tenantId: string, page: number, limit: number, workflowId?: string) {

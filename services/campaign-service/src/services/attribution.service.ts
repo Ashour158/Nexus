@@ -31,24 +31,33 @@ export function createAttributionService(prisma: CampaignPrisma) {
       prisma.campaignAttribution.findMany({ where, orderBy: { attributedAt: 'desc' } }),
       prisma.campaignEvent.findMany({ where: { ...where, type: 'converted' }, select: { id: true, data: true, campaignId: true } }),
     ]);
-    const proof = new Map(receipts.map(event => [event.id, event]));
-    let excluded = 0;
-    const credits = rows.flatMap(row => {
-      const key = createHash('sha256').update(JSON.stringify([tenantId, 'won', row.dealId])).digest('hex');
-      const receipt = proof.get(key);
-      if (!receipt || receipt.campaignId !== row.campaignId) return [];
+    // Only conversion receipts carry proof of a win. A missing allocation or
+    // price is a reconciliation gap, never evidence of zero revenue.
+    const verifiedReceipts = receipts.flatMap(receipt => {
       const data = receipt.data as { dealId?: string; amount?: string; currency?: string; touchCampaigns?: unknown } | null;
-      if (!data || data.dealId !== row.dealId || typeof data.currency !== 'string' || !/^[A-Z]{3}$/.test(data.currency) ||
-        typeof data.amount !== 'string' || !/^\d+(\.\d+)?$/.test(data.amount)) return [];
-      const currency = data.currency;
-      const parts = allocate(model, row.campaignId, data.touchCampaigns, data.amount, currency);
-      if (!parts.length) excluded++;
+      if (!data || typeof data.dealId !== 'string' || !data.dealId) return [];
+      const key = createHash('sha256').update(JSON.stringify([tenantId, 'won', data.dealId])).digest('hex');
+      if (receipt.id !== key) return [];
+      const price = typeof data.amount === 'string' && /^\d+(\.\d+)?$/.test(data.amount)
+        && typeof data.currency === 'string' && /^[A-Z]{3}$/.test(data.currency)
+        ? { amount: data.amount, currency: data.currency } : null;
+      return [{ dealId: data.dealId, campaignId: receipt.campaignId, touchCampaigns: data.touchCampaigns, price }];
+    });
+    const proof = new Map(verifiedReceipts.map(receipt => [receipt.dealId, receipt]));
+    const allocated = new Set<string>();
+    const credits = rows.flatMap(row => {
+      const receipt = proof.get(row.dealId);
+      if (!receipt?.price || receipt.campaignId !== row.campaignId) return [];
+      const { amount, currency } = receipt.price;
+      const parts = allocate(model, row.campaignId, receipt.touchCampaigns, amount, currency);
+      if (parts.length) allocated.add(row.dealId);
       return parts.filter(part => !campaignId || part.campaignId === campaignId).map(part => ({
         ...row, ...part, currency, source: 'deal.won', model,
         contactId: model === 'last' ? row.contactId : null,
       }));
     });
-    return { credits, excluded };
+    const excluded = verifiedReceipts.length - allocated.size;
+    return { credits, excluded, verifiedReceipts };
   }
   return {
     postExpense: (tenantId:string, campaignId:string, actor:string, input:Parameters<typeof postExpense>[4]) =>
@@ -92,6 +101,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
         deals,
         model,
         ...money,
+        excluded,
         expenses: ledger.get(campaignId) ?? [],
         returns: performance(money.byCurrency, ledger.get(campaignId) ?? [], excluded > 0),
         averageDeal: money.revenue === null ? null : deals === 0 ? 0 : Math.round((money.revenue / deals) * 1000000) / 1000000,
@@ -115,7 +125,7 @@ export function createAttributionService(prisma: CampaignPrisma) {
         where: { tenantId, deletedAt: null },
         orderBy: { createdAt: 'desc' },
       });
-      const [{ credits, excluded }, ledger] = await Promise.all([verified(tenantId, model), expenses(prisma, tenantId)]);
+      const [{ credits, excluded, verifiedReceipts }, ledger] = await Promise.all([verified(tenantId, model), expenses(prisma, tenantId)]);
       const grouped = new Map<string, typeof credits>();
       for (const row of credits) {
         const group = grouped.get(row.campaignId) ?? [];
@@ -144,7 +154,15 @@ export function createAttributionService(prisma: CampaignPrisma) {
         });
       }
       out.sort((a, b) => a.currency.localeCompare(b.currency) || (b.revenue ?? 0) - (a.revenue ?? 0));
-      return { rows: out, portfolio };
+      const allocatedDeals = new Set(credits.map(c => c.dealId));
+      const reconciliation = {
+        verifiedWins: verifiedReceipts.length,
+        unpricedWins: verifiedReceipts.filter(r => !r.price).length,
+        source: totals(verifiedReceipts.flatMap(r => r.price ? [r.price] : [])).byCurrency,
+        unallocated: totals(verifiedReceipts.flatMap(r => r.price && !allocatedDeals.has(r.dealId) ? [r.price] : [])).byCurrency,
+        outsidePortfolio: totals(credits.filter(c => !visible.has(c.campaignId))).byCurrency,
+      };
+      return { rows: out, portfolio, reconciliation };
     },
   };
 }

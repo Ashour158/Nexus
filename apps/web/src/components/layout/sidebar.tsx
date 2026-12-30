@@ -1,4 +1,5 @@
 'use client';
+import { ServiceWorkspace } from '@/components/layout/service-workspace';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Link from 'next/link';
@@ -8,6 +9,7 @@ import {
   Files, Inbox, LayoutGrid, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Search, Settings2, SquareCheckBig, Target, Users, X, type LucideIcon,
 } from 'lucide-react';
+import { workspaceTerms } from '@/lib/workspace-terms';
 import { useAuthStore } from '@/stores/auth.store';
 import { NexusMark } from '@/components/ui/nexus-mark';
 import { NotificationBell } from '@/components/notifications/notification-bell';
@@ -59,13 +61,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   useEffect(() => {
     if (!tenantId || !userId) return;
     let controller: AbortController | undefined;
-    const refresh = () => {
+    const refresh = (change?: Event) => {
       controller?.abort();
       controller = new AbortController();
       const signal = controller.signal;
       const load = (url: string) => fetch(url, { signal, cache: 'no-store' })
         .then(r => r.ok ? r.json() : null).then(body => body?.data ?? {}).catch(() => ({}));
-      void Promise.all([load('/bff/auth/me/workspace-navigation'), load('/bff/metadata/feature-flags/navigation')])
+      void Promise.all([workspaceTerms(tenantId, userId, change), load('/bff/metadata/feature-flags/navigation')])
         .then(([terms, flags]) => { if (!signal.aborted) setNavigation({ tenantId, userId, terms, flags }); });
     };
     refresh();
@@ -187,6 +189,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {primary.filter(([path]) => path !== '/tasks' || !specialist || can?.('activities:read')).map(destination)}
           <h2>{specialist ? home.title : label('Sales')}</h2>
           {sales.map(destination)}
+          <ServiceWorkspace />
           {custom.map(destination)}
           <h2>{label('Workspace')}</h2>
           {destination(reports)}

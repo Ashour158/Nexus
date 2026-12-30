@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RecordReference } from './record-reference';
 
@@ -21,4 +21,9 @@ it('only links records confirmed readable and distinguishes an unavailable servi
   expect(get).toHaveBeenCalledTimes(4);
   expect(get).not.toHaveBeenCalledWith('/leads/one', expect.anything());
   expect(get).toHaveBeenCalledWith('/leads/one/visibility', expect.objectContaining({ quietAccessDenied: true }));
+  get.mockResolvedValueOnce({readable:true}).mockResolvedValueOnce({firstName:'Recovered'});
+  fireEvent.click(screen.getByRole('button', {name:'Retry record lookup'}));
+  expect(await screen.findByRole('link', {name:'Recovered'})).toHaveAttribute('href', '/leads/two');
+  expect(screen.getByText('Restricted record')).toBeVisible();
+  expect(get).not.toHaveBeenCalledWith('/leads/one', expect.anything());
 });

@@ -35,6 +35,7 @@ import {
 } from 'recharts';
 import type { ChartType, QueryResult, ReportSpecMeasure } from '@/lib/bi-types';
 import { formatCurrency } from '@/lib/format';
+import { calculateSeries } from '@nexus/shared-types/report-values';
 import { cn } from '@/lib/cn';
 
 /**
@@ -49,33 +50,10 @@ function applyQuickCalcs(result: QueryResult, measures?: ReportSpecMeasure[]): Q
   const rows = result.rows.map((r) => ({ ...r }));
   for (const m of withCalc) {
     const key = m.alias as string;
-    const vals = rows.map((r) => Number(r[key] ?? 0));
-    if (m.quickCalc === 'percent_of_total') {
-      const total = vals.reduce((a, b) => a + b, 0);
-      rows.forEach((r, i) => {
-        r[key] = total ? (vals[i] / total) * 100 : 0;
-      });
-    } else if (m.quickCalc === 'running_total') {
-      let acc = 0;
-      rows.forEach((r, i) => {
-        acc += vals[i];
-        r[key] = acc;
-      });
-    } else if (m.quickCalc === 'growth') {
-      rows.forEach((r, i) => {
-        const prev = i === 0 ? undefined : vals[i - 1];
-        r[key] = i === 0 || !prev ? 0 : ((vals[i] - prev) / Math.abs(prev)) * 100;
-      });
-    } else if (m.quickCalc === 'rank') {
-      const order = vals.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v);
-      const rankByIndex = new Map<number, number>();
-      order.forEach((o, idx) => rankByIndex.set(o.i, idx + 1));
-      rows.forEach((r, i) => {
-        r[key] = rankByIndex.get(i) ?? 0;
-      });
-    }
+    if (!m.quickCalc) continue;
+    const values = calculateSeries(result.rows.map(row => row[key]), m.quickCalc);
+    rows.forEach((row, i) => { row[key] = values[i]; });
   }
-
   const suffixFor: Record<string, string> = {
     percent_of_total: ' (% of total)',
     running_total: ' (running)',

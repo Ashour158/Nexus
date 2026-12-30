@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
   TimerReset,
 } from 'lucide-react';
-import { useQuoteRevisions } from '@/hooks/use-quotes';
+import { DiscountRequestCard } from '@/components/approvals/DiscountRequestCard';
 import { useAuthStore } from '@/stores/auth.store';
 import {
   approvalKeys,
@@ -40,9 +40,6 @@ import {
 
 type Scope = 'MINE' | 'ALL' | ApprovalStatus;
 type View = 'inbox' | 'policies';
-
-type DiscountReason = { code: string; label: string };
-type QuoteOption = { id: string; quoteNumber?: string; name: string; total?: string; currency?: string };
 
 const SCOPES: Array<{ value: Scope; label: string }> = [
   { value: 'MINE', label: 'My Pending' },
@@ -88,6 +85,7 @@ function initials(value: string | undefined): string {
     .join('');
 }
 
+import { memberLabel } from '@/lib/member-label';
 import { useUsers } from '@/hooks/use-users';
 import { PermissionDenied } from '@/components/ui/permission-denied';
 
@@ -97,11 +95,12 @@ export default function ApprovalsPage() {
 }
 
 function ApprovalWorkspace() {
-  const directory = useUsers().data?.data ?? [];
-  const person = (id: string) => {
-    const member = directory.find(item => item.id === id);
-    return member ? [member.firstName, member.lastName].join(' ') : 'Workspace member';
-  };
+  const users = useUsers();
+  const directory = users.isError ? undefined : users.data?.data;
+  const people = useMemo(() => new Map(directory?.map(member => [
+    member.id, memberLabel(member),
+  ])), [directory]);
+  const person = (id: string) => people.get(id) || 'Workspace member';
   const qc = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -116,9 +115,9 @@ function ApprovalWorkspace() {
   const allQuery = useApprovalQueue(false);
   const mineQuery = useApprovalQueue(true);
 
-  const allError = allQuery.isError && !allQuery.data;
-  const allRows = useMemo(() => allQuery.data?.data ?? [], [allQuery.data]);
-  const mineRows = useMemo(() => mineQuery.data?.data ?? [], [mineQuery.data]);
+  const queueError = scope === 'MINE' ? mineQuery.isError : allQuery.isError;
+  const allRows = useMemo(() => allQuery.isError ? [] : allQuery.data?.data ?? [], [allQuery.data, allQuery.isError]);
+  const mineRows = useMemo(() => mineQuery.isError ? [] : mineQuery.data?.data ?? [], [mineQuery.data, mineQuery.isError]);
   const scopedRows = useMemo(() => {
     if (scope === 'MINE') return mineRows;
     if (scope === 'ALL') return allRows;
@@ -129,11 +128,11 @@ function ApprovalWorkspace() {
     const needle = query.trim().toLowerCase();
     if (!needle) return scopedRows;
     return scopedRows.filter((r) =>
-      [r.module, r.recordId, r.requestedBy, r.status, r.data?.quoteNumber, r.data?.quoteName, r.data?.customerName]
+      [r.module, r.recordId, people.get(r.requestedBy), r.status, r.data?.quoteNumber, r.data?.quoteName, r.data?.customerName]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(needle))
     );
-  }, [scopedRows, query]);
+  }, [scopedRows, query, people]);
 
   const stats = useMemo(
     () => ({
@@ -219,11 +218,11 @@ function ApprovalWorkspace() {
               }
               className="overflow-hidden"
             >
-              {allError && scope !== 'MINE' ? (
+              {queueError ? (
                 <div className="p-5">
                   <CRMErrorState
                     title="Approval service is unavailable"
-                    description="The queue could not be loaded. The page shell is stable; retry once the approval service is back online."
+                    description="Refresh to try again. If this continues, ask your administrator to check your access."
                   />
                 </div>
               ) : (
@@ -301,7 +300,7 @@ function ApprovalWorkspace() {
           </div>
 
           <aside className="space-y-6">
-            <DiscountRequestCard onCreated={refresh} />
+            {hasPermission('quotes:update') && hasPermission('quotes:read') && <DiscountRequestCard onCreated={refresh} />}
 
             <CRMSidePanel title="Awaiting my decision" description="Requests routed to you right now.">
               <div className="space-y-3">
@@ -350,7 +349,7 @@ function ApprovalWorkspace() {
         </section>
       )}
 
-      {openId ? (
+      {openId && [...allRows, ...mineRows].some(row => row.id === openId) ? (
         <ApprovalDetailDrawer
           requestId={openId}
           onClose={() => setOpenId(null)}
@@ -359,186 +358,6 @@ function ApprovalWorkspace() {
         />
       ) : null}
     </CRMModuleShell>
-  );
-}
-
-// ─── Discount request (finance) — the pre-existing DRQ origination path ─────────
-
-function DiscountRequestCard({ onCreated }: { onCreated: () => void }) {
-  const [form, setForm] = useState({
-    quoteId: '',
-    requestedDiscountPercent: '12',
-    reasonCode: 'STRATEGIC_ACCOUNT',
-    winningProbabilityIfApproved: '72',
-    reasonNotes: '',
-  });
-
-  const [quoteOptions, setQuoteOptions] = useState<QuoteOption[]>([]);
-  const [reasons, setReasons] = useState<DiscountReason[]>([]);
-
-  const revisionQuery = useQuoteRevisions(form.quoteId);
-  const revision = revisionQuery.data?.[0];
-  const [attempt,retry] = useState(0);
-  const [quoteMessage, setQuoteMessage] = useState('Loading available quotes...');
-  useEffect(() => {
-    const controller = new AbortController();
-    let disposed = false;
-    const options = { cache: 'no-store' as const, credentials:'same-origin' as const, signal: controller.signal };
-    setQuoteMessage('Loading available quotes...');
-    const timer = window.setTimeout(() => controller.abort(), 12000);
-    void fetch('/api/quotes?limit=50&status=DRAFT', options)
-      .then((r) => {
-        if (!r.ok) throw new Error(r.status === 403 ? 'Quote access required' : 'Quotes unavailable');
-        return r.json();
-      })
-      .then((j) => {
-        const list = (j.data?.data ?? j.data ?? []) as QuoteOption[];
-        if (!Array.isArray(list)) throw new Error('Quotes unavailable');
-        setQuoteOptions(list);
-        setQuoteMessage('No draft quotes available');
-
-      })
-      .catch(error => {
-        if (disposed) return;
-        if (controller.signal.aborted) {setQuoteMessage('Quote search timed out'); return;}
-        setQuoteOptions([]);
-        setQuoteMessage(error.message === 'Quote access required' ? error.message : 'Quotes unavailable');
-      });
-    void fetch('/api/finance/discount-requests/reasons', options)
-      .then((r) => r.json())
-      .then((j) => {
-        const list = (j.data ?? []) as DiscountReason[];
-        setReasons(list);
-        if (list.length > 0) {
-          setForm((s) => (list.some((r) => r.code === s.reasonCode) ? s : { ...s, reasonCode: list[0].code }));
-        }
-      })
-      .catch(() => { if (!controller.signal.aborted) setReasons([]); });
-    return () => {disposed=true;window.clearTimeout(timer);controller.abort()};
-  }, [attempt]);
-
-  const createDrq = useMutation({
-    mutationFn: async () => {
-      if (!revision || !quoteOptions.some(q => q.id === form.quoteId)) throw new Error('Select an available quote');
-      const res = await fetch('/api/finance/discount-requests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quoteId: form.quoteId,
-          requestedDiscountPercent: Number(form.requestedDiscountPercent),
-          reasonCode: form.reasonCode,
-          reasonNotes: form.reasonNotes,
-          businessImpact: form.reasonNotes,
-          winningProbabilityIfApproved: Number(form.winningProbabilityIfApproved),
-          quoteRevisionId: revision.id,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        const details = json.details ? ` ${Object.values(json.details).join(' ')}` : '';
-        throw new Error(`${json.error?.message ?? 'DRQ validation failed'}${details}`);
-      }
-      return json.data;
-    },
-    onSuccess: () => {
-      onCreated();
-      setForm((s) => ({ ...s, quoteId:'', reasonNotes: '' }));
-      setQuoteOptions([]);
-      retry(n=>n+1);
-    },
-  });
-
-  return (
-    <CRMSidePanel title="Create DRQ" description="Validated discount request with approval hierarchy.">
-      <div className="space-y-3">
-        <label className="block text-xs font-bold uppercase tracking-wide text-on-surface-variant">
-          Quote
-          <select
-            value={form.quoteId}
-            onChange={(e) => setForm((s) => ({ ...s, quoteId: e.target.value }))}
-            className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm font-medium normal-case text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
-          >
-            {quoteOptions.length > 0 && <option value="">Select a draft quote</option>}
-            {quoteOptions.map((quote) => (
-              <option key={quote.id} value={quote.id}>
-                {quote.quoteNumber ?? 'Draft'} · {quote.name}
-              </option>
-            ))}
-            {quoteOptions.length === 0 ? (
-              <option value="">{quoteMessage}</option>
-            ) : null}
-          </select>
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block text-xs font-bold uppercase tracking-wide text-on-surface-variant">
-            Discount %
-            <input
-              value={form.requestedDiscountPercent}
-              min="0.01"
-              max="80"
-              type="number"
-              onChange={(e) => setForm((s) => ({ ...s, requestedDiscountPercent: e.target.value }))}
-              className="mt-1 h-10 w-full rounded-lg border border-outline-variant px-3 text-sm normal-case"
-            />
-          </label>
-          <label className="block text-xs font-bold uppercase tracking-wide text-on-surface-variant">
-            Win %
-            <input
-              value={form.winningProbabilityIfApproved}
-              min="1"
-              max="100"
-              type="number"
-              onChange={(e) => setForm((s) => ({ ...s, winningProbabilityIfApproved: e.target.value }))}
-              className="mt-1 h-10 w-full rounded-lg border border-outline-variant px-3 text-sm normal-case"
-            />
-          </label>
-        </div>
-        <label className="block text-xs font-bold uppercase tracking-wide text-on-surface-variant">
-          Prevalidated reason
-          <select
-            value={form.reasonCode}
-            onChange={(e) => setForm((s) => ({ ...s, reasonCode: e.target.value }))}
-            className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface px-3 text-sm font-medium normal-case text-on-surface"
-          >
-            {reasons.length > 0 ? (
-              reasons.map((reason) => (
-                <option key={reason.code} value={reason.code}>
-                  {reason.label}
-                </option>
-              ))
-            ) : (
-              <option value="STRATEGIC_ACCOUNT">Strategic account</option>
-            )}
-          </select>
-        </label>
-        <textarea
-          value={form.reasonNotes}
-          onChange={(e) => setForm((s) => ({ ...s, reasonNotes: e.target.value }))}
-          rows={3}
-          placeholder="Business reason, customer context, competitive pressure..."
-          className="w-full rounded-lg border border-outline-variant px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
-        />
-        <p className="text-xs">Approval follows your workspace policy.
-          {form.quoteId && !revision && !revisionQuery.isLoading && ' No priced revision available. Reopen the quote and confirm pricing.'}</p>
-        {!quoteOptions.length && <button type="button" onClick={()=>retry(n=>n+1)}>Reload draft quotes</button>}
-        {createDrq.isError ? (
-          <p className="rounded-lg bg-error-container p-2 text-xs font-semibold text-on-error-container">{createDrq.error.message}</p>
-        ) : null}
-        {createDrq.isSuccess ? (
-          <p className="rounded-lg bg-success-container p-2 text-xs font-semibold text-on-success-container">
-            DRQ created and routed to the approval workflow.
-          </p>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => createDrq.mutate()}
-          disabled={!revision || !quoteOptions.some(q => q.id === form.quoteId) || createDrq.isPending}
-          className="w-full rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary transition hover:bg-primary/90 disabled:opacity-60"
-        >
-          {createDrq.isPending ? 'Validating...' : 'Create DRQ workflow'}
-        </button>
-      </div>
-    </CRMSidePanel>
   );
 }
 

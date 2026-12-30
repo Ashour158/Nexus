@@ -1,4 +1,4 @@
-import { readLedger, freezeLedger, LedgerError } from '../services/forecast-ledger.js';
+import { personalProgress, readLedger, freezeLedger, LedgerError } from '../services/forecast-ledger.js';
 import { writablePeriod } from '../lib/forecast-period.js';
 import { resolveSubtreeOwnerIds } from '../lib/org-subtree.js';
 import type { FastifyInstance } from 'fastify';
@@ -173,11 +173,17 @@ export async function registerForecastOverrideRoutes(app: FastifyInstance, prism
   });
 
 
+  app.get('/api/v1/personal-progress', {preHandler:requirePermission(PERMISSIONS.DEALS.READ)}, async (request,reply)=>{
+    const {periodKey} = request.query as {periodKey?: string};
+    reply.header('Cache-Control','private, no-store');
+    return handleLedger(reply,()=>personalProgress(prisma,(request as unknown as {user:JwtPayload}).user,periodKey??'this_month',request.headers.authorization??''));
+  });
+
   app.get('/api/v1/forecast-overrides/team-summary', { preHandler: requirePermission(PERMISSIONS.REPORTS.READ) }, async (request, reply) => {
     const { periodKey, partial } = request.query as { periodKey?: string; partial?: string };
     if (!periodKey) return reply.code(400).send({ success: false, error: 'periodKey required' });
     return handleLedger(reply, async () => {
-      const { chart: _chart, fxRates: _rates, ...summary } = await readLedger(prisma, (request as unknown as { user: JwtPayload }).user, periodKey, request.headers.authorization ?? '', partial === 'true');
+      const { chart: _chart, fxRates: _rates, ...summary } = await readLedger(prisma, (request as unknown as { user: JwtPayload }).user, periodKey, request.headers.authorization ?? '', partial === 'true', true);
       return summary;
     });
   });

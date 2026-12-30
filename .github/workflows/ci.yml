@@ -290,6 +290,21 @@ jobs:
         run: pnpm db:generate
       - name: Build workspace packages
         run: pnpm --filter "./packages/**" run build
+      - name: Verify auth quotas and encrypted audit replay on isolated Redis
+        run: |
+          set -euo pipefail
+          image=$(grep -oE 'redis@sha256:[a-f0-9]{64}' docker-compose.yml | head -1)
+          container=$(docker run -d --rm -p 127.0.0.1::6379 "$image")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in {1..20}; do
+            if docker exec "$container" redis-cli ping | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          export NEXUS_DISPOSABLE_QA=1
+          REDIS_URL="redis://$(docker port "$container" 6379/tcp)"
+          export REDIS_URL
+          timeout 60 node scripts/qa/auth-budget.mjs
+          timeout 60 node scripts/qa/audit-recovery.mjs
       - name: Check forecast projections and Report Studio drill-downs in ClickHouse
         run: |
           set -euo pipefail
@@ -346,6 +361,8 @@ jobs:
           . scripts/prod/target.sh
           NEXUS_COMPOSE_PROFILE="${NEXUS_COMPOSE_PROFILE:-prod}"
           docker compose "${NEXUS_TARGET_COMPOSE_FILES[@]}" --profile "$NEXUS_COMPOSE_PROFILE" config -q
+          bash scripts/prod/crm-capacity.test.sh
+          bash scripts/prod/crm-topology.test.sh
 
       - name: Render the cold-start gate configuration
         run: bash scripts/ci/cold-start-gate.sh --tag "$GITHUB_SHA" --check-config
@@ -391,6 +408,24 @@ jobs:
           # found" and the step fails before a single table is created.
           CRM_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_crm" \
             pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          createdb desk_test
+          export CRM_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/desk_test
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          # The quota drill disposes of its own cache. The Desk exercise uses
+          # loopback Redis for account reads and awaits QUIT during cleanup.
+          (
+            image=$(grep -oE 'redis@sha256:[a-f0-9]{64}' docker-compose.yml | head -1)
+            container=$(docker run -d --rm -p 127.0.0.1:6379:6379 "$image")
+            trap 'docker rm -f "$container" >/dev/null' EXIT
+            for attempt in {1..20}; do
+              if docker exec "$container" redis-cli ping | grep -qx PONG; then break; fi
+              sleep 1
+            done
+            docker exec "$container" redis-cli ping | grep -qx PONG
+            timeout --kill-after=10s 120s pnpm exec tsx services/crm-service/scripts/desk-acceptance.ts
+          )
+          node --test scripts/qa/desk-pair.test.mjs scripts/qa/desk-reconcile.test.mjs
+          unset CRM_DATABASE_URL
           KNOWLEDGE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_knowledge" \
             pnpm --filter @nexus/knowledge-service exec prisma db push --skip-generate
           TICKET_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_ticket" \
@@ -401,6 +436,25 @@ jobs:
           # DATABASE_URL is not set" and the whole job failed at that line.
           FINANCE_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/nexus_finance" \
             pnpm --filter @nexus/finance-service exec prisma db push --skip-generate
+      - name: Check Desk seats and reference recovery against disposable databases
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          CRM_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_crm
+          METADATA_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa40_metadata
+          AUTH_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/qa_nx37
+        run: |
+          set -euo pipefail
+          createdb qa40_crm
+          createdb qa40_metadata
+          createdb qa_nx37
+          pnpm --filter @nexus/crm-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/metadata-service exec prisma db push --skip-generate
+          pnpm --filter @nexus/auth-service exec prisma migrate deploy
+          psql -v ON_ERROR_STOP=1 -d qa40_crm -f infrastructure/postgres/migrations/20261210110000_tenant_functions.sql
+          timeout --kill-after=10s 120s pnpm exec tsx services/auth-service/scripts/desk-agent-acceptance.ts
+          INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" timeout --kill-after=10s 120s pnpm exec tsx services/metadata-service/scripts/reference-recovery.ts
       - name: Apply the auth schema and its policies
         env:
           PGHOST: 127.0.0.1
@@ -701,7 +755,9 @@ jobs:
       # role. This asserts both deploy paths keep that order, and proves the
       # mechanism on a database nobody has deployed to.
       - name: Prod script tests (staging infrastructure before migrations)
-        run: bash scripts/prod/__tests__/staging-startup.test.sh
+        run: |
+          bash scripts/prod/__tests__/staging-checkout.test.sh
+          bash scripts/prod/__tests__/staging-startup.test.sh
       - name: Prod script tests (application role before migrations)
         run: bash scripts/prod/__tests__/app-role-before-migrations.test.sh
       # The sweeper's identity is proved by logging in as it, and that login was
@@ -1021,7 +1077,7 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:${{ github.sha }}
-            ghcr.io/${{ steps.ns.outputs.owner }}/nexus-${{ matrix.image }}:latest
+            ${{ github.ref == 'refs/heads/main' && format('ghcr.io/{0}/nexus-{1}:latest', steps.ns.outputs.owner, matrix.image) || '' }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=min,scope=${{ matrix.image }}
       # TODO: Sign images with cosign for supply-chain security
@@ -1195,11 +1251,11 @@ jobs:
             built="$built $p"
           done < /tmp/web-legs.tsv
           [ -n "$legs" ] || { echo "no platform built, so there is nothing to publish" >&2; exit 1; }
+          # Candidate builds must never replace the default release tag.
+          tags=(--tag "$repo:${{ github.sha }}")
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then tags+=(--tag "$repo:latest"); fi
           # shellcheck disable=SC2086
-          docker buildx imagetools create \
-            --tag "$repo:${{ github.sha }}" \
-            --tag "$repo:latest" \
-            $legs
+          docker buildx imagetools create "${tags[@]}" $legs
           # The gate pulls :<sha> and starts it on one architecture, and the smoke
           # test below only asks whether that tag exists. Neither asks what is
           # inside it, so this does: the published tag must list every platform
@@ -1231,6 +1287,9 @@ jobs:
           scan-ref: '.'
           format: 'sarif'
           output: 'trivy-results.sarif'
+          # Keep the SARIF upload even when release-blocking findings fail the job.
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
         env:
           # The default ghcr.io DB endpoint rate-limits shared runners, which
           # kills the scan before it produces any SARIF. Use the ECR mirrors.

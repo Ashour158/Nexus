@@ -76,6 +76,8 @@ function makeAccount(overrides: Partial<Record<string, unknown>> = {}) {
 
 function buildPrismaMock() {
   return {
+    $transaction: async function<T>(run: (tx: unknown) => Promise<T>) { return run(this); },
+    $executeRaw: vi.fn(),
     account: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -150,6 +152,29 @@ describe('accounts service hardening', () => {
     expect(page.data.map(row => row.id)).toEqual(['second']);
   });
 
+  it('limits linked customer pages to current accounts of the requested kind before sharing and pagination', async () => {
+    ctx.prisma.account.findMany.mockResolvedValue([]);
+    await ctx.service.listAccounts(TENANT, {customerKind:'INDIVIDUAL'}, {page:1, limit:50, sortDir:'asc'},
+      undefined, async rows => rows);
+    expect(ctx.prisma.account.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {tenantId:TENANT, AND:[{tenantId:TENANT, accountKind:'INDIVIDUAL',
+        AND:[{status:{not:'INACTIVE'}},{deletedAt:null}]}, {}]},
+    }));
+  });
+
+  it('checks the case-insensitive tenant reference after acquiring the reservation lock', async () => {
+    ctx.prisma.account.findFirst.mockResolvedValue({id:'legacy'});
+    await expect(ctx.service.createAccount(TENANT, {
+      ownerId:'user_1', code:'  A-23 ', name:'Another account',
+    } as never)).rejects.toThrow('already in use');
+    expect(ctx.prisma.$executeRaw).toHaveBeenCalledBefore(ctx.prisma.account.findFirst);
+    expect(ctx.prisma.account.findFirst).toHaveBeenCalledWith({
+      where:{tenantId:TENANT,deletedAt:{},code:{equals:'A-23',mode:'insensitive'}}, select:{id:true},
+    });
+    expect(ctx.prisma.account.create).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
+  });
+
   it('persists deep account master data and publishes account.created', async () => {
     const account = makeAccount();
     ctx.prisma.account.create.mockResolvedValue(account);
@@ -210,6 +235,22 @@ describe('accounts service hardening', () => {
     );
   });
 
+  it('scores a revision-bound edit in the same write without issuing another account event', async () => {
+    const existing = makeAccount();
+    ctx.prisma.account.findFirst.mockResolvedValue(existing);
+    ctx.prisma.account.update.mockResolvedValue(makeAccount({ description: 'Qualified', dataQualityScore: 85 }));
+    await ctx.service.updateAccount(TENANT, existing.id, { description: 'Qualified' },
+      undefined, undefined, undefined, '"' + existing.updatedAt.toISOString() + '"');
+    expect(ctx.prisma.account.update).toHaveBeenCalledTimes(1);
+    expect(ctx.prisma.account.update).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: existing.id, updatedAt: existing.updatedAt },
+      data: { description: 'Qualified', dataQualityScore: 85 },
+    });
+    expect(ctx.prisma.account.findUnique).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).toHaveBeenCalledTimes(1);
+    expect(ctx.producer.publish.mock.calls[0][1].payload.changedFields).toEqual(['description']);
+  });
+
   it('tracks governed changes and publishes account.updated', async () => {
     const existing = makeAccount({ riskLevel: 'LOW', billingCity: 'Cairo' });
     const updated = makeAccount({ riskLevel: 'HIGH', billingCity: 'Giza' });
@@ -225,6 +266,7 @@ describe('accounts service hardening', () => {
       'Sara Manager'
     );
 
+    expect(ctx.prisma.account.findUnique).toHaveBeenCalledWith({ where: { id: existing.id } });
     expect(ctx.prisma.fieldChangeLog.createMany).toHaveBeenCalled();
     expect(ctx.producer.publish).toHaveBeenCalledWith(
       expect.stringContaining('accounts'),
@@ -241,9 +283,9 @@ describe('accounts service hardening', () => {
   it('blocks account archive when open deals or active contacts are still linked', async () => {
     ctx.prisma.account.findFirst.mockResolvedValue(makeAccount());
     ctx.prisma.deal.count.mockResolvedValueOnce(1);
-    ctx.prisma.contact.count.mockResolvedValueOnce(0);
 
     await expect(ctx.service.deleteAccount(TENANT, 'account_1')).rejects.toBeInstanceOf(BusinessRuleError);
+    expect(ctx.prisma.contact.count).not.toHaveBeenCalled();
 
     ctx.prisma.deal.count.mockResolvedValueOnce(0);
     ctx.prisma.contact.count.mockResolvedValueOnce(2);

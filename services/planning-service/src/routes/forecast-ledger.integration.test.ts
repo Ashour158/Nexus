@@ -1,5 +1,5 @@
 import type { JwtPayload } from '@nexus/shared-types';
-import { readLedger, freezeLedger } from '../services/forecast-ledger.js';
+import { personalProgress, readLedger, freezeLedger } from '../services/forecast-ledger.js';
 import { buildHierarchy } from '../services/forecast-hierarchy.service.js';
 import { ratesService } from '../lib/currency.js';
 import { normalizeDealEvent, createForecastRollupService } from '../services/forecast-rollup.service.js';
@@ -33,6 +33,7 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
   } : {
     data: [{ ...deal, excludedFx: { open: 0, won: missing ? 1 : 0 } }, { ...deal, ownerId: 'other' }, { ...deal, ownerId: '' }],
     baseCurrency: 'EGP', asOf: new Date().toISOString(), fxAsOf: new Date().toISOString(), fxRates: { EUR: moved ? '65' : '55' },
+    fxEvidence: { EUR: { rate: moved ? '65' : '55', source: 'treasury', effectiveFrom: '2026-01-01', effectiveTo: null } },
   }));
   app.addHook('onRequest', async req => { Object.assign(req, { user: { tenantId, sub: 'mgr', permissions, roles: ['ADMIN'] } }); });
   await registerQuotaRoutes(app, createQuotaService(db));
@@ -54,6 +55,11 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     expect(initial.reps.find((r: { repId: string }) => r.repId === 'a')).toMatchObject({ attainment: 145 });
     const zero = initial.reps.find((r: { repId: string }) => r.repId === 'b');
     expect(zero).toMatchObject({ quota: 100, actual: 0, attainment: 0 });
+    const rep = {tenantId, sub:'a', roles:['SALES_REP'], permissions:['deals:read']} as unknown as JwtPayload;
+    const personal = await personalProgress(db,rep,period,'Bearer synthetic');
+    expect(personal).toMatchObject({actual:145,quota:100,attainment:145,weighted:75000});
+    for (const field of ['reps','chart','overrideNote','repId','exceptions']) expect(personal).not.toHaveProperty(field);
+    await expect(personalProgress(db,{...rep,permissions:[]},period,'')).rejects.toThrow('Deal access required');
     const quota = '/api/v1/quotas/' + zero.quotaId;
     const patch = () => app.inject({ method: 'PATCH', url: quota, payload: { targetAmount: '120.03' } });
     expect((await patch()).statusCode).toBe(200);
@@ -96,7 +102,9 @@ it.skipIf(!url)('audits a monthly target, scopes delegated reads and freezes sou
     deal.closed = 250;
     expect((await read()).reps[0]).toMatchObject({ repCommit: 600, finalForecast: 710, actual: 145 });
     expect((await hierarchy()).tree[0]).toMatchObject({ userId: 'mgr', rolledUp: { commit: '710.00', quota: '220.03' } });
-    expect((await db.forecastFreeze.findFirst({ where: { tenantId } }))?.ledger).toMatchObject({ fxRates: { EUR: '55' } });
+    expect((await db.forecastFreeze.findFirst({ where: { tenantId } }))?.ledger).toMatchObject({
+      fxRates: { EUR: '55' }, fxEvidence: { EUR: { rate: '55', source: 'treasury', effectiveFrom: '2026-01-01' } },
+    });
     expect((await patch()).statusCode).toBe(409);
     permissions = ['deals:read:team','reports:read:team'];
     expect((await read()).reps).toEqual([]);
@@ -135,8 +143,9 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
       {userId:'east', directReports:revision===0 ? [{userId:'seller'}] : []},
       {userId:'west', directReports:revision===0 ? [{userId:'peer'}] : [{userId:'peer'},{userId:'seller'}]},
     ]}] });
-    const row = { closed:145+revision, pipelineTotal:200, weighted:90, commitTotal:80, bestCaseTotal:100, aiWeighted:50 };
+    const row = { excludedFx: {open:0,won:0}, closed:145+revision, wonByCurrency:{EUR:2, EGP:40}, pipelineTotal:200, weighted:90, commitTotal:80, bestCaseTotal:100, aiWeighted:50 };
     return Response.json({
+      wonSince: new URL(url).searchParams.get('wonSince'),
       asOf:new Date(Date.now()-(outage==='delay'?600000:0)).toISOString(),
       fxAsOf:outage==='fx'?null:new Date().toISOString(),baseCurrency:outage==='fx'?null:'EGP',
       fxRates:{EUR:String(51+revision)},data:[{...row,ownerId:'seller'},{...row,ownerId:'peer'}],
@@ -167,6 +176,25 @@ it.skipIf(!url)('preserves three monthly books under a multi-level transfer and 
     expect((await readLedger(db,manager('east'),'2025-10','token')).reps).toHaveLength(0);
     expect((await readLedger(db,manager('west'),'2025-10','token')).reps.map(row=>row.repId)).toEqual(['peer']);
     expect((await readLedger(db,manager('west'),'2025-11','token')).reps).toHaveLength(2);
+    // All three snapshots were imported after close. Only the synthetic
+    // pre-close capture can participate in a historical evaluation.
+    const measured = (jwt: JwtPayload) => readLedger(db,jwt,'2025-10','token',true,true);
+    expect((await measured(admin)).accuracyUnavailable).toContain('before the period closed');
+    await db.forecastFreeze.updateMany({where:{tenantId,period:'2025-10'},data:{createdAt:new Date('2025-10-15T00:00:00Z')}});
+    expect((await measured(admin)).accuracyUnavailable).toContain('could not be loaded');
+    outage = '';
+    expect((await measured(admin)).accuracy).toMatchObject({
+      wonSince:'2025-10-15T00:00:00.000Z', excluded:1, won:148, wonAtFrozenRates:142,
+      sellerAbsoluteError:452,managerAbsoluteError:562,sellerWape:305.41,managerWape:379.73,
+      rows:[{repId:'seller',wonAtFrozenRates:142,sellerDelta:452,managerDelta:562}],
+    });
+    expect((await measured(manager('west'))).accuracyUnavailable).toContain('reporting scope');
+    expect((await measured(manager('east'))).accuracy).toBeNull();
+    outage = 'fx';
+    expect((await measured(admin)).accuracyUnavailable).toContain('exchange rates');
+    outage = 'delay';
+    expect((await measured(admin)).accuracy).toBeNull();
+    outage = 'crm';
     expect((await live('2026-01')).degradedReasons).toContain('CRM unavailable');
     outage='org';
     await expect(readLedger(db,manager('west'),'2026-01','token')).rejects.toMatchObject({statusCode:503});

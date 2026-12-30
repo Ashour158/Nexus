@@ -3,15 +3,18 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { matrixServices } from './check-tenant-suite-coverage.mjs';
 
-const guidedImport = 'services/data-service/tests/csv-crm.integration.test.ts';
+const guidedImports = new Set([
+  'services/data-service/tests/csv-crm.integration.test.ts',
+  'services/data-service/tests/crm-starters.integration.test.ts',
+]);
 
 // Use the tracked inventory, independent of Vitest's include/exclude settings.
 // The paired Data/CRM test is a separate invocation in the CRM matrix job.
 export function expectedFiles(service, tracked, paired = false) {
   if (paired && service !== 'crm-service') throw new Error('Only CRM runs the paired import');
   const prefix = 'services/' + service + '/';
-  return tracked.filter(file => paired ? file === guidedImport :
-    file !== guidedImport && file.startsWith(prefix) &&
+  return tracked.filter(file => paired ? guidedImports.has(file) :
+    !guidedImports.has(file) && file.startsWith(prefix) &&
     /^(src|tests?)\/.+\.test\.ts$/.test(file.slice(prefix.length)));
 }
 

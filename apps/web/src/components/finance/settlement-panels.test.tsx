@@ -3,14 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClients } from '@/lib/api-client';
-import { PaymentSchedulePanel } from './PaymentSchedulePanel';
+import { PaymentSchedulePanel, ScheduleHistory } from './PaymentSchedulePanel';
 import { ContractSettlementDialog } from './ContractSettlementDialog';
 
 vi.mock('@/lib/api-client', () => ({
-  apiClients: { finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } },
+  apiClients: { tickets: { get: vi.fn() }, finance: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } },
 }));
 vi.mock('@/stores/auth.store', () => ({
-  useAuthStore: (select: (s: unknown) => unknown) => select({ tenantId: 'tenant', hasPermission: () => true }),
+  useAuthStore: (select: (s: unknown) => unknown) => select({ tenantId: 'tenant', userId: 'finance', hasPermission: () => true }),
 }));
 vi.mock('@/hooks/use-deals', () => ({
   useDeals: () => ({ data: { data: [
@@ -43,6 +43,7 @@ describe('settlement controls', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(api.get).mockResolvedValue(null);
+    vi.mocked(apiClients.tickets.get).mockResolvedValue({ risk: 'REVIEW' });
   });
   afterEach(cleanup);
 
@@ -69,6 +70,51 @@ describe('settlement controls', () => {
         { label: 'Delivery', trigger: 'FIXED_DATE', percentage: '50.0001', dueAt: '2027-01-15T00:00:00.000Z' },
       ],
     }));
+  });
+
+  it('shows a stale schedule and submits an explicit versioned revision with the original UTC time', async () => {
+    const dueAt = '2027-01-15T12:30:00.000Z';
+    const schedule = { id: 's', total: '100', currency: 'KWD', milestones: [
+      { id: 'm', label: 'Final', trigger: 'FIXED_DATE', amount: '100', dueAt },
+    ] };
+    vi.mocked(api.get).mockResolvedValue(schedule);
+    mount(<PaymentSchedulePanel source="quotes" document={{ ...doc, currency: 'KWD', total: '101.001', version: 7 }} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Revise milestones');
+    fireEvent.click(await button('Revise milestones'));
+    expect(await button('Save schedule revision')).toBeDisabled();
+    fill('KWD share 1', '101.001');
+    fireEvent.click(await button('Cancel revision'));
+    expect(api.patch).not.toHaveBeenCalled();
+    fireEvent.click(await button('Revise milestones'));
+    fill('KWD share 1', '101.001');
+    fireEvent.click(await button('Save schedule revision'));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/quotes/doc/payment-schedule', {
+      scheduleId: 's', expectedVersion: 7,
+      milestones: [{ label: 'Final', trigger: 'FIXED_DATE', amount: '101.001', dueAt }],
+    }));
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('shows old and new payment terms from the saved snapshot', () => {
+    const terms = { currency: 'KWD', total: '10', milestones: [
+      { id: 'm', amount: '10', label: 'Deposit', trigger: 'ON_ACCEPTANCE' },
+    ] };
+    mount(<ScheduleHistory snapshot={{ previousSchedule: terms, paymentSchedule: {
+      currency: 'KWD', total: '11.001', milestones: [
+        { id: 'n', amount: '11.001', label: 'Balance', trigger: 'ON_DELIVERY' },
+      ],
+    } }} />);
+    fireEvent.click(screen.getByText('Payment schedule changes'));
+    expect(screen.getByText('Before · KWD 10')).toBeVisible();
+    expect(screen.getByText('Balance · On delivery · KWD 11.001')).toBeVisible();
+  });
+
+  it('hides revision controls for billed milestones', async () => {
+    vi.mocked(api.get).mockResolvedValue({ id: 's', currency: doc.currency, total: doc.total,
+      milestones: [{ id: 'm', label: 'Final', amount: doc.total, trigger: 'ON_ACCEPTANCE', invoiceId: 'i' }] });
+    mount(<PaymentSchedulePanel source="quotes" document={{ ...doc, version: 5 }} />);
+    await screen.findByRole('link', { name: 'View invoice' });
+    expect(screen.queryByRole('button', { name: 'Revise milestones' })).toBeNull();
   });
 
   it('requires fixed amounts to match the original order exactly', async () => {
@@ -100,6 +146,7 @@ describe('settlement controls', () => {
   it('limits renewal choices to this account and saves the exact uplift', async () => {
     mount(<ContractSettlementDialog contract={contract} />);
     fireEvent.click(await button('Manage renewal'));
+    await screen.findByText(/Open support issues/);
     expect(screen.queryByText('Different customer')).toBeNull();
     expect(await button('Get renewal quote')).toBeDisabled();
     fill('Renewal deal', 'deal');

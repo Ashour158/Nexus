@@ -1,19 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-
-const PLANNING_SERVICE = process.env.PLANNING_SERVICE_URL || 'http://localhost:3020';
+import { serviceApiBase } from '@/lib/server/service-url';
 
 export async function GET(req: NextRequest) {
-  const auth = req.headers.get('authorization');
-  const tenantId = req.headers.get('x-tenant-id') || 'default';
-  if (!auth) {
-    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  const authorization=req.headers.get('authorization');
+  if(!authorization || !/^Bearer \S+$/i.test(authorization))return NextResponse.json({success:false,error:'Please sign in again.'},{status:401});
+  const base=serviceApiBase(process.env.PLANNING_SERVICE_URL,'http://localhost:3020');
+  const url=new URL(base+'/forecast-overrides/team-summary');
+  for(const key of ["periodKey", "partial"]) {
+    const value=req.nextUrl.searchParams.get(key);
+    if(value!==null)url.searchParams.set(key,value);
   }
-  const qs = req.nextUrl.searchParams.toString();
-  const res = await fetch(`${PLANNING_SERVICE}/api/v1/forecast-overrides/team-summary?${qs}`, {
-    headers: {
-      Authorization: auth,
-      'x-tenant-id': tenantId,
-    },
-  });
-  return NextResponse.json(await res.json(), { status: res.status });
+  try {
+    const response=await fetch(url.toString(),{headers:{Authorization:authorization},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(14000)});
+    const data=await response.json();
+    if(response.status>=500)throw new Error();
+    return NextResponse.json(data,{status:response.status,headers:{'Cache-Control':'private, no-store'}});
+  } catch {
+    return NextResponse.json({success:false,error:'Planning data unavailable. Retry shortly.'},{status:503});
+  }
 }

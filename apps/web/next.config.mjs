@@ -64,6 +64,11 @@ const nextConfig = {
   async rewrites() {
     return [
       { source: '/bff/auth/:path*', destination: 'http://auth-service:3000/api/v1/:path*' },
+      ...(process.env.NODE_ENV === 'development' ? [{
+        source: '/api/accounts/:id/desk/:path*',
+        destination: `${process.env.CRM_SERVICE_URL || 'http://localhost:3001'}/api/v1/accounts/:id/desk/:path*`,
+      }] : []),
+      { source: '/bff/billing/settings/reference-repair', destination: 'http://billing-service:3011/api/v1/settings/reference-repair' },
       { source: '/bff/crm/:path*', destination: 'http://crm-service:3001/api/v1/:path*' },
       { source: '/bff/finance/:path*', destination: 'http://finance-service:3002/api/v1/:path*' },
       // Setup pages (Global Picklist Sets, Page Layouts, Blueprint Transitions) call these.
@@ -126,7 +131,9 @@ const nextConfig = {
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+          // Routes share the initial document on client navigation. Visit check-in
+          // requests permission only on a button click. Never delegate to other origins.
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
           {
             key: 'Content-Security-Policy',
             value: [

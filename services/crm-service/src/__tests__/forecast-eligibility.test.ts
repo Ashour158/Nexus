@@ -26,6 +26,13 @@ const base = {
   expectedCloseDate: new Date('2027-01-01'), aiWinProbability: null,
 };
 
+it('rounds weighted rollups to the reporting currency precision', async () => {
+  const { forecastMoney } = await import('../lib/forecast-rollup.service.js');
+  expect(forecastMoney(1.2345, 'KWD')).toBe(1.235);
+  expect(forecastMoney(1.5, 'JPY')).toBe(2);
+  expect(forecastMoney(1.2345, 'USD')).toBe(1.23);
+});
+
 it('reconciles the headline, rep, stage, what-if and separate unscheduled group after edits', async () => {
   const app = Fastify();
   const big = { ...base, id: 'big', amount: 5000, forecastCategory: 'OMITTED' };
@@ -54,6 +61,19 @@ it('reconciles the headline, rep, stage, what-if and separate unscheduled group 
     });
     const reps = (await app.inject('/api/v1/forecast/rep-summary?periodKey=2027-01')).json().data;
     expect(reps).toMatchObject([{ pipelineTotal: 1000, weighted: 400, omitted: 5000, closed: 75 }]);
+    const cutoff = '2027-01-12T15:40:12.000Z';
+    const url = '/api/v1/forecast/rep-summary?periodKey=2027-01&wonSince=';
+    expect(reps[0]).not.toHaveProperty('wonByCurrency');
+    expect((await app.inject(url + cutoff)).json()).toMatchObject({
+      wonSince: cutoff, data: [{ wonByCurrency: { USD: 75 } }],
+    });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'WON', actualCloseDate: {
+        gte: new Date(cutoff), lte: new Date('2027-01-31T23:59:59.999Z'),
+      } }),
+    }));
+    expect((await app.inject(url + '2027-02-01T00:00:00.000Z')).statusCode).toBe(400);
+    expect((await app.inject(url + 'invalid')).statusCode).toBe(400);
     const whatIf = await app.inject({ method: 'POST', url: '/api/v1/forecast/whatif',
       payload: { periodKey: '2027-01', winDealIds: ['big', 'dormant', 'invalid'] } });
     expect(whatIf.json().data).toMatchObject({ applied: { win: [] }, scenario: { weighted: 400, closed: 0 } });

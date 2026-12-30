@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { toCsv } from '../bi-export.js';
+import { toCsv, worksheet } from '../bi-export.js';
 import type { SalesReportSection } from './types.js';
 
 /**
@@ -11,27 +11,6 @@ import type { SalesReportSection } from './types.js';
  * and money/number columns written as numbers so they sum in Excel.
  */
 
-function sheetRows(section: SalesReportSection): unknown[][] {
-  const numeric = new Set(
-    section.columns.filter((c) => c.type === 'number' || c.type === 'money').map((c) => c.key)
-  );
-  const rows: unknown[][] = [section.columns.map((c) => c.label)];
-  for (const row of section.rows) {
-    rows.push(
-      section.columns.map((c) => {
-        const value = row[c.key];
-        if (value === null || value === undefined) return '';
-        if (numeric.has(c.key)) {
-          const n = Number(value);
-          return Number.isFinite(n) ? n : value;
-        }
-        return value;
-      })
-    );
-  }
-  return rows;
-}
-
 function safeSheetName(name: string, index: number): string {
   const cleaned = name.replace(/[[\]:*?/\\]/g, ' ').trim().slice(0, 31);
   return cleaned.length > 0 ? cleaned : `Section ${index + 1}`;
@@ -40,9 +19,16 @@ function safeSheetName(name: string, index: number): string {
 export function toSalesWorkbook(sections: SalesReportSection[]): Buffer {
   const book = XLSX.utils.book_new();
   sections.forEach((section, index) => {
-    const sheet = XLSX.utils.aoa_to_sheet(sheetRows(section));
+    const sheet = worksheet(section.columns, section.rows);
     sheet['!cols'] = section.columns.map((c) => ({ wch: Math.min(Math.max(c.label.length + 2, 10), 40) }));
-    XLSX.utils.book_append_sheet(book, sheet, safeSheetName(section.title, index));
+    const stem = safeSheetName(section.title, index);
+    let name = stem;
+    let number = 1;
+    while (book.SheetNames.some(existing => existing.toLowerCase() === name.toLowerCase())) {
+      const suffix = ' (' + (++number) + ')';
+      name = stem.slice(0, 31 - suffix.length) + suffix;
+    }
+    XLSX.utils.book_append_sheet(book, sheet, name);
   });
   return XLSX.write(book, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
 }

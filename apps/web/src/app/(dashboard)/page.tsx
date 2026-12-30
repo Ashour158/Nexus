@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { CalendarDays, Plus } from 'lucide-react';
 import { useDeals } from '@/hooks/use-deals';
-import { useAccounts } from '@/hooks/use-accounts';
 import { useActivities } from '@/hooks/use-activities';
 import { useUsers } from '@/hooks/use-users';
 import { usePipelines } from '@/hooks/use-pipelines';
@@ -17,7 +16,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { OnboardingChecklist } from '@/components/onboarding/onboarding-checklist';
 import { TeamOverview } from '@/components/dashboard/team-overview';
 import { MyDay } from '@/components/dashboard/my-day';
-import { CAIRO, cairoDay, stageInfo, type SalesDeal } from '@/components/dashboard/sales-model';
+import { salesDay, stageInfo, type SalesDeal } from '@/components/dashboard/sales-model';
 import '@/styles/dashboard.css';
 
 export default function DashboardPage() {
@@ -37,7 +36,6 @@ function SalesDashboard() {
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const today = cairoDay(now);
   const userId = useAuthStore((s) => s.userId);
   const tenantId = useAuthStore(s => s.tenantId);
   const roles = useAuthStore(s => s.roles);
@@ -58,24 +56,26 @@ function SalesDashboard() {
   }
   const canCreate = useAuthStore((s) => s.hasPermission('deals:create'));
   const deals = useDeals({ salesSnapshot: true, limit: 100 });
+  const calendar = deals.data?.calendar;
+  const salesZone = calendar?.timeZone ?? 'UTC';
+  const today = salesDay(now, salesZone);
   const recent = useActivities({ limit: 100 }, { enabled: canReadActivities });
   const users = useUsers({ limit: 100 });
-  const accounts = useAccounts({ limit: 100 });
   const pipelines = usePipelines();
-  const names = new Map((accounts.data?.data ?? []).map((a) => [a.id, a.name]));
-  const loaded: SalesDeal[] = (deals.data?.data ?? []).map((d: SalesDeal) => ({
-    ...d, accountName: d.accountName || d.account?.name || names.get(d.accountId),
-  }));
+  const dealsUnavailable = deals.isError || deals.isPlaceholderData;
+  // The projection applies both deal and account permissions. Never rebuild
+  // omitted labels from the account register or cached customer details.
+  const loaded: SalesDeal[] = dealsUnavailable ? [] : deals.data?.data ?? [];
   const base = useBaseCurrency();
   const currencies = [...new Set(loaded.map((d) => d.currency))].sort();
   if (base.data && !currencies.includes(base.data)) currencies.push(base.data);
   const currency = currencies.includes(selected) ? selected : base.data || currencies[0] || '';
-  const activities = canReadActivities ? recent.data?.data ?? [] : [];
+  const activities = canReadActivities && !recent.isError && !recent.isPlaceholderData ? recent.data?.data ?? [] : [];
   const stages = stageInfo(loaded, pipelines.data ?? []);
   const owners = new Map((users.data?.data ?? []).map((u) => [u.id, [u.firstName, u.lastName].join(' ').trim() || u.email]));
   for (const deal of loaded) {
     if (!owners.has(deal.ownerId)) {
-      owners.set(deal.ownerId, deal.ownerName || (deal.ownerId === userId ? 'Me' : 'Unknown owner · ' + (deal.ownerId || '').slice(-5)));
+      owners.set(deal.ownerId, deal.ownerName || (deal.ownerId === userId ? uiLabel('Me') : uiLabel('Unknown owner')));
     }
   }
 
@@ -91,7 +91,7 @@ function SalesDashboard() {
         </div>}
         <span className="stamp ln end">
           <CalendarDays size={15} />
-          {now.toLocaleDateString('en-GB', { timeZone: myDay ? undefined : CAIRO, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+          {now.toLocaleDateString('en-GB', { timeZone: myDay ? undefined : salesZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
         </span>
         {currencies.length > 1 && (
           <select aria-label={uiLabel("Dashboard currency")} className="rounded-lg border border-outline-variant bg-surface px-2 py-1"
@@ -109,9 +109,9 @@ function SalesDashboard() {
         </p>
       )}
       <div hidden={myDay}>
-        {deals.isLoading ? <Skeleton className="h-72 w-full" /> : (!deals.isError || deals.data) && (
+        {deals.isLoading ? <Skeleton className="h-72 w-full" /> : !dealsUnavailable && (
           <TeamOverview key={currency} openTotal={deals.data?.openTotals?.[currency]} records={loaded.filter((d) => d.currency === currency)}
-            activities={activities} stages={stages} owners={owners} currency={currency} today={today} />
+            activities={activities} stages={stages} owners={owners} currency={currency} workingDays={calendar?.workingDays} today={today} />
         )}
         {canReadActivities && <details className="border-t border-outline-variant p-5">
           <summary className="cursor-pointer font-semibold">{uiLabel("Recent activity")}</summary>
@@ -121,7 +121,7 @@ function SalesDashboard() {
             : activities.slice(0, 5).map((a) => (
               <Link key={a.id} className="ln border-b border-outline-variant py-2" href={a.dealId ? '/deals/' + a.dealId : '/activities'}>
                 <span>{a.subject}</span><span className="small">{owners.get(a.ownerId)}</span>
-                <span className="small end">{new Date(a.createdAt).toLocaleDateString('en-GB', { timeZone: CAIRO })}</span>
+                <span className="small end">{new Date(a.createdAt).toLocaleDateString('en-GB', { timeZone: salesZone })}</span>
               </Link>
             ))}
           <Link className="inline-block pt-3 text-primary" href="/activities">{uiLabel("All activities")}</Link>
@@ -130,7 +130,7 @@ function SalesDashboard() {
       {canReadActivities && visited && (
         <div hidden={!myDay}>
           {userId ? (
-            <MyDay key={userId} userId={userId} now={now} today={today} stages={stages} deals={loaded} currency={currency} />
+            <MyDay key={preference} userId={userId} now={now} workingDays={calendar?.workingDays} today={today} stages={stages} deals={loaded} currency={currency} dealsUnavailable={dealsUnavailable} />
           ) : <p className="p-5">{uiLabel("Sign in to see your follow-ups.")}</p>}
         </div>
       )}

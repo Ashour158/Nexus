@@ -51,6 +51,40 @@ it.skipIf(!url)('allocates and reverses a taxed credit against partially paid AR
     const events = await raw.outboxMessage.findMany({ where: { tenantId, aggregateId: id } });
     const types = events.map(row => (row.headers as { eventType: string }).eventType);
     expect(types.filter(type => type.startsWith('invoice.credit')).sort()).toEqual(['invoice.credit.reversed', 'invoice.credited']);
+
+    // A historical settlement flag with no receipt evidence is not proof
+    // that cash was zero. Reopening the whole 100 here would double bill 80.
+    const legacy = await svc.createInvoice(tenantId, {
+      accountId, currency: 'USD', customFields: {}, lineItems: [
+        { description: 'Returned', quantity: 1, unitPrice: 20, discountPercent: 0, taxPercent: 0 },
+        { description: 'Retained', quantity: 1, unitPrice: 80, discountPercent: 0, taxPercent: 0 },
+      ],
+    }, 'operator');
+    await svc.sendInvoice(tenantId, legacy.id, 'operator');
+    const original = await svc.postCredit(tenantId, legacy.id, 'operator', { ...credit, reference: 'LEGACY' });
+    const legacyWhere = { tenantId, id: legacy.id };
+    const undo = () => svc.postCredit(tenantId, legacy.id, 'operator', {
+      reference: 'LEGACY-UNDO', reversalOf: original.entry.id, reason: 'Return withdrawn',
+    });
+    await raw.invoice.update({ where: legacyWhere, data: { status: 'PAID', paidAmount: null, paidAt: new Date() } });
+    await expect(undo()).rejects.toThrow(/Reconcile receipts/);
+    expect(await raw.invoiceCredit.count({ where: { tenantId, invoiceId: legacy.id } })).toBe(1);
+    expect((await raw.invoice.findUniqueOrThrow({ where: legacyWhere })).status).toBe('PAID');
+
+    // Once the original receipt has been recovered, only the 20 credit
+    // reopens, even when two operators submit the reversal together.
+    await raw.payment.create({ data: {
+      tenantId, invoiceId: legacy.id, currency: 'USD', method: 'BANK_TRANSFER',
+      status: 'COMPLETED', reference: 'Recovered receipt', amount: 80, paidAt: new Date(),
+    } });
+    const reversals = await Promise.all([undo(), undo()]);
+    expect(reversals.map(row => row.replayed).sort()).toEqual([false, true]);
+    expect(reversals.map(row => row.outstandingAmount)).toEqual(['20.00', '20.00']);
+    const reopened = await raw.invoice.findUniqueOrThrow({ where: legacyWhere });
+    expect(reopened).toMatchObject({ status: 'PARTIAL', paidAt: null });
+    expect(reopened.paidAmount?.toFixed(2)).toBe('80.00');
+    const after = await raw.outboxMessage.findMany({ where: { tenantId, aggregateId: legacy.id } });
+    expect(after.filter(row => (row.headers as { eventType: string }).eventType === 'invoice.credit.reversed')).toHaveLength(1);
   } finally {
     await raw.invoiceCredit.deleteMany({ where });
     await raw.payment.deleteMany({ where });

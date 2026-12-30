@@ -148,6 +148,26 @@ type Node =
   | { t: 'unary'; op: string; arg: Node }
   | { t: 'binary'; op: string; l: Node; r: Node };
 
+/** Use the evaluator's grammar so literals and function names never count as fields. */
+export function referencesField(expression: string, apiName: string): boolean {
+  const key = apiName.toLowerCase();
+  const visit = (node: Node): boolean => {
+    switch (node.t) {
+      case 'lit': return false;
+      case 'ref': return node.name.toLowerCase() === key;
+      case 'call': return node.args.some(visit);
+      case 'unary': return visit(node.arg);
+      case 'binary': return visit(node.l) || visit(node.r);
+    }
+  };
+  try {
+    return visit(new Parser(tokenize(expression)).parse());
+  } catch {
+    // A malformed legacy formula must be reviewed before removal.
+    return true;
+  }
+}
+
 const KEYWORD_LITERALS: Record<string, FormulaValue> = {
   true: true,
   false: false,

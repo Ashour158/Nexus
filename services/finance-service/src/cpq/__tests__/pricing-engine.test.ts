@@ -12,6 +12,8 @@ import { CpqPricingEngine } from '../pricing-engine.js';
 const TENANT = 'tenant_1';
 
 interface ProductSeed {
+  currency?: string;
+  customFields?: Record<string, unknown>;
   id: string;
   sku?: string;
   name?: string;
@@ -28,6 +30,7 @@ function toPrismaProduct(p: ProductSeed) {
   return {
     id: p.id,
     tenantId: TENANT,
+    currency: p.currency, customFields:p.customFields,
     sku: p.sku ?? `sku_${p.id}`,
     name: p.name ?? `Product ${p.id}`,
     listPrice: new Prisma.Decimal(p.listPrice),
@@ -131,6 +134,58 @@ describe('CpqPricingEngine.calculate', () => {
       currency: 'USD',
       items: [{ productId: 'p1', quantity: 1 }],
     };
+  });
+
+  it.each([
+    null,
+    { id: 'pb', currency: 'EUR' },
+    { id: 'pb', currency: 'USD', validFrom: new Date(Date.now()+86400000) },
+    { id: 'pb', currency: 'USD', validTo: new Date(Date.now()-86400000) },
+  ])('rejects invalid price books before reading their entries (%j)', async book => {
+    const {engine, prisma} = makeEngine({ products:[{id:'p1', listPrice:100}] });
+    const findMany = vi.fn();
+    Object.assign(prisma, {priceBook:{findFirst: async () => book}, priceBookEntry:{findMany}});
+    await expect(engine.calculate({...baseReq, priceBookId:'pb'} as never)).rejects.toThrow('price book');
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('uses a current same-currency book and quantity tier', async () => {
+    const {engine, prisma} = makeEngine({products:[{id:'p1',listPrice:100}]});
+    Object.assign(prisma, {priceBook:{findFirst:async()=>({id:'pb', currency:'USD'})},
+      priceBookEntry:{findMany:async()=>[{productId:'p1',minQty:1,unitPrice:87,discountPct:0}]}});
+    const result = await engine.calculate({...baseReq,priceBookId:'pb'} as never);
+    expect(result.priceBookId).toBe('pb');
+    expect(result.items[0]?.unitPrice).toBe(87);
+  });
+
+  it('quotes a local offer using its own minimum and margin instead of primary tiers, costs or floors',async()=>{
+    const {engine,prisma} = makeEngine({
+      products:[{id:'p1',currency:'EUR',listPrice:200,priceTiers:[{minQty:1,maxQty:null,unitPrice:11}],
+        pricingRules:[{type:'FLOOR',floors:{DEFAULT:190}}],
+        customFields:{currencyPrices:[{currency:'USD',listPrice:100,floor:85,cost:45}]}}],
+      account:{tier:'STRATEGIC'},
+    });
+    const result = await engine.calculate(baseReq as never);
+    expect(result.items[0]).toMatchObject({listPrice:100,unitPrice:85});
+    expect(result.marginTotal).toBe(40);
+    expect(prisma.vendorProduct.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {salesStart:'2099-02-01'}, {salesEnd:'2000-02-01'}, {salesStart:'2026-02-31'},
+    {floor:180}, {cost:12.111}, {currency:'EUR'}, {currency:'GBP'},
+  ])('rejects invalid or unavailable prices (%j)',async overrides=>{
+    const {engine} = makeEngine({products:[{id:'p1',currency:'EUR',listPrice:200,
+      customFields:{currencyPrices:[{currency:'USD',listPrice:100,floor:70,cost:45,...overrides}]}}]});
+    await expect(engine.calculate(baseReq as never)).rejects.toThrow();
+  });
+
+  it('keeps a free service finite under prepaid terms and rejects an impossible price floor', async () => {
+    const {engine} = makeEngine({products:[{id:'p1', listPrice:0, taxable:false}]});
+    const quote = await engine.calculate({...baseReq, paymentTerms:'PREPAID'} as never);
+    expect(quote.items[0]).toMatchObject({discountPercent:0,unitPrice:0,taxAmount:0,total:0});
+    const bad = makeEngine({products:[{id:'p1', listPrice:0, pricingRules:[{type:'FLOOR',floors:{DEFAULT:10}}]}]});
+    await expect(bad.engine.calculate(baseReq as never)).rejects.toThrow(/minimum/);
   });
 
   it('applies STRATEGIC tier 25% discount', async () => {

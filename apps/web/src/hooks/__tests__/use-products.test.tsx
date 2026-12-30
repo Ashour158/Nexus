@@ -3,6 +3,8 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { apiClients } from '@/lib/api-client';
+const identity = vi.hoisted(() => ({ tenantId: 'tenant', userId: 'buyer', roles: ['ADMIN'], permissions: ['products:update'] }));
+vi.mock('@/stores/auth.store', () => ({ useAuthStore: (select: (state: unknown) => unknown) => select(identity) }));
 import {
   useProducts,
   useProduct,
@@ -62,6 +64,20 @@ describe('useProducts', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(apiClients.finance.get).toHaveBeenCalledWith('/products/p1');
     expect(result.current.data?.id).toBe('p1');
+  });
+
+  it('never reuses a cached catalog editor response for a reader', async () => {
+    vi.mocked(apiClients.finance.get)
+      .mockResolvedValueOnce({ data: [{ id: 'p', cost: '30' }] })
+      .mockResolvedValueOnce({ data: [{ id: 'p', cost: null }] });
+    const { result, rerender } = renderHook(() => useProducts(), { wrapper: createWrapper() });
+    await waitFor(() => expect(result.current.data?.data[0]?.cost).toBe('30'));
+    identity.permissions = ['products:read'];
+    identity.roles = ['SALES_REP'];
+    rerender();
+    expect(result.current.data).toBeUndefined();
+    await waitFor(() => expect(result.current.data?.data[0]?.cost).toBeNull());
+    expect(apiClients.finance.get).toHaveBeenCalledTimes(2);
   });
 
   it('creates a product', async () => {

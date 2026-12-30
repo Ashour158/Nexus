@@ -42,7 +42,7 @@ export class PromotionRefusedError extends NexusError {
 export interface PromotionPrisma extends EnvironmentClient {
   metadataChange: Delegate;
   metadataPromotion: Delegate;
-  $transaction<T>(fn: (tx: PromotionPrisma) => Promise<T>): Promise<T>;
+  $transaction<T>(fn: (tx: PromotionPrisma) => Promise<T>, options?: { isolationLevel: 'Serializable' }): Promise<T>;
   [delegate: string]: unknown;
 }
 
@@ -127,8 +127,11 @@ export async function recordChange(prisma: PromotionPrisma, input: RecordChangeI
     status: 'pending',
   };
   // Json? columns reject a bare null in Prisma; omit the side that is absent.
-  if (input.before) data.before = project(adapter, input.before);
-  if (input.after) data.after = project(adapter, input.after);
+  // The caller identifies the object. Only the server can supply an inverse.
+  if (current && input.operation === 'create') throw new PromotionRefusedError('Object already exists. Stage an update instead.');
+  if (!current && input.operation !== 'create') throw new PromotionRefusedError('Object no longer exists. Refresh before staging.');
+  if (current) data.before = project(adapter, current);
+  if (input.operation !== 'delete' && input.after) data.after = project(adapter, input.after);
 
   return prisma.metadataChange.create({ data: data as never });
 }
@@ -340,11 +343,16 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
     throw new ValidationError(`promotion target '${target.name}' is not a production environment`);
   }
 
-  const where: Row = { tenantId: input.tenantId, environmentId: source.id, status: 'pending' };
+  const where: Row = { tenantId: input.tenantId, environmentId: source.id, status: 'pending', promotionId: null };
   if (input.changeIds?.length) where.id = { in: input.changeIds };
   const changes = await prisma.metadataChange.findMany({ where, orderBy: { createdAt: 'asc' } });
   if (!changes.length) throw new PromotionRefusedError('nothing to promote: no pending changes in ' + source.name);
 
+  if (input.changeIds && input.changeIds.length !== changes.length) {
+    throw new PromotionRefusedError('Selection has changed. Refresh and select the pending changes again.');
+  }
+  const targets = new Set(changes.map(c => JSON.stringify([c.objectType, c.objectKey])));
+  if (targets.size !== changes.length) throw new PromotionRefusedError('Select one change per object for this promotion.');
   const diff = await computeDiff(prisma, input.tenantId, changes);
   if (diff.every((d) => d.noop)) {
     throw new PromotionRefusedError('nothing to promote: every pending change is already what production holds');
@@ -358,24 +366,27 @@ export async function requestPromotion(prisma: PromotionPrisma, input: RequestPr
     );
   }
 
-  const promotion = await prisma.metadataPromotion.create({
-    data: {
-      tenantId: input.tenantId,
-      sourceEnvironment: source.name,
-      targetEnvironment: target.name,
-      status: 'requested',
-      diff: diff as never,
-      changeIds: changes.map((c) => String(c.id)),
-      requestedBy: input.requestedBy,
-    },
-  });
+  return prisma.$transaction(async tx => {
+    const promotion = await tx.metadataPromotion.create({
+      data: {
+        tenantId: input.tenantId,
+        sourceEnvironment: source.name,
+        targetEnvironment: target.name,
+        status: 'requested',
+        diff: diff as never,
+        changeIds: changes.map((c) => String(c.id)),
+        requestedBy: input.requestedBy,
+      },
+    });
 
-  await prisma.metadataChange.updateMany({
-    where: { tenantId: input.tenantId, id: { in: changes.map((c) => String(c.id)) } },
-    data: { promotionId: String(promotion.id) },
-  });
+    const claim = await tx.metadataChange.updateMany({
+      where: { ...where, tenantId: input.tenantId, id: { in: changes.map((c) => String(c.id)) } },
+      data: { promotionId: String(promotion.id) },
+    });
 
-  return promotion;
+    if (claim.count !== changes.length) throw new PromotionRefusedError('Selection already submitted. Refresh and try again.');
+    return promotion;
+  });
 }
 
 export async function getPromotion(prisma: PromotionPrisma, tenantId: string, id: string): Promise<Row> {
@@ -516,22 +527,31 @@ export async function applyPromotion(
     );
   }
 
+  if (!changes.length || changes.length !== changeIds.length) throw new PromotionRefusedError('Missing promotion changes.');
   await prisma.$transaction(async (tx) => {
     for (const change of changes) {
       const adapter = adapterFor(String(change.objectType));
       const payload = (change.after ?? change.before) as Row | null;
       if (!payload) continue;
+      // Recheck within the write transaction. Never trust legacy rollback
+      // material that does not match the original production fingerprint.
+      const current = project(adapter, await readProductionRow(tx, tenantId, adapter, payload));
+      if (hashOf(current) !== change.baseHash || (change.operation === 'create') !== !current) {
+        throw new PromotionRefusedError('Production changed. Request a fresh promotion.');
+      }
       await applyEntry(tx, tenantId, adapter, payload, String(change.operation));
+      const published = project(adapter, await readProductionRow(tx, tenantId, adapter, payload));
+      const saved = await tx.metadataChange.updateMany({
+        where: { tenantId, id: { in: [change.id] }, status: 'pending', promotionId: id },
+        data: { ...(current && { before: current }), ...(published && { after: published }), status: 'promoted' },
+      });
+      if (saved.count !== 1) throw new PromotionRefusedError('Change was withdrawn or already published.');
     }
-    await tx.metadataChange.updateMany({
-      where: { tenantId, id: { in: changeIds } },
-      data: { status: 'promoted' },
-    });
     await tx.metadataPromotion.update({
       where: { id },
       data: { status: 'applied', appliedAt: new Date(), appliedBy: actor, rejectedBy: null },
     });
-  });
+  }, { isolationLevel: 'Serializable' });
 
   return getPromotion(prisma, tenantId, id);
 }
@@ -553,6 +573,7 @@ export async function revertPromotion(
     orderBy: { createdAt: 'desc' },
   });
 
+  if (!changes.length || changes.length !== changeIds.length) throw new PromotionRefusedError('Missing promotion changes.');
   await prisma.$transaction(async (tx) => {
     for (const change of changes) {
       const adapter = adapterFor(String(change.objectType));
@@ -560,7 +581,13 @@ export async function revertPromotion(
       const after = change.after as Row | null;
       const payload = (after ?? before) as Row | null;
       if (!payload) continue;
-      if (String(change.operation) === 'create' || !before) {
+      const live = project(adapter, await readProductionRow(tx, tenantId, adapter, payload));
+      const expected = change.operation === 'delete' ? null : after;
+      if (change.status !== 'promoted' || change.promotionId !== id || hashOf(live) !== hashOf(expected) ||
+          hashOf(before) !== change.baseHash || (change.operation === 'create') !== !before) {
+        throw new PromotionRefusedError('Cannot restore safely. Production changed or the previous version is unavailable.');
+      }
+      if (!before) {
         // The promotion created the object; reverting removes it.
         await delegateFor(tx, adapter).deleteMany({ where: { tenantId, ...naturalKey(adapter, payload) } });
       } else {
@@ -575,7 +602,7 @@ export async function revertPromotion(
       where: { id },
       data: { status: 'reverted', revertedAt: new Date(), revertedBy: actor },
     });
-  });
+  }, { isolationLevel: 'Serializable' });
 
   return getPromotion(prisma, tenantId, id);
 }
@@ -591,8 +618,10 @@ export async function discardChanges(
 ): Promise<{ discarded: number }> {
   const env = await resolveEnv(prisma, tenantId, environment);
   if (env.kind === 'production') throw new PromotionRefusedError('production has no staged changes to discard');
-  const where: Row = { tenantId, environmentId: env.id, status: 'pending' };
-  if (changeIds?.length) where.id = { in: changeIds };
-  const result = await prisma.metadataChange.updateMany({ where, data: { status: 'discarded' } });
+  const result = await prisma.metadataChange.updateMany({
+    where: { tenantId, environmentId: env.id, status: 'pending', promotionId: null,
+      ...(changeIds ? { id: { in: changeIds } } : {}) },
+    data: { status: 'discarded' },
+  });
   return { discarded: result.count };
 }

@@ -9,6 +9,12 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# --crm-recovery exercises only this script's new, private cluster.
+recovery=0
+if [[ ${1:-} == --crm-recovery && $# == 1 ]]; then
+  recovery=1
+  set -- crm-service
+fi
 service="${1:-}"
 [[ $# == 1 && "$service" =~ ^[a-z][a-z0-9-]+$ && -f "services/$service/prisma/schema.prisma" ]] ||
   { echo 'Usage: bash scripts/dev/scratch-postgres.sh <service>' >&2; exit 2; }
@@ -68,6 +74,53 @@ else
   sql -c "ALTER ROLE nexus_app PASSWORD '$app_pass'"
 fi
 PGPASSWORD="$app_pass" psql -X -U nexus_app -v ON_ERROR_STOP=1 -d "$db" -f scripts/ci/assert-tenant-policies.sql
+
+if (( recovery )); then
+  # Only synthetic records. No application configuration or remote targets.
+  for tool in pg_dump pg_restore gpg; do command -v "$tool" >/dev/null || exit 2; done
+  sql <<'SQL'
+INSERT INTO "Account" ("id","tenantId","ownerId","name","updatedAt")
+SELECT 'a'||n, 'tenant-'||(n%2), 'owner-'||(n%500), 'Account '||n, now()
+FROM generate_series(1,100000) n;
+INSERT INTO "Activity" ("id","tenantId","ownerId","type","subject","accountId","updatedAt")
+SELECT 't'||n, 'tenant-'||(n%2), 'owner-'||(n%500), 'CALL', 'Call '||n, 'a'||(1+(n-1)%100000), now()
+FROM generate_series(1,1000000) n;
+SQL
+  audit() {
+    local target="$1" tenant counts
+    for tenant in tenant-0 tenant-1 unknown; do
+      counts=$(PGPASSWORD="$app_pass" PGOPTIONS="-c app.current_tenant_id=$tenant" psql -X -Atq -v ON_ERROR_STOP=1 -U nexus_app -d "$target" <<'SQL'
+SELECT count(*), count(*) FILTER (WHERE "tenantId" <> current_setting('app.current_tenant_id')) FROM "Account";
+SELECT count(*), count(*) FILTER (WHERE "tenantId" <> current_setting('app.current_tenant_id')) FROM "Activity";
+SQL
+)
+      counts=$(printf '%s' "$counts" | tr -d '\r')
+      if [[ "$tenant" == unknown ]]; then
+        [[ "$counts" == $'0|0\n0|0' ]] || exit 1
+      else
+        [[ "$counts" == $'50000|0\n500000|0' ]] || exit 1
+      fi
+    done
+    psql -X -Atq -v ON_ERROR_STOP=1 -d "$target" <<'SQL' | sha256sum
+COPY (SELECT * FROM "Account" ORDER BY id) TO STDOUT;
+COPY (SELECT * FROM "Activity" ORDER BY id) TO STDOUT;
+SQL
+  }
+  original=$(audit "$db")
+  export GNUPGHOME="$scratch/gpg"
+  mkdir -m 700 "$GNUPGHOME"
+  password > "$scratch/key"
+  pg_dump -Fc -d "$db" | gpg --batch --pinentry-mode loopback --passphrase-file "$scratch/key" \
+    --symmetric --cipher-algo AES256 --output "$scratch/backup.gpg"
+  started=$SECONDS
+  psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE nexus_recovery_crm' >/dev/null
+  gpg --batch --pinentry-mode loopback --passphrase-file "$scratch/key" --decrypt "$scratch/backup.gpg" |
+    pg_restore --exit-on-error -d nexus_recovery_crm
+  restored=$(audit nexus_recovery_crm)
+  [[ -n "$original" && "$restored" == "$original" ]] || exit 1
+  echo "CRM restore matched 100000 accounts and 1000000 activities. Tenant checks passed. Restore and audit took $((SECONDS-started))s."
+  exit 0
+fi
 
 case "$service" in
   auth-service) qa=qa_r9_auth; key=QA_AUTH_DATABASE_URL ;;

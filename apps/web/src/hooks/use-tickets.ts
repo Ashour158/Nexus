@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/stores/auth.store';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClients } from '@/lib/api-client';
 import { notify } from '@/lib/toast';
 
@@ -191,6 +192,35 @@ export const ticketKeys = {
  * from the envelope is not preserved, so callers page with the returned length
  * (a full page ⇒ there may be more).
  */
+export type DeadlineTicket = Pick<Ticket, 'id' | 'subject' | 'status' | 'priority' | 'assigneeId' |
+  'slaPausedAt' | 'firstRespondedAt' | 'firstResponseDueAt' | 'resolutionDueAt'> & { urgency?: number };
+
+type DeadlinePage = { scope: 'tenant'; total: number; attention: number; page: number; nextPage: number | null; items: DeadlineTicket[] };
+
+export function useDeadlineQueue() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const viewer = useAuthStore(s => s.userId);
+  return useInfiniteQuery({
+    queryKey: ticketKeys.list({ deadlineQueue: true, tenant, viewer }),
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }) => {
+      const data = await apiClients.tickets.get<DeadlinePage>('/tickets/deadline-queue', {
+        params: { page: pageParam, limit: 50 }, signal,
+      });
+      if (data.scope !== 'tenant' || data.page !== pageParam || !Array.isArray(data.items)
+        || !Number.isInteger(data.total) || !Number.isInteger(data.attention)
+        || data.items.length !== Math.min(50, data.total - (pageParam - 1) * 50)) {
+        throw new Error('Ticket queue changed. Refresh the list.');
+      }
+      return data;
+    },
+    getNextPageParam: last => last.nextPage ?? undefined,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
+
 export function useTickets(filters: TicketFilters = {}) {
   const normalized: Record<string, unknown> = {
     status: filters.status || undefined,
@@ -325,16 +355,25 @@ export function useAssignTicket() {
 
 export function useTransitionTicket() {
   const qc = useQueryClient();
-  return useMutation<Ticket, Error, { id: string; status: TicketStatus; disposition?: string; resolution?: string }>({
-    mutationFn: ({ id, status, disposition, resolution }) =>
-      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status, disposition, resolution }),
+  return useMutation<Ticket, Error, { id: string; status: TicketStatus; expectedUpdatedAt: string; disposition?: string; resolution?: string }>({
+    mutationFn: ({ id, status, expectedUpdatedAt, disposition, resolution }) =>
+      apiClients.tickets.post<Ticket>(`/tickets/${id}/transition`, { status, expectedUpdatedAt, disposition, resolution }),
     onSuccess: (_t, { id }) => {
       qc.invalidateQueries({ queryKey: ticketKeys.detail(id) });
       qc.invalidateQueries({ queryKey: ticketKeys.lists() });
       qc.invalidateQueries({ queryKey: ticketKeys.history(id) });
       notify.success('Status updated');
     },
-    onError: (err) => notify.error('Failed to change status', err.message),
+    onError: (err, { id }) => {
+      const failure = err as Error & { status?:number; response?: {status?:number}; code?:string };
+      if (failure.status === 409 || failure.response?.status === 409 || failure.code === 'CONFLICT') {
+        void qc.invalidateQueries({ queryKey: ticketKeys.detail(id) });
+        void qc.invalidateQueries({ queryKey: ticketKeys.lists() });
+        notify.error('Ticket changed', 'Review the latest status and assignee before continuing.');
+        return;
+      }
+      notify.error('Failed to change status', err.message);
+    },
   });
 }
 

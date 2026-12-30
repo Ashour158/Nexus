@@ -1,0 +1,24 @@
+{
+	admin off
+	auto_https off
+}
+
+:3001 {
+	# Preserve a single control plane. Internal endpoints retain their own
+	# service identity checks on the primary, even from this private proxy.
+	@control path /health /health/* /ready /metrics /internal /internal/* /api/v1/internal /api/v1/internal/*
+	reverse_proxy @control 127.0.0.1:3101 {
+		header_up -Forwarded
+	}
+	reverse_proxy 127.0.0.1:3101 crm-http-2:3001 crm-http-3:3001 {
+		lb_policy least_conn
+		health_uri /ready
+		health_interval 5s
+		health_timeout 2s
+		fail_duration 10s
+		max_fails 2
+		# Preserve auth and end-to-end headers. Caddy replaces X-Forwarded-*
+		# from untrusted callers. Do not replay an ambiguous write.
+		header_up -Forwarded
+	}
+}

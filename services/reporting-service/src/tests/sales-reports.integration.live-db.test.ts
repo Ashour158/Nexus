@@ -302,7 +302,19 @@ describe.skipIf(!URL)('sales reports against a real Postgres', () => {
       dealsTouched: 2,
     });
     const byOwner = sectionRows(sections, 'byOwner');
-    expect(byOwner[0]).toMatchObject({ ownerName: 'Sam Reed', total: 2, calls: 2 });
+    expect(byOwner).toEqual([
+      expect.objectContaining({ ownerName: 'Sam Reed', total: 2, completed: 2, calls: 2, dealsTouched: 1 }),
+      expect.objectContaining({ ownerName: 'Nour Hassan', total: 2, completed: 1, emails: 1, meetings: 1, dealsTouched: 1 }),
+    ]);
+  });
+
+  it('filters activities before grouping by rep and isolates the owner directory by tenant', async () => {
+    const owned = await activityVolumeReport.run(exec(), { ...params, ownerId: TENANT + '-u2' });
+    expect(sectionRows(owned.sections, 'byOwner')).toEqual([
+      expect.objectContaining({ ownerName: 'Nour Hassan', total: 2, dealsTouched: 1 }),
+    ]);
+    const outside = await activityVolumeReport.run(exec(), { ...params, tenantId: OTHER_TENANT });
+    expect(sectionRows(outside.sections, 'byOwner')).toEqual([]);
   });
 
   it('forecast rolls up the open pipeline by category', async () => {

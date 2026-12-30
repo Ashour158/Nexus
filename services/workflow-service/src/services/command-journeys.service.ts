@@ -16,7 +16,41 @@ export function validateJourney(entity: string, trigger: unknown, raw: unknown, 
   if (!Array.isArray(raw) || raw.length !== steps.length || ids.size !== steps.length || ids.has('')) {
     throw new ValidationError('Each step needs a unique ID.');
   }
-  for (const step of steps) {
+  const positions = new Map(steps.map((s,i)=>[s.id,i]));
+  for (const [index,step] of steps.entries()) {
+    if (step.branches != null && !Array.isArray(step.branches)) throw new ValidationError('Expected a list of branches.');
+    if (active && step.type === 'WAIT') {
+      const c = step.config ?? {};
+      const positive = [c.delayHours,c.delayDays,c.amount,c.durationMs].some(v=>typeof v==='number' && Number.isFinite(v) && v>0);
+      if (!positive && !(typeof c.untilDate==='string' && Number.isFinite(Date.parse(c.untilDate)))) {
+        throw new ValidationError('Choose a positive wait duration or a date.');
+      }
+    }
+    if (active && (step.type === 'BRANCH' || step.branches?.length)) {
+      if (!['BRANCH','CONDITION'].includes(step.type)) throw new ValidationError('Only decisions can have branches.');
+      let fallback = false;
+      let rules = 0;
+      for (const b of step.branches ?? []) {
+        if (!b || (positions.get(b.nextStepId) ?? -1) <= index) throw new ValidationError('Each branch must point to a later step.');
+        const c = b.condition;
+        if (c === 'else' || c === 'default') {
+          if (fallback) throw new ValidationError('Choose only one fallback branch.');
+          fallback = true;
+          continue;
+        }
+        if (!c || typeof c.field !== 'string' || !c.field.trim() ||
+          !['eq','neq','gt','gte','lt','lte','contains','in'].includes(c.operator ?? '') ||
+          c.value == null || c.value === '' || (c.operator === 'in' && !Array.isArray(c.value)) ||
+          (['gt','gte','lt','lte'].includes(c.operator ?? '') && !Number.isFinite(Number(c.value)))) {
+          throw new ValidationError('Check each branch field, comparison and value.');
+        }
+        rules++;
+      }
+      if (!rules) throw new ValidationError('Add a branch rule and destination.');
+    }
+    if (active && step.nextStepId && (positions.get(step.nextStepId) ?? -1) <= index) {
+      throw new ValidationError('The next step must occur later in the journey.');
+    }
     if (!['ACTION','WAIT','GOAL','EXIT','CONDITION','BRANCH','EMAIL'].includes(step.type)) {
       throw new ValidationError('Choose a supported step type.');
     }

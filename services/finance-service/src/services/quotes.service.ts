@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { allocateQuoteNumber } from './quote-numbering.js';
 import { deliveredPackage } from './quote-package.js';
 import { verifyQuoteRelease } from './quote-release.js';
 import { checkDocumentCurrency, check, precision } from '../lib/settlement-engine.js';
 import type { CpqPricingResult, PaginatedResult } from '@nexus/shared-types';
+import { snapshotServiceCosts } from './service-margin.js';
 import type { CpqPricingResultEx } from '../cpq/pricing-engine.js';
 import {
   BusinessRuleError,
@@ -38,6 +40,11 @@ type ContactLinkedCreateQuoteInput = Omit<CreateQuoteInput, 'priceBookId'> & {
   /** Price Books (feature 1) — optional; threaded onto Quote.priceBookId. */
   priceBookId?: string | null;
   requestedById?: string;
+  serviceTicketId?: string;
+  /** Loaded by the commercial use case, never from a client request. */
+  sourceRfqUpdatedAt?: Date;
+  coverageRevision?: string;
+  deskSource?: import('./service-estimates.js').DeskSource;
 };
 
 interface ListPagination {
@@ -54,39 +61,6 @@ interface ListPagination {
 export type QuoteWithLineItems = Quote;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-/**
- * Generates the next tenant quote number from the admin-controlled
- * `QuoteNumberConfig` (prefix / separator / year / padding / yearly reset). The
- * sequence is incremented inside a transaction so concurrent quote creation can
- * never mint the same number (the old count()-based scheme was race-prone).
- */
-async function generateQuoteNumber(
-  prisma: FinancePrisma,
-  tenantId: string
-): Promise<string> {
-  const year = new Date().getUTCFullYear();
-  return prisma.$transaction(async (tx) => {
-    let cfg = await tx.quoteNumberConfig.findUnique({ where: { tenantId } });
-    if (!cfg) cfg = await tx.quoteNumberConfig.create({ data: { tenantId } });
-
-    let seq = cfg.nextSequence;
-    let lastYear = cfg.lastYear;
-    if (cfg.resetYearly && cfg.lastYear !== year) {
-      seq = 1;
-      lastYear = year;
-    }
-    await tx.quoteNumberConfig.update({
-      where: { tenantId },
-      data: { nextSequence: seq + 1, lastYear },
-    });
-
-    const parts = [cfg.prefix];
-    if (cfg.includeYear) parts.push(String(year));
-    parts.push(String(seq).padStart(Math.max(1, cfg.padding), '0'));
-    return parts.join(cfg.separator);
-  });
-}
 
 /**
  * QuoteTemplate.variables is stored as a JSON ARRAY (schema default `[]`), where
@@ -355,50 +329,43 @@ async function dispatchPendingQuote(prisma: FinancePrisma, tenantId: string, quo
   } });
 }
 
+// Write the commercial document and its revision in the same transaction.
+// A conflicting revision is a failed transition, never an idempotent success.
 async function persistQuoteArtifacts(
-  prisma: FinancePrisma,
+  tx: Prisma.TransactionClient,
   tenantId: string,
   quote: Quote,
   reason: string,
   createdById?: string,
-  pricingResult?: CpqPricingResult
+  pricingResult?: CpqPricingResult,
 ) {
-  // DI-01: the quote line-items and the initial revision must be persisted
-  // atomically. Previously these ran as separate awaits — a failed revision
-  // write left a quote with no revision, which makes CONVERT_TO_ORDER / EXPIRE
-  // throw "revision stale/missing" forever. Wrap all writes in one transaction.
-  await prisma.$transaction(async (tx) => {
-    const db = tx as unknown as {
-      quoteLine?: { deleteMany: Function; createMany: Function };
-      quoteRevision?: { createMany: Function };
-    };
+  if (pricingResult) {
+    await tx.quoteLine.deleteMany({ where: { tenantId, quoteId: quote.id } });
+    await tx.quoteLine.createMany({ data: normalizeQuoteLines(tenantId, quote.id, pricingResult) });
+  }
+  await tx.quoteRevision.createMany({
+    data: [{
+      tenantId,
+      quoteId: quote.id,
+      version: quote.version,
+      reason,
+      status: quote.status,
+      snapshot: quoteSnapshot(quote),
+      createdById: createdById ?? null,
+    }],
+  });
+}
 
-    if (pricingResult && db.quoteLine) {
-      await db.quoteLine.deleteMany({ where: { tenantId, quoteId: quote.id } });
-      await db.quoteLine.createMany({
-        data: normalizeQuoteLines(tenantId, quote.id, pricingResult),
-      });
-    }
-
-    if (db.quoteRevision) {
-      // createMany + skipDuplicates preserves the previous P2002 tolerance
-      // (duplicate (tenant, quote, version) revision) without a failed INSERT
-      // poisoning the surrounding interactive transaction.
-      await db.quoteRevision.createMany({
-        data: [
-          {
-            tenantId,
-            quoteId: quote.id,
-            version: quote.version,
-            reason,
-            status: quote.status,
-            snapshot: quoteSnapshot(quote),
-            createdById: createdById ?? null,
-          },
-        ],
-        skipDuplicates: true,
-      });
-    }
+function transitionWithRevision(
+  prisma: FinancePrisma,
+  tenantId: string,
+  reason: string,
+  update: Prisma.QuoteUpdateArgs,
+) {
+  return prisma.$transaction(async tx => {
+    const updated = await tx.quote.update(update);
+    await persistQuoteArtifacts(tx, tenantId, updated, reason);
+    return updated;
   });
 }
 
@@ -486,7 +453,7 @@ export function createQuotesService(
       if (supplied.policyVersion && supplied.policyVersion !== review.policy.policyVersion) {
         throw new BusinessRuleError('Pricing or approval policy changed. Recalculate before saving.');
       }
-      const quoteNumber = await generateQuoteNumber(prisma, tenantId);
+      const costSnapshot = data.serviceTicketId ? await snapshotServiceCosts(prisma, tenantId, data.currency, pricingResult) : undefined;
       const expiry = data.validUntil
         ? new Date(data.validUntil)
         : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
@@ -505,9 +472,14 @@ export function createQuotesService(
       });
 
       try {
-        const created = await prisma.quote.create({
+        const insert = (db: Pick<FinancePrisma, 'quote'>, quoteNumber: string) => db.quote.create({
           data: {
               tenantId,
+              ...(data.serviceTicketId && { serviceEstimate: { create: {
+                ...(costSnapshot && { costSnapshot }),
+                ...(data.deskSource && { deskSource: data.deskSource, coverageRevision: data.coverageRevision }),
+                ticketId: data.serviceTicketId, accountId: data.accountId, requestedById: data.requestedById ?? data.ownerId,
+              } } }),
               dealId: data.dealId,
               accountId: data.accountId,
               contactId: data.contactId ?? null,
@@ -578,14 +550,23 @@ export function createQuotesService(
           },
         });
 
-        await persistQuoteArtifacts(
-          prisma,
-          tenantId,
-          created,
-          'quote.created',
-          data.ownerId,
-          pricingResult
-        );
+        // Guard the RFQ version in the same transaction as quote, lines and
+        // revision. A concurrent conversion or cancellation rolls it all back.
+        const sourceId = data.rfqId;
+        const created = await prisma.$transaction(async tx => {
+          const quote = await insert(tx, await allocateQuoteNumber(tx, tenantId));
+          if (sourceId) {
+            const claim = await tx.rFQ.updateMany({
+              where: { tenantId, id: sourceId, dealId: data.dealId, accountId: data.accountId, currency: data.currency,
+                deletedAt: null, convertedQuoteId: null, status: { in: ['REVIEWING', 'RESPONDED'] },
+                updatedAt: data.sourceRfqUpdatedAt },
+              data: { status: 'CONVERTED', convertedQuoteId: quote.id },
+            });
+            if (claim.count !== 1) throw new ConflictError('RFQ', 'source changed or was already converted');
+          }
+          await persistQuoteArtifacts(tx, tenantId, quote, 'quote.created', data.ownerId, pricingResult);
+          return quote;
+        });
 
         // A proposed deeper discount gets its own request first. Only the
         // resulting repriced revision may enter final quote approval.
@@ -600,7 +581,7 @@ export function createQuotesService(
           err instanceof Prisma.PrismaClientKnownRequestError &&
           err.code === 'P2002'
         ) {
-          throw new ConflictError('Quote', 'quoteNumber');
+          throw new ConflictError('Quote', data.serviceTicketId ? 'ticket already linked to an estimate' : 'quoteNumber');
         }
         throw err;
       }
@@ -623,6 +604,9 @@ export function createQuotesService(
           rejectedAt: null, approvalStatus: null, sentAt: null, viewedAt: null });
       }
       if (data.contactId && data.contactId !== existing.contactId) {
+        if (await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: id }, select: { id: true } })) {
+          throw new BusinessRuleError('Service estimates keep their verified buyer.');
+        }
         const { data: contact } = await callInternalService<{ data?: { id: string; accountId: string } }>({
           service: 'crm-service', tenantId, baseUrl: process.env.CRM_SERVICE_URL ?? 'http://localhost:3001',
           path: '/api/v1/internal/contacts/' + encodeURIComponent(data.contactId), timeoutMs: 2500,
@@ -673,10 +657,13 @@ export function createQuotesService(
       checkDocumentCurrency(existing.currency);
       const now = new Date();
       await verifyQuoteRelease(prisma, tenantId, existing, now);
-      const updated = await prisma.$transaction(async tx => {
+      if (approvedVersion !== undefined && approvedVersion !== existing.version) {
+        throw new ConflictError('Quote', 'version');
+      }
+      return prisma.$transaction(async tx => {
         await requireOpenDeal(tx, existing);
-        return tx.quote.update({
-          where: { id, tenantId, version: approvedVersion ?? existing.version, status: existing.status },
+        const updated = await tx.quote.update({
+          where: { id, tenantId, version: existing.version, status: existing.status },
           data: {
             status: 'SENT',
             sentAt: now,
@@ -686,10 +673,9 @@ export function createQuotesService(
             version: { increment: 1 },
           },
         });
+        await persistQuoteArtifacts(tx, tenantId, updated, 'quote.sent');
+        return updated;
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.sent');
-
-      return updated;
     },
 
     /**
@@ -703,7 +689,7 @@ export function createQuotesService(
       if (existing.status !== 'SENT') {
         return existing;
       }
-      const updated = await prisma.quote.update({
+      return transitionWithRevision(prisma, tenantId, 'quote.viewed', {
         where: { id, tenantId, version: existing.version, status: 'SENT' },
         data: {
           status: 'VIEWED',
@@ -711,11 +697,14 @@ export function createQuotesService(
           version: { increment: 1 },
         },
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.viewed');
-      return updated;
     },
 
-    async acceptQuote(tenantId: string, id: string, expectedVersion?: number): Promise<Quote> {
+    async acceptQuote(
+      tenantId: string,
+      id: string,
+      expectedVersion?: number,
+      onAccepted?: (tx: Prisma.TransactionClient, row: Quote) => Promise<void>,
+    ): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       assertInStatus(existing, ['SENT', 'VIEWED'], 'accept');
       await verifyQuoteRelease(prisma, tenantId, existing, new Date());
@@ -740,6 +729,7 @@ export function createQuotesService(
         });
         await tx.quoteRevision.create({ data: { tenantId, quoteId:id, version:row.version,
           status:row.status, reason:'quote.accepted', snapshot:quoteSnapshot(row),createdById:row.ownerId } });
+        await onAccepted?.(tx, row);
         return row;
       });
     },
@@ -757,7 +747,7 @@ export function createQuotesService(
       }
 
       const now = new Date();
-      const updated = await prisma.quote.update({
+      return transitionWithRevision(prisma, tenantId, 'quote.rejected', {
         where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'REJECTED',
@@ -766,9 +756,6 @@ export function createQuotesService(
           version: { increment: 1 },
         },
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.rejected');
-
-      return updated;
     },
 
     /**
@@ -784,61 +771,59 @@ export function createQuotesService(
     async duplicateQuote(tenantId: string, id: string): Promise<Quote> {
       const existing = await loadOrThrow(tenantId, id);
       checkDocumentCurrency(existing.currency);
-      const newNumber = await generateQuoteNumber(prisma, tenantId);
-      const duplicated = await prisma.quote.create({
-        data: {
-          tenantId,
-          dealId: existing.dealId,
-          accountId: existing.accountId,
-          contactId: existing.contactId,
-          ownerId: existing.ownerId,
-          quoteNumber: newNumber,
-          name: `${existing.name} (Copy)`,
-          status: 'DRAFT',
-          currency: existing.currency,
-          subtotal: existing.subtotal,
-          discountAmount: existing.discountAmount,
-          taxAmount: existing.taxAmount,
-          total: existing.total,
-          validUntil: existing.validUntil,
-          expiresAt: existing.expiresAt,
+      if (await prisma.serviceEstimate.findFirst({ where: { tenantId, quoteId: id }, select: { id: true } })) {
+        throw new BusinessRuleError('A linked service estimate cannot be copied into an unverified quote.');
+      }
+      return prisma.$transaction(async tx => {
+        const newNumber = await allocateQuoteNumber(tx, tenantId);
+        const duplicated = await tx.quote.create({
+          data: {
+            tenantId,
+            dealId: existing.dealId,
+            accountId: existing.accountId,
+            contactId: existing.contactId,
+            ownerId: existing.ownerId,
+            quoteNumber: newNumber,
+            name: `${existing.name} (Copy)`,
+            status: 'DRAFT',
+            currency: existing.currency,
+            subtotal: existing.subtotal,
+            discountAmount: existing.discountAmount,
+            taxAmount: existing.taxAmount,
+            total: existing.total,
+            validUntil: existing.validUntil,
+            expiresAt: existing.expiresAt,
+            approvalRequired: existing.approvalRequired,
+            requiredApprovalLevel: existing.requiredApprovalLevel,
+            priceBookId: existing.priceBookId, marginTotal: existing.marginTotal,
+            baseCurrency: existing.baseCurrency, baseTotal: existing.baseTotal, exchangeRate: existing.exchangeRate,
+            paymentTerms: existing.paymentTerms,
+            terms: existing.terms,
+            notes: existing.notes,
+            appliedPromos: existing.appliedPromos,
+            lineItems: existing.lineItems as Prisma.InputJsonValue,
+            pricingBreakdown: { ...fields(existing.pricingBreakdown), approvalRequestId: null,
+              approvalVersion: null, approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
+            customFields: { ...fields(existing.customFields), deliveryPackage: null, acceptance: null } as Prisma.InputJsonValue,
+            version: 1,
+          },
+        });
+        const pricingLike: CpqPricingResult = {
+          items: Array.isArray(existing.lineItems)
+            ? (existing.lineItems as unknown as CpqPricingResult['items'])
+            : [],
+          subtotal: Number(existing.subtotal),
+          discountTotal: Number(existing.discountAmount),
+          taxTotal: Number(existing.taxAmount),
+          total: Number(existing.total),
+          appliedRules: [],
+          floorPriceWarnings: [],
           approvalRequired: existing.approvalRequired,
-          requiredApprovalLevel: existing.requiredApprovalLevel,
-          priceBookId: existing.priceBookId, marginTotal: existing.marginTotal,
-          baseCurrency: existing.baseCurrency, baseTotal: existing.baseTotal, exchangeRate: existing.exchangeRate,
-          paymentTerms: existing.paymentTerms,
-          terms: existing.terms,
-          notes: existing.notes,
-          appliedPromos: existing.appliedPromos,
-          lineItems: existing.lineItems as Prisma.InputJsonValue,
-          pricingBreakdown: { ...fields(existing.pricingBreakdown), approvalRequestId: null,
-            approvalVersion: null, approvedDecision: null, discountRequestId: null } as Prisma.InputJsonValue,
-          customFields: { ...fields(existing.customFields), deliveryPackage: null, acceptance: null } as Prisma.InputJsonValue,
-          version: 1,
-        },
+          approvalReasons: [],
+        };
+        await persistQuoteArtifacts(tx, tenantId, duplicated, 'quote.duplicated', existing.ownerId, pricingLike);
+        return duplicated;
       });
-      const pricingLike: CpqPricingResult = {
-        items: Array.isArray(existing.lineItems)
-          ? (existing.lineItems as unknown as CpqPricingResult['items'])
-          : [],
-        subtotal: Number(existing.subtotal),
-        discountTotal: Number(existing.discountAmount),
-        taxTotal: Number(existing.taxAmount),
-        total: Number(existing.total),
-        appliedRules: [],
-        floorPriceWarnings: [],
-        approvalRequired: existing.approvalRequired,
-        approvalReasons: [],
-      };
-      await persistQuoteArtifacts(
-        prisma,
-        tenantId,
-        duplicated,
-        'quote.duplicated',
-        existing.ownerId,
-        pricingLike
-      );
-      return duplicated;
     },
 
     async voidQuote(
@@ -850,7 +835,7 @@ export function createQuotesService(
       assertInStatus(existing, ['DRAFT', 'SENT', 'VIEWED'], 'void');
 
       const now = new Date();
-      const updated = await prisma.quote.update({
+      return transitionWithRevision(prisma, tenantId, 'quote.voided', {
         where: { id, tenantId, version: existing.version, status: existing.status },
         data: {
           status: 'VOID',
@@ -861,9 +846,6 @@ export function createQuotesService(
           version: { increment: 1 },
         },
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.voided');
-
-      return updated;
     },
 
     /**
@@ -880,7 +862,7 @@ export function createQuotesService(
       const existing = await loadOrThrow(tenantId, id);
       if (existing.archivedAt) return existing;
       const now = new Date();
-      const updated = await prisma.quote.update({
+      return transitionWithRevision(prisma, tenantId, 'quote.superseded', {
         where: { id, tenantId, version: existing.version },
         data: {
           status: 'SUPERSEDED',
@@ -889,8 +871,6 @@ export function createQuotesService(
           version: { increment: 1 },
         },
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.superseded');
-      return updated;
     },
 
     /**
@@ -934,7 +914,7 @@ export function createQuotesService(
       if (!existing.archivedAt) {
         throw new BusinessRuleError('Only archived quotes can be restored');
       }
-      const updated = await prisma.quote.update({
+      return transitionWithRevision(prisma, tenantId, 'quote.restored', {
         where: { id, tenantId, version: existing.version },
         data: {
           status: 'DRAFT',
@@ -952,8 +932,6 @@ export function createQuotesService(
           version: { increment: 1 },
         },
       });
-      await persistQuoteArtifacts(prisma, tenantId, updated, 'quote.restored');
-      return updated;
     },
   };
 }

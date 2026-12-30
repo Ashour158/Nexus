@@ -359,6 +359,9 @@ $(printf '%s' "$out" | head -20)"
     return
   fi
   ok "compose config renders"
+  # shellcheck source=scripts/prod/crm-capacity.sh
+  . "$HERE/crm-capacity.sh"
+  crm_capacity || mark_fail "CRM capacity check failed. Verify the rendered CPU limit and available Docker CPUs."
 
   # compose only warns on unset variables; for the ones that decide whether the
   # stack can start at all, a warning is a failure.

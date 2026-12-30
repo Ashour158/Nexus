@@ -227,7 +227,7 @@ export NEXUS_TEST_ISOLATION_APP_DATABASE_URL="$APP_URL"
 export NEXUS_TEST_ISOLATION_APP_PASSWORD="$APP_PASSWORD"
 
 say "database: the ticket API as the non-owner role (the per-service wiring gate)"
-(cd tests/tenant-isolation && node "$VITEST" run)
+(cd tests/tenant-isolation && AUTH_TEST_ISOLATION_DATABASE_URL="$AUTH_DB_URL" node "$VITEST" run)
 (cd services/ticket-service && node "$VITEST" run src/__tests__/tenant-isolation.test.ts)
 
 say "post-condition: the SLA sweep actually reads rows and actually writes them"

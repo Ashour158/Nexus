@@ -36,11 +36,12 @@ test('only the paired CRM invocation owns guided import, including service test 
   const guided = 'services/data-service/tests/csv-crm.integration.test.ts';
   const data = 'services/data-service/src/http.test.ts';
   const crm = 'services/crm-service/test/isolation.test.ts';
-  const tracked = [data, crm, guided, 'services/data-service/docs/example.test.ts',
+  const starters = 'services/data-service/tests/crm-starters.integration.test.ts';
+  const tracked = [data, crm, guided, starters, 'services/data-service/docs/example.test.ts',
     'services/crm-service/src/test-helper.ts'];
   assert.deepEqual(expectedFiles('data-service', tracked), [data]);
   assert.deepEqual(expectedFiles('crm-service', tracked), [crm]);
-  assert.deepEqual(expectedFiles('crm-service', tracked, true), [guided]);
+  assert.deepEqual(expectedFiles('crm-service', tracked, true), [guided, starters]);
   assert.throws(() => expectedFiles('data-service', tracked, true), /Only CRM/);
 });
 

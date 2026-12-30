@@ -109,7 +109,7 @@ export interface DealScoringInsights {
   ai?: DealAiPrediction | null;
 }
 
-type DealListResponse = PaginatedResult<Deal> & { openTotals?: Record<string, number> };
+type DealListResponse = PaginatedResult<Deal> & { calendar?: { timeZone: string; workingDays: number[] }; openTotals?: Record<string, number> };
 type TimelineResponse = PaginatedResult<TimelineEvent>;
 
 export interface DealListFilters {
@@ -158,6 +158,7 @@ export function usePipelineDeals(
 export function useDeals(filters: DealListFilters = {}) {
   const normalized: Record<string, unknown> = {
     view: filters.salesSnapshot ? 'salesSnapshot' : undefined,
+    projection: filters.salesSnapshot ? 'dashboard' : undefined,
     page: filters.page ?? 1,
     limit: filters.limit ?? 25,
     pipelineId: filters.pipelineId,

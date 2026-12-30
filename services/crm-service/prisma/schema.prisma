@@ -55,6 +55,7 @@ model Lead {
   assignmentReason String?
   firstTouchDueAt  DateTime?
   priority         String?            @default("medium") // urgent, high, medium, low
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -158,6 +159,7 @@ model Contact {
   tags             String[]
   isActive         Boolean           @default(true)
   dataQualityScore Int?
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -338,6 +340,7 @@ model Account {
   lat              Float?
   lng              Float?
   tags             String[]
+  archiveHeldAt    DateTime?
   deletedAt        DateTime?
   deletedBy        String?
   deletedByName    String?
@@ -393,7 +396,7 @@ model Deal {
   tenantId          String
   ownerId           String
   accountId         String
-  account           Account           @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account           Account           @relation(fields: [accountId], references: [id], onDelete: Restrict)
   pipelineId        String
   pipeline          Pipeline          @relation(fields: [pipelineId], references: [id])
   stageId           String
@@ -420,6 +423,7 @@ model Deal {
   /// Set by internal workspace provisioner only. User-editable tags are not evidence.
   isWorkspaceSample Boolean @default(false)
   version           Int               @default(1)
+  archiveHeldAt    DateTime?
   deletedAt         DateTime?
   deletedBy         String?
   deletedByName     String?
@@ -794,6 +798,7 @@ model PendingChange {
   module          String
   recordId        String
   submittedById   String
+  baseRevision    DateTime?
   changes         Json
   status          ReviewStatus @default(PENDING)
   reviewerComment String?
@@ -1647,4 +1652,27 @@ model DealWeeklySnapshot {
 
   @@id([tenantId, dealId, weekStart])
   @@index([tenantId, weekStart])
+}
+
+model DeskReceipt {
+  contactId String?
+  id        String @id @default(cuid())
+  tenantId  String
+  pairId    String
+  epoch     Int
+  kind      String
+  intentId  String
+  actorId   String
+  accountId String
+  digest    String
+  status    String
+  remoteId  String?
+  reason    String?
+  dealId    String?
+  reviewer  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, pairId, epoch, kind, intentId])
+  @@index([tenantId, accountId, kind, status])
 }

@@ -1,5 +1,7 @@
 'use client';
 
+import { AccountSaveFeedback } from './account-save-feedback';
+
 import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useTerm } from '@/hooks/use-terms';
 import dynamic from 'next/dynamic';
@@ -9,6 +11,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Building2, List, Map as MapIcon, Search, ShieldCheck, TrendingUp, Users } from 'lucide-react';
 import type { Account } from '@nexus/shared-types';
 import { useRouter } from 'next/navigation';
+import { industries as standardIndustries } from '@/lib/profile-options';
 import { formatCurrency, formatDate } from '@/lib/format';
 
 const AccountMapView = dynamic(() => import('./map-view'), { ssr: false, loading: () => <div className="p-10 text-center text-sm text-on-surface-variant">Loading map…</div> });
@@ -112,6 +115,7 @@ export default function AccountsPage(): ReactElement {
   ]);
 
   const { data, isLoading, isError, error } = useAccounts({
+    portfolio: true,
     search: search || undefined,
     industry: industry || undefined,
     tier: tier || undefined,
@@ -131,19 +135,12 @@ export default function AccountsPage(): ReactElement {
     return m;
   }, [users.data]);
 
-  const industries = useMemo(() => {
-    const set = new Set<string>();
-    for (const a of accounts) if (a.industry) set.add(a.industry);
-    return Array.from(set).sort();
-  }, [accounts]);
-
-  const accountStats = useMemo(() => {
-    const totalArr = accounts.reduce((sum, account) => sum + Number(account.annualRevenue ?? 0), 0);
-    const strategic = accounts.filter((account) => account.tier === 'STRATEGIC').length;
-    const activeCount = accounts.filter((account) => account.status === 'ACTIVE').length;
-    const atRisk = accounts.filter((account) => account.status === 'AT_RISK').length;
-    return { totalArr, strategic, activeCount, atRisk };
-  }, [accounts]);
+  const accountStats = data?.portfolio;
+  const industries = accountStats?.industries ?? [];
+  const revenue = accountStats?.revenue;
+  const revenueLabel = revenue?.map(r => formatCurrency(r.amount, r.currency)).join(' · ') || '—';
+  const industryOptions = [{ label: 'Unspecified', value: '' }, ...standardIndustries,
+    ...industries.filter(value => !standardIndustries.some(o => o.value === value)).map(value => ({ value, label: value }))];
 
   const canRead = hasPermission('accounts:read');
   const canUpdate = hasPermission('accounts:update');
@@ -177,6 +174,7 @@ export default function AccountsPage(): ReactElement {
 
   return (
     <CRMModuleShell>
+      <AccountSaveFeedback update={updateAccount} />
       <CRMPageHeader
         icon={Building2}
         title={uiLabel(pluralName)}
@@ -206,11 +204,11 @@ export default function AccountsPage(): ReactElement {
           </>
         }
         metrics={
-          isError ? <p role="status">Totals unavailable</p> : <CRMMetricGrid>
-            <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={formatCurrency(accountStats.totalArr, 'USD')} note="Filtered account value" />
-            <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic} note="High-priority accounts" tone="orange" />
-            <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount} note="Accounts in motion" tone="emerald" />
-            <CRMMetricCard icon={Building2} label={uiLabel("At Risk")} value={accountStats.atRisk} note="Need attention" tone="amber" />
+          isError || !accountStats ? <p role="status">{isLoading ? 'Loading totals…' : 'Totals unavailable'}</p> : <CRMMetricGrid>
+            <CRMMetricCard icon={TrendingUp} label={uiLabel("Customer annual revenue")} value={revenueLabel} note={accountStats.missingCurrency ? accountStats.missingCurrency + ' without currency excluded' : 'All matching accounts'} />
+            <CRMMetricCard icon={ShieldCheck} label={uiLabel("Strategic")} value={accountStats.strategic ?? '—'} note="High-priority accounts" tone="orange" />
+            <CRMMetricCard icon={Users} label={uiLabel("Active")} value={accountStats.activeCount ?? '—'} note="Accounts in motion" tone="emerald" />
+            <CRMMetricCard icon={Building2} label={uiLabel("At Risk")} value={accountStats.atRisk ?? '—'} note="Need attention" tone="amber" />
           </CRMMetricGrid>
         }
       />
@@ -363,7 +361,7 @@ export default function AccountsPage(): ReactElement {
             <tbody className="divide-y divide-outline-variant">
               {accounts.map((a) => (
                 <tr
-                  key={a.id}
+                  key={a.id + a.updatedAt}
                   onClick={() => router.push(`/accounts/${a.id}`)}
                   className="cursor-pointer hover:bg-surface-container-low"
                 >
@@ -382,7 +380,7 @@ export default function AccountsPage(): ReactElement {
                   </td>
                   {accountCols.visibleKeys.includes('name') ? (
                     <td className="px-4 py-2 font-medium text-on-surface">
-                      <EditableCell value={a.name} onSave={(v) => updateAccount.mutate({ id: a.id, data: { name: v } })} disabled={!canUpdate}>
+                      <EditableCell value={a.name} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { name: v } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
                         <Link
                           href={`/accounts/${a.id}`}
                           className="inline-flex items-center gap-2.5 font-semibold text-on-surface hover:underline"
@@ -395,9 +393,9 @@ export default function AccountsPage(): ReactElement {
                   ) : null}
                   {accountCols.visibleKeys.includes('industry') ? (
                     <td className="px-4 py-2 text-on-surface-variant">
-                      <EditableCell value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, data: { industry: v || undefined } })} disabled={!canUpdate}>
+                      <EditableSelectCell options={industryOptions} value={a.industry ?? ''} onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { industry: v || null } })} disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}>
                         {a.industry ?? '—'}
-                      </EditableCell>
+                      </EditableSelectCell>
                     </td>
                   ) : null}
                   {accountCols.visibleKeys.includes('arr') ? (
@@ -406,11 +404,11 @@ export default function AccountsPage(): ReactElement {
                         value={a.annualRevenue ? String(a.annualRevenue) : ''}
                         onSave={(v) => {
                           const num = Number(v);
-                          if (!Number.isNaN(num)) updateAccount.mutate({ id: a.id, data: { annualRevenue: num } });
+                          if (!Number.isNaN(num)) updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { annualRevenue: v.trim() ? num : null } });
                         }}
-                        disabled={!canUpdate}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
-                        {a.annualRevenue ? formatCurrency(a.annualRevenue, 'USD') : '—'}
+                        {a.annualRevenue != null && a.currency ? formatCurrency(a.annualRevenue, a.currency) : '—'}
                       </EditableCell>
                     </td>
                   ) : null}
@@ -424,8 +422,8 @@ export default function AccountsPage(): ReactElement {
                           { label: 'Enterprise', value: 'ENTERPRISE' },
                           { label: 'Strategic', value: 'STRATEGIC' },
                         ]}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { tier: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { tier: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         <CRMStatusBadge tone={tierTone(a.tier)}>{a.tier || '—'}</CRMStatusBadge>
                       </EditableSelectCell>}
@@ -436,10 +434,10 @@ export default function AccountsPage(): ReactElement {
                       <EditableSelectCell
                         value={a.ownerId}
                         options={(users.data?.data ?? []).map((u) => ({ label: `${u.firstName} ${u.lastName}`, value: u.id }))}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { ownerId: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { ownerId: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
-                        {ownerMap.get(a.ownerId) ?? a.ownerId.slice(0, 6)}
+                        {ownerMap.get(a.ownerId) ?? 'Unavailable'}
                       </EditableSelectCell>
                     </td>
                   ) : null}
@@ -453,8 +451,8 @@ export default function AccountsPage(): ReactElement {
                           { label: 'At Risk', value: 'AT_RISK' },
                           { label: 'Churned', value: 'CHURNED' },
                         ]}
-                        onSave={(v) => updateAccount.mutate({ id: a.id, data: { status: v } })}
-                        disabled={!canUpdate}
+                        onSave={(v) => updateAccount.mutate({ id: a.id, tenantId: a.tenantId, ifMatch: a.updatedAt, data: { status: v } })}
+                        disabled={!canUpdate || updateAccount.isPending || updateAccount.uncertain}
                       >
                         <CRMStatusBadge tone={statusTone(a.status)}>{a.status || '—'}</CRMStatusBadge>
                       </EditableSelectCell>

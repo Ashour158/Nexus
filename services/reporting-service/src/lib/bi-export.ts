@@ -1,3 +1,5 @@
+import { calculateSeries } from '@nexus/shared-types';
+import type { Measure } from './report-spec.js';
 import * as XLSX from 'xlsx';
 
 /**
@@ -32,7 +34,7 @@ export function isExportFormat(v: unknown): v is ExportFormat {
  */
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
-  const risky = /^[=+\-@\t\r]/.test(s);
+  const risky = /^[\t\r\n]|^[\s\u0000-\u001f]*[=+\-@]/.test(s);
   const body = risky ? `'${s}` : s;
   return `"${body.replace(/"/g, '""')}"`;
 }
@@ -47,7 +49,7 @@ export function toCsv(columns: ExportColumn[], rows: Record<string, unknown>[]):
  * A real .xlsx workbook — not a CSV with an xlsx extension.
  * Numeric/money columns are written as numbers so Excel can sum them.
  */
-export function toXlsx(columns: ExportColumn[], rows: Record<string, unknown>[], sheetName = 'Report'): Buffer {
+export function worksheet(columns: ExportColumn[], rows: Record<string, unknown>[]) {
   const numeric = new Set(columns.filter((c) => c.type === 'number' || c.type === 'money').map((c) => c.key));
   const aoa: unknown[][] = [columns.map((c) => c.label)];
   for (const row of rows) {
@@ -55,17 +57,53 @@ export function toXlsx(columns: ExportColumn[], rows: Record<string, unknown>[],
       columns.map((c) => {
         const v = row[c.key];
         if (v === null || v === undefined) return '';
-        if (numeric.has(c.key)) {
+        if (typeof v === 'string' && !v.trim()) return '';
+        // SheetJS accepts object values as cell descriptors. Never let a
+        // record supply a formula, hyperlink or other workbook metadata.
+        if (v instanceof Date) return v.toISOString();
+        if (typeof v === 'object') return JSON.stringify(v);
+        if (numeric.has(c.key) && typeof v === 'string') {
           const n = Number(v);
-          return Number.isFinite(n) ? n : v;
+          // Excel retains only 15 significant decimal digits.
+          const digits = v.trim().split(/[eE]/)[0]!.replace(/[^0-9]/g, '').replace(/^0+/, '');
+          return Number.isFinite(n) && digits.length <= 15 ? n : v;
         }
-        return v;
+        return typeof v === 'number' && !Number.isFinite(v) ? '' : v;
       })
     );
   }
   const sheet = XLSX.utils.aoa_to_sheet(aoa);
   // Roughly fit columns to their header so the file is readable on open.
   sheet['!cols'] = columns.map((c) => ({ wch: Math.min(Math.max(c.label.length + 2, 10), 40) }));
+  return sheet;
+}
+
+// Match the chart's display order. An absent value must not become a made-up zero.
+function widgetSheet(columns: ExportColumn[], rows: Record<string, unknown>[], measures: Measure[]) {
+  const values = rows.map(row => ({ ...row }));
+  const headers = columns.map(column => {
+    const key = column.key;
+    const calc = measures.find(m => m.alias === key)?.quickCalc;
+    if (!calc) return column;
+    const series = calculateSeries(rows.map(row => row[key]), calc);
+    values.forEach((row, index) => { row[key] = series[index]; });
+    const suffix = { growth: 'growth %', running_total: 'running', percent_of_total: '% of total', rank: 'rank' };
+    return { ...column, label: column.label + ' (' + suffix[calc] + ')', type: 'number' };
+  });
+  return worksheet(headers, values);
+}
+
+export function dashboardWorkbook(widgets: Array<{ title: string; measures: Measure[]; columns: ExportColumn[]; rows: Record<string, unknown>[] }>): Buffer {
+  const book = XLSX.utils.book_new();
+  widgets.forEach(({ title, columns, rows, measures }, index) => {
+    const name = (`${index + 1} ` + title.replace(/[[\]:*?/\\'\x00-\x1f]/g, ' ')).slice(0, 31).trim();
+    XLSX.utils.book_append_sheet(book, widgetSheet(columns, rows, measures), name);
+  });
+  return XLSX.write(book, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
+}
+
+export function toXlsx(columns: ExportColumn[], rows: Record<string, unknown>[], sheetName = 'Report'): Buffer {
+  const sheet = worksheet(columns, rows);
   const book = XLSX.utils.book_new();
   // Excel rejects sheet names over 31 chars or containing []:*?/\
   XLSX.utils.book_append_sheet(book, sheet, sheetName.replace(/[[\]:*?/\\]/g, ' ').slice(0, 31) || 'Report');

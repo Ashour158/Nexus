@@ -50,9 +50,8 @@ export async function registerTerritoryInternalRoutes(
 
       /**
        * B6 assignment resolver (criteria-JSON rules). Given an entity's fields,
-       * return the winning `{ territoryId, ownerId }`. Read-only (no persistence,
-       * no event) so crm-service can call it inline on lead/deal create. tenantId
-       * is taken from the body (preferred) or the `x-tenant-id` header.
+       * return the winning `{ territoryId, ownerId }`. Reserves a rotation slot, without emitting an event, so crm-service can call it inline on lead/deal create. tenantId
+       * must agree with the authenticated request header.
        */
       r.post('/internal/territories/assign', async (req, reply) => {
         if (!verifyServiceToken(req)) {
@@ -62,13 +61,17 @@ export async function registerTerritoryInternalRoutes(
         if (!parsed.success) {
           return reply.code(400).send({ success: false, error: { code: 'BAD_REQUEST', message: 'Invalid body', details: parsed.error.flatten() } });
         }
-        const tenantId = parsed.data.tenantId ?? String(req.headers['x-tenant-id'] ?? '');
-        if (!tenantId) {
-          return reply.code(400).send({ success: false, error: { code: 'MISSING_TENANT', message: 'tenantId (body) or X-Tenant-Id header required', requestId: req.id } });
+        const tenantId = String(req.headers['x-tenant-id'] ?? '');
+        if (!tenantId || (parsed.data.tenantId && parsed.data.tenantId !== tenantId)) {
+          return reply.code(400).send({ success: false, error: { code: 'MISSING_TENANT', message: 'A matching X-Tenant-Id header is required', requestId: req.id } });
         }
-        const result = await runInTenantScope({ tenantId }, () =>
-          territories.assign(tenantId, parsed.data.entityType, parsed.data.fields)
-        );
+        const result = await runInTenantScope({ tenantId }, async () => {
+          const match = await territories.assign(tenantId, parsed.data.entityType, parsed.data.fields);
+          if (!match.territoryId) return match;
+          const territory = await territories.getTerritory(tenantId, match.territoryId);
+          if (!territory?.isActive) return { territoryId:null, ownerId:null };
+          return { ...match, territoryName: territory.name };
+        });
         return reply.send({ success: true, data: result });
       });
     },

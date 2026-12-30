@@ -2,6 +2,9 @@ import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { registerBulkRoutes } from './bulk.routes.js';
 
+const verifyContact = vi.hoisted(() => vi.fn());
+vi.mock('../lib/contact-owner.js', () => ({ verifyContactOwner: verifyContact }));
+
 const owner = vi.hoisted(() => vi.fn());
 vi.mock('../lib/lead-assignee.js', () => ({ eligibleLeadOwner: owner }));
 
@@ -27,6 +30,11 @@ it('accepts contact permissions alone and requires every entity grant for mixed 
     expect((await post('delete', {})).statusCode).toBe(200);
     expect((await post('delete', { entityType: 'deal' })).statusCode).toBe(403);
     expect((await post('reassign', { entityType: 'all', toUserId: 'owner' })).statusCode).toBe(403);
+    expect(handlers.bulkReassign).not.toHaveBeenCalled();
+    expect(verifyContact).not.toHaveBeenCalled();
+    verifyContact.mockRejectedValueOnce(Object.assign(new Error('invalid contact owner'), { statusCode: 422 }));
+    expect((await post('reassign', { toUserId: 'inactive' })).statusCode).toBe(422);
+    expect(verifyContact).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant' }), 'Bearer caller', 'inactive');
     expect(handlers.bulkReassign).not.toHaveBeenCalled();
     permissions.push('deals:update', 'leads:update', 'accounts:update');
     owner.mockResolvedValueOnce(false).mockResolvedValueOnce(true);

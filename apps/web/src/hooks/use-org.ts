@@ -96,12 +96,27 @@ export const orgKeys = {
 // Company
 // ---------------------------------------------------------------------------
 
+export function useReportingCurrency() {
+  const tenant = useAuthStore(s => s.tenantId);
+  const canRead = useAuthStore(s => s.hasPermission('settings:read'));
+  return useQuery({
+    queryKey: ['finance-currencies', tenant],
+    queryFn: () => apiClients.finance.get<Array<{code:string;isActive:boolean;isBase:boolean}>>('/currencies'),
+    select: rows => rows.find(c => c.isActive && c.isBase)?.code ?? null,
+    enabled: !!tenant && canRead,
+    retry: false,
+  });
+}
+
 export function useCompany() {
-  return useQuery<Company | null>({
-    queryKey: orgKeys.company,
+  const tenant = useAuthStore(s => s.tenantId);
+  const reporting = useReportingCurrency();
+  const company = useQuery<Company | null>({
+    queryKey: [...orgKeys.company, tenant],
     queryFn: () => apiClients.auth.get<Company | null>('/company'),
     staleTime: 60_000,
   });
+  return { ...company, reporting };
 }
 
 export function useUpsertCompany() {

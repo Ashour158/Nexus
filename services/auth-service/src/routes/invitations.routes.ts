@@ -15,10 +15,16 @@ const CreateInvitationSchema = z.object({
   firstName: z.string().min(1).max(100).optional(),
   lastName: z.string().min(1).max(100).optional(),
   roleIds: z.array(z.string().min(1)).max(20).optional(),
+  departmentId: z.string().trim().min(1).max(160).optional(),
+  managerId: z.string().trim().min(1).max(160).optional(),
+  levelId: z.string().trim().min(1).max(160).optional(),
+  jobTitle: z.string().trim().min(1).max(128).optional(),
   expiresInDays: z.number().int().min(1).max(30).optional(),
 });
 
 const ListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(1000000).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
   status: z.enum(['PENDING', 'ACCEPTED', 'REVOKED', 'EXPIRED']).optional(),
   email: z.string().email().optional(),
 });
@@ -98,9 +104,9 @@ export async function registerInvitationsRoutes(
           const jwt = request.user as JwtPayload;
           const data = await invitations.listInvitations(jwt.tenantId, {
             status: parsed.data.status as InvitationStatus | undefined,
-            email: parsed.data.email,
+            email: parsed.data.email, page: parsed.data.page, limit: parsed.data.limit,
           });
-          return reply.send({ success: true, data: { invitations: data, total: data.length } });
+          return reply.send({ success: true, data });
         }
       );
 

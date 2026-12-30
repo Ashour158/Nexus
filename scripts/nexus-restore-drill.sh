@@ -50,7 +50,7 @@ finish_container() {
   if [ "${KEEP_SCRATCH:-0}" = "1" ]; then
     docker stop "$name" >/dev/null
   else
-    docker rm -f "$name" >/dev/null
+    docker rm -fv "$name" >/dev/null
   fi
 }
 
@@ -82,7 +82,7 @@ assert_json_equal() {
 
 pg_table_rows_scratch() {
   container=$1; db=$2
-  docker exec "$container" psql -U drill -d "$db" -Atc "
+  docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U drill -d "$db" -Atc "
 with tables as (
   select n.nspname as schema_name, c.relname as table_name
   from pg_class c
@@ -98,13 +98,20 @@ select coalesce(jsonb_agg(jsonb_build_object('table', table_name, 'rows', rows) 
 
 verify_postgres() {
   pg_container="$RUN_ID-postgres"; guard_name "$pg_container"
-  start_container "$pg_container" -e POSTGRES_PASSWORD=drill -e POSTGRES_USER=drill postgres:16-alpine
+  start_container "$pg_container" --network none -e POSTGRES_PASSWORD=drill -e POSTGRES_USER=drill postgres@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
   i=0; ok=0
   until [ "$ok" -ge 3 ]; do
     if docker exec "$pg_container" psql -U drill -d drill -Atc 'select 1' >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
     i=$((i + 1)); [ "$i" -lt 90 ] || die "scratch Postgres did not become ready"
     sleep 1
   done
+  # pg_dump includes policy role names even with --no-privileges. Create
+  # inert principals only in the fresh scratch cluster, never on the source.
+  docker exec -i "$pg_container" psql -X -U drill -d drill -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE nexus_app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_relay NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE nexus_sweeper NOLOGIN NOSUPERUSER NOBYPASSRLS;
+SQL
   expected="$SCRATCH/expected-postgres.json"
   actual="$SCRATCH/actual-postgres.json"
   jq -c '[.postgres.databases[] | {name,table_rows:(.table_rows|sort_by(.table))}] | sort_by(.name)' "$MANIFEST" > "$expected"
@@ -121,9 +128,10 @@ verify_postgres() {
     [ "$actual_sha" = "$sha" ] || die "Postgres dump sha mismatch for $db"
     scratch_db="${RUN_ID}_${db}"; guard_name "$scratch_db"
     docker exec "$pg_container" createdb -U drill "$scratch_db"
-    docker exec -i "$pg_container" pg_restore \
+    docker exec -i "$pg_container" pg_restore --exit-on-error \
       -U drill --no-owner --no-privileges -d "$scratch_db" < "$dump"
-    rows=$(pg_table_rows_scratch "$pg_container" "$scratch_db" | jq -c 'sort_by(.table)')
+    raw_rows=$(pg_table_rows_scratch "$pg_container" "$scratch_db") || die "cannot inspect restored tables for $db"
+    rows=$(printf '%s\n' "$raw_rows" | jq -ce 'select(type == "array") | sort_by(.table)') || die "invalid table counts for $db"
     [ "$first" = 1 ] || printf ',' >> "$actual"; first=0
     jq -nc --arg name "$db" --argjson rows "$rows" '{name:$name,table_rows:$rows}' >> "$actual"
   done
@@ -160,7 +168,7 @@ ch_checksum_scratch() {
 
 verify_clickhouse() {
   ch_container="$RUN_ID-clickhouse"; guard_name "$ch_container"
-  start_container "$ch_container" clickhouse/clickhouse-server:24.3-alpine
+  start_container "$ch_container" --network none clickhouse/clickhouse-server@sha256:85b97f63dcfff47790d26bb5d5801637aaddb2b93e5e9aee27a686c2fb2b9916
   i=0; until docker exec "$ch_container" clickhouse-client --query "SELECT 1" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 90 ] || die "scratch ClickHouse did not become ready"; sleep 1; done
   expected="$SCRATCH/expected-clickhouse.json"
   actual="$SCRATCH/actual-clickhouse.json"
@@ -204,7 +212,7 @@ verify_meilisearch() {
   dump="$SCRATCH/meilisearch/meilisearch.dump"
   [ -s "$dump" ] || die "Meilisearch dump missing"
   [ "$(sha256sum "$dump" | awk '{print $1}')" = "$(jq -r '.meilisearch.sha256' "$MANIFEST")" ] || die "Meilisearch dump sha mismatch"
-  start_container "$meili_container" -v "$SCRATCH/meilisearch:/dumps:ro" getmeili/meilisearch:v1.8 \
+  start_container "$meili_container" --network none -v "$SCRATCH/meilisearch:/dumps:ro" getmeili/meilisearch@sha256:bbdb723dbf83ae431ad5c10bf4970a517ca1fce1dcda9bdb99691576e963a6e5 \
     meilisearch --master-key drill --import-dump /dumps/meilisearch.dump
   i=0
   until docker exec "$meili_container" /bin/sh -c 'wget -qO- --header="Authorization: Bearer drill" http://127.0.0.1:7700/health >/dev/null 2>&1'; do
@@ -223,7 +231,7 @@ verify_minio() {
   user=${RESTORE_DRILL_MINIO_USER:-drill}
   pass=${RESTORE_DRILL_MINIO_PASSWORD:-drill-password-change-me}
   port=${RESTORE_DRILL_MINIO_PORT:-19000}
-  start_container "$minio_container" -e "MINIO_ROOT_USER=$user" -e "MINIO_ROOT_PASSWORD=$pass" -p "127.0.0.1:$port:9000" minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+  start_container "$minio_container" -e "MINIO_ROOT_USER=$user" -e "MINIO_ROOT_PASSWORD=$pass" -p "127.0.0.1:$port:9000" pgsty/silo@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293 server /data
   alias_name=nexus_drill_minio
   export "MC_HOST_${alias_name}=http://$(urlencode "$user"):$(urlencode "$pass")@127.0.0.1:$port"
   i=0; until mc ls "$alias_name" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || die "scratch MinIO did not become ready"; sleep 1; done
@@ -288,7 +296,7 @@ cleanup() {
   if [ "${KEEP_SCRATCH:-0}" = "1" ]; then
     docker stop "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
   else
-    docker rm -f "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
+    docker rm -fv "$RUN_ID-postgres" "$RUN_ID-clickhouse" "$RUN_ID-meili" "$RUN_ID-minio" >/dev/null 2>&1 || true
     safe_rm_tree "$SCRATCH" "$SCRATCH_ROOT"
   fi
 }
@@ -302,7 +310,15 @@ validate_archive "$SCRATCH/backup.tar"
 tar --no-same-owner --no-same-permissions -xf "$SCRATCH/backup.tar" -C "$SCRATCH"
 MANIFEST="$SCRATCH/manifest.json"
 [ -f "$MANIFEST" ] || die "manifest.json missing from artifact"
-jq -e '.complete == true' "$MANIFEST" >/dev/null || die "manifest.complete is not true"
+jq -e '
+  .complete == true and
+  (.postgres.databases | type == "array" and length > 0 and
+    all(.[]; (.name | type == "string" and length > 0) and (.table_rows | type == "array")) and
+    (map(.name) | unique | length) == length) and
+  (.clickhouse.tables | type == "array") and
+  (.meilisearch.indexes | type == "array") and
+  (.minio.buckets | type == "array")
+' "$MANIFEST" >/dev/null || die "incomplete backup manifest or invalid store inventory"
 captured=$(jq -r '.captured_at_utc' "$MANIFEST")
 backup_epoch=$(date -u -d "$captured" +%s 2>/dev/null) || die "invalid manifest captured_at_utc"
 [ "$backup_epoch" -le "$start_epoch" ] || die "manifest captured_at_utc is in the future"

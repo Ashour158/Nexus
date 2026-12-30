@@ -1,4 +1,5 @@
 'use client';
+import { DownloadDocument } from '@/components/documents/DownloadDocument';
 
 import { DeleteDocument } from '@/components/documents/DeleteDocument';
 
@@ -38,7 +39,7 @@ function Detail({id}:{id:string}) {
       <dt>Uploaded by</dt><dd>{uploader ? [uploader.firstName,uploader.lastName].join(' ') : 'Name unavailable'}</dd>
       <dt>Linked record</dt><dd>{route?<Link className="underline" href={'/'+route+'/'+encodeURIComponent(file.entityId)}>Open {file.entityType.toLowerCase()}</Link>:'Unavailable'}</dd>
     </dl>
-    <a className="inline-block rounded bg-primary px-4 py-2 text-on-primary" download href={'/bff/storage/files/'+encodeURIComponent(file.id)+'/content'}>Download</a>
+    <DownloadDocument className="inline-block rounded bg-primary px-4 py-2 text-on-primary" id={file.id} filename={file.filename} label="Download"/>
     <DeleteDocument file={file} detail/>
   </section>;
 }

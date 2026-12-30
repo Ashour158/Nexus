@@ -1,3 +1,5 @@
+import { RecordDealPatch } from '../lib/record-patch.js';
+import { checkLegacyRenewal, renewalDealSchema } from '../lib/desk-renewal.js';
 import { ratesService } from '../lib/currency.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
 import { requireEditableInput } from '../lib/write-guards.js';
@@ -7,6 +9,9 @@ import { z } from 'zod';
 import type { JwtPayload } from '@nexus/shared-types';
 import {
   PERMISSIONS,
+  salesCalendar,
+  isTenantScopedClient,
+  resolveRecordScope,
   checkPermission,
   requirePermission,
   ValidationError,
@@ -14,14 +19,12 @@ import {
 import type { NexusProducer } from '@nexus/kafka';
 import {
   AddDealContactSchema,
-  CreateDealSchema,
   DealListQuerySchema,
   IdParamSchema,
   MarkDealLostSchema,
   MeddicicDataSchema,
   MoveDealStageSchema,
   PaginationSchema,
-  UpdateDealSchema,
 } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -36,10 +39,10 @@ import { getReadBlockedFields } from '../lib/write-guards.js';
 import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { uploadToStorage } from '../lib/storage.js';
 import { createSalesRecordsUseCase } from '../use-cases/sales-records.use-case.js';
-import { buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
+import { type CrmReadAccessContext, buildReadAccessContext, resolveSubordinateIds } from '../lib/access-context.js';
 import { interceptForReview } from '../lib/review-process.js';
 import { guardRecordWrite, partitionWritableRecords } from '../lib/record-write-guard.js';
-import { canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
+import { type AccessibleRecord, canAccessRecord, filterReadableRecords } from '../lib/sharing.js';
 import { resolveAssignee } from '../lib/assignment.js';
 import { withIdempotency } from '../lib/idempotency.js';
 import type { EngineContext } from '@nexus/domain-core';
@@ -95,91 +98,119 @@ export async function registerDealsRoutes(
   producer: NexusProducer
 ): Promise<void> {
   const deals = createDealsService(prisma, producer);
+  // A scoped Prisma delegate starts a transaction and installs RLS for every
+  // operation. Group the ownership, FLS, rows and sharing reads into a single
+  // binding for seller snapshots. Resolve remote hierarchy outside the pool.
+  async function readPortfolio<T extends AccessibleRecord>(
+    module: 'deal' | 'account',
+    jwt: JwtPayload,
+    authorization: string | undefined,
+    fetchRows: (db: CrmPrisma, access: CrmReadAccessContext, blocked: Set<string>) => Promise<T[]>,
+    inheritedTeam?: ReadonlySet<string>,
+    singleBatch = true,
+  ) {
+    const own = resolveRecordScope(jwt.permissions ?? [], module + 's:read') === 'own';
+    const read = async (db: CrmPrisma) => {
+      const access = await buildReadAccessContext(jwt, module, authorization, db);
+      const blocked = await getReadBlockedFields(db, jwt.tenantId, module, access.roles);
+      const candidates = await fetchRows(db, access, blocked);
+      const team = access.teamIds ?? inheritedTeam;
+      const needsTeam = !team && candidates.some(row => row.ownerId && row.ownerId !== jwt.sub);
+      if (!needsTeam && candidates.length <= 5000) {
+        const rows = await filterReadableRecords(db, jwt.tenantId, jwt, module, candidates, team);
+        return { rows, blocked, team, filtered: true, needsTeam };
+      }
+      return { rows: candidates, blocked, team, filtered: false, needsTeam };
+    };
+    // Only the own scope cannot make an auth-service call during ownership
+    // resolution. A manual share of a colleague's record takes the path below.
+    const result = own && singleBatch && isTenantScopedClient(prisma)
+      ? await prisma.$transaction(tx => read(tx as unknown as CrmPrisma))
+      : await read(prisma);
+    if (result.filtered) return result;
+    const team = result.needsTeam ? await resolveSubordinateIds(jwt, authorization) : result.team;
+    const rows: T[] = [];
+    for (let i = 0; i < result.rows.length; i += 5000) {
+      rows.push(...await filterReadableRecords(prisma, jwt.tenantId, jwt, module,
+        result.rows.slice(i, i + 5000), team));
+    }
+    return { rows, blocked: result.blocked, team };
+  }
+
   async function salesSnapshot(
     jwt: JwtPayload,
-    access: Awaited<ReturnType<typeof buildReadAccessContext>>,
     authorization?: string,
     reportOnly = false,
-    inspectionWeeks?: number
+    inspectionWeeks?: number,
+    dashboard = false
   ) {
     // One consistent snapshot of the deal rows. The register's offset scan used
     // to recount and hydrate every page, including unrelated notes and JSON.
     // Keep the same tenant, ownership and sharing rules as the register.
-    const candidates = await prisma.deal.findMany({
-      where: {
-        tenantId: jwt.tenantId, deletedAt: null, status: { not: 'DORMANT' },
-        isWorkspaceSample: false, AND: [access.ownershipWhere],
-      },
-      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-      select: {
-        id: true, name: true, pipelineId: true, stageId: true, ownerId: true, territoryId: true,
-        currency: true, amount: true, status: true, probability: true,
-        actualCloseDate: true, expectedCloseDate: true, createdAt: true, accountId: true,
-        updatedAt: true, stageEnteredAt: true, forecastCategory: true,
-        // Reports need neither the AI explanation JSON nor the dashboard controls.
-        ...(!reportOnly && !inspectionWeeks && {
-          version: true, contractEndDate: true, isRenewal: true,
-          aiInsights: true, aiScoredAt: true, aiWinProbability: true,
-        }),
-      },
-    });
-    const [subordinates, blocked] = await Promise.all([
-      access.teamIds ?? resolveSubordinateIds(jwt, authorization),
-      getReadBlockedFields(prisma, jwt.tenantId, 'deal', access.roles),
-    ]);
+    const { rows: visible, blocked, team: subordinates } = await readPortfolio(
+      'deal', jwt, authorization, (db, access) => db.deal.findMany({
+        where: {
+          tenantId: jwt.tenantId, deletedAt: null, status: { not: 'DORMANT' },
+          isWorkspaceSample: false, AND: [access.ownershipWhere],
+        },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true, name: true, pipelineId: true, stageId: true, ownerId: true, territoryId: true,
+          currency: true, amount: true, status: true, probability: true,
+          actualCloseDate: true, expectedCloseDate: true, createdAt: true, accountId: true,
+          updatedAt: true, stageEnteredAt: true, forecastCategory: true,
+          // Reports need neither the AI explanation JSON nor the dashboard controls.
+          ...(!reportOnly && !inspectionWeeks && {
+            version: true, contractEndDate: true, isRenewal: true,
+            aiInsights: true, aiScoredAt: true, aiWinProbability: true,
+          }),
+        },
+      }));
     const rows: Record<string, unknown>[] = [];
     const totals = new Map<string, Prisma.Decimal>();
-    // Bound the sharing query's IN clause independently of portfolio size.
-    for (let start = 0; start < candidates.length; start += 5000) {
-      const visible = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'deal',
-        candidates.slice(start, start + 5000), subordinates);
-      for (const candidate of visible) {
-        // Sharing requires the original owner and territory. Only the masked
-        // projection may contribute money or scores to the result.
-        const row: Record<string, unknown> = candidate;
-        for (const key of blocked) delete row[key];
-        const currency = String(row.currency ?? '');
-        if (row.status === 'OPEN' && currency && row.amount != null) {
-          totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(String(row.amount)));
-        }
-        const insights = row.aiInsights;
-        delete row.territoryId;
-        delete row.aiInsights;
-        if (typeof row.aiWinProbability === 'number' && row.aiScoredAt &&
-            insights && typeof insights === 'object' && 'lowData' in insights && insights.lowData === false) {
-          row.aiLowData = false;
-        } else {
-          delete row.aiWinProbability;
-          delete row.aiScoredAt;
-        }
-        rows.push(row);
+    for (const candidate of visible) {
+      // Sharing requires the original owner and territory. Only the masked
+      // projection may contribute money or scores to the result.
+      const row: Record<string, unknown> = candidate;
+      for (const key of blocked) delete row[key];
+      const currency = String(row.currency ?? '');
+      if (row.status === 'OPEN' && currency && row.amount != null) {
+        totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(String(row.amount)));
       }
+      const insights = row.aiInsights;
+      delete row.territoryId;
+      delete row.aiInsights;
+      if (typeof row.aiWinProbability === 'number' && row.aiScoredAt &&
+          insights && typeof insights === 'object' && 'lowData' in insights && insights.lowData === false) {
+        row.aiLowData = false;
+      } else {
+        delete row.aiWinProbability;
+        delete row.aiScoredAt;
+      }
+      rows.push(row);
     }
     // A readable deal alone is not a grant to disclose its customer. Resolve
     // only the surviving foreign keys, in bounded batches, under account rules.
-    if (reportOnly && rows.length && checkPermission(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) &&
+    if ((reportOnly || dashboard) && rows.some(row => typeof row.accountId === 'string') &&
+        checkPermission(jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.READ) &&
         !blocked.has('accountId') && !blocked.has('accountName') && !blocked.has('account')) {
-      const [accounts, hidden] = await Promise.all([
-        buildReadAccessContext(jwt, 'account', authorization, prisma),
-        getReadBlockedFields(prisma, jwt.tenantId, 'account', access.roles),
-      ]);
-      if (!hidden.has('name')) {
-        const ids = [...new Set(rows.flatMap(row => typeof row.accountId === 'string' ? [row.accountId] : []))];
-        const names = new Map<string, string>();
+      const ids = [...new Set(rows.flatMap(row => typeof row.accountId === 'string' ? [row.accountId] : []))];
+      const accounts = await readPortfolio('account', jwt, authorization, async (db, access, hidden) => {
+        const matches: { id: string; ownerId: string; name: string; territoryId: string | null }[] = [];
+        if (hidden.has('name')) return matches;
         for (let start = 0; start < ids.length; start += 5000) {
-          const matches = await prisma.account.findMany({
+          matches.push(...await db.account.findMany({
             where: { tenantId: jwt.tenantId, deletedAt: null, id: { in: ids.slice(start, start + 5000) },
-              AND: [accounts.ownershipWhere] },
+              AND: [access.ownershipWhere] },
             select: { id: true, name: true, ownerId: true, territoryId: true },
-          });
-          const readable = await filterReadableRecords(prisma, jwt.tenantId, jwt, 'account', matches,
-            accounts.teamIds ?? subordinates);
-          for (const account of readable) names.set(account.id, account.name);
+          }));
         }
-        for (const row of rows) {
-          const name = typeof row.accountId === 'string' && names.get(row.accountId);
-          if (name) row.accountName = name;
-        }
+        return matches;
+      }, subordinates, ids.length <= 5000);
+      const names = new Map(accounts.rows.map(account => [account.id, account.name]));
+      for (const row of rows) {
+        const name = typeof row.accountId === 'string' && names.get(row.accountId);
+        if (name) row.accountName = name;
       }
     }
     if (reportOnly && rows.length) {
@@ -322,8 +353,7 @@ export async function registerDealsRoutes(
           const jwt = request.user as JwtPayload;
           const tenantId = jwt.tenantId;
           const now = new Date();
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
-          const snapshot = await salesSnapshot(jwt, access, request.headers.authorization);
+          const snapshot = await salesSnapshot(jwt, request.headers.authorization);
           const requested = (request.query as { currency?: string }).currency;
           const currencies = [...new Set(snapshot.rows.map(row => String(row.currency ?? '')).filter(c => /^[A-Z]{3}$/.test(c)))].sort();
           if (requested && !currencies.includes(requested)) {
@@ -445,21 +475,24 @@ export async function registerDealsRoutes(
           // cannot read is the same leak as the tab, expressed as a list.
           const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', q.accountId]], request.headers.authorization);
           if (denied) return reply.code(denied.status).send(denied.body);
-          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           // Complete dashboard source. Reuse ownership, field masking and sharing
           // from the normal register before including any record in an aggregate.
           const snapshotQuery = request.query as { view?: string; projection?: string; weeks?: string };
+          const { timeZone, workingDays } = salesCalendar(jwt.tenantId);
+          const calendar = { timeZone, workingDays };
           if (snapshotQuery.view === 'salesSnapshot') {
-            const snapshot = await salesSnapshot(jwt, access, request.headers.authorization,
+            const snapshot = await salesSnapshot(jwt, request.headers.authorization,
               snapshotQuery.projection === 'report',
               snapshotQuery.projection === 'inspection'
-                ? (snapshotQuery.weeks === '4' ? 4 : 1) : undefined);
+                ? (snapshotQuery.weeks === '4' ? 4 : 1) : undefined,
+              snapshotQuery.projection === 'dashboard');
             const { rows, totals } = snapshot;
             return reply.send({ success: true, data: {
-              data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
+              calendar, data: rows, total: rows.length, page: 1, limit: rows.length, totalPages: 1,
               hasNextPage: false, hasPrevPage: false, openTotals: Object.fromEntries([...totals].map(([key, value]) => [key, value.toNumber()])),
             } });
           }
+          const access = await buildReadAccessContext(jwt, 'deal', request.headers.authorization, prisma);
           const result = await deals.listDeals(jwt.tenantId, {
             ...(q.forecastPeriod ? { forecastWindow: resolveForecastWindow(q.forecastPeriod) } : {}),
             pipelineId: q.pipelineId,
@@ -488,7 +521,7 @@ export async function registerDealsRoutes(
             result.data as unknown as Record<string, unknown>[],
             access.teamIds ?? await resolveSubordinateIds(jwt, request.headers.authorization)
           );
-          return reply.send({ success: true, data: { ...result, data: filtered } });
+          return reply.send({ success: true, data: { ...result, calendar, data: filtered } });
         }
       );
 
@@ -497,11 +530,12 @@ export async function registerDealsRoutes(
         '/deals',
         { preHandler: requirePermission(PERMISSIONS.DEALS.CREATE) },
         async (request, reply) => {
-          const parsed = CreateDealSchema.safeParse(request.body);
+          const parsed = renewalDealSchema.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          await checkLegacyRenewal(prisma, request, parsed.data.accountId, parsed.data.ownerId);
           await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], request.body);
           // Assignment Rules (opt-in): when the caller did NOT explicitly supply
           // an ownerId and an active rule assigns one, auto-assign. An explicitly
@@ -1041,7 +1075,7 @@ export async function registerDealsRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateDealSchema.safeParse(request.body);
+          const parsed = RecordDealPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
@@ -1062,6 +1096,7 @@ export async function registerDealsRoutes(
           // Maker-checker: if a review process gates any edited field, divert the
           // whole change into a PendingChange and return 202 instead of writing.
           const review = await interceptForReview(prisma, {
+            ifMatch: request.headers['if-match'],
             tenantId: jwt.tenantId,
             module: 'deal',
             recordId: id,
@@ -1137,7 +1172,7 @@ export async function registerDealsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'deal', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

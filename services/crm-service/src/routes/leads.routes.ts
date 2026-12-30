@@ -1,3 +1,4 @@
+import { parentSharingRefusal } from '../lib/record-sharing-guard.js';
 import { requireEditableInput } from '../lib/write-guards.js';
 import { RecordLeadPatch } from '../lib/record-patch.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
@@ -210,13 +211,34 @@ export async function registerLeadsRoutes(
           await requireEditableInput(prisma, jwt.tenantId, 'lead', jwt.roles ?? [], request.body);
           const input = request.body as Record<string,unknown> | undefined;
           const parsed = CreateLeadSchema.extend({
+            ownerId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/),
             assignmentMode: z.enum(['auto','manual']).optional(),
           }).safeParse(input?.assignmentMode === 'auto' ? { ...input, ownerId: jwt.sub } : input);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const force = (request.query as Record<string, string>)?.force === 'true';
+          const linked = parsed.data.customFields?.linkedAccountId;
+          if (linked === undefined && parsed.data.customFields?.customerKind === 'ORGANIZATION') {
+            throw new ValidationError('Select or create a business account.');
+          }
+          if (linked !== undefined) {
+            if (typeof linked !== 'string' || !IdParamSchema.shape.id.safeParse(linked).success ||
+              parsed.data.customFields.customerKind !== 'ORGANIZATION') throw new ValidationError('Choose a valid business account.');
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', linked]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
+            const parent = await prisma.account.findFirst({
+              where:{id:linked,tenantId:jwt.tenantId,deletedAt:null,status:{not:'INACTIVE'},accountKind:'ORGANIZATION'},select:{name:true},
+            });
+            if (!parent) throw new ValidationError('Choose a current business account.');
+            parsed.data.company = parent.name;
+          }
           const createData: Record<string, unknown> = { ...parsed.data, assignedBy: jwt.sub };
+          if (parsed.data.assignmentMode === 'auto') {
+            // Verify only the matched owner against Auth. Never persist the bearer.
+            createData.verifyTerritoryOwner = (id: string) =>
+              eligibleLeadOwner(id, '', request.headers.authorization);
+          }
           if (parsed.data.assignmentMode !== 'auto' && !(await eligibleLeadOwner(parsed.data.ownerId, jwt.sub, request.headers.authorization))) {
             throw new ValidationError('Cannot verify that owner. Choose an active workspace member or retry.');
           }
@@ -478,6 +500,10 @@ export async function registerLeadsRoutes(
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }
+          if (parsed.data.accountId) {
+            const denied = await parentSharingRefusal(prisma, jwt, request.id, [['account', parsed.data.accountId]], request.headers.authorization);
+            if (denied) return reply.code(denied.status).send(denied.body);
+          }
           if (parsed.data.createDeal && parsed.data.dealAmount !== undefined) {
             await requireEditableInput(prisma, jwt.tenantId, 'deal', jwt.roles ?? [], { amount: parsed.data.dealAmount });
           }
@@ -658,7 +684,7 @@ export async function registerLeadsRoutes(
           const { id } = IdParamSchema.parse(request.params);
           const jwt = request.user as JwtPayload;
           // Data-governance guard (opt-in): record lock (423) → sharing write (403).
-          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization);
+          const guard = await guardRecordWrite(prisma, jwt, 'lead', id, request.headers.authorization, 'archived');
           if (!guard.ok) {
             return reply.code(guard.status).send({ success: false, error: { code: guard.code, message: guard.message, requestId: request.id } });
           }

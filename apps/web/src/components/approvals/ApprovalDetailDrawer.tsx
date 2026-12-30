@@ -20,7 +20,8 @@ import {
   type ApprovalStep,
   type StepStatus,
 } from '@/hooks/use-approvals';
-import { useAccount } from '@/hooks/use-accounts';
+import { useCustomerLabels } from '@/hooks/use-customer-labels';
+import { useWorkspaceLabel } from '@/components/layout/navigation-locale';
 import { useUsers } from '@/hooks/use-users';
 import { useAuthStore } from '@/stores/auth.store';
 import { cn } from '@/lib/cn';
@@ -58,6 +59,7 @@ interface Props {
 }
 
 export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmin }: Props) {
+  const label = useWorkspaceLabel();
   const directory = useUsers({ isActive: true }).data?.data ?? [];
   const hasPermission = useAuthStore(s => s.hasPermission);
   const person = (id: string) => {
@@ -83,11 +85,13 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
   }, [onClose]);
 
   const request = detail.data;
-  const account = useAccount(!request?.data?.customerName && typeof request?.data?.accountId === 'string' && hasPermission('accounts:read') ? request.data.accountId : '');
+  const accountId = !request?.data?.customerName && typeof request?.data?.accountId === 'string' ? request.data.accountId : '';
+  const accounts = useCustomerLabels('accounts', [accountId]);
+  const accountName = accounts.label(accountId);
   const eligible = useUsers({ isActive: true, forApproval: hasPermission('approvals:delegate') }).data?.data ?? [];
   const steps = request?.steps ?? [];
   const missingReview = Boolean(request?.data?.quoteVersion && ['quote', 'quote.discount_request'].includes(request.module) &&
-    ((!request.data.customerName && !account.data?.name) || !Array.isArray(request.data.reviewLines) ||
+    ((!request.data.customerName && !accountName) || !Array.isArray(request.data.reviewLines) ||
       !request.data.reviewLines.length || (request.data.taxAmount == null && request.data.currentTaxAmount == null)));
   const acting = approve.isPending || reject.isPending || delegate.isPending || cancel.isPending;
 
@@ -186,7 +190,9 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                 <Meta label="Status" value={request.status} />
                 <Meta label="Current level" value={String(request.currentStep + 1)} />
                 <Meta label="Requested by" value={person(request.requestedBy)} />
-                {!request.data?.customerName && Boolean(request.data?.accountId) && <Meta label="Customer" value={account.data?.name ?? 'Unavailable in your scope'} />}
+                {accountId && (accounts.failed
+                  ? <button type="button" onClick={() => void accounts.retry()}>{label('Retry customer name')}</button>
+                  : <Meta label={label('Customer')} value={accountName ?? (accounts.pending ? label('Loading…') : label('Unavailable in your scope'))} />)}
                 {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: request.module === 'quote.discount_request' ? 'Requested net before tax' : 'Amount', currency: 'Currency',
                   subtotal: 'Subtotal', taxAmount: 'Tax', currentTaxAmount: 'Current tax before requested discount', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
                   marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {

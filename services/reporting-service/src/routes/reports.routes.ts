@@ -1,4 +1,5 @@
-import type { Actor } from '../lib/report-audience.js';
+import { isValidCron } from '../lib/schedule-runner.js';
+import { verifiedRecipients,type Actor } from '../lib/report-audience.js';
 import { readSalesPerformance } from '../lib/sales-performance.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -16,9 +17,9 @@ const ReportBody = z.object({
   isShared: z.boolean().optional(),
 });
 const ScheduleBody = z.object({
-  cron: z.string().min(1),
+  cron: z.string().refine(isValidCron),
   format: z.enum(['xlsx', 'csv']).default('xlsx'),
-  recipients: z.array(z.string().email()).min(1),
+  recipients: z.array(z.string().trim().email()).min(1).max(100),
 });
 const Id = z.object({ id: z.string().min(1) });
 
@@ -36,7 +37,7 @@ export async function registerReportsRoutes(
   app.get('/api/v1/report-definitions', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const query = z.object({ category: z.string().optional() }).parse(request.query);
-    return reply.send({ success: true, data: await reports.listCustomReports(tenantId, query.category) });
+    return reply.send({ success: true, data: await reports.listCustomReports(tenantId, (request as unknown as {user:Actor}).user.sub,query.category) });
   });
 
   app.post('/api/v1/report-definitions', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
@@ -49,7 +50,7 @@ export async function registerReportsRoutes(
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
     const data = await reports.getReport(tenantId, id);
-    if (!data) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
+    if (!data || (!data.isShared && data.ownerId !== (request as unknown as {user:Actor}).user.sub)) return reply.code(404).send({ success: false, error: { code: 'NOT_FOUND', message: 'Report not found', requestId: request.id } });
     return reply.send({ success: true, data });
   });
 
@@ -57,7 +58,8 @@ export async function registerReportsRoutes(
     const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const existing = await reports.getReport(user.tenantId, id);
-    const data = await reports.deleteReport(user.tenantId, id);
+    if(existing?.ownerId!==user.sub)return reply.code(404).send({success:false,error:'Report unavailable'});
+    const data = await reports.deleteReport(user.tenantId, id,user.sub);
     audit
       .log({ tenantId: user.tenantId, userId: user.sub, action: 'report_deleted', reportId: id, reportName: existing?.name ?? id })
       .catch((err) => app.log.warn({ err }, 'audit log failed'));
@@ -93,15 +95,18 @@ export async function registerReportsRoutes(
   app.get('/api/v1/report-definitions/:id/schedules', { preHandler: requirePermission(PERMISSIONS.SETTINGS.READ) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
-    return reply.send({ success: true, data: await reports.listSchedules(tenantId, id) });
+    return reply.send({ success: true, data: await reports.listSchedules(tenantId, id,(request as unknown as {user:Actor}).user.sub) });
   });
 
-  app.post('/api/v1/report-definitions/:id/schedules', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
+  app.post('/api/v1/report-definitions/:id/schedules', { preHandler: [requirePermission(PERMISSIONS.SETTINGS.UPDATE),requirePermission(PERMISSIONS.SETTINGS.READ),requirePermission(PERMISSIONS.ANALYTICS.READ),requirePermission(PERMISSIONS.ANALYTICS.EXPORT)] }, async (request, reply) => {
     const user = (request as unknown as { user: Actor & { tenantId: string } }).user;
     const { id } = Id.parse(request.params);
     const body = ScheduleBody.parse(request.body);
-    const schedule = await reports.createSchedule(user.tenantId, id, body);
     const report = await reports.getReport(user.tenantId, id);
+    if(!report||report.ownerId!==user.sub)return reply.code(404).send({success:false,error:'Report unavailable'});
+    const recipients=await verifiedRecipients({tenantId:user.tenantId,report,recipients:body.recipients});
+    if(!recipients)return reply.code(422).send({success:false,error:'Check verified recipients and report access'});
+    const schedule = await reports.createSchedule(user.tenantId, id,{...body,recipients});
     audit
       .log({ tenantId: user.tenantId, userId: user.sub, action: 'report_scheduled', reportId: id, reportName: report?.name ?? id, format: body.format })
       .catch((err) => app.log.warn({ err }, 'audit log failed'));
@@ -111,7 +116,7 @@ export async function registerReportsRoutes(
   app.delete('/api/v1/report-definitions/schedules/:id', { preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE) }, async (request, reply) => {
     const tenantId = (request as unknown as { user: { tenantId: string } }).user.tenantId;
     const { id } = Id.parse(request.params);
-    return reply.send({ success: true, data: await reports.deleteSchedule(tenantId, id) });
+    return reply.send({ success: true, data: await reports.deleteSchedule(tenantId, id,(request as unknown as {user:Actor}).user.sub) });
   });
 
   app.get('/api/v1/reports/performance', { preHandler: requirePermission(PERMISSIONS.DEALS.READ) }, async (request, reply) => {

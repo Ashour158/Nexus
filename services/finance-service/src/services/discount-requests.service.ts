@@ -132,7 +132,8 @@ export function createDiscountRequestsService(
           where,
           skip: (pagination.page - 1) * pagination.limit,
           take: pagination.limit,
-          orderBy: { createdAt: pagination.sortDir },
+          orderBy: [{ createdAt: pagination.sortDir }, { id: pagination.sortDir }],
+          include: { quote: { select: { quoteNumber: true, currency: true } } },
         }),
       ]);
       return toPaginatedResult(rows, total, pagination.page, pagination.limit);

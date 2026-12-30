@@ -29,7 +29,7 @@ export interface CrmReadAccessContext {
  * caller's roles (for field-level read masking).
  *
  * Team-scope membership is resolved from auth-service; if that resolution is
- * unavailable, team deal reads fail closed with 503 rather than returning personal totals.
+ * unavailable, deal reads and explicit visibility checks fail with a retryable 503.
  *
  * @param jwt       the authenticated caller
  * @param resource  the object being read: 'deal' | 'lead' | 'contact' | 'account'
@@ -39,14 +39,15 @@ export async function buildReadAccessContext(
   jwt: JwtPayload,
   resource: 'deal' | 'lead' | 'contact' | 'account',
   token?: string,
-  prisma?: CrmPrisma
+  prisma?: CrmPrisma,
+  options: { requireCompleteTeam?: boolean } = {}
 ): Promise<CrmReadAccessContext> {
   const permission = `${resource}s:read`;
   const scope = resolveRecordScope(jwt.permissions ?? [], permission);
 
   let teamMemberIds: string[] | undefined;
   if (scope === 'team') {
-    teamMemberIds = await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId, { requireComplete: resource === 'deal' });
+    teamMemberIds = await resolveTeamMemberIds(jwt.sub, token, jwt.tenantId, { requireComplete: resource === 'deal' || options.requireCompleteTeam === true });
   }
 
   const context = { roles: jwt.roles ?? [], ...(teamMemberIds && { teamIds: new Set(teamMemberIds) }) };

@@ -1,5 +1,6 @@
+import { catalogPrices, productAvailability, validatePrimaryPrice } from './product-window.js';
 import type { PaginatedResult } from '@nexus/shared-types';
-import { ConflictError, NotFoundError } from '@nexus/service-utils';
+import { checkPermission, ConflictError, NotFoundError, PERMISSIONS } from '@nexus/service-utils';
 import type {
   CreateProductInput,
   ProductListQuery,
@@ -11,6 +12,21 @@ import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 
 export type ProductWithTiers = Prisma.ProductGetPayload<{ include: { priceTiers: true } }>;
+
+// Apply the same projection after cache lookup and on federated reads.
+export function catalogView(product: Product, permissions: string[]) {
+  if (checkPermission(permissions, PERMISSIONS.PRODUCTS.UPDATE)) return product;
+  const fields = product.customFields;
+  const prices = fields && typeof fields === 'object' && !Array.isArray(fields) ? fields.currencyPrices : undefined;
+  const pricingRules = Array.isArray(product.pricingRules) ? product.pricingRules.filter(rule =>
+    rule && typeof rule === 'object' && !Array.isArray(rule) && rule.type !== 'FLOOR') : [];
+  const visible = { ...product, cost: null, pricingRules };
+  if (!Array.isArray(prices) || !fields || typeof fields !== 'object' || Array.isArray(fields)) return visible;
+  return { ...visible, customFields: { ...fields, currencyPrices: prices.flatMap(row =>
+    row && typeof row === 'object' && !Array.isArray(row) ? [{
+      currency: row.currency, listPrice: row.listPrice, salesStart: row.salesStart, salesEnd: row.salesEnd,
+    }] : []) } };
+}
 
 type ProductListFilters = Omit<
   ProductListQuery,
@@ -95,6 +111,9 @@ export function createProductsService(prisma: FinancePrisma) {
       tenantId: string,
       data: CreateProductInput
     ): Promise<ProductWithTiers> {
+      productAvailability(data.customFields);
+      validatePrimaryPrice(data.currency, data.listPrice, data.cost, data.pricingRules);
+      catalogPrices(data.customFields, data.currency);
       const existing = await prisma.product.findFirst({
         where: { tenantId, sku: data.sku },
       });
@@ -140,7 +159,18 @@ export function createProductsService(prisma: FinancePrisma) {
       id: string,
       data: UpdateProductInput
     ): Promise<ProductWithTiers> {
-      await loadOrThrow(tenantId, id);
+      productAvailability(data.customFields);
+      const existing = await loadOrThrow(tenantId, id);
+      if (data.currency !== undefined || data.listPrice !== undefined || data.cost !== undefined || data.pricingRules !== undefined) {
+        validatePrimaryPrice(data.currency ?? existing.currency, data.listPrice ?? Number(existing.listPrice),
+          data.cost ?? (existing.cost == null ? null : Number(existing.cost)), data.pricingRules ?? existing.pricingRules);
+      }
+      const stored = existing.customFields && typeof existing.customFields === 'object' && !Array.isArray(existing.customFields)
+        ? existing.customFields : {};
+      // A metadata-only import must not remove currency prices. An explicit
+      // empty list is how the product editor retires all secondary prices.
+      const fields = data.customFields === undefined ? undefined : { ...stored, ...data.customFields };
+      catalogPrices(fields ?? stored, data.currency ?? existing.currency);
       if (data.sku) {
         const dup = await prisma.product.findFirst({
           where: { tenantId, sku: data.sku, NOT: { id } },
@@ -171,11 +201,10 @@ export function createProductsService(prisma: FinancePrisma) {
       if (data.pricingRules !== undefined) {
         update.pricingRules = data.pricingRules as unknown as Prisma.InputJsonValue;
       }
-      if (data.customFields !== undefined) {
-        update.customFields = data.customFields as Prisma.InputJsonValue;
+      if (fields !== undefined) {
+        productAvailability(fields);
+        update.customFields = fields as Prisma.InputJsonValue;
       }
-
-      await prisma.product.update({ where: { id }, data: update });
 
       const priceTiers = data.priceTiers;
       if (priceTiers !== undefined) {
@@ -184,7 +213,8 @@ export function createProductsService(prisma: FinancePrisma) {
         // transaction at all (A10). The rows are created one by one rather than
         // with createMany so the statements are the same statements as before.
         await prisma.$transaction(async (tx) => {
-          await tx.priceTier.deleteMany({ where: { productId: id } });
+          await tx.product.update({ where: { id, tenantId }, data: update });
+          await tx.priceTier.deleteMany({ where: { tenantId, productId: id } });
           for (const t of priceTiers) {
             await tx.priceTier.create({
               data: {
@@ -198,6 +228,8 @@ export function createProductsService(prisma: FinancePrisma) {
             });
           }
         });
+      } else {
+        await prisma.product.update({ where: { id, tenantId }, data: update });
       }
 
       return loadOrThrow(tenantId, id);
@@ -206,7 +238,7 @@ export function createProductsService(prisma: FinancePrisma) {
     /** Soft-deletes by setting `isActive=false`. */
     async deleteProduct(tenantId: string, id: string): Promise<void> {
       await loadOrThrow(tenantId, id);
-      await prisma.product.update({ where: { id }, data: { isActive: false } });
+      await prisma.product.update({ where: { id, tenantId }, data: { isActive: false } });
     },
 
     async listActiveProducts(tenantId: string): Promise<Product[]> {

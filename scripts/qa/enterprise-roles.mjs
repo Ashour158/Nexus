@@ -47,7 +47,8 @@ try {
     page.setDefaultTimeout(30000);
     const errors = [],
       writes = [];
-    let task = null,
+    let navigationReads = 0;
+    let task = null;
       rescheduled = null,
       reads = 0,
       expense = null,
@@ -87,6 +88,10 @@ try {
       const ok = (data) => route.fulfill({ json: { success: true, data } });
       if (url.origin !== base) return route.abort();
       if (!p.startsWith('/api/') && !p.startsWith('/bff/')) return route.continue();
+      if (p === '/bff/auth/me/workspace-navigation') {
+        navigationReads++;
+        return ok({ termDeals: 'Deals' });
+      }
       if (p === '/api/auth/session/refresh') return ok({});
       if (p === '/api/onboarding') return route.fulfill({ json: { completed: true, steps: {} } });
       if (p === '/api/crm/forecast')
@@ -253,6 +258,17 @@ try {
         await page.reload();
         await page.getByText('Last column value').first().waitFor();
         console.log('PASS module', role);
+      }
+      if (role === 'SUPER_ADMIN') {
+        // One settings change must cause one refresh across all observers.
+        const before = navigationReads;
+        const refreshed = page.waitForResponse(response => response.url().endsWith('/bff/auth/me/workspace-navigation'));
+        await page.evaluate(() => window.dispatchEvent(new Event('nexus-navigation')));
+        await refreshed;
+        await page.waitForFunction(() => sessionStorage.getItem('nexus-workspace-terms-v1') !== null);
+        await page.reload({waitUntil: 'domcontentloaded'});
+        await page.getByRole('button', { name: 'Saved views' }).waitFor();
+        assert.equal(navigationReads, before + 1, 'reload fetched duplicate workspace labels');
       }
       assert.deepEqual(errors, []);
       console.log('PASS', role, reads, writes.length);

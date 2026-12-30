@@ -191,10 +191,10 @@ export function useCompleteActivity() {
   return useMutation<
     Activity,
     Error,
-    { id: string; outcome: string; followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string } }
+    { id: string; outcome: string; brief?:string; departure?:string; followUp?: { requestId: string; subject: string; dueDate: string; timeZone?: string } }
   >({
-    mutationFn: ({ id, outcome, followUp }) =>
-      apiClients.activities.post<Activity>(`/activities/${id}/complete`, { outcome, followUp }),
+    mutationFn: ({ id, outcome, followUp,brief,departure }) =>
+      apiClients.activities.post<Activity>(`/activities/${id}/complete`, { outcome, followUp,brief,departure }),
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: activityKeys.detail(id) });
       qc.invalidateQueries({ queryKey: activityKeys.all });

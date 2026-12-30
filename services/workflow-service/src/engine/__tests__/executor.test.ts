@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createExecutionsService } from '../../services/executions.service.js';
 import { WorkflowExecutor } from '../executor.js';
 
 const TENANT = 'tenant_1';
@@ -53,6 +54,17 @@ describe('WorkflowExecutor', () => {
     prisma = makePrisma();
     producer = makeProducer();
     executor = new WorkflowExecutor(prisma as never, producer as never);
+  });
+
+  it('executes every independent unconditional branch in authored order', async () => {
+    prisma.workflowExecution.findUnique = vi.fn(async () => makeExecution({
+      workflow: makeTemplate([{id:'t',type:'TRIGGER'},{id:'one',type:'END'},{id:'two',type:'END'}],
+        [{from:'t',to:'one'},{from:'t',to:'two'}]),
+    }));
+    await executor.run('ex_1');
+    expect(prisma.workflowStep.create.mock.calls.map(([row])=>row.data.nodeId)).toEqual(['t','one','two']);
+    expect(prisma.workflowExecution.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({data:expect.objectContaining({status:'COMPLETED'})}));
   });
 
   it('executes linear workflow from trigger to end node', async () => {
@@ -136,7 +148,9 @@ describe('WorkflowExecutor', () => {
         workflow: makeTemplate([{ id: 'n1', type: 'END' }], []),
       })
     );
-    await executor.resume('ex_1');
+    prisma.workflowExecution.findUnique.mockResolvedValueOnce(makeExecution({status:'PAUSED',resumeAt:new Date(Date.now()-1000)}))
+      .mockResolvedValueOnce(makeExecution({workflow:makeTemplate([{id:'n1',type:'END'}],[])}));
+    await createExecutionsService(prisma as never,producer as never).resumeDueExecution('ex_1');
     expect(prisma.workflowExecution.updateMany).toHaveBeenCalledWith({
       where: { id: 'ex_1', tenantId: TENANT, status: 'PAUSED', currentNodeId: null, resumeAt: expect.any(Date) },
       data: { status: 'RUNNING', resumeAt: null },
@@ -144,6 +158,27 @@ describe('WorkflowExecutor', () => {
     expect(prisma.workflowStep.create).toHaveBeenCalledTimes(1);
   });
 
+  it('prevents duplicate and early execution of paused and terminal runs',async()=>{
+    for(const status of ['PAUSED','CANCELLED','FAILED','COMPLETED']){
+      prisma.workflowExecution.findUnique.mockResolvedValueOnce(makeExecution({status,workflow:makeTemplate([{id:'n1',type:'END'}],[])}));
+      await executor.run('ex_1');
+    }
+    expect(prisma.workflowStep.create).not.toHaveBeenCalled();
+  });
+  it('does not follow a positive edge for a rejected or stale approval',async()=>{
+    const paused=makeExecution({status:'PAUSED',currentNodeId:'review',
+      workflow:makeTemplate([{id:'review',type:'APPROVAL_REQUEST'},{id:'send',type:'EMAIL'}],[{from:'review',to:'send',condition:'approved'}])});
+    prisma.workflowExecution.findUnique.mockResolvedValue(paused);
+    expect(await executor.resumeFromApproval('ex_1','approved','old')).toBe(false);
+    expect(prisma.workflowExecution.updateMany).not.toHaveBeenCalled();
+    expect(await executor.resumeFromApproval('ex_1','rejected','review')).toBe(true);
+    expect(prisma.workflowExecution.updateMany).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({currentNodeId:null})}));
+  });
+  it('fails a missing recipient instead of reporting a completed delivery',async()=>{
+    prisma.workflowExecution.findUnique.mockResolvedValue(makeExecution({workflow:makeTemplate([{id:'notify',type:'NOTIFY'}],[])}));
+    await expect(executor.run('ex_1')).rejects.toThrow('missing_recipient');
+    expect(prisma.workflowExecution.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({status:'FAILED'})}));
+  });
   it('marks execution CANCELLED when cancel() is called on RUNNING execution', async () => {
     const svc = {
       cancelExecution: async () =>

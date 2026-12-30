@@ -37,8 +37,16 @@ assert.equal(process.env.PILOT_FIXTURE,'isolated-service-fixture');
    assert.equal(new URL(desk.url()).pathname,'/tickets');
    await desk.reload({waitUntil:'domcontentloaded'});
    assert.equal(new URL(desk.url()).pathname,'/tickets');
+   stage='authorized ticket data';
+   const tickets=()=>desk.evaluate(async()=>{
+     const response=await fetch('/api/tickets',{headers:{'X-Tenant-ID':'desk26'},cache:'no-store',redirect:'manual'});
+     return {status:response.status,rows:response.ok && Array.isArray((await response.json()).data)};
+   });
+   assert.deepEqual(await tickets(),{status:200,rows:true});
    await admin.reload({waitUntil:'domcontentloaded'});
    await command(admin,'Revoke access');
+   stage='revoked ticket data';
+   assert.ok([401,403].includes((await tickets()).status));
    stage='revocation';
    await agent.reload({waitUntil:'domcontentloaded'});
    await agent.waitForTimeout(2000);

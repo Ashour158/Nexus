@@ -1,3 +1,4 @@
+import { RecordDealPatch } from '../lib/record-patch.js';
 import { checkLegacyRenewal, renewalDealSchema } from '../lib/desk-renewal.js';
 import { ratesService } from '../lib/currency.js';
 import { eligibleLeadOwner } from '../lib/lead-assignee.js';
@@ -24,7 +25,6 @@ import {
   MeddicicDataSchema,
   MoveDealStageSchema,
   PaginationSchema,
-  UpdateDealSchema,
 } from '@nexus/validation';
 import { Prisma } from '../../../../node_modules/.prisma/crm-client/index.js';
 import type { CrmPrisma } from '../prisma.js';
@@ -1075,7 +1075,7 @@ export async function registerDealsRoutes(
         { preHandler: requirePermission(PERMISSIONS.DEALS.UPDATE) },
         async (request, reply) => {
           const { id } = IdParamSchema.parse(request.params);
-          const parsed = UpdateDealSchema.safeParse(request.body);
+          const parsed = RecordDealPatch.safeParse(request.body);
           if (!parsed.success) {
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }

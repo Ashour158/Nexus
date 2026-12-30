@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirm } from '@/hooks/use-confirm';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
@@ -138,6 +138,28 @@ function AuthorizedForecastPage() {
   },[periods]);
   const locked = periods.indexOf(period) >= 4 || Boolean(teamData?.frozenAt);
   const missing = Object.entries(data?.unresolved ?? {});
+  const canReconcile = useAuthStore(s => s.hasPermission('settings:update'));
+  const cache = useQueryClient();
+  const reconciliation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch('/api/analytics/admin/rebuild', {
+        method: 'POST',
+        headers: { ...authHeaders, 'x-confirm-reconciliation': 'deals' },
+      });
+      if (res.status === 403) throw new Error('Workspace settings permission is required.');
+      if (res.status === 401) throw new Error('Your session expired. Sign in again.');
+      if (!res.ok && res.status !== 409) throw new Error('Could not verify the pipeline. Check service availability and try again.');
+      const { data, success } = await res.json();
+      if (!data) throw new Error('No reconciliation results returned.');
+      return { matched: res.ok && success === true, summary:
+        [data.open + ' open', data.closed + ' closed', data.rebuilt + ' refreshed',
+          data.mismatches + ' differences', data.orphaned + ' without a CRM record'].join(' · ') };
+    },
+    onSuccess: () => {
+      setRevision(value => value + 1);
+      void cache.invalidateQueries({ queryKey: ['analytics'] });
+    },
+  });
   const [revision, setRevision] = useState(0);
   const [submissions, setSubmissions] = useState<ForecastSubmissionEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -704,6 +726,29 @@ function AuthorizedForecastPage() {
       ) : null}
 
       {canReadAll && <AnalyticsForecastSection />}
+      {canReadAll && canReconcile && (
+        <section aria-label="Pipeline reconciliation" className="rounded-xl border border-outline-variant p-4 text-sm">
+          <h2 className="font-semibold">Missing deals in the workspace pipeline?</h2>
+          <p className="my-2 text-on-surface-variant">
+            Refresh analytics from CRM and compare the open and closed deals in this workspace.
+            Deal records and frozen forecasts stay unchanged.
+          </p>
+          <button type="button" className="font-medium text-primary underline disabled:opacity-60"
+            disabled={reconciliation.isPending} onClick={async () => {
+              if (await confirm({ title: 'Reconcile workspace pipeline?', confirmLabel: 'Refresh and compare',
+                message: 'This updates analytics for everyone in your workspace. Review any differences before using the totals.' })) {
+                reconciliation.mutate();
+              }
+            }}>
+            {reconciliation.isPending ? 'Reconciling…' : 'Reconcile pipeline'}
+          </button>
+          {reconciliation.data && <p className="mt-2" role={reconciliation.data.matched ? 'status' : 'alert'}>
+            {reconciliation.data.matched ? 'Pipeline matches CRM. ' : 'Review differences before relying on these totals. '}
+            {reconciliation.data.summary}
+          </p>}
+          {reconciliation.isError && <p className="mt-2" role="alert">{reconciliation.error.message}</p>}
+        </section>
+      )}
     </CRMModuleShell>
   );
 }

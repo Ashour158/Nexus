@@ -34,7 +34,15 @@ export function buildDatabaseUrl(opts: DatabaseUrlOptions = {}): string {
 
   const url = new URL(databaseUrl);
   const params = new URLSearchParams(url.search);
-  params.set('connection_limit', String(connectionLimit));
+  // A service's tuning hint must not raise a tighter deployment budget.
+  // Prisma treats zero as unlimited. Reject it rather than exhausting other tenants.
+  const budgets = [connectionLimit, process.env.DATABASE_CONNECTION_LIMIT, ...params.getAll('connection_limit')]
+    .filter(value => value !== undefined)
+    .map(Number);
+  if (budgets.some(n => !Number.isSafeInteger(n) || n < 1)) {
+    throw new Error('Database connection limits must be positive integers');
+  }
+  params.set('connection_limit', String(Math.min(...budgets)));
   params.set('pool_timeout', String(poolTimeout));
   if (pgbouncer) {
     params.set('pgbouncer', 'true');

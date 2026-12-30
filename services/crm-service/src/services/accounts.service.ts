@@ -1,5 +1,5 @@
 import { activityEventScope, recordActivityEvent } from '../lib/activity-events.js';
-import { accountCode } from '../lib/account-code.js';
+import { accountCode, reserveAccountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import type {
   AccountHealthInsight,
@@ -372,13 +372,14 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       });
       // Low-code governance: validate customFields against CustomFieldDefinition (422 on violation).
       await validateCustomFields(prisma, tenantId, 'account', data.customFields);
-      const created = await prisma.account.create({
+      const code = (await accountCode(prisma, tenantId, data))?.trim() || null;
+      const insert = (db: Pick<CrmPrisma, 'account'>) => db.account.create({
         data: {
           tenantId,
           ownerId: data.ownerId,
           accountKind: data.accountKind ?? 'ORGANIZATION',
           parentAccountId: data.parentAccountId ?? null,
-          code: await accountCode(prisma, tenantId, data),
+          code,
           name: data.name,
           legalName: data.legalName ?? null,
           tradeName: data.tradeName ?? null,
@@ -438,6 +439,12 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
           tags: data.tags,
         },
       });
+      // Legacy tenants may have duplicate historical codes. Serialize new
+      // reservations without rewriting their history or blocking other codes.
+      const created = code ? await prisma.$transaction(async tx => {
+        await reserveAccountCode(tx, tenantId, code);
+        return insert(tx);
+      }) : await insert(prisma);
       await producer
         .publish(TOPICS.ACCOUNTS, {
           type: 'account.created',
@@ -489,7 +496,9 @@ export function createAccountsService(prisma: CrmPrisma, producer: NexusProducer
       const revision = recordRevision(existing.updatedAt, ifMatch);
       const oldValues: Record<string, unknown> = {};
       const update: Prisma.AccountUpdateInput = {};
-      if (data.code !== undefined) { update.code = data.code; oldValues.code = existing.code; }
+      if (data.code !== undefined && data.code !== existing.code) {
+        throw new BusinessRuleError('Issued account codes cannot be changed.');
+      }
       if (data.name !== undefined) { update.name = data.name; oldValues.name = existing.name; }
       if (data.accountKind !== undefined) { update.accountKind = data.accountKind; oldValues.accountKind = existing.accountKind; }
       if (data.ownerId !== undefined) { update.ownerId = data.ownerId; oldValues.ownerId = existing.ownerId; }

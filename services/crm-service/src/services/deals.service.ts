@@ -627,7 +627,10 @@ export function createDealsService(prisma: CrmPrisma, producer: NexusProducer) {
         const routing = await assignTerritory(tenantId, 'deal', {
           amount: created.amount != null ? Number(created.amount) : undefined,
           currency: created.currency,
-          country: account.country ?? undefined,
+          country: account.country ?? account.billingCountry ?? undefined,
+          city: account.city ?? account.billingCity ?? undefined,
+          region: account.billingState ?? undefined,
+          postalCode: account.zipCode ?? account.billingPostalCode ?? undefined,
           industry: account.industry ?? undefined,
           source: created.source ?? undefined,
         });

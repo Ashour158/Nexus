@@ -2,7 +2,7 @@ import { recordActivityEvent } from '../lib/activity-events.js';
 import { validateCustomFields } from '../lib/custom-field-validation.js';
 import { previewLeadRoute } from '../lib/lead-routing.js';
 import { grant, suppressedLeads, emailKey } from '../lib/outreach-identity.js';
-import { accountCode } from '../lib/account-code.js';
+import { accountCode, reserveAccountCode } from '../lib/account-code.js';
 import { recordRevision, revisionFailure } from '../lib/record-revision.js';
 import { requireStageEvidence } from '../lib/stage-evidence.js';
 import { deriveForecastCategory, effectiveProbability } from '../lib/forecast-rollup.service.js';
@@ -465,6 +465,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           payload: {
             id: created.id,
             leadId: created.id,
+            ...{routingManagedByCrm: manual || Boolean(data.directory) || isTerritoryRoutingEnabled()},
             firstName: created.firstName,
             lastName: created.lastName,
             company: created.company ?? undefined,
@@ -520,6 +521,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         const routing = await assignTerritory(tenantId, 'lead', {
           country: created.country ?? undefined,
           city: created.city ?? undefined,
+          region: (created.customFields as Record<string,unknown> | null)?.routingRegion,
+          postalCode: (created.customFields as Record<string,unknown> | null)?.routingPostalCode,
           industry: created.industry ?? undefined,
           source: created.source ?? undefined,
           companySize: created.employeeCount ?? undefined,
@@ -533,6 +536,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           const nextOwnerId =
             !ownerExplicitlySet && routing.ownerId ? routing.ownerId : prevOwnerId;
           try {
+            const externalId = routing.territoryId;
             const accepted = !!routing.ownerId && !ownerExplicitlySet;
             const result = await prisma.$transaction(async tx => {
               const rep = accepted ? await tx.salesRep.findFirst({
@@ -543,6 +547,21 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                 await syncCapacity(tx, tenantId, rep.id);
                 const current = await tx.salesRep.findFirstOrThrow({ where: { id: rep.id, tenantId } });
                 if (current.activeLeads >= current.capacity || !current.isActive) return created;
+              }
+              // Lead.territoryId is a local FK. Keep a manual projection so the
+              // native router never evaluates external rules a second time.
+              const marker = 'Managed by territory-service';
+              const name = routing.territoryName?.trim() || 'External territory';
+              await tx.territory.createMany({
+                data: [{ id: externalId, tenantId, name, assignmentMode: 'manual', description: marker }],
+                skipDuplicates: true,
+              });
+              const mirror = await tx.territory.findFirstOrThrow({where:{id:externalId,tenantId}});
+              if (mirror.description !== marker || mirror.assignmentMode !== 'manual' || mirror.deletedAt) {
+                throw new Error('External territory conflicts with a local territory');
+              }
+              if (mirror.name !== name && routing.territoryName) {
+                await tx.territory.update({where:{ id:externalId,tenantId,description:marker },data:{name}});
               }
               const row = await tx.lead.update({
                 where: { id: created.id, tenantId, updatedAt: created.updatedAt },
@@ -570,8 +589,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                 .catch(() => undefined);
             }
           } catch (err) {
-            // e.g. the external territoryId is not a CRM-native Territory row and
-            // the FK rejects it. Fail-open: the lead is already created.
+            // The committed lead remains in the unassigned queue for follow-up.
             console.warn(
               '[territory-client] lead territory persist failed; continuing',
               err
@@ -963,7 +981,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                 data: {
                   tenantId,
                   ownerId: lead.ownerId,
-                  code: await accountCode(tx, tenantId, lead),
+                  code: await reserveAccountCode(tx, tenantId, await accountCode(tx, tenantId, lead)),
                   accountKind: (lead.customFields as Record<string, unknown> | null)?.customerKind === 'INDIVIDUAL'
                     ? 'INDIVIDUAL' : 'ORGANIZATION',
                   customFields:(input.accountFields??{}) as Prisma.InputJsonValue,

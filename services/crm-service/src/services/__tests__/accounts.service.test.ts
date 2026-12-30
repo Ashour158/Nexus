@@ -76,6 +76,8 @@ function makeAccount(overrides: Partial<Record<string, unknown>> = {}) {
 
 function buildPrismaMock() {
   return {
+    $transaction: async function<T>(run: (tx: unknown) => Promise<T>) { return run(this); },
+    $executeRaw: vi.fn(),
     account: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -158,6 +160,19 @@ describe('accounts service hardening', () => {
       where: {tenantId:TENANT, AND:[{tenantId:TENANT, accountKind:'INDIVIDUAL',
         AND:[{status:{not:'INACTIVE'}},{deletedAt:null}]}, {}]},
     }));
+  });
+
+  it('checks the case-insensitive tenant reference after acquiring the reservation lock', async () => {
+    ctx.prisma.account.findFirst.mockResolvedValue({id:'legacy'});
+    await expect(ctx.service.createAccount(TENANT, {
+      ownerId:'user_1', code:'  A-23 ', name:'Another account',
+    } as never)).rejects.toThrow('already in use');
+    expect(ctx.prisma.$executeRaw).toHaveBeenCalledBefore(ctx.prisma.account.findFirst);
+    expect(ctx.prisma.account.findFirst).toHaveBeenCalledWith({
+      where:{tenantId:TENANT,code:{equals:'A-23',mode:'insensitive'}}, select:{id:true},
+    });
+    expect(ctx.prisma.account.create).not.toHaveBeenCalled();
+    expect(ctx.producer.publish).not.toHaveBeenCalled();
   });
 
   it('persists deep account master data and publishes account.created', async () => {

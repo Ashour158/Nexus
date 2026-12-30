@@ -171,7 +171,7 @@ export const MESH_CAPABILITY_POLICY: readonly MeshCapabilityEntry[] = [
   { service: 'metadata-service', method: 'POST', path: '/internal/codes/:entityType/allocate', capability: 'metadata-service.codes.entityType.allocate.write', issuers: ['crm-service'] },
   { service: 'storage-service', method: 'POST', path: '/internal/files/upload', capability: 'storage-service.files.upload.write', issuers: [] },
   { service: 'territory-service', method: 'POST', path: '/internal/territories/assign-lead', capability: 'territory-service.territories.assign-lead.write', issuers: [] },
-  { service: 'territory-service', method: 'POST', path: '/internal/territories/assign', capability: 'territory-service.territories.assign.write', issuers: [] },
+  { service: 'territory-service', method: 'POST', path: '/internal/territories/assign', capability: 'territory-service.territories.assign.write', issuers: ['crm-service'] },
   { service: 'ticket-service', method: 'GET', path: '/internal/public/objects/tickets/:id', capability: 'ticket-service.public.objects.tickets.id.read', issuers: [] },
   { service: 'ticket-service', method: 'GET', path: '/internal/public/objects/tickets', capability: 'ticket-service.public.objects.tickets.read', issuers: [] },
   { service: 'ticket-service', method: 'GET', path: '/internal/accounts/:accountId/tickets', capability: 'ticket-service.accounts.accountId.tickets.read', issuers: [] },

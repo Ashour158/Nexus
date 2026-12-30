@@ -7,7 +7,6 @@ import { createAccountsService } from '../services/accounts.service.js';
 import { createDealsService } from '../services/deals.service.js';
 import { UpdateDealSchema } from '@nexus/validation';
 import { regulated } from '../lib/regulated-review.js';
-import { accountCode } from '../lib/account-code.js';
 import { canConfigurePipelines } from '../lib/pipeline-admin.js';
 import { activityVisibility } from '../lib/private-coaching.js';
 import { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
@@ -176,7 +175,11 @@ export const resolvers = {
       if (input.code != null && (typeof input.code !== 'string' || input.code.length > 100)) {
         throw new GraphQLError('Account code cannot exceed 100 characters', { extensions: { code: 'BAD_USER_INPUT' } });
       }
-      const record = await ctx.prisma.account.create({ data: { ...input, tenantId, code: await accountCode(ctx.prisma, tenantId, input) } });
+      if (!ctx.jwt || !ctx.producer || !checkPermission(ctx.jwt.permissions ?? [], PERMISSIONS.ACCOUNTS.CREATE) ||
+          (input.code?.trim() && !ctx.jwt.roles?.includes('SUPER_ADMIN'))) {
+        throw new GraphQLError('Account creation or manual reference not permitted', { extensions: { code: 'FORBIDDEN' } });
+      }
+      const record = await createAccountsService(ctx.prisma,ctx.producer).createAccount(tenantId, input);
       return mapRecord(record);
     },
     async updateAccount(_parent: unknown, { id, input }: { id: string; input: any }, ctx: GraphQLContext) {

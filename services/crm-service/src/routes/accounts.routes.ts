@@ -206,6 +206,9 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.code?.trim() && !jwt.roles?.includes('SUPER_ADMIN')) {
+            return reply.code(403).send({success:false,error:{code:'FORBIDDEN',message:'Only a Super Admin can supply a reference when creating an account.'}});
+          }
           await requireEditableInput(prisma, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
           const { statusCode, body } = await withIdempotency(prisma, request, jwt.tenantId, async () => {
             const account = await customerRecords.create(engineContextFromJwt(request.id, jwt), {
@@ -479,6 +482,7 @@ export async function registerAccountsRoutes(
             throw new ValidationError('Invalid body', parsed.error.flatten());
           }
           const jwt = request.user as JwtPayload;
+          if (parsed.data.code !== undefined) throw new ValidationError('Issued account codes cannot be changed.');
           const authorize = async (db: CrmPrisma) => {
             await requireEditableInput(db, jwt.tenantId, 'account', jwt.roles ?? [], request.body);
             return guardRecordWrite(db, jwt, 'account', id, request.headers.authorization);

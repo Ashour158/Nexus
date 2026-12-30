@@ -1,4 +1,5 @@
-import { callInternalService } from '@nexus/service-utils';
+import type { CrmPrisma } from '../prisma.js';
+import { BusinessRuleError, callInternalService } from '@nexus/service-utils';
 
 interface AccountLookup {
   account: {
@@ -39,4 +40,22 @@ export async function accountCode(
     if (!taken) return code;
   }
   return null;
+}
+
+/** Call only inside the transaction that inserts the account. Historical
+ * duplicates are preserved. New writers share one lock across intake paths. */
+export async function reserveAccountCode(
+  tx: Pick<CrmPrisma, '$executeRaw' | 'account'>,
+  tenantId: string,
+  value: string | null,
+): Promise<string | null> {
+  const code = value?.trim();
+  if (!code) return null;
+  const key = JSON.stringify(['account-code', tenantId, code.toLowerCase()]);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  const clash = await tx.account.findFirst({
+    where: { tenantId, code: { equals: code, mode: 'insensitive' } }, select: { id:true },
+  });
+  if (clash) throw new BusinessRuleError('This account code is already in use.');
+  return code;
 }

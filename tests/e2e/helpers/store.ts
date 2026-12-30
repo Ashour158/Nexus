@@ -98,6 +98,7 @@ export function createStore() {
       create: async ({ data, include }: { data: Record<string, unknown>; include?: Record<string, unknown> }) => {
         const row: Row = {
           id: (data.id as string) ?? nextId(),
+          ...(name === 'tenant' ? { isActive: true } : {}),
           tenantId: (data.tenantId as string) ?? '',
           createdAt: new Date(),
           updatedAt: new Date(),

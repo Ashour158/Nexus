@@ -12,6 +12,8 @@
  * over HTTP; nothing is asserted from an event.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { registerInternalWorkspaceProvisionRoutes } from '../../services/crm-service/src/routes/internal-workspace-provision.routes.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 
 // Stage transitions are validated by blueprint-service over HTTP. The board move
@@ -131,7 +133,16 @@ async function createFlow(): Promise<Flow> {
   await registerTimelineRoutes(app as never, store.prisma);
   await app.ready();
 
-  return { app, store, close: async () => { await app.close(); } };
+  // Signup must traverse the actual provisioning endpoint before it gets a
+  // session. Use an ephemeral loopback listener and per-test service token.
+  const provisioner = Fastify({ logger: false, forceCloseConnections: true });
+  registerInternalWorkspaceProvisionRoutes(provisioner as never, store.prisma);
+  vi.stubEnv('INTERNAL_SERVICE_TOKEN', randomUUID());
+  vi.stubEnv('CRM_SERVICE_URL', await provisioner.listen({ port: 0, host: '127.0.0.1' }));
+  return { app, store, close: async () => {
+    vi.unstubAllEnvs();
+    await Promise.all([app.close(), provisioner.close()]);
+  } };
 }
 
 const SIGNUP = {
@@ -174,6 +185,12 @@ describe('e2e: the Monday launch flow', () => {
     const { payload } = await keyStore.verify(token);
     expect(payload.email).toBe(SIGNUP.email);
     expect(payload.tenantId).toBeTruthy();
+
+    const tenant = flow.store.tables.tenant.find(row => row.id === payload.tenantId);
+    expect(tenant).toBeDefined();
+    expect(tenant?.settings).not.toHaveProperty('signupPending');
+    expect(tenant?.settings).not.toHaveProperty('signupLease');
+    expect(flow.store.tables.pipeline.some(row => row.tenantId === payload.tenantId)).toBe(true);
 
     // The organisation exists, not just the token claim.
     expect(flow.store.tables.tenant.length).toBeGreaterThan(0);

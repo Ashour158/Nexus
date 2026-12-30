@@ -56,6 +56,8 @@ type LeadDraft = {
   assignmentMode: 'auto' | 'manual';
   country: string;
   city: string;
+  routingRegion: string;
+  routingPostalCode: string;
   source: LeadSource;
   rating: LeadRating;
   industry: string;
@@ -101,6 +103,8 @@ const initialDraft: LeadDraft = {
   assignmentMode: 'auto',
   country: '',
   city: '',
+  routingRegion: '',
+  routingPostalCode: '',
   source: 'MANUAL',
   rating: 'COLD',
   industry: '',
@@ -275,7 +279,7 @@ export default function NewLeadPage() {
             <CRMFieldGrid>
               <label className="text-sm font-medium">Customer type
                 <select className="mt-1 block w-full rounded-md border border-outline-variant bg-surface p-2" value={draft.customerKind}
-                  onChange={e=>setDraft({...draft,customerKind:e.target.value as CustomerKind,company:'',linkedAccountId:'',industry:'',website:'',city:'',country:''})}>
+                  onChange={e=>setDraft({...draft,customerKind:e.target.value as CustomerKind,company:'',linkedAccountId:'',industry:'',website:'',city:'',country:'',routingRegion:'',routingPostalCode:''})}>
                   <option value="ORGANIZATION">Business (B2B)</option>
                   <option value="INDIVIDUAL">Individual (B2C)</option>
                 </select>
@@ -283,6 +287,7 @@ export default function NewLeadPage() {
               {draft.customerKind==='ORGANIZATION' && <CustomerAccountPicker kind="ORGANIZATION"
                 selected={draft.linkedAccountId ? draft.company : ''} suggestedName={draft.company}
                 onPick={row=>setDraft(prev=>({...prev,linkedAccountId:row?.id ?? '',company:row?.name ?? '',
+                  routingRegion:row?.billingState ?? '',routingPostalCode:row?.zipCode ?? row?.billingPostalCode ?? '',
                   industry:row?.industry ?? '',website:row?.website ?? '',country:row?.country ?? '',city:row?.city ?? ''}))}/>}
               {draft.customerKind==='ORGANIZATION' && !draft.linkedAccountId && errors.linkedAccountId &&
                 <p role="alert" className="text-sm text-error">{errors.linkedAccountId}</p>}
@@ -290,6 +295,8 @@ export default function NewLeadPage() {
               <SelectField label={t('dailySales.Source', undefined, 'Source')} value={draft.source} options={SOURCE_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('source', value as LeadSource)} />
               <SelectField label={t('dailySales.Rating', undefined, 'Rating')} value={draft.rating} options={RATING_OPTIONS.map(item => ({...item,label:t('dailySales.' + item.label.replaceAll(' ', ''),undefined,item.label)}))} onChange={(value) => update('rating', value as LeadRating)} />
               <TextField label={t('dailySales.Country', undefined, 'Country')} value={draft.country} hint={t('dailySales.Usedforterritorymatching', undefined, 'Used for territory matching')} onChange={(value) => update('country', value)} />
+              <TextField label="State or governorate" value={draft.routingRegion ?? ''} onChange={value=>update('routingRegion', value)} />
+              <TextField label="Postal code" value={draft.routingPostalCode ?? ''} onChange={value=>update('routingPostalCode', value)} />
               <TextField label={t('dailySales.City', undefined, 'City')} value={draft.city} onChange={(value) => update('city', value)} />
               <TextField label={t('dailySales.Industry', undefined, 'Industry')} value={draft.industry} onChange={(value) => update('industry', value)} />
               <TextField label={t('dailySales.Website', undefined, 'Website')} value={draft.website} error={errors.website} onChange={(value) => update('website', value)} />

@@ -21,6 +21,7 @@ function Options({ items }: { items: { value: string; label: string }[] }) {
 export default function NewAccountPage() {
   const itemName = useTerm('termAccounts', 'Accounts').replace(/s$/i, '').toLowerCase();
   const router = useRouter();
+  const maySetCode = useAuthStore(s => s.roles?.includes('SUPER_ADMIN'));
   const ownerId = useAuthStore(s => s.userId);
   const canRead = useAuthStore(s=>s.hasPermission('accounts:read'));
   const [checking,setChecking]=useState(false);
@@ -91,7 +92,7 @@ export default function NewAccountPage() {
         </select></label>
         {!person && <><label>Industry<select name="industry" className={control}><option value="">Select industry</option><Options items={industries} /></select></label>
           <label>Website<input name="website" type="url" placeholder="https://" className={control} /></label></>}
-        <label>Account code<input name="code" maxLength={100} placeholder="Leave blank for automatic numbering if configured" className={control} /></label>
+        {maySetCode && <label>Account code<input name="code" maxLength={100} placeholder="Leave blank for automatic numbering if configured" className={control} /></label>}
         <label>Email<input name="email" type="email" className={control} /></label>
         <label>Phone<input name="phone" type="tel" maxLength={30} className={control} /></label>
       </div>

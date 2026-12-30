@@ -922,7 +922,6 @@ function AccountEditPanel({
           accountKind: form.get('accountKind') === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'ORGANIZATION',
           legalName: text(form, 'legalName'),
           tradeName: text(form, 'tradeName'),
-          code: text(form, 'code'),
           industry: text(form, 'industry'),
           subIndustry: text(form, 'subIndustry'),
           lifecycleStage: text(form, 'lifecycleStage'),
@@ -1001,7 +1000,7 @@ function AccountEditPanel({
             <option value="ORGANIZATION">Organization</option><option value="INDIVIDUAL">Individual</option>
           </select>
         </label>
-        <EditField label="Account code" name="code" value={account.code} />
+        <DetailItem label="Account code" value={account.code ?? "Assigned by numbering rules"} />
         <EditField label="Legal name" name="legalName" value={account.legalName} />
         <EditField label="Trade name" name="tradeName" value={account.tradeName} />
         <label>Owner<select name="ownerId" className="block w-full rounded border p-2" defaultValue="">

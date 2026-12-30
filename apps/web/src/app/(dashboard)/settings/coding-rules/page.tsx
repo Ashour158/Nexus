@@ -154,7 +154,7 @@ function AccountCodeReview() {
     <h3 className="font-semibold">Missing account codes</h3>
     <p>Review up to ten active accounts at a time. Only empty codes can be filled from the filing register. Accounts on hold are excluded.</p>
     <Button type="button" variant="secondary" disabled={busy} onClick={()=>inspect()}>
-      {preview.isPending?'Checking accounts…':'Review missing codes'}
+      {preview.isPending?'Checking accounts...':'Review missing codes'}
     </Button>
     {preview.isError && <p role="alert">Could not read account references. Retry the review.</p>}
     {preview.data && !apply.isSuccess && (preview.data.entries.length ?
@@ -166,7 +166,7 @@ function AccountCodeReview() {
     {apply.isError && <p role="alert">Could not confirm the update. Review missing codes again before retrying.</p>}
     {apply.data && <p role="status">Account codes filled: {apply.data.applied}</p>}
     {!!proposed.length && !apply.isSuccess && <Button type="button" disabled={busy || apply.isError} onClick={()=>apply.mutate()}>
-      {apply.isPending?'Saving…':'Fill reviewed codes ('+proposed.length+')'}
+      {apply.isPending?'Saving...':'Fill reviewed codes ('+proposed.length+')'}
     </Button>}
     {preview.data?.after && <Button type="button" disabled={busy} variant="secondary" onClick={()=>inspect(preview.data?.after ?? undefined)}>
       Next accounts

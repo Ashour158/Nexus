@@ -1,3 +1,4 @@
+import { computeBlindIndex } from '@nexus/security';
 import { canonicalFields } from '../lib/phone.js';
 import { ValidationDomainError, type EngineContext } from '@nexus/domain-core';
 import { checkPermission, NexusError } from '@nexus/service-utils';
@@ -219,7 +220,13 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
 
     if (input.email) {
       const matches = await repository.findMany({
-        where: { tenantId: actor(ctx).tenantId, email: { equals: input.email, mode: 'insensitive' } },
+        where: {
+          tenantId: actor(ctx).tenantId, deletedAt:null,
+          ...(input.type === 'contact' ? {OR:[
+            {emailHash:computeBlindIndex(input.email)},
+            {emailHash:null,email:{equals:input.email,mode:'insensitive'}},
+          ]} : {email:{equals:input.email,mode:'insensitive'}}),
+        },
         take: 5,
         select: { id: true, firstName: true, lastName: true, email: true },
       }) as Array<{ id: string; firstName: string; lastName: string; email: string | null }>;
@@ -261,7 +268,7 @@ export function createCustomerRecordsUseCase(deps: CustomerRecordsUseCaseDeps) {
     if (input.firstName && input.lastName && results.length < 3) {
       const matches = await repository.findMany({
         where: {
-          tenantId: actor(ctx).tenantId,
+          tenantId: actor(ctx).tenantId, deletedAt:null,
           firstName: { equals: input.firstName, mode: 'insensitive' },
           lastName: { equals: input.lastName, mode: 'insensitive' },
         },

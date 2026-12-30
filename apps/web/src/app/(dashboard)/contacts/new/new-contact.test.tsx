@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   owner:'c000000000000000000000001',
   business:'c000000000000000000000002',
   person:'c000000000000000000000003',
-  push:vi.fn(), create:vi.fn().mockResolvedValue({id:'saved'}),
+  people:vi.fn().mockResolvedValue({duplicates:[]}),push:vi.fn(), create:vi.fn().mockResolvedValue({id:'saved'}),
   createAccount:vi.fn(), matches:vi.fn().mockResolvedValue([]),
 }));
 vi.mock('next/navigation',()=>({useRouter:()=>({push:mocks.push})}));
@@ -15,9 +15,10 @@ vi.mock('@/hooks/use-accounts',()=>({
   useAccounts:()=>({data:{data:[{id:mocks.business,name:'Oasis',city:'Cairo',accountKind:'ORGANIZATION'}]}}),
   useCreateAccount:()=>({mutateAsync:mocks.createAccount}),
 }));
-vi.mock('@/lib/api-client',()=>({apiClients:{accounts:{post:mocks.matches}}}));
+vi.mock('@/lib/api-client',()=>({apiClients:{crm:{post:mocks.people},accounts:{post:mocks.matches}}}));
 vi.mock('@/hooks/use-contacts',()=>({useCreateContact:()=>({mutateAsync:mocks.create})}));
-vi.mock('@/components/crm/record-fields',()=>({RecordFields:()=>null}));
+vi.mock('@/components/crm/record-fields',()=>({RecordFields:({onChange}:{onChange:(value:object)=>void})=>
+  <button type="button" onClick={()=>onChange({segment:'Retail'})}>Choose retail</button>}));
 vi.mock('@/stores/auth.store',()=>({
   useAuthStore:(select:(user:unknown)=>unknown)=>select({userId:mocks.owner,tenantId:'tenant',hasPermission:()=>true}),
 }));
@@ -68,4 +69,20 @@ it('accepts a signed-in staff identifier from an imported directory', async () =
 it('keeps Desk-only renewal keys out of ordinary contact creation', async () => {
   const { ContactFormSchema } = await import('@/lib/customer-input');
   expect(ContactFormSchema.shape.accountId.safeParse('acme26').success).toBe(false);
+});
+
+it('checks the selected contact details and keeps custom fields when saving',async()=>{
+  mocks.people.mockResolvedValueOnce({duplicates:[{id:'existing',name:'Maya Lee',score:95}]});
+  start();
+  fireEvent.change(screen.getByLabelText('Matching customer accounts'),{target:{value:mocks.business}});
+  fireEvent.change(screen.getByLabelText('Email'),{target:{value:'maya@example.test'}});
+  fireEvent.click(screen.getByText('Choose retail'));
+  expect(await screen.findByRole('link',{name:/Maya Lee/},{timeout:4000})).toHaveAttribute('href','/contacts/existing');
+  expect(mocks.people).toHaveBeenCalledWith('/duplicates/people',expect.objectContaining({
+    type:'contact',email:'maya@example.test',firstName:'Maya',lastName:'Lee',
+  }),expect.anything());
+  fireEvent.click(screen.getByText('Save contact'));
+  await waitFor(()=>expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+    customFields:{segment:'Retail'},accountId:mocks.business,
+  })));
 });

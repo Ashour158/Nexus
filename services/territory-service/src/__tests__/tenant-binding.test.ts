@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { currentTenantScope, runInTenantScope } from '@nexus/service-utils';
-import { createTerritoryPrisma } from '../prisma.js';
+import { createTerritoryPrisma, territoryDatabaseOptions } from '../prisma.js';
 import { tenantBound } from '../consumers-tenant-bound.js';
 
 interface Recorded {
@@ -96,5 +96,20 @@ describe('territory-service tenant binding', () => {
     expect(seen).toBe('tenant-a');
 
     await expect(handler!({ payload: {} }, {})).rejects.toThrow(/no tenantId on the envelope/);
+  });
+});
+
+describe('territory database selection', () => {
+  it('uses the schema migration target and never falls back to a CRM replica', () => {
+    const env = { DATABASE_URL:'postgresql://local/crm', DATABASE_READ_REPLICA_URL:'postgresql://replica/crm',
+      TERRITORY_DATABASE_URL:'postgresql://local/territory' };
+    expect(territoryDatabaseOptions(env)).toMatchObject({writeUrl:env.TERRITORY_DATABASE_URL, readReplicaUrl:''});
+    expect(territoryDatabaseOptions({...env, TERRITORY_DATABASE_READ_REPLICA_URL:'postgresql://replica/territory'}))
+      .toMatchObject({readReplicaUrl:'postgresql://replica/territory'});
+  });
+  it('honors the service-specific Compose environment and rejects missing configuration', () => {
+    const env = {DATABASE_URL:'postgresql://local/territory',DATABASE_READ_REPLICA_URL:'postgresql://replica/territory'};
+    expect(territoryDatabaseOptions(env)).toMatchObject({writeUrl:env.DATABASE_URL, readReplicaUrl:env.DATABASE_READ_REPLICA_URL});
+    expect(() => territoryDatabaseOptions({})).toThrow('TERRITORY_DATABASE_URL');
   });
 });

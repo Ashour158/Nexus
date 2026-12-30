@@ -311,7 +311,7 @@ module.exports = async function walk({ actors, b, base, id }) {
   assert.equal(await reader.p.getByRole('button', { name: 'Import', exact: true }).count(), 0);
   await rep.p.goto(base + '/contacts');
   await rep.p.getByRole('button', { name: 'Create New Contact', exact: true }).first().click();
-  const consent = rep.p.getByLabel('I verified marketing consent for this address');
+  const consent = rep.p.getByRole('checkbox', { name: 'Consent confirmed', exact: true });
   await consent.waitFor();
   assert.equal(await consent.isChecked(), false);
   console.log('Verified consent starts unselected and viewer cannot start import');

@@ -40,9 +40,9 @@ const assert = require('node:assert/strict');
       });
       await p.goto(base + '/' + act);
       if (act === 'register') {
-        let i = 0;
-        for (const v of ['Workspace QA ' + id, 'Sales', 'Tester'])
-          await p.locator('form input[type=text]').nth(i++).fill(v);
+        await p.locator('form input[autocomplete="organization"]').fill('Workspace QA ' + id);
+        await p.locator('form input[autocomplete="given-name"]').fill('Sales');
+        await p.locator('form input[autocomplete="family-name"]').fill('Tester');
       }
       await p.locator('form input[type=email]').fill(email);
       for (const el of await p.locator('form input[type=password]').all()) await el.fill(pw);

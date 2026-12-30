@@ -130,10 +130,10 @@ module.exports = async function operations({ actors, base, id }) {
   await record('LABOR', '12.345', costReference);
   await admin.getByText(/Needs both revenue and cost evidence/).waitFor();
   await record('REVENUE', '16.000', 'DRILL-GL-' + id);
-  await admin.getByText(/Contribution 3\.655/).waitFor();
+  await admin.getByText(/^KWD · Revenue 16\.000 · Costs 12\.345 · Contribution 3\.655$/).waitFor();
   await admin.reload();
   await openLedger();
-  await admin.getByText(/Contribution 3\.655/).waitFor();
+  await admin.getByText(/^KWD · Revenue 16\.000 · Costs 12\.345 · Contribution 3\.655$/).waitFor();
   await button(admin, 'Reverse ' + costReference).click();
   await admin.getByLabel('Reason for reversal', { exact: true }).fill('Correct isolated test allocation');
   await submit('Confirm reversal');

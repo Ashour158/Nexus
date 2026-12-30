@@ -59,7 +59,15 @@ it('downloads through the cookie session after a hard reload and supports middle
   expect(request).toHaveBeenCalledWith('/bff/storage/files/file%2F1/content', {
     cache: 'no-store', credentials: 'same-origin', mode: 'same-origin', redirect: 'follow',
   });
-  expect(await open.mock.calls[0][0].text()).toBe('pilot bytes');
+  const blob = open.mock.calls[0][0];
+  // The root jsdom suite exposes FileReader on its Blob implementation.
+  const contents = typeof blob.text === 'function' ? await blob.text() : await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+  expect(contents).toBe('pilot bytes');
   expect(clicks[0]).toEqual({ url: 'blob:pilot-document', filename: 'folder_proposal.pdf' });
 });
 

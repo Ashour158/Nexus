@@ -1,4 +1,5 @@
 'use client';
+import { deliveryNodes, WorkflowFields } from '@/components/workflow-fields';
 import { usePipelines } from '@/hooks/use-pipelines';
 import { ModuleGate } from '@/components/layout/module-gate';
 import { accessDenied } from '@/lib/access-denied';
@@ -299,6 +300,7 @@ function WorkflowCanvasPageContent() {
 
   const isNew = workflowId === 'new';
   const canEdit = useAuthStore(s=>s.hasPermission(isNew ? 'workflows:create' : 'workflows:update'));
+  const advanced=useAuthStore(s=>s.hasPermission('integrations:manage'));
   const canPreview = useAuthStore(s=>s.hasPermission('workflows:execute'));
 
   const workflowQuery = useQuery<Workflow>({
@@ -483,7 +485,7 @@ function WorkflowCanvasPageContent() {
     const revision = previewRevision.current;
     try {
       const result = await apiClients.workflow.post<{ steps: Trace; reason: string; impact: Impact }>('/workflows/preview', {
-        id: workflowQuery.data?.id, name, description, trigger, triggerConditions, nodes, edges, payload: JSON.parse(sample),
+        id: workflowQuery.data?.id, name, description, trigger, triggerConditions, nodes:deliveryNodes(nodes), edges, payload: JSON.parse(sample),
       });
       if (previewRevision.current === revision) {
         setSimTrace(result.steps);
@@ -530,7 +532,7 @@ function WorkflowCanvasPageContent() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const payload = { name, description, trigger, triggerConditions, nodes, edges };
+      const payload = { name, description, trigger, triggerConditions, nodes:deliveryNodes(nodes), edges };
       if (isNew) {
         return apiClients.workflow.post<Workflow>('/workflows', payload);
       }
@@ -661,7 +663,7 @@ function WorkflowCanvasPageContent() {
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
-          <button
+          {advanced && <><button
             type="button"
             onClick={exportJson}
             className="inline-flex h-8 items-center gap-1 rounded-lg border border-outline-variant px-2 text-xs hover:bg-surface-container-high"
@@ -675,7 +677,7 @@ function WorkflowCanvasPageContent() {
           >
             <Upload className="h-3.5 w-3.5" />
             <input type="file" accept="application/json" onChange={importJson} className="hidden" />
-          </label>
+          </label></>}
           {canPreview && <Button size="sm" variant="outline" onClick={() => setPreviewOpen(v => !v)}>
             <Play className="me-1 h-3.5 w-3.5" /> Graph preview
           </Button>}
@@ -707,9 +709,9 @@ function WorkflowCanvasPageContent() {
               value={(() => {try{return JSON.parse(sample)?.amount??'';}catch{return '';}})()}
               onChange={e=>setSample(JSON.stringify(e.target.value?{amount:Number(e.target.value)}:{}))}/></label>}
           <p className="text-xs">Changing the sample above replaces the test event. Live records are unaffected.</p>
-          <details><summary>Developer tools</summary>
+          {advanced && <details><summary>Developer tools</summary>
             <textarea aria-label="Sample event JSON" value={sample} rows={2} className="block w-full rounded border p-2 font-mono text-xs" onChange={e=>setSample(e.target.value)}/>
-          </details>
+          </details>}
         </fieldset>
         <div className="flex items-center gap-3">
           <Button size="sm" onClick={runDrySimulation} disabled={previewing}>Preview path</Button>
@@ -1023,15 +1025,9 @@ function WorkflowCanvasPageContent() {
                         onChange={(e) => updateSelectedConfig('url', e.target.value)}
                       />
                     </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-xs font-semibold text-on-surface-variant">JSON Payload</span>
-                      <textarea
-                        rows={4}
-                        value={String(selectedNode.config?.body ?? '')}
-                        onChange={(e) => updateSelectedConfig('body', e.target.value)}
-                        className="rounded-lg border border-outline-variant bg-surface p-2 font-mono text-xs"
-                      />
-                    </label>
+                    <WorkflowFields key={selectedNode.id} legend="Fields to send" rawLabel="JSON Payload"
+                      value={typeof selectedNode.config?.body==='string' ? selectedNode.config.body : JSON.stringify(selectedNode.config?.body ?? {})}
+                      change={body=>updateSelectedConfig('body',body)} />
                   </div>
                 )}
 
@@ -1112,7 +1108,8 @@ function WorkflowCanvasPageContent() {
                   <div className="space-y-2">
                     {Object.entries(selectedNode.config ?? {})
                       .filter(([k]) => k !== '_pos')
-                      .map(([k, v]) => (
+                      .map(([k, v]) => typeof v==='object' && !advanced ?
+                        <p key={k}>{k} · Advanced settings preserved</p> : (
                         <label key={k} className="flex flex-col gap-1">
                           <span className="text-xs font-semibold capitalize text-on-surface-variant">{k}</span>
                           <Input

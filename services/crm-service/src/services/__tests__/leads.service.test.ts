@@ -118,10 +118,11 @@ describe('leads service hardening', () => {
     });
     const enabled = vi.spyOn(external,'isTerritoryRoutingEnabled').mockReturnValue(true);
     const createMany = vi.fn();
+    const findLocalUser = vi.fn().mockResolvedValue({ id: 'staff2' });
     const mirror = {id:'east',tenantId:TENANT,assignmentMode:'manual',description:'Managed by territory-service',name:'Cairo East'};
     Object.assign(ctx.prisma, {
       salesRep:{findFirst:vi.fn().mockResolvedValue(null)},
-      user:{findFirst:vi.fn().mockResolvedValue({id:'staff2'})},
+      user:{findFirst:findLocalUser},
       territory:{createMany,findFirstOrThrow:vi.fn().mockResolvedValue(mirror)},
     });
     const lead = makeLead({city:'Cairo',country:'EG',customFields:{routingRegion:'East',routingPostalCode:'12345'}});
@@ -134,7 +135,7 @@ describe('leads service hardening', () => {
       expect(createMany).not.toHaveBeenCalled();
       const result=await ctx.service.createLead(TENANT,input,true);
       expect(verifyTerritoryOwner).toHaveBeenCalledWith('staff2');
-      expect(ctx.prisma.user.findFirst).not.toHaveBeenCalled();
+      expect(findLocalUser).not.toHaveBeenCalled();
       expect(route).toHaveBeenCalledWith(TENANT,'lead',expect.objectContaining({
         city:'Cairo',country:'EG',region:'East',postalCode:'12345',
       }));

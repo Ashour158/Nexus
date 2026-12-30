@@ -35,7 +35,6 @@ services/portal-service/src/services/portal-selfservice.service.ts | sends the h
 services/portal-service/src/services/portal.service.ts | sends the header to another service
 services/reporting-service/src/lib/bi-export.ts | sends the header to another service
 services/reporting-service/src/lib/canonical-deals.ts | sends the header to another service
-services/reporting-service/src/lib/schedule-runner.ts | sends the header to another service
 services/reporting-service/src/lib/snapshot.job.ts | sends the header to another service
 services/reporting-service/src/routes/funnel.routes.ts | route gate; converts to verifyInternalServiceToken()
 services/search-service/src/routes/reindex.routes.ts | route gate; converts to verifyInternalServiceToken()

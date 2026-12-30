@@ -1,7 +1,7 @@
 import { resolveAudience, type Actor } from './report-audience.js';
 import { dashboardSpec } from './report-spec.js';
 import { CronExpressionParser } from 'cron-parser';
-import { activeTenants, rawClientOf, runInTenantScope } from '@nexus/service-utils';
+import { activeTenants, currentInternalServiceToken, rawClientOf, runInTenantScope } from '@nexus/service-utils';
 import type { ReportingPrisma } from '../prisma.js';
 import { executeReport, type ReportObjectType } from './report-engine.js';
 import type { ExportColumn } from './bi-export.js';
@@ -9,6 +9,13 @@ import { executeReport as executeDefinitionReport, type QuerySpec } from '../ser
 
 const CHECK_INTERVAL_MS = 60 * 1000;
 const BATCH = 20;
+
+// Missing service credentials must deny downloads and leave the scheduled
+// failure visible without taking the entire timer loop down.
+function reportServiceToken(): string {
+  try { return currentInternalServiceToken(); }
+  catch { return ''; }
+}
 /** Scheduled runs are background work, so they tolerate a slower query than a UI read. */
 const SCHEDULE_QUERY_TIMEOUT_MS = 15000;
 
@@ -116,7 +123,7 @@ export async function loadScheduledDownload(
   prisma: ReportingPrisma, tenantId: string, actorId: string, model: Model, id: string, run: string,
 ) {
   const time = Date.parse(run);
-  const svc = process.env.INTERNAL_SERVICE_TOKEN;
+  const svc = reportServiceToken();
   const now = Date.now();
   if (!svc || !Number.isFinite(time) || new Date(time).toISOString() !== run ||
       time > now || now - time >= 7 * 86400000) return null;
@@ -448,7 +455,7 @@ export async function runDueSchedules(
   const raw = rawClientOf(prisma);
   const ctx: TickContext = {
     now: new Date(),
-    svc: process.env.INTERNAL_SERVICE_TOKEN ?? '',
+    svc: reportServiceToken(),
     comm: process.env.COMM_SERVICE_URL ?? 'http://localhost:3009',
   };
 

@@ -95,6 +95,33 @@ describe('settlement controls', () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it.each([409, 412])('blocks a rejected revision until the latest quote loads after HTTP %i', async status => {
+    const schedule = { id: 's', currency: doc.currency, total: doc.total, milestones: [
+      { id: 'm', label: 'Final', amount: doc.total, trigger: 'ON_ACCEPTANCE' },
+    ] };
+    vi.mocked(api.get).mockResolvedValueOnce(schedule).mockResolvedValue({
+      ...schedule, milestones: [{ ...schedule.milestones[0], id: 'new', label: 'Completion' }],
+    });
+    vi.mocked(api.patch).mockRejectedValueOnce({ response: { status }, message: 'Quote with this version already exists' });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (version: number) => <QueryClientProvider client={client}>
+      <PaymentSchedulePanel source="quotes" document={{ ...doc, version }} />
+    </QueryClientProvider>;
+    const { rerender } = render(panel(7));
+    fireEvent.click(await button('Revise milestones'));
+    fill('Milestone 1', 'Outdated edit');
+    fireEvent.click(await button('Save schedule revision'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/quote changed.*refresh/i);
+    expect(screen.queryByRole('button', { name: 'Save schedule revision' })).toBeNull();
+    await screen.findByText('Completion');
+    fireEvent.click(await button('Cancel revision'));
+    expect(await button('Revise milestones')).toBeDisabled();
+    rerender(panel(8));
+    fireEvent.click(await button('Revise milestones'));
+    expect(screen.getByLabelText('Milestone 1')).toHaveValue('Completion');
+    expect(api.patch).toHaveBeenCalledOnce();
+  });
+
   it('shows old and new payment terms from the saved snapshot', () => {
     const terms = { currency: 'KWD', total: '10', milestones: [
       { id: 'm', amount: '10', label: 'Deposit', trigger: 'ON_ACCEPTANCE' },

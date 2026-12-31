@@ -39,15 +39,16 @@ ORDER BY (tenant_id, occurred_at)
 PARTITION BY toYYYYMM(occurred_at);
 
 CREATE TABLE IF NOT EXISTS quote_events (
+  ledger_ms Int64 DEFAULT 0,
   event_id     UUID DEFAULT generateUUIDv4(),
   tenant_id    String,
   quote_id     String,
   deal_id      String,
   account_id   String,
   event_type   String,
-  total        Decimal64(2),
+  total        Decimal128(3),
   currency     String,
-  base_amount  Decimal64(2) DEFAULT 0,
+  base_amount  Decimal128(3) DEFAULT 0,
   base_currency String DEFAULT '',
   occurred_at  DateTime64(3)
 ) ENGINE = MergeTree()
@@ -109,14 +110,15 @@ CREATE TABLE IF NOT EXISTS pipeline_velocity (
 ORDER BY (tenant_id, pipeline_id, stage_id);
 
 CREATE TABLE IF NOT EXISTS invoice_events (
+  ledger_ms Int64 DEFAULT 0,
   event_id     UUID DEFAULT generateUUIDv4(),
   tenant_id    String,
   invoice_id   String,
   account_id   String,
   event_type   String,
-  total        Decimal64(2),
+  total        Decimal128(3),
   currency     String,
-  base_amount  Decimal64(2) DEFAULT 0,
+  base_amount  Decimal128(3) DEFAULT 0,
   base_currency String DEFAULT '',
   status       String,
   occurred_at  DateTime64(3)
@@ -183,6 +185,7 @@ ORDER BY (tenant_id, account_id, deal_id, status);
 -- at boot by ddl/ensure-read-model-tables.ts.
 
 CREATE TABLE IF NOT EXISTS lead_events (
+  ledger_ms Int64 DEFAULT 0,
   event_id    UUID DEFAULT generateUUIDv4(),
   tenant_id   String,
   lead_id     String,

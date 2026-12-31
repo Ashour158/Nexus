@@ -19,6 +19,7 @@ import type { ClickHouseClient } from '@clickhouse/client';
 const CREATE_STATEMENTS: string[] = [
   // ── Leads ────────────────────────────────────────────────────────────────
   `CREATE TABLE IF NOT EXISTS lead_events (
+  ledger_ms Int64 DEFAULT 0,
     event_id    UUID DEFAULT generateUUIDv4(),
     tenant_id   String,
     lead_id     String,

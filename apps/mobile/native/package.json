@@ -43,7 +43,7 @@
       "simple-plist>plist": "5.0.1",
       "@expo/fingerprint>minimatch": "11.0.25",
       "minimatch@11": "11.0.25",
-      "js-yaml@4": "4.3.2",
+      "js-yaml@4": "4.3.3",
       "@xmldom/xmldom@0.8": "^0.8.15",
       "@babel/core@7": "^7.29.6",
       "browserslist@4": "^4.28.7",

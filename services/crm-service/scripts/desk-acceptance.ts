@@ -516,7 +516,11 @@ async function exercise() {
     pair.links[0].crmActors = [actorId];
     pair.expiresAt = new Date(0).toISOString();
     process.env.NEXUS_DESK_BRIDGE = JSON.stringify([pair]);
-    assert.equal((await read()).statusCode, 403);
+    // Pair expiry is an operational outage. The revoked actor above remains forbidden.
+    const expired = await read();
+    assert.equal(expired.statusCode, 503);
+    assert.equal(expired.json().data, undefined);
+    assert.doesNotMatch(expired.body, /"(contacts|cases|priorities|requesters)"\s*:/);
     console.log(
       'PASS isolated CRM HTTP, scoped PostgreSQL, signed requests, lost reply, referral review, expiry',
     );

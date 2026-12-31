@@ -10,11 +10,29 @@ import { useAuthStore } from '@/stores/auth.store';
 import type { Quote } from '@/hooks/use-quotes';
 import { Button } from '@/components/ui/button';
 
+export type DeliveryReceipt = { status: string; to?: string; errorMessage?: string; deliveryDisabled?: boolean };
+
+// A release is not a receipt. Give the relay two minutes to report progress,
+// then require a manual status check. A late confirmation still takes priority.
+export function deliveryState(receipt: DeliveryReceipt | undefined, sentAt: Quote['sentAt'], openedAt: number,
+  now = Date.now()): { status: string; poll: number | false } {
+  const status = receipt?.status;
+  const sent = Date.parse(sentAt ?? '');
+  const age = now - (Number.isFinite(sent) && sent <= now ? sent : openedAt);
+  const pending = status === 'PENDING' || status === 'QUEUED' || status === 'PROCESSING';
+  if (receipt?.deliveryDisabled && (pending || status === 'FAILED')) return { status: 'DISABLED', poll: false };
+  if (pending && age >= 120_000) return { status: 'STALE', poll: false };
+  return { status: status || 'UNAVAILABLE', poll: pending ? 5000 : status === 'SENT' && age < 600_000 ? 30_000 : false };
+}
+
 export function deliveryException(status?: string) {
-  return status === 'FAILED' || status === 'HELD' || status === 'SUPPRESSED';
+  return ['FAILED', 'HELD', 'SUPPRESSED', 'DISABLED', 'UNAVAILABLE', 'STALE'].includes(status ?? '');
 }
 
 export function deliveryAction(status?: string) {
+  if (status === 'DISABLED') return 'Email delivery is disabled. Ask an administrator to check mail settings.';
+  if (status === 'UNAVAILABLE') return 'Delivery status unavailable. Check delivery again before contacting the buyer.';
+  if (status === 'STALE') return 'Email delivery is still unconfirmed. Check delivery or ask an administrator to review the mail queue.';
   if (status === 'FAILED') return 'Delivery failed. Check the buyer and retry.';
   if (status === 'HELD') return 'Delivery on hold. Ask an administrator to recheck eligibility in the outbox.';
   if (status === 'SUPPRESSED') return 'Delivery suppressed. Verify the buyer and consent before further outreach.';
@@ -34,6 +52,7 @@ async function followUp(id: string, signal: AbortSignal) {
 // Only open offers on the visible page need receipts. Bound concurrency and keep
 // unavailable activity data separate from a confirmed gap in follow-up.
 export function useOfferSummaries(rows: Quote[]) {
+  const [openedAt] = useState(Date.now);
   const tenant = useAuthStore(s => s.tenantId);
   const actor = useAuthStore(s => s.userId);
   const read = useAuthStore(s => s.hasPermission('activities:read'));
@@ -44,19 +63,21 @@ export function useOfferSummaries(rows: Quote[]) {
     staleTime: 15_000,
     queryFn: ({ signal }) => lookup(ids, async id => {
       const [receipt, date] = await Promise.all([
-        apiClients.comms.get<{ status: string }>('/quote-delivery/' + id, { signal }).catch(() => undefined),
+        apiClients.comms.get<DeliveryReceipt>('/quote-delivery/' + id, { signal }).catch(() => undefined),
         read ? followUp(id, signal).catch(() => undefined) : undefined,
       ]);
-      return { delivery: receipt?.status, date };
+      return { receipt, date };
     }, signal),
   });
   return function OfferSummary(id: string) {
     if (!ids.includes(id)) return null;
     const info = query.data?.[id];
-    const owner = rows.find(row => row.id === id)?.ownerId;
+    const row = rows.find(row => row.id === id);
+    const owner = row?.ownerId;
+    const delivery = deliveryState(info?.receipt, row?.sentAt, openedAt).status;
     return <Link className="mt-1 block max-w-56 text-xs text-primary underline" href={'/quotes/' + id}>
-      {query.isLoading ? 'Checking delivery…' : deliveryAction(info?.delivery)}
-      {deliveryException(info?.delivery) && <span className="block text-error">
+      {query.isLoading ? 'Checking delivery…' : deliveryAction(delivery)}
+      {!query.isLoading && deliveryException(delivery) && <span className="block text-error">
         Delivery owner · {owner && owner === actor ? 'You' : owner || 'Unassigned'}
       </span>}
       {read && !query.isLoading && <span className="block">{info?.date === undefined ? 'Follow-up unavailable' :

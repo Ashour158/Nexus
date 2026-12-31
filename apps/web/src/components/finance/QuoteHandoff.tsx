@@ -1,5 +1,5 @@
 'use client';
-import { OfferFollowUp, deliveryAction, deliveryException } from './offer-followup';
+import { OfferFollowUp, deliveryAction, deliveryException, deliveryState, type DeliveryReceipt } from './offer-followup';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -11,7 +11,6 @@ import { useAuthStore } from '@/stores/auth.store';
 import { Button } from '@/components/ui/button';
 
 type Actions = { allowed: string[]; blocked: Record<string,string>; signaturePending: boolean; version: number };
-type Receipt = { status: string; to?: string; errorMessage?: string };
 type Contact = { id: string; accountId?: string; firstName?: string; lastName?: string; email?: string };
 
 export function useQuoteActions(quote?: Quote, document?: string, envelope?: string) {
@@ -48,11 +47,15 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
   const sent = ['SENT','VIEWED'].includes(quote.status);
   const track = quote.status !== 'SUPERSEDED' && (sent || Boolean(quote.sentAt));
   const path = '/quote-delivery/' + quote.id;
+  const [openedAt] = useState(Date.now);
   const receipt = useQuery({
     queryKey: ['quotes', 'delivery', quote.tenantId, actor, quote.id, quote.version], enabled: track,
-    queryFn: () => apiClients.comms.get<Receipt>(path),
-    refetchInterval: query => sent && ['QUEUED','PROCESSING','PENDING'].includes(query.state.data?.status ?? '') ? 5000
-      : sent && query.state.data?.status === 'SENT' ? 30_000 : false,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const data = await apiClients.comms.get<DeliveryReceipt>(path, { signal });
+      return { ...data, ...deliveryState(data, quote.sentAt, openedAt) };
+    },
+    refetchInterval: query => sent && !query.state.error ? query.state.data?.poll ?? false : false,
   });
   const change = useMutation({
     mutationFn: async (action: 'assign' | 'submit' | 'retry') => {
@@ -67,7 +70,8 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['quotes'] }),
   });
-  const email = receipt.isError ? undefined : receipt.data;
+  const email: DeliveryReceipt | undefined = receipt.isError ? { status: 'UNAVAILABLE' } : receipt.data;
+  const needsCheck = ['DISABLED', 'UNAVAILABLE', 'STALE'].includes(email?.status ?? '');
   const failed = sent && deliveryException(email?.status);
   const owner = useQuery({
     queryKey: ['users', 'quote-owner', quote.tenantId, actor, quote.ownerId],
@@ -86,7 +90,7 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
     : ['DRAFT','APPROVED'].includes(quote.status) ? actions.blocked.SEND_TO_CUSTOMER ?? 'Review the package and buyer before sending.'
     : 'No further sales action required.';
   return <section className="space-y-2 rounded-lg border border-outline-variant bg-surface p-4">
-    <p className={failed ? 'text-sm font-medium text-error' : 'text-sm font-medium'}>{next}</p>
+    {!(sent && needsCheck) && <p className={failed ? 'text-sm font-medium text-error' : 'text-sm font-medium'}>{next}</p>}
     {failed && <p>Delivery owner · {assignee}</p>}
     {sent && actions.signaturePending && <p>Complete or void the open signature request before conversion.</p>}
     {actions.unavailable && <button className="underline" onClick={() => void qc.invalidateQueries({ queryKey: ['quotes'] })}>Refresh quote and available actions</button>}
@@ -109,7 +113,8 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
       <Button disabled={change.isPending} onClick={() => change.mutate('submit')}>Submit for approval</Button>}
     {quote.status === 'PENDING_APPROVAL' && <Link className="block text-primary underline" href="/approvals">Open approvals</Link>}
     {track && <div role="status" className="space-y-2 text-sm">
-      <p>{receipt.isError ? 'Delivery status unavailable.' : email?.status === 'FAILED' ? 'Email failed. ' + (email.errorMessage ?? '')
+      <p className={needsCheck ? 'font-medium text-error' : undefined}>{needsCheck ? deliveryAction(email?.status)
+        : email?.status === 'FAILED' ? 'Email failed. ' + (email.errorMessage ?? '')
         : email?.status === 'HELD' ? 'Eligibility check unavailable. No email sent.'
         : email?.status === 'SUPPRESSED' ? 'Recipient not eligible. No email sent.'
         : email?.status === 'DELIVERED' ? 'Delivered to ' + email.to
@@ -117,7 +122,7 @@ export function QuoteHandoff({ quote, actions }: { quote: Quote; actions: Return
         : email?.status === 'QUEUED' ? 'Email queued for ' + email.to
         : email?.status === 'PROCESSING' ? 'Sending email…' : 'Waiting for the mail queue.'}</p>
       {sent && email?.status === 'FAILED' && can('quotes:send') && <Button disabled={change.isPending} onClick={() => change.mutate('retry')}>Retry email</Button>}
-      <button className="ml-2 underline" onClick={() => void receipt.refetch()}>Check delivery</button>
+      <button className="ml-2 underline" disabled={receipt.isFetching} onClick={() => void receipt.refetch()}>Check delivery</button>
     </div>}
     {sent && <OfferFollowUp key={quote.id} quote={quote} />}
     {change.error && <p role="alert">{change.error.message}</p>}

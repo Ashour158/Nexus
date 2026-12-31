@@ -205,7 +205,8 @@ await startService(app, port, async (a) => {
   await registerTemplatesRoutes(a, templates);
   await registerSequencesRoutes(a, sequences);
   await registerOutboxRoutes(a, outbox);
-  registerQuoteDelivery(a, { prisma, outbox, templates, log: app.log });
+  registerQuoteDelivery(a, { prisma, outbox, templates, log: app.log },
+    !providersEnabled ? 'DISABLED' : triggerConsumer ? 'PENDING' : 'UNAVAILABLE');
   await registerMailAccountsRoutes(a, mailAccounts);
   await registerWebhookRoutes(a, outbox, scopedPrisma, prisma);
   await registerInternalOutboxRoutes(a, outbox);

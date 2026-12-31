@@ -4,7 +4,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommercialTab } from '../deals/commercial-tab';
 import { QuoteHandoff } from './QuoteHandoff';
-import { useOfferSummaries } from './offer-followup';
+import { deliveryState, useOfferSummaries } from './offer-followup';
 import { RenewalReview, renewalAgenda } from './renewal-review';
 import type { Quote } from '@/hooks/use-quotes';
 
@@ -110,6 +110,49 @@ describe('Finance on a deal', () => {
 });
 
 describe('offer follow-up', () => {
+  it.each(['PENDING', 'QUEUED', 'PROCESSING'])('stops polling %s even without a usable release timestamp', status => {
+    const sentAt = new Date(now).toISOString();
+    expect(deliveryState({ status }, sentAt, now, now + 119_999)).toEqual({ status, poll: 5000 });
+    for (const when of [sentAt, undefined, 'invalid', new Date(now + day).toISOString()]) {
+      expect(deliveryState({ status }, when, now, now + 120_000)).toEqual({ status: 'STALE', poll: false });
+    }
+  });
+  it('bounds transport acknowledgement polling without treating acceptance as buyer delivery', () => {
+    expect(deliveryState({ status: 'SENT' }, null, now, now + 599_999)).toEqual({ status: 'SENT', poll: 30_000 });
+    expect(deliveryState({ status: 'SENT' }, null, now, now + 600_000)).toEqual({ status: 'SENT', poll: false });
+    expect(deliveryState({ status: 'DELIVERED', deliveryDisabled: true }, null, now, now + day))
+      .toEqual({ status: 'DELIVERED', poll: false });
+  });
+  it.each([
+    [{ status: 'PENDING' }, /still unconfirmed/],
+    [{ status: 'DISABLED' }, /delivery is disabled/],
+    [{ status: 'UNAVAILABLE' }, /Delivery status unavailable/],
+    [{ status: 'FAILED', deliveryDisabled: true }, /delivery is disabled/],
+  ] as const)('reports %j in both views and permits only a read-only recheck', async (receipt, label) => {
+    const released = { ...quote, sentAt: new Date(Date.now() - day).toISOString() };
+    client.comms.get.mockResolvedValue(receipt);
+    function Register() {
+      const summary = useOfferSummaries([released]);
+      return summary(quote.id);
+    }
+    mount(<><Register /><QuoteHandoff quote={released} actions={actions} /></>);
+    await screen.findByRole('link', { name: label });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(label));
+    expect(screen.queryByRole('button', { name: 'Retry email' })).toBeNull();
+    expect(screen.queryByText(/Waiting for the mail queue|Waiting for buyer acceptance/)).toBeNull();
+    client.comms.get.mockResolvedValue({ status: 'DELIVERED', to: 'buyer@example.test' });
+    fireEvent.click(screen.getByRole('button', { name: 'Check delivery' }));
+    await screen.findByText(/Delivered to buyer@example.test/);
+    expect(client.comms.post).not.toHaveBeenCalled();
+  });
+  it('does not treat a failed receipt lookup as a failed send', async () => {
+    client.comms.get.mockRejectedValue(new Error('unavailable'));
+    mount(<QuoteHandoff quote={quote} actions={actions} />);
+    await screen.findByText(/Delivery status unavailable/);
+    expect(screen.queryByRole('button', { name: 'Retry email' })).toBeNull();
+    expect(client.comms.get).toHaveBeenCalledTimes(1);
+    expect(client.comms.post).not.toHaveBeenCalled();
+  });
   it.each(['HELD', 'SUPPRESSED'])('flags %s on the register and detail page without offering a send retry', async status => {
     client.comms.get.mockResolvedValue({ status });
     function Register() {

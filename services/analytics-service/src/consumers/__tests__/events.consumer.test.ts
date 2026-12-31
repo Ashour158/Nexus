@@ -69,6 +69,7 @@ vi.mock('@nexus/kafka', () => ({
 // these tests are about, so use fixed EUR/USD conversion and otherwise return the amount unchanged.
 vi.mock('../../services/rates.service.js', () => ({
   ratesService: {
+    getConverter: async () => (amount: number, currency: string) => ({ baseAmount: amount, baseCurrency: currency }),
     convertToBase: async (_tenantId: string, amount: number, currency: string) => ({
       baseAmount: currency === 'EUR' ? amount * 2 : amount,
       baseCurrency: currency === 'EUR' ? 'USD' : currency,
@@ -168,6 +169,68 @@ it('stores explicit quote state and recognizes a decision without an explicit st
     { status: 'ACCEPTED', occurred_at: '2026-12-11 01:00:00.000' },
     { status: 'PENDING_APPROVAL', occurred_at: '2026-12-10 01:00:00.000' },
   ]);
+});
+
+it('keeps Finance snapshots replayable and separate from quote activity', async () => {
+  const { consumer, rowsFor } = await start();
+  const common = { type: 'reporting.quote_snapshot', source: 'finance-service', tenantId: TENANT };
+  const row = { id: 'q', tenantId: TENANT, accountId: 'a', dealId: 'd', archived: false,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z',
+    status: 'DRAFT', currency: 'EGP', total: '6460.000', writtenUs: 1796169600000002 };
+  await consumer.deliver({ ...common, payload: row });
+  await consumer.deliver({ ...common, payload: { ...row, status: 'PENDING_APPROVAL', total: '6800.000',
+    writtenUs: row.writtenUs - 1 } });
+  await consumer.deliver({ ...common, payload: row });
+  const rows = rowsFor('quote_events');
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toEqual(rows[2]);
+  expect(rows[0]).toMatchObject({ ledger_ms: Date.parse(row.updatedAt), ledger_us: row.writtenUs,
+    event_type: 'quote.snapshot', status: 'DRAFT', total: '6460.000', base_amount: 6460,
+    tenant_id: TENANT, quote_id: 'q', occurred_at: '2026-12-01 00:00:00.000' });
+  expect(rows[1]).toMatchObject({ ledger_ms: Date.parse(row.updatedAt), ledger_us: row.writtenUs - 1,
+    status: 'PENDING_APPROVAL', total: '6800.000' });
+  expect(rowsFor('quotes_summary')).toHaveLength(0);
+  await consumer.deliver({ ...common, payload: { ...row, archived: true, writtenUs: row.writtenUs + 1 } });
+  expect(rowsFor('quote_events').at(-1)?.event_type).toBe('quote.archived_snapshot');
+  await expect(consumer.deliver({ ...common, payload: { ...row, tenantId: 'other' } })).rejects.toThrow();
+  await expect(consumer.deliver({ ...common, source: 'other', payload: row })).rejects.toThrow();
+  await expect(consumer.deliver({ ...common, payload: { ...row, total: '6340.0001' } })).rejects.toThrow();
+  expect(rowsFor('quote_events')).toHaveLength(4);
+});
+
+describe('lead lifecycle projection', () => {
+  const envelope = { tenantId: TENANT, timestamp: '2026-12-11T01:00:00.000Z' };
+
+  it('recognizes legacy conversions and keeps source and owner distinct from contact and producer fields', async () => {
+    const { consumer, rowsFor } = await start();
+    const conversion = { ...envelope, type: 'lead.converted', source: 'crm-service' };
+    const links = { leadId: 'l', ownerId: 'o', accountId: 'a', contactId: 'c' };
+    await consumer.deliver({ ...conversion, payload: links });
+    await consumer.deliver({ ...conversion, payload: { ...links, source: 'EVENT', status: 'CONVERTED' } });
+    expect(rowsFor('lead_events')).toMatchObject([
+      { tenant_id: TENANT, lead_id: 'l', status: 'CONVERTED', owner_id: 'o', source: '' },
+      { tenant_id: TENANT, lead_id: 'l', status: 'CONVERTED', owner_id: 'o', source: 'EVENT' },
+    ]);
+  });
+
+  it('retains corrections and handles sparse lifecycle events without guessing missing attributes', async () => {
+    const { consumer, rowsFor } = await start();
+    for (const type of ['lead.updated', 'lead.qualified', 'lead.unqualified', 'lead.archived', 'lead.restored']) {
+      const payload = type === 'lead.updated' ? { id: 'l', source: 'EVENT', ownerId: 'o', to: 'WORKING' } : { leadId: 'l' };
+      await consumer.deliver({ ...envelope, type, payload });
+    }
+    for (const module of ['contact', 'lead']) {
+      await consumer.deliver({ ...envelope, type: 'record.reassigned', payload: { module, recordId: 'l', newOwnerId: 'new' } });
+    }
+    expect(rowsFor('lead_events')).toMatchObject([
+      { lead_id: 'l', status: 'WORKING', source: 'EVENT', owner_id: 'o' },
+      { status: 'QUALIFIED' },
+      { status: 'UNQUALIFIED' },
+      { event_type: 'lead.archived', status: '' },
+      { event_type: 'lead.restored', status: '' },
+      { lead_id: 'l', owner_id: 'new', status: '', source: '' },
+    ]);
+  });
 });
 
 describe('analytics deal.created deal_id (defect 2)', () => {

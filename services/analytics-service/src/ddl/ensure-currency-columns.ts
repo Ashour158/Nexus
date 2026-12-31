@@ -89,6 +89,7 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   }
   // Old creation events cannot establish whether the quote was already under review.
   statements.push(`ALTER TABLE quote_events ADD COLUMN IF NOT EXISTS status String DEFAULT ''`);
+  statements.push(`ALTER TABLE quote_events ADD COLUMN IF NOT EXISTS ledger_us Int64 DEFAULT 0`);
   statements.push(...SUMMARY_ALTERS);
   // Widen existing event storage too. Increasing precision preserves the
   // integer range of Decimal64(2) while admitting three fractional digits.

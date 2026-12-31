@@ -49,10 +49,13 @@ it.skipIf(!url)('serializes recovery, quote expiry and void events on disposable
       expect(a.voidedAt).toEqual(b.voidedAt);
       const events = await db.outboxMessage.findMany({ where: { tenantId } });
       const types = events.map(e => (e.headers as { eventType: string }).eventType);
-      expect(types.filter(type => type !== 'notification.requested').sort()).toEqual(['invoice.overdue', 'invoice.voided', 'quote.expired']);
+      expect(types.filter(type => !['notification.requested', 'reporting.quote_snapshot'].includes(type)).sort())
+        .toEqual(['invoice.overdue', 'invoice.voided', 'quote.expired']);
       // Only the tenant job installs the SQL triggers. The root db-push job
       // verifies the same lifecycle without installing database functions.
       if (!process.env.NEXUS_TEST_FINANCE_APP_DATABASE_URL) return;
+      const snapshots = events.filter(e => e.eventType === 'reporting.quote_snapshot');
+      expect(snapshots.map(e => (e.payload as { status: string }).status).sort()).toEqual(['EXPIRED', 'SENT']);
       const schedules = events.filter(e => e.topic === 'nexus.platform.notifications').map(e => e.payload);
       expect(schedules).toHaveLength(2);
       expect(schedules).toEqual(expect.arrayContaining([

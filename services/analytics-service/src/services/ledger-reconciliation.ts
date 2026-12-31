@@ -27,6 +27,12 @@ type Projected = { record: string; version?: string; total?: string; currency?: 
   status?: string; source?: string; owner_id?: string; };
 type Convert = Awaited<ReturnType<typeof ratesService.getConverter>>;
 
+// The live projection and register repair share the exact same financial fields.
+// Only Finance can supply the source write time, including same-ms status changes.
+export const quoteSnapshotPayload = schema.quotes.extend({
+  tenantId: id, archived: z.boolean(), writtenUs: z.number().int().positive().safe(),
+});
+
 async function read(tenantId: string, dataset: Book, after?: string) {
   const crm = dataset === 'leads' || dataset === 'deals';
   return callInternalService<unknown>({

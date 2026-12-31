@@ -201,6 +201,7 @@ export const EVENT_CONTRACTS = {
   'quote.voided': { type: 'quote.voided', topics: ["nexus.finance.quotes"], version: 1, payload: 'typed', canonical: 'revenue.quote.voided.v1' },
   'record.reassigned': { type: 'record.reassigned', topics: ["nexus.crm.accounts","nexus.crm.contacts","nexus.crm.deals","nexus.crm.leads"], version: 1, payload: 'envelope', canonical: 'customer.record.reassigned.v1' },
   'records.bulk.reassigned': { type: 'records.bulk.reassigned', topics: ["nexus.crm.accounts","nexus.crm.contacts","nexus.crm.deals","nexus.crm.leads"], version: 1, payload: 'typed', canonical: 'customer.records.bulk.reassigned.v1' },
+  'reporting.quote_snapshot': { type: 'reporting.quote_snapshot', topics: ["nexus.analytics.events"], version: 1, payload: 'envelope', canonical: 'intelligence.reporting.quote_snapshot.v1' },
   'rfq.cancelled': { type: 'rfq.cancelled', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.rfq.cancelled.v1' },
   'rfq.converted_to_quote': { type: 'rfq.converted_to_quote', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.rfq.converted_to_quote.v1' },
   'rfq.created': { type: 'rfq.created', topics: ["nexus.finance.quotes"], version: 1, payload: 'envelope', canonical: 'revenue.rfq.created.v1' },

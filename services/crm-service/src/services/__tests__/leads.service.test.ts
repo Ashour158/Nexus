@@ -145,6 +145,11 @@ describe('leads service hardening', () => {
       expect(ctx.producer.publish).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({
         type:'lead.created',payload:expect.objectContaining({routingManagedByCrm:true}),
       }));
+      expect(ctx.producer.publish).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        type: 'lead.assigned', payload: expect.objectContaining({
+          leadId: 'lead_1', ownerId: 'staff2', status: 'NEW', source: 'WEBSITE',
+        }),
+      }));
     } finally {
       route.mockRestore();
       enabled.mockRestore();
@@ -274,6 +279,16 @@ describe('leads service hardening', () => {
     );
   });
 
+  it.each(['QUALIFIED', 'UNQUALIFIED'] as const)('publishes the saved state on %s', async (status) => {
+    ctx.prisma.lead.findFirst.mockResolvedValue(makeLead());
+    ctx.prisma.lead.update.mockResolvedValue(makeLead({ status, source: 'EVENT' }));
+    await ctx.service.transitionLeadStatus(TENANT, 'lead_1', status);
+    expect(ctx.producer.publish).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      type: 'lead.' + status.toLowerCase(), tenantId: TENANT,
+      payload: expect.objectContaining({ leadId: 'lead_1', ownerId: 'user_1', status, source: 'EVENT' }),
+    }));
+  });
+
   it('soft archives and restores leads with events', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValue(makeLead());
     ctx.prisma.lead.update.mockResolvedValue(makeLead({ deletedAt: new Date() }));
@@ -296,11 +311,11 @@ describe('leads service hardening', () => {
     );
     expect(ctx.producer.publish).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ type: 'lead.archived', tenantId: TENANT })
+      expect.objectContaining({ type: 'lead.archived', tenantId: TENANT, payload: expect.objectContaining({ source: 'WEBSITE' }) })
     );
     expect(ctx.producer.publish).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ type: 'lead.restored', tenantId: TENANT })
+      expect.objectContaining({ type: 'lead.restored', tenantId: TENANT, payload: expect.objectContaining({ source: 'WEBSITE' }) })
     );
   });
 
@@ -310,8 +325,15 @@ describe('leads service hardening', () => {
     ctx.prisma.lead.updateMany.mockResolvedValue({ count: 1 });
     ctx.prisma.account.create.mockResolvedValue({ id: 'account' });
     ctx.prisma.contact.create.mockResolvedValue({ id: 'contact' });
-    ctx.prisma.lead.findFirstOrThrow.mockResolvedValue(makeLead({ status: 'CONVERTED' }));
+    ctx.prisma.lead.findFirstOrThrow.mockResolvedValue(makeLead({ status: 'CONVERTED', source: 'EVENT' }));
     const result = await ctx.service.convertLead(TENANT, 'lead_1', { createDeal: false });
+    expect(ctx.producer.publish).toHaveBeenCalledWith(expect.any(String), {
+      type: 'lead.converted', tenantId: TENANT,
+      payload: expect.objectContaining({
+        leadId: 'lead_1', accountId: 'account', contactId: 'contact',
+        ownerId: 'user_1', source: 'EVENT', status: 'CONVERTED',
+      }),
+    });
     expect(result.deal).toBeNull();
     expect(ctx.prisma.deal.create).not.toHaveBeenCalled();
     expect(ctx.prisma.stage.findFirst).not.toHaveBeenCalled();

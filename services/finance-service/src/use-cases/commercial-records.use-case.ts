@@ -2733,6 +2733,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             quoteNumber: quote.quoteNumber,
             rfqId: rfq.id,
             rfqNumber: rfq.rfqNumber,
+            status: quote.status,
             accountId: rfq.accountId,
             contactId: rfq.contactId,
             dealId: rfq.dealId,

@@ -26,7 +26,8 @@ describe('Report Studio starter contracts', () => {
       expect(sql).toContain(`GROUP BY e.tenant_id, e.${key}`);
       expect(sql).not.toContain('first-tenant');
       const order = template.dataset === 'deals' ? 'tuple(e.deal_version, e.is_baseline,'
-        : ['leads', 'quotes', 'invoices'].includes(template.dataset)
+        : template.dataset === 'quotes' ? 'tuple(e.ledger_ms, e.ledger_us, e.occurred_at,'
+        : ['leads', 'invoices'].includes(template.dataset)
           ? 'tuple(greatest(toUnixTimestamp64Milli(e.occurred_at), e.ledger_ms), e.ledger_ms, e.occurred_at,'
           : 'tuple(e.occurred_at,';
       expect(sql).toContain(order);
@@ -65,6 +66,8 @@ describe('Report Studio starter contracts', () => {
           expect(sql).toContain('argMaxIf(e.status');
           expect(sql).toContain("e.status != '') AS status");
           expect(sql).toContain('e.ledger_ms > 0)) AS total');
+          expect(sql).toContain("HAVING argMax(e.event_type, tuple(e.ledger_ms, e.ledger_us,");
+          expect(sql).toContain("!= 'quote.archived_snapshot'");
           break;
         case 'commissions':
           expect(sql).toContain("e.event_type = 'commission.calculated') AS amount");

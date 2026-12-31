@@ -11,6 +11,7 @@ import {
   ContractsSummaryProjection,
 } from '../projections/index.js';
 import { ratesService } from '../services/rates.service.js';
+import { quoteSnapshotPayload, snapshot } from '../services/ledger-reconciliation.js';
 import { chDateTime } from '../lib/ch-datetime.js';
 
 export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<NexusConsumer> {
@@ -347,6 +348,19 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     await contactsProjection.project(event);
   });
 
+  consumer.on('reporting.quote_snapshot', async event => {
+    const row = quoteSnapshotPayload.parse(event.payload);
+    if (event.source !== 'finance-service' || row.tenantId !== event.tenantId || Date.parse(row.updatedAt) <= 0) {
+      throw new Error('Invalid Finance quote snapshot');
+    }
+    const fx = await ratesService.getConverter(event.tenantId);
+    await client.insert({
+      table: 'quote_events', format: 'JSONEachRow',
+      values: [{ ...snapshot(event.tenantId, row, fx), ledger_us: row.writtenUs,
+        ...(row.archived && { event_type: 'quote.archived_snapshot' }) }],
+    });
+  });
+
   const projectQuoteEvent = async (event: NexusKafkaEvent): Promise<void> => {
     const p = asObj(event.payload);
     // Creation can already be pending approval. Leave an unknown state empty
@@ -426,16 +440,24 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   });
 
   // ── Leads (nexus.crm.leads) ────────────────────────────────────────────────
-  const projectLeadEvent = async (event: NexusKafkaEvent): Promise<void> => {
+  // NexusKafkaEvent currently models only lead.created among the lead events.
+  type LeadEnvelope = Pick<NexusKafkaEvent, 'tenantId' | 'timestamp'> & { type: string; payload: unknown };
+  const projectLeadEvent = async (event: LeadEnvelope): Promise<void> => {
     const p = asObj(event.payload);
+    // Legacy conversion envelopes only carried links and owner. Leave missing
+    // attributes empty so the report can retain the last non-empty values.
+    const status = event.type === 'lead.converted' ? 'CONVERTED'
+      : event.type === 'lead.qualified' ? 'QUALIFIED'
+      : event.type === 'lead.unqualified' ? 'UNQUALIFIED'
+      : String(p.status || p.to || '').trim();
     await client.insert({
       table: 'lead_events',
       values: [{
         tenant_id: event.tenantId,
         lead_id: String(p.leadId ?? p.id ?? ''),
-        owner_id: String(p.ownerId ?? ''),
-        status: String(p.status ?? p.to ?? ''),
-        source: String(p.source ?? ''),
+        owner_id: String(p.ownerId ?? '').trim(),
+        status,
+        source: String(p.source ?? '').trim(),
         company: String(p.company ?? ''),
         event_type: event.type,
         occurred_at: chDateTime(event.timestamp),
@@ -447,7 +469,17 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   consumer.on('lead.captured', projectLeadEvent);
   consumer.on('lead.assigned', projectLeadEvent);
   consumer.on('lead.updated', projectLeadEvent);
+  consumer.on('lead.qualified', projectLeadEvent);
+  consumer.on('lead.unqualified', projectLeadEvent);
   consumer.on('lead.converted', projectLeadEvent);
+  consumer.on('lead.archived', projectLeadEvent);
+  consumer.on('lead.restored', projectLeadEvent);
+  consumer.on('record.reassigned', async (event) => {
+    const p = asObj(event.payload);
+    if (p.module === 'lead' && p.recordId && p.newOwnerId) {
+      await projectLeadEvent({ ...event, payload: { leadId: p.recordId, ownerId: p.newOwnerId } });
+    }
+  });
 
   // ── Contacts (nexus.crm.contacts) — raw event stream ───────────────────────
   const projectContactRawEvent = async (event: NexusKafkaEvent): Promise<void> => {

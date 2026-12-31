@@ -724,6 +724,7 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
       break;
     case 'quotes':
       condition.total = condition.currency = "(e.event_type IN ('quote.created', 'quote.created_from_rfq') OR e.ledger_ms > 0)";
+      having = "HAVING argMax(e.event_type, ORDER_KEY) != 'quote.archived_snapshot'";
       precedence = "multiIf(e.event_type IN ('quote.accepted', 'quote.rejected'), 2, e.event_type = 'quote.sent', 1, 0)";
       break;
     case 'commissions':
@@ -749,7 +750,9 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
     fields.push('base_amount', 'base_currency');
     condition.base_amount = condition.base_currency = monetaryEvent;
   }
-  const clock = ['leads', 'quotes', 'invoices'].includes(dataset)
+  // Quote snapshots cover every financial write. A delayed sales event can
+  // have a newer publication time while carrying an older amount or status.
+  const clock = dataset === 'quotes' ? 'e.ledger_ms, e.ledger_us, ' : ['leads', 'invoices'].includes(dataset)
     ? 'greatest(toUnixTimestamp64Milli(e.occurred_at), e.ledger_ms), e.ledger_ms, '
     : '';
   const order = `tuple(${clock}e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;

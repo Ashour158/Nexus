@@ -84,14 +84,14 @@ describe('source register reconciliation', () => {
 
 describe('orders and contacts reconciliation', () => {
   it('checks links, transfers and precision even if status and totals appear equal', () => {
-    const order = { ...quote, quoteId: 'q', id: 'o' };
+    const order = { ...quote, quoteId: 'q', id: 'o', sourceRevision: '1234' };
     const actual = { record: 'o', account_id: 'a', deal_id: 'd', quote_id: 'q',
       currency: 'KWD', total: '16.666', status: 'DRAFT' };
     expect(sameRecord(order, actual)).toBe(true);
     for (const field of ['status', 'account_id', 'deal_id', 'quote_id']) {
       expect(sameRecord(order, { ...actual, [field]: '' })).toBe(false);
     }
-    const contact = { id: 'r1', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true };
+    const contact = { id: 'r1', sourceRevision: '1234', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true };
     const live = { record: 'r1', account_id: 'a1', owner_id: 'u1', event_type: 'contact.active_snapshot' };
     expect(sameRecord(contact, live)).toBe(true);
     expect(sameRecord({ ...contact, deletedAt: updatedAt }, live)).toBe(false);
@@ -102,7 +102,7 @@ describe('orders and contacts reconciliation', () => {
   it('separates history and uses the newest source row before hiding cancelled and deleted records', () => {
     for (const ds of ['contacts', 'orders'] as const) {
       expect(reportSource(ds, false)).toContain('ledger_ms = 0');
-      expect(reportSource(ds, true)).toContain('tuple(ledger_ms, ledger_us)');
+      expect(reportSource(ds, true)).toContain('tuple(ledger_us, ledger_ms)');
       expect(reportSource(ds, true)).toContain('tenant_id = {tenantId:String}');
       expect(reportSource(ds, true)).toContain(ds === 'contacts' ? "event_type != 'contact.deleted_snapshot'" : "status != 'CANCELLED'");
     }
@@ -111,8 +111,8 @@ describe('orders and contacts reconciliation', () => {
 
 it('backfills missing contact and order rows, then re-checks the projected links without publishing activity', async () => {
   const books: Record<string, unknown[]> = {
-    orders: [{ ...quote, quoteId: null, id: 'o' }],
-    contacts: [{ id: 'r1', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true }],
+    orders: [{ ...quote, quoteId: null, id: 'o', sourceRevision: '1234' }],
+    contacts: [{ id: 'r1', sourceRevision: '1234', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true }],
   };
   const query = vi.fn()
     .mockResolvedValueOnce({ json: async () => [] })
@@ -126,7 +126,7 @@ it('backfills missing contact and order rows, then re-checks the projected links
     async (_, ds) => ({ success: true, oldest: null, next: null, data: books[ds] ?? [] }), async () => fx);
   expect(result).toMatchObject({ checked: 2, repaired: 2, mismatches: 0 });
   expect(insert.mock.calls[0][0]).toMatchObject({ table: 'contact_events', values: [{
-    contact_id: 'r1', account_id: 'a1', owner_id: 'u1', ledger_ms: Date.parse(updatedAt) }] });
+    contact_id: 'r1', account_id: 'a1', owner_id: 'u1', ledger_us: 1235, ledger_ms: Date.parse(updatedAt) }] });
   expect(insert.mock.calls[1][0]).toMatchObject({ table: 'order_events', values: [{
-    order_id: 'o', quote_id: '', deal_id: 'd', currency: 'KWD', total: '16.666', ledger_ms: Date.parse(updatedAt) }] });
+    order_id: 'o', quote_id: '', deal_id: 'd', currency: 'KWD', total: '16.666', ledger_us: 1235, ledger_ms: Date.parse(updatedAt) }] });
 });

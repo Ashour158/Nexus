@@ -13,17 +13,23 @@ it('queues source revisions atomically, including transfers, restore, hard delet
       const service = kind === 'order' ? 'finance-service' : 'crm-service';
       const init = migration(service, '00000000000000_init');
       const ddl = migration(service, '20270108110000_reporting_' + kind + '_snapshot');
+      const patch = migration(service, '20270108120000_reporting_' + kind + '_revision');
       await pg.exec(/CREATE TABLE "OutboxMessage" \([\s\S]*?\n\);/.exec(init)![0]);
       if (kind === 'order') {
         await pg.exec(/CREATE TYPE "SalesOrderStatus" AS ENUM [^;]+;/.exec(init)![0]);
-        await pg.exec(/CREATE TABLE "SalesOrder" \([\s\S]*?\n\);/.exec(init)![0]);
+        const patch = migration(service, '20270108120000_reporting_' + kind + '_revision');
+      await pg.exec(/CREATE TABLE "SalesOrder" \([\s\S]*?\n\);/.exec(init)![0]);
         await pg.exec('ALTER TABLE "SalesOrder" ALTER COLUMN total TYPE decimal(19,3)');
         await pg.exec(ddl);
         await pg.exec(`
           INSERT INTO "SalesOrder" (id, "tenantId", "accountId", "ownerId", "orderNumber", name, currency, total, "updatedAt")
             VALUES ('o','tenant','account','user','001','Private','KWD', 12.345, now());
-          UPDATE "SalesOrder" SET status = 'CONFIRMED', "quoteId" = 'q';
         `);
+        await pg.exec(patch);
+        const previous = await pg.query<{ revision: string }>('SELECT "reportingRevision"::text AS revision FROM "SalesOrder"');
+        await pg.exec(`UPDATE "SalesOrder" SET status = 'CONFIRMED', "quoteId" = 'q'`);
+        const current = await pg.query<{ revision: string }>('SELECT "reportingRevision"::text AS revision FROM "SalesOrder"');
+        expect(Number(previous.rows[0]!.revision) + 1).toBeLessThan(Number(current.rows[0]!.revision));
         await pg.exec(`BEGIN; UPDATE "SalesOrder" SET total = 999; ROLLBACK;`);
         await pg.exec(`UPDATE "SalesOrder" SET status = 'CANCELLED'`);
       } else {
@@ -32,6 +38,9 @@ it('queues source revisions atomically, including transfers, restore, hard delet
         await pg.exec(ddl);
         await pg.exec(`
           INSERT INTO "Contact" VALUES ('c','tenant','a','u',true,now(),now(),null,'private');
+        `);
+        await pg.exec(patch);
+        await pg.exec(`
           UPDATE "Contact" SET "accountId" = 'b', "ownerId" = 'v';
           UPDATE "Contact" SET "deletedAt" = now();
           UPDATE "Contact" SET "deletedAt" = null;
@@ -43,6 +52,10 @@ it('queues source revisions atomically, including transfers, restore, hard delet
           ORDER BY (payload->>'writtenUs')::bigint`);
       const values = rows.map(r => r.payload);
       expect(new Set(values.map(v => v.writtenUs)).size).toBe(values.length);
+      for (let i = 1; i < values.length; i++) {
+        // A delayed repair of the earlier revision stays behind live changes.
+        expect(Number(values[i - 1]?.writtenUs) + 1).toBeLessThan(Number(values[i]?.writtenUs));
+      }
       expect(JSON.stringify(values).toLowerCase()).not.toContain('private');
       if (kind === 'order') {
         expect(values.map(v => v.status)).toEqual(['DRAFT', 'CONFIRMED', 'CANCELLED']);

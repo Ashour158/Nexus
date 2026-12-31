@@ -24,11 +24,27 @@ export async function registerAdminRoutes(app: FastifyInstance, clickhouse: Clic
         if (active.has(tenantId)) return reply.code(409).send({ success: false });
         active.add(tenantId);
         try {
+          // A tenant with no historical rows must still fail preflight when
+          // the ClickHouse migration is absent or the legacy projection remains.
+          const migration = await clickhouse.query({
+            format: 'JSONEachRow',
+            query: `SELECT
+              (SELECT count() FROM system.columns WHERE database = currentDatabase()
+                AND table IN ('order_events','contact_events') AND name IN ('ledger_ms','ledger_us') AND type='Int64') AS clocks,
+              (SELECT count() FROM system.columns WHERE database = currentDatabase()
+                AND table='order_events' AND name IN ('total','base_amount') AND replaceAll(type, ' ', '')='Decimal(38,3)') AS amounts,
+              (SELECT count() FROM system.tables WHERE database = currentDatabase() AND name='contacts_summary'
+                AND engine='View' AND position(replaceAll(create_table_query, ' ', ''), 'tuple(ledger_us,ledger_ms)') > 0) AS summary`,
+          });
+          const [schema] = await migration.json<{ clocks: string; amounts: string; summary: string }>();
+          if (Number(schema?.clocks) !== 4 || Number(schema?.amounts) !== 2 || Number(schema?.summary) !== 1) {
+            throw new Error('Reporting migration incomplete');
+          }
           const data = await reconcileLedgers(clickhouse, tenantId, repair);
           if (repair || data.mismatches || data.stalled) {
             request.log.info({ tenantId, repair, ...data }, 'Reporting source reconciliation');
           }
-          return reply.send({ success: true, data });
+          return reply.send({ success: true, data: { ...data, tenantId, revision: 2 } });
         } catch (err) {
           request.log.error({ tenantId, err }, 'Reporting source check failed');
           return reply.code(503).send({ success: false, error: { code: 'LEDGER_CHECK_FAILED', requestId: request.id } });

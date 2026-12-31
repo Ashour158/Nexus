@@ -440,6 +440,8 @@ enum DiscountReasonCode {
 }
 
 model SalesOrder {
+  // Database-managed revision for snapshot replay, never exposed to business APIs.
+  reportingRevision BigInt @default(0) @ignore
   deposits ServiceAdvance[]
   id                    String           @id @default(cuid())
   tenantId              String

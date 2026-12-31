@@ -2944,6 +2944,25 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           const row = await tx.salesOrder.update({ where, data: update });
           if (trigger) await processOrderMilestones(tx, tenantId, row.id, actor(ctx).userId, trigger, ctx.now);
           return row;
+        }, async tx => {
+          if (!wantsAmountEdit && trigger !== 'ON_ACCEPTANCE') return null;
+          // Schedule creation takes this same lock. Check terms after waiting for a
+          // concurrent creator, before the credit gate can persist an unrelated hold.
+          await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
+          const plans = await tx.paymentSchedule.findMany({
+            where: { tenantId, OR: [{ orderId: order.id }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
+            select: { currency: true, total: true, orderId: true },
+          });
+          const plan = plans[0];
+          if (plans.length > 1 || (plan && (
+            (plan.orderId !== null && plan.orderId !== order.id) ||
+            plan.currency !== order.currency || !plan.total.eq(data.total ?? order.total)
+          ))) {
+            throw new BusinessRuleError(
+              'The order must match its payment schedule. Keep the scheduled currency and total or create a new draft with revised payment terms.'
+            );
+          }
+          return null;
         })
         : await prisma.salesOrder.update({ where, data: update });
       await emitCommercialEvent(ctx, {

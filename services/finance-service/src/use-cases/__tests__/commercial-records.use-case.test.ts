@@ -1445,3 +1445,56 @@ it('blocks incorrect manual order creation, edit and confirmation before writing
   expect(update).not.toHaveBeenCalled();
   expect(prisma.$transaction).not.toHaveBeenCalled();
 });
+
+describe('draft order scheduled terms', () => {
+  function fixture(amount: string | null, currency = 'KWD', quoteId: string | null = null) {
+    const order = { id:'order', tenantId:'tenant_1', accountId:'acct', quoteId, currency:'KWD', status:'DRAFT',
+      subtotal:new Prisma.Decimal(20), taxAmount:new Prisma.Decimal(0), discountAmount:new Prisma.Decimal(0),
+      total:new Prisma.Decimal(20), lineItems:[{quantity:2,unitPrice:10}], customFields:{} };
+    const update = vi.fn(async ({data}) => ({...order,...data}));
+    const lock = vi.fn();
+    const findMany = vi.fn(async () => {
+      // A concurrent schedule creator can commit just before the lock is acquired.
+      expect(lock).toHaveBeenCalledOnce();
+      return amount === null ? [] : [{currency,total:new Prisma.Decimal(amount),orderId:quoteId ? null : order.id}];
+    });
+    const {useCase,prisma} = makeUseCase({prisma:{
+      $executeRaw:vi.fn(), $queryRaw:lock,
+      salesOrder:{findFirst:vi.fn().mockResolvedValue(order),update},
+      paymentSchedule:{findMany},
+      accountCreditProfile:{findFirst:vi.fn().mockResolvedValue(null)},
+    }});
+    return {useCase,prisma,update,findMany,lock};
+  }
+
+  const repriced = {subtotal:20.001,total:20.001,lineItems:[{quantity:1,unitPrice:20.001}]};
+
+  it('rejects even a single fils change before an order write, credit hold, or event', async () => {
+    const {useCase,prisma,update,findMany,lock} = fixture('20');
+    await expect(useCase.updateOrder(ctx,'order',repriced)).rejects.toThrow(/payment schedule/);
+    expect(lock).toHaveBeenCalledWith(expect.anything(),'tenant_1','order');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where:{tenantId:'tenant_1',OR:[{orderId:'order'}]},
+    }));
+    expect(update).not.toHaveBeenCalled();
+    expect(prisma.outboxMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('checks quote-based schedules and rejects a mismatched currency on confirmation', async () => {
+    const {useCase,findMany,update} = fixture('20','USD','quote');
+    await expect(useCase.updateOrder(ctx,'order',{status:'CONFIRMED'})).rejects.toThrow(/payment schedule/);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where:{tenantId:'tenant_1',OR:[{orderId:'order'},{quoteId:'quote'}]},
+    }));
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('allows an equivalent line edit and allows unscheduled repricing', async () => {
+    const scheduled = fixture('20.000');
+    await scheduled.useCase.updateOrder(ctx,'order',{lineItems:[{quantity:1,unitPrice:20}]});
+    expect(scheduled.update).toHaveBeenCalledOnce();
+    const unscheduled = fixture(null);
+    await unscheduled.useCase.updateOrder(ctx,'order',repriced);
+    expect(unscheduled.update).toHaveBeenCalledOnce();
+  });
+});

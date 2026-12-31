@@ -213,7 +213,7 @@ SELECT tenant_id, tupleElement(latest, 1) AS account_id, '' AS industry, '' AS r
        fromUnixTimestamp64Milli(max(revision)) AS updated_at
 FROM (
   SELECT tenant_id, contact_id,
-         argMax(tuple(account_id, event_type), tuple(ledger_ms, ledger_us)) AS latest,
+         argMax(tuple(account_id, event_type), tuple(ledger_us, ledger_ms)) AS latest,
          max(ledger_ms) AS revision
   FROM contact_events WHERE ledger_ms > 0 AND contact_id != ''
   GROUP BY tenant_id, contact_id

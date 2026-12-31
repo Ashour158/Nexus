@@ -52,10 +52,20 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           orderBy: { createdAt: 'asc' }, select: { createdAt: true },
         });
         if (page.dataset !== 'contacts' && page.dataset !== 'leads' && page.dataset !== 'deals') return reply.code(400).send({ success: false });
+        if (page.dataset === 'contacts' && !page.after) {
+          const checks = await prisma.$queryRaw<Array<{ ready: boolean }>>`
+            SELECT count(*) = 2 AS ready FROM pg_trigger
+            WHERE tgrelid = '"Contact"'::regclass AND tgenabled IN ('O','A')
+              AND tgname IN ('reporting_contact_revision', 'reporting_contact_delta')`;
+          if (!checks[0]?.ready) return reply.code(503).send({ success: false });
+        }
         const data = page.dataset === 'contacts'
-          ? await prisma.contact.findMany({ ...options, where: scope, select: {
-            id: true, accountId: true, ownerId: true, createdAt: true, updatedAt: true, deletedAt: true, isActive: true,
-          } })
+          // Include tombstones. Read revision and values in a single MVCC snapshot.
+          ? await prisma.$queryRaw<Array<{ id: string }>>`
+              SELECT id, "accountId", "ownerId", "createdAt", "updatedAt", "deletedAt", "isActive",
+                "reportingRevision"::text AS "sourceRevision"
+              FROM "Contact" WHERE "tenantId" = ${tenantId} AND id > ${page.after ?? ''}
+              ORDER BY id ASC LIMIT ${take}`
           : page.dataset === 'leads'
           ? await prisma.lead.findMany({ ...options, where: { ...scope, deletedAt: null },
             select: { id: true, createdAt: true, updatedAt: true, status: true, ownerId: true, source: true } })

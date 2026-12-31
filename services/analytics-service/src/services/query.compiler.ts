@@ -693,7 +693,7 @@ export function ledgerRecords(dataset: 'orders' | 'contacts', currentOnly = fals
   return `(
     SELECT tenant_id, ${key}, ${columns.map((name, i) => `tupleElement(state, ${i + 1}) AS ${name}`).join(', ')}
     FROM (
-      SELECT tenant_id, ${key}, argMax(tuple(${columns.join(', ')}), tuple(ledger_ms, ledger_us)) AS state
+      SELECT tenant_id, ${key}, argMax(tuple(${columns.join(', ')}), tuple(ledger_us, ledger_ms)) AS state
       FROM ${CATALOG[dataset].table}
       WHERE tenant_id = {tenantId:String} AND ${key} != '' AND ledger_ms > 0
       GROUP BY tenant_id, ${key}

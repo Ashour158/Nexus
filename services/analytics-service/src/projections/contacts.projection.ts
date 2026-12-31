@@ -11,14 +11,14 @@ export async function ensureContactSummary(client: ClickHouseClient): Promise<vo
   if (existing && existing.engine !== 'View') {
     await client.command({ query: 'RENAME TABLE contacts_summary TO contacts_summary_legacy' });
   }
-  await client.command({ query: `CREATE VIEW IF NOT EXISTS contacts_summary AS
+  await client.command({ query: `CREATE OR REPLACE VIEW contacts_summary AS
 SELECT tenant_id, tupleElement(latest, 1) AS account_id, '' AS industry, '' AS region,
        count() AS contact_count,
        countIf(tupleElement(latest, 2) = 'contact.active_snapshot') AS active_count,
        fromUnixTimestamp64Milli(max(revision)) AS updated_at
 FROM (
   SELECT tenant_id, contact_id,
-         argMax(tuple(account_id, event_type), tuple(ledger_ms, ledger_us)) AS latest,
+         argMax(tuple(account_id, event_type), tuple(ledger_us, ledger_ms)) AS latest,
          max(ledger_ms) AS revision
   FROM contact_events WHERE ledger_ms > 0 AND contact_id != ''
   GROUP BY tenant_id, contact_id

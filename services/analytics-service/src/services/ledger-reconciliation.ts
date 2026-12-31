@@ -14,13 +14,17 @@ const money = z.object({
   id, accountId: id, currency: z.string().regex(/^[A-Z]{3}$/),
   total: z.string().regex(/^-?\d+(?:\.\d{1,3})?$/), status: id, updatedAt: date,
 });
+const revision = { tenantId: id, writtenUs: z.number().int().positive().safe() };
+const orderFields = money.extend({ dealId: id.nullable(), quoteId: id.nullable(), createdAt: date });
+const contactFields = z.object({ id, accountId: id, ownerId: id, isActive: z.boolean(), deletedAt: date.nullable(),
+  createdAt: date, updatedAt: date });
+const sourceRevision = z.string().regex(/^[1-9]\d*$/).refine(v => Number.isSafeInteger(Number(v) + 1));
 const schema = {
   deals: z.object({ id, version: z.number().int().positive() }),
   leads: z.object({ id, status: id, source: id, ownerId: z.string(), createdAt: date, updatedAt: date }),
   quotes: money.extend({ dealId: id, createdAt: date }),
-  orders: money.extend({ dealId: id.nullable(), quoteId: id.nullable(), createdAt: date }),
-  contacts: z.object({ id, accountId: id, ownerId: id, isActive: z.boolean(), deletedAt: date.nullable(),
-    createdAt: date, updatedAt: date }),
+  orders: orderFields.extend({ sourceRevision }),
+  contacts: contactFields.extend({ sourceRevision }),
   invoices: money.extend({ issuedAt: date, sentAt: date.nullable() }),
 };
 type Row = z.infer<typeof schema[Book]>;
@@ -37,9 +41,8 @@ export const quoteSnapshotPayload = schema.quotes.extend({
   tenantId: id, archived: z.boolean(), writtenUs: z.number().int().positive().safe(),
 });
 
-const revision = { tenantId: id, writtenUs: z.number().int().positive().safe() };
-export const orderSnapshotPayload = schema.orders.extend(revision);
-export const contactSnapshotPayload = schema.contacts.extend(revision);
+export const orderSnapshotPayload = orderFields.extend(revision);
+export const contactSnapshotPayload = contactFields.extend(revision);
 
 async function read(tenantId: string, dataset: Book, after?: string) {
   const crm = dataset === 'contacts' || dataset === 'leads' || dataset === 'deals';
@@ -74,9 +77,13 @@ export function sameRecord(row: Row, actual?: Projected) {
 // Recovery is append-only and never produces Kafka events, receipts or notifications.
 // Business time drives report periods. Revision time orders an older snapshot behind
 // a later domain update. Event reports exclude these rows altogether.
-export function snapshot(tenantId: string, row: Row, convert?: Convert) {
+export function snapshot(tenantId: string, row: Row | z.infer<typeof orderSnapshotPayload> |
+  z.infer<typeof contactSnapshotPayload>, convert?: Convert) {
   if ('version' in row) throw new Error('Deals require their own versioned reconciliation');
-  const common = { tenant_id: tenantId, ledger_ms: Date.parse(row.updatedAt) };
+  // The trigger reserves sourceRevision + 1 exclusively for a repair of
+  // this version. Any later committed mutation is at least two ticks newer.
+  const common = { tenant_id: tenantId, ledger_ms: Date.parse(row.updatedAt),
+    ...('sourceRevision' in row && { ledger_us: Number(row.sourceRevision) + 1 }) };
   if ('isActive' in row) return { ...common, contact_id: row.id, account_id: row.accountId,
     owner_id: row.ownerId, occurred_at: chDateTime(row.createdAt),
     event_type: row.deletedAt ? 'contact.deleted_snapshot' :
@@ -114,7 +121,8 @@ async function compare(client: ClickHouseClient, tenantId: string, dataset: Book
 
 export async function reconcileLedgers(client: ClickHouseClient, tenantId: string, repair: boolean,
   readPage = read, getConverter = () => ratesService.getConverter(tenantId)) {
-  const result = { checked: 0, repaired: 0, mismatches: 0, stalled: false, dealMismatches: 0 };
+  const books = { deals: 0, leads: 0, quotes: 0, invoices: 0, contacts: 0, orders: 0 };
+  const result = { books, checked: 0, repaired: 0, mismatches: 0, stalled: false, dealMismatches: 0 };
   let convert: Convert | undefined;
   const deadline = Date.now() + 50_000;
   for (const dataset of datasets) {
@@ -132,6 +140,7 @@ export async function reconcileLedgers(client: ClickHouseClient, tenantId: strin
       }
       after = batch.next ?? undefined;
       if (!rows.length) break;
+      books[dataset] += rows.length;
       result.checked += rows.length;
       let missing = await compare(client, tenantId, dataset, rows);
       if (dataset === 'deals') result.dealMismatches += missing.length;

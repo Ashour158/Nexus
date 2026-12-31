@@ -26,6 +26,8 @@ export async function registerAdminRoutes(app: FastifyInstance, clickhouse: Clic
         try {
           // A tenant with no historical rows must still fail preflight when
           // the ClickHouse migration is absent or the legacy projection remains.
+          // ClickHouse formats tuple(a, b) as (a, b) in system.tables on some versions.
+          // Match the ordered pair, so a view with the old clock precedence still fails.
           const migration = await clickhouse.query({
             format: 'JSONEachRow',
             query: `SELECT
@@ -34,7 +36,7 @@ export async function registerAdminRoutes(app: FastifyInstance, clickhouse: Clic
               (SELECT count() FROM system.columns WHERE database = currentDatabase()
                 AND table='order_events' AND name IN ('total','base_amount') AND replaceAll(type, ' ', '')='Decimal(38,3)') AS amounts,
               (SELECT count() FROM system.tables WHERE database = currentDatabase() AND name='contacts_summary'
-                AND engine='View' AND position(replaceAll(create_table_query, ' ', ''), 'tuple(ledger_us,ledger_ms)') > 0) AS summary`,
+                AND engine='View' AND position(replaceAll(create_table_query, ' ', ''), '(ledger_us,ledger_ms)') > 0) AS summary`,
           });
           const [schema] = await migration.json<{ clocks: string; amounts: string; summary: string }>();
           if (Number(schema?.clocks) !== 4 || Number(schema?.amounts) !== 2 || Number(schema?.summary) !== 1) {

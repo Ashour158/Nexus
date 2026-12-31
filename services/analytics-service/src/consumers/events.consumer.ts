@@ -3,7 +3,6 @@ import type { ClickHouseClient } from '@clickhouse/client';
 import type { NexusKafkaEvent } from '@nexus/shared-types';
 import {
   DealsSummaryProjection,
-  ContactsSummaryProjection,
   ActivitiesSummaryProjection,
   PipelineVelocityProjection,
   QuotesSummaryProjection,
@@ -11,13 +10,12 @@ import {
   ContractsSummaryProjection,
 } from '../projections/index.js';
 import { ratesService } from '../services/rates.service.js';
-import { quoteSnapshotPayload, snapshot } from '../services/ledger-reconciliation.js';
+import { contactSnapshotPayload, orderSnapshotPayload, quoteSnapshotPayload, snapshot } from '../services/ledger-reconciliation.js';
 import { chDateTime } from '../lib/ch-datetime.js';
 
 export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<NexusConsumer> {
   const consumer = new NexusConsumer('analytics-service.events');
   const dealsProjection = new DealsSummaryProjection(client);
-  const contactsProjection = new ContactsSummaryProjection(client);
   const activitiesProjection = new ActivitiesSummaryProjection(client);
   const velocityProjection = new PipelineVelocityProjection(client);
   const quotesProjection = new QuotesSummaryProjection(client);
@@ -344,8 +342,27 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
     await activitiesProjection.project(event);
   });
 
-  consumer.on('contact.created', async (event) => {
-    await contactsProjection.project(event);
+  consumer.on('reporting.contact_snapshot', async event => {
+    const row = contactSnapshotPayload.parse(event.payload);
+    if (event.source !== 'crm-service' || row.tenantId !== event.tenantId || Date.parse(row.updatedAt) <= 0) {
+      throw new Error('Invalid CRM contact snapshot');
+    }
+    await client.insert({
+      table: 'contact_events', format: 'JSONEachRow',
+      values: [{ ...snapshot(event.tenantId, row), ledger_us: row.writtenUs }],
+    });
+  });
+
+  consumer.on('reporting.order_snapshot', async event => {
+    const row = orderSnapshotPayload.parse(event.payload);
+    if (event.source !== 'finance-service' || row.tenantId !== event.tenantId || Date.parse(row.updatedAt) <= 0) {
+      throw new Error('Invalid Finance order snapshot');
+    }
+    const fx = await ratesService.getConverter(event.tenantId);
+    await client.insert({
+      table: 'order_events', format: 'JSONEachRow',
+      values: [{ ...snapshot(event.tenantId, row, fx), ledger_us: row.writtenUs }],
+    });
   });
 
   consumer.on('reporting.quote_snapshot', async event => {
@@ -497,8 +514,7 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
       format: 'JSONEachRow',
     });
   };
-  // contact.created already drives contactsProjection above; also mirror it (and
-  // updates/deletes) into the raw contact_events read-model for self-serve BI.
+  // Keep activity separate from the complete, source-versioned register.
   consumer.on('contact.created', projectContactRawEvent);
   consumer.on('contact.updated', projectContactRawEvent);
   consumer.on('contact.deleted', projectContactRawEvent);
@@ -527,6 +543,9 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   // ── Orders (nexus.finance.quotes topic) ────────────────────────────────────
   const projectOrderEvent = async (event: NexusKafkaEvent): Promise<void> => {
     const p = asObj(event.payload);
+    // Historic schedule-only and cancellation notices have no financial
+    // values. They cannot safely become a zero-valued USD movement.
+    if (p.total == null || !p.currency || !p.accountId || !(p.orderId ?? p.id)) return;
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'total');
     await client.insert({
       table: 'order_events',
@@ -537,9 +556,9 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
         deal_id: String(p.dealId ?? ''),
         quote_id: String(p.quoteId ?? ''),
         event_type: event.type,
-        status: String(p.status ?? ''),
-        total: Number(p.total ?? 0),
-        currency: String(p.currency ?? 'USD'),
+        status: String(p.status ?? (String(event.type) === 'quote.converted_to_order' ? 'CONFIRMED' : '')),
+        total: String(p.total),
+        currency: String(p.currency),
         base_amount: baseAmount,
         base_currency: baseCurrency,
         occurred_at: chDateTime(event.timestamp),
@@ -553,6 +572,8 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
   // the order_events read-model captures quote-originated orders.
   consumer.on('quote.converted_to_order', projectOrderEvent);
   consumer.on('order.updated', projectOrderEvent);
+  consumer.on('order.cancelled', projectOrderEvent);
+  consumer.on('order.fulfillment.progressed', projectOrderEvent);
 
   // ── Tickets (nexus.ticket.events) ──────────────────────────────────────────
   // Best-effort status inference from the event type (payloads carry different

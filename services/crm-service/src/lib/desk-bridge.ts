@@ -124,7 +124,7 @@ export function connection(tenantId: string, accountId: string) {
   check(matches.length === 1);
   const active = matches[0]!;
   check(pairs.filter((p) => p.pairId === active.pair.pairId || p.secret === active.pair.secret).length === 1);
-  check(Date.parse(active.pair.expiresAt) > Date.now());
+  check(Date.parse(active.pair.expiresAt) > Date.now(), 503);
   for (const r of active.link.requesters ?? []) {
     check(
       pairs
@@ -134,8 +134,10 @@ export function connection(tenantId: string, accountId: string) {
         .filter((other) => other.contactId === r.contactId).length === 1,
     );
   }
-  const seats = currentDeskSeats(active.pair, active.link);
-  check(seats);
+  const seats = currentDeskSeats(active.pair, active.link, date => {
+    if (Date.parse(date) < Date.parse(active.pair.expiresAt)) active.pair.expiresAt = new Date(date).toISOString();
+  });
+  check(seats, 503);
   active.link.crmActors = seats.crmActors;
   active.link.deskActors = seats.deskActors ?? [];
   return active;
@@ -491,7 +493,11 @@ export async function dispatch(
           accountId: z.literal(accountId),
           cases: z.array(ticket).max(50),
           total: z.number().int().nonnegative(),
+          priorities: z.array(z.object({ priority: id, count: z.number().int().positive() })).max(32).optional(),
         })
+        .refine(({ priorities, total, cases }) => total >= cases.length && (!priorities ||
+          (new Set(priorities.map(item => item.priority)).size === priorities.length &&
+            priorities.reduce((sum, item) => sum + item.count, 0) === total)))
         .parse(result);
     const created = z.object({ accountId: z.literal(accountId), case: ticket }).parse(result);
     const saved = await db.deskReceipt.updateMany({

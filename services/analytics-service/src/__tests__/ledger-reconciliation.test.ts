@@ -81,3 +81,30 @@ describe('source register reconciliation', () => {
     expect(check.stalled).toBe(true);
   });
 });
+
+describe('orders and contacts reconciliation', () => {
+  it('checks links, transfers and precision even if status and totals appear equal', () => {
+    const order = { ...quote, quoteId: 'q', id: 'o' };
+    const actual = { record: 'o', account_id: 'a', deal_id: 'd', quote_id: 'q',
+      currency: 'KWD', total: '16.666', status: 'DRAFT' };
+    expect(sameRecord(order, actual)).toBe(true);
+    for (const field of ['status', 'account_id', 'deal_id', 'quote_id']) {
+      expect(sameRecord(order, { ...actual, [field]: '' })).toBe(false);
+    }
+    const contact = { id: 'r1', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true };
+    const live = { record: 'r1', account_id: 'a1', owner_id: 'u1', event_type: 'contact.active_snapshot' };
+    expect(sameRecord(contact, live)).toBe(true);
+    expect(sameRecord({ ...contact, deletedAt: updatedAt }, live)).toBe(false);
+    expect(sameRecord({ ...contact, accountId: 'a2' }, live)).toBe(false);
+    expect(sameRecord({ ...contact, ownerId: 'u2' }, live)).toBe(false);
+    expect(sameRecord({ ...contact, isActive: false }, live)).toBe(false);
+  });
+  it('separates history and uses the newest source row before hiding cancelled and deleted records', () => {
+    for (const ds of ['contacts', 'orders'] as const) {
+      expect(reportSource(ds, false)).toContain('ledger_ms = 0');
+      expect(reportSource(ds, true)).toContain('tuple(ledger_ms, ledger_us)');
+      expect(reportSource(ds, true)).toContain('tenant_id = {tenantId:String}');
+      expect(reportSource(ds, true)).toContain(ds === 'contacts' ? "event_type != 'contact.deleted_snapshot'" : "status != 'CANCELLED'");
+    }
+  });
+});

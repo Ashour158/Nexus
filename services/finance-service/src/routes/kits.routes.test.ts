@@ -41,3 +41,32 @@ it('uses active local offers for required components only and keeps cost data pr
     await app.close();
   }
 });
+
+it('reprices catalog kits, preserves managed prices, clears optional fields and rejects excess precision', async () => {
+  const app = Fastify();
+  app.addHook('preHandler',async req=>{Object.assign(req,{user:{sub:'staff',tenantId:'t',permissions:['*'],roles:['ADMIN']}});});
+  const kit={id:'kit',name:'Set',currency:'USD',allowItemOverride:true,listPrice:20,items:[{productId:'p',quantity:2}]};
+  const product={id:'p',currency:'USD',isActive:true,listPrice:12};
+  const update=vi.fn(async ({data})=>({...kit,...data}));
+  const tx={
+    $queryRaw:vi.fn(), product:{findMany:vi.fn().mockResolvedValue([product])},
+    productKit:{findFirst:vi.fn().mockResolvedValue(kit),update,
+      findMany:vi.fn().mockResolvedValue([kit,{...kit,allowItemOverride:false}])},
+    outboxMessage:{create:vi.fn().mockResolvedValue({})},
+  };
+  await registerKitsRoutes(app,{...tx,$transaction:(fn:(db:typeof tx)=>unknown)=>fn(tx)} as never);
+  const url='/api/v1/product-kits';
+  try {
+    const list=(await app.inject({method:'GET',url})).json().data;
+    expect(list[0]).toMatchObject({listPrice:'24',pricingMode:'COMPONENTS'});
+    expect(list[1]).toMatchObject({listPrice:20,pricingMode:'MANAGED'});
+    const cleared=await app.inject({method:'PATCH',url:url+'/kit',payload:{sku:null,description:null}});
+    expect(cleared.json().data).toMatchObject({sku:null,description:null});
+    for (const invalid of [{listPrice:1.234},{items:[{productId:'p',unitPrice:0.007}]}]){
+      const result=await app.inject({method:'POST',url,payload:{...kit,allowItemOverride:false,...invalid}});
+      expect(result.statusCode).toBe(422);
+    }
+    product.isActive=false;
+    expect((await app.inject({method:'GET',url})).json().data[0].listPrice).toBeNull();
+  } finally { await app.close(); }
+});

@@ -21,6 +21,7 @@ const EVENT_TABLES: Array<{ table: string }> = [
   { table: 'deal_events' },
   { table: 'quote_events' },
   { table: 'invoice_events' },
+  { table: 'order_events' },
 ];
 
 const SUMMARY_ALTERS: string[] = [
@@ -84,12 +85,15 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
 
   // Recovery snapshots belong to current-record reports only. Event reports
   // must never treat a backfilled record as fresh business activity.
-  for (const table of ['lead_events', 'invoice_events', 'quote_events']) {
+  for (const table of ['lead_events', 'invoice_events', 'quote_events', 'order_events', 'contact_events']) {
     statements.push(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ledger_ms Int64 DEFAULT 0`);
   }
   // Old creation events cannot establish whether the quote was already under review.
   statements.push(`ALTER TABLE quote_events ADD COLUMN IF NOT EXISTS status String DEFAULT ''`);
   statements.push(`ALTER TABLE quote_events ADD COLUMN IF NOT EXISTS ledger_us Int64 DEFAULT 0`);
+  for (const table of ['contact_events', 'order_events']) {
+    statements.push(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ledger_us Int64 DEFAULT 0`);
+  }
   statements.push(...SUMMARY_ALTERS);
   // Widen existing event storage too. Increasing precision preserves the
   // integer range of Decimal64(2) while admitting three fractional digits.

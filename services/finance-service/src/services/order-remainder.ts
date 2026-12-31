@@ -1,3 +1,4 @@
+import { reconcileManualOrder } from '../lib/manual-order.js';
 import type { Prisma, SalesOrder } from '../../../../node_modules/.prisma/finance-client/index.js';
 import { check, checkDocumentCurrency, checkOrderAmounts, Money, precision } from '../lib/settlement-engine.js';
 
@@ -7,6 +8,7 @@ export async function deliveredOrder(tx: Prisma.TransactionClient, order: SalesO
   const { tenantId, id: orderId, currency } = order;
   checkDocumentCurrency(currency);
   checkOrderAmounts(order);
+  reconcileManualOrder(order);
   check(order.status === 'FULFILLING', 'A partial delivery is required.');
   const where = { tenantId, orderId };
   check(!await tx.invoice.findFirst({ where: { ...where, status: { not: 'VOID' } } }) &&

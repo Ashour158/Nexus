@@ -18,8 +18,9 @@ interface Kit {
   id:string;
   name:string;
   sku:string|null;
+  description?:string|null;
   currency:string;
-  listPrice:number|string;
+  listPrice:number|string|null;
   isActive:boolean;
   allowItemOverride:boolean;
   items:Part[];
@@ -65,7 +66,8 @@ function KitEditor({kit,done}:{kit?:Kit;done:()=>void}) {
     try {
       const res=await fetch(endpoint+(kit?'?id='+encodeURIComponent(kit.id):''),{
         method:kit?'PATCH':'POST',headers:{...headers(token),'Content-Type':'application/json'},
-        body:JSON.stringify({name:String(form.get('name')).trim(),sku:String(form.get('sku')).trim(),
+        body:JSON.stringify({name:String(form.get('name')).trim(),sku:String(form.get('sku')).trim() || (kit ? null : undefined),
+          description:String(form.get('description')).trim() || (kit ? null : undefined),
           isActive:form.has('active'),currency,listPrice:Number(total.toFixed(3)),allowItemOverride:true,
           items:parts.map(({productId,quantity,isOptional},sortOrder)=>({productId,quantity,isOptional:!!isOptional,sortOrder}))}),
       });
@@ -80,6 +82,7 @@ function KitEditor({kit,done}:{kit?:Kit;done:()=>void}) {
       <div className="flex flex-wrap items-center gap-3">
         <label>Kit name <input name="name" className={input} defaultValue={kit?.name} required maxLength={180}/></label>
         <label>SKU <input name="sku" className={input} defaultValue={kit?.sku??''} maxLength={100}/></label>
+        <label>Description <input name="description" className={input} defaultValue={kit?.description??''} maxLength={2000}/></label>
         <label>Kit currency <select className={input} value={currency} onChange={e=>setCurrency(e.target.value)}>
           {[...new Set([...documentCurrencies,currency])].map(code=><option key={code}>{code}</option>)}
         </select></label>
@@ -126,7 +129,7 @@ export function Kits({query}:{query:ReturnType<typeof useKits>}) {
     {editor!==undefined?<KitEditor kit={editor??undefined} done={done}/>:can('products:create')&&<Button onClick={()=>edit(null)}>New kit</Button>}
     {query.data?.length===0 && <p>No kits saved.</p>}
     {query.data?.map(kit=><div key={kit.id} className="border-t border-outline-variant py-3 text-sm">
-      <div className="flex justify-between"><strong>{kit.name} {kit.sku} · {kit.currency} {kit.listPrice} {!kit.isActive && ' · Inactive'}</strong>
+      <div className="flex justify-between"><strong>{kit.name} {kit.sku} · {kit.currency} {kit.listPrice ?? 'Price unavailable'} {componentKit(kit) && ' · Current component prices'} {!kit.isActive && ' · Inactive'}</strong>
         {editor===undefined && can('products:update') && componentKit(kit) && <button className="underline" onClick={()=>edit(kit)}>Edit</button>}</div>
       <p>{kit.items.map(i=>i.quantity+' × '+(i.product?.name??'Unavailable')+(i.isOptional?' (optional)':'')).join(' · ')}</p>
       {!componentKit(kit) && <p>Managed kit with special pricing.</p>}

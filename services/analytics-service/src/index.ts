@@ -1,3 +1,4 @@
+import { ensureContactSummary } from './projections/contacts.projection.js';
 import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 import rateLimit from '@fastify/rate-limit';
@@ -69,6 +70,7 @@ try {
 }
 try {
   await ensureCurrencyColumns(clickhouse);
+  await ensureContactSummary(clickhouse);
   app.log.info('Analytics base-currency columns ensured');
 } catch (err) {
   app.log.warn({ err }, 'ensureCurrencyColumns failed; continuing (projections fall back to 1:1)');

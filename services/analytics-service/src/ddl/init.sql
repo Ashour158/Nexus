@@ -76,16 +76,7 @@ CREATE TABLE IF NOT EXISTS deals_summary (
 ) ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (tenant_id, pipeline_id, stage_id, owner_id, territory);
 
-CREATE TABLE IF NOT EXISTS contacts_summary (
-  tenant_id      String,
-  account_id     String,
-  industry       String,
-  region         String,
-  contact_count  UInt32,
-  active_count   UInt32,
-  updated_at     DateTime64(3)
-) ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (tenant_id, account_id, industry, region);
+
 
 CREATE TABLE IF NOT EXISTS activities_summary (
   tenant_id       String,
@@ -202,6 +193,8 @@ ORDER BY (tenant_id, occurred_at)
 PARTITION BY toYYYYMM(occurred_at);
 
 CREATE TABLE IF NOT EXISTS contact_events (
+  ledger_ms Int64 DEFAULT 0,
+  ledger_us Int64 DEFAULT 0,
   event_id    UUID DEFAULT generateUUIDv4(),
   tenant_id   String,
   contact_id  String,
@@ -212,6 +205,21 @@ CREATE TABLE IF NOT EXISTS contact_events (
 ) ENGINE = MergeTree()
 ORDER BY (tenant_id, occurred_at)
 PARTITION BY toYYYYMM(occurred_at);
+
+CREATE VIEW IF NOT EXISTS contacts_summary AS
+SELECT tenant_id, tupleElement(latest, 1) AS account_id, '' AS industry, '' AS region,
+       count() AS contact_count,
+       countIf(tupleElement(latest, 2) = 'contact.active_snapshot') AS active_count,
+       fromUnixTimestamp64Milli(max(revision)) AS updated_at
+FROM (
+  SELECT tenant_id, contact_id,
+         argMax(tuple(account_id, event_type), tuple(ledger_ms, ledger_us)) AS latest,
+         max(ledger_ms) AS revision
+  FROM contact_events WHERE ledger_ms > 0 AND contact_id != ''
+  GROUP BY tenant_id, contact_id
+)
+WHERE tupleElement(latest, 2) != 'contact.deleted_snapshot'
+GROUP BY tenant_id, tupleElement(latest, 1);
 
 CREATE TABLE IF NOT EXISTS account_events (
   event_id    UUID DEFAULT generateUUIDv4(),
@@ -227,6 +235,8 @@ ORDER BY (tenant_id, occurred_at)
 PARTITION BY toYYYYMM(occurred_at);
 
 CREATE TABLE IF NOT EXISTS order_events (
+  ledger_ms Int64 DEFAULT 0,
+  ledger_us Int64 DEFAULT 0,
   event_id      UUID DEFAULT generateUUIDv4(),
   tenant_id     String,
   order_id      String,
@@ -235,9 +245,9 @@ CREATE TABLE IF NOT EXISTS order_events (
   quote_id      String,
   event_type    String,
   status        String,
-  total         Decimal64(2),
+  total         Decimal128(3),
   currency      String,
-  base_amount   Decimal64(2) DEFAULT 0,
+  base_amount   Decimal128(3) DEFAULT 0,
   base_currency String DEFAULT '',
   occurred_at   DateTime64(3)
 ) ENGINE = MergeTree()

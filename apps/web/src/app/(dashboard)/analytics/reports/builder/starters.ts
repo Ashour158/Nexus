@@ -81,7 +81,7 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
   {
     id: 'ticket-sla',
     name: 'Support Tickets by Priority',
-    description: 'One ticket per latest known priority',
+    description: 'CRM tickets only. For linked Desk cases, use the live Desk report below.',
     dataset: 'tickets',
     perRecord: true,
     preview: 'bar',
@@ -107,7 +107,7 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
 
 // Event datasets can contain creation and completion for the same record.
 // Distinct IDs keep the initial report useful without requiring perRecord,
-// which the compiler only supports on the six curated templates.
+// including datasets that only support history.
 export function initialReportFields(dataset: Dataset): Pick<ReportTemplate, 'measures' | 'dimensions'> {
   return {
     measures: [{ mode: 'agg', field: DATASET_KEY[dataset], agg: 'count_distinct', formula: '',

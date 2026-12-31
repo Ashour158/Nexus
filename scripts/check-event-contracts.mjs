@@ -982,15 +982,19 @@ export async function run(argv = process.argv.slice(2)) {
       constantsByService.get(serviceName(options.root, file)) ?? new Map(),
     ));
   }
-  // Finance also writes its reporting outbox from a PostgreSQL row trigger.
-  // Read literal topic and event columns from the migration just as for TS.
-  const trigger = resolve(sourceRoot, 'finance-service/prisma/migrations/20270107110000_quote_reporting_snapshot/migration.sql');
-  if (await exists(trigger)) {
+  // Read literal topic and event columns from reporting outbox triggers.
+  for (const [service, migration] of [
+    ['finance-service', '20270107110000_quote_reporting_snapshot'],
+    ['finance-service', '20270108110000_reporting_order_snapshot'],
+    ['crm-service', '20270108110000_reporting_contact_snapshot'],
+  ]) {
+    const trigger = resolve(sourceRoot, service, 'prisma/migrations', migration, 'migration.sql');
+    if (!await exists(trigger)) continue;
     const sql = await readFile(trigger, 'utf8');
     const row = /INSERT INTO "OutboxMessage" \(id, topic, "eventType",[\s\S]*?VALUES \(gen_random_uuid\(\)::text, '([\w.]+)', '([\w.]+)'/.exec(sql);
-    if (!row) throw new Error('Cannot resolve Finance quote reporting trigger');
+    if (!row) throw new Error('Cannot resolve reporting trigger ' + migration);
     extracted.push({ consumerUnits: [], graphScopes: [], unsupported: [], publishers: [
-      { service: 'finance-service', topic: row[1], event: row[2], ...sourceRecord(options.root, trigger, sql, row.index) },
+      { service, topic: row[1], event: row[2], ...sourceRecord(options.root, trigger, sql, row.index) },
     ] });
   }
   const startup = startedConsumerUnits(extracted);

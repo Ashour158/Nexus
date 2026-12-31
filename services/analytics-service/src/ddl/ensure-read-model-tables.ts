@@ -35,6 +35,8 @@ const CREATE_STATEMENTS: string[] = [
 
   // ── Contacts ─────────────────────────────────────────────────────────────
   `CREATE TABLE IF NOT EXISTS contact_events (
+    ledger_ms Int64 DEFAULT 0,
+    ledger_us Int64 DEFAULT 0,
     event_id    UUID DEFAULT generateUUIDv4(),
     tenant_id   String,
     contact_id  String,
@@ -62,6 +64,8 @@ const CREATE_STATEMENTS: string[] = [
 
   // ── Orders (quote-to-cash) ───────────────────────────────────────────────
   `CREATE TABLE IF NOT EXISTS order_events (
+    ledger_ms Int64 DEFAULT 0,
+    ledger_us Int64 DEFAULT 0,
     event_id      UUID DEFAULT generateUUIDv4(),
     tenant_id     String,
     order_id      String,

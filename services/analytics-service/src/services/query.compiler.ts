@@ -674,12 +674,32 @@ function createSpecContext(
 // A native amount is only meaningful inside one bound currency and one table.
 function nativeScope(spec: Record<string, unknown>, params: Record<string,unknown>, where: string[]) {
   if (spec.nativeCurrency === undefined) return;
-  if ((spec.dataset !== 'deals' && spec.dataset !== 'invoices') || typeof spec.nativeCurrency !== 'string' ||
+  if ((spec.dataset !== 'deals' && spec.dataset !== 'invoices' && spec.dataset !== 'orders') || typeof spec.nativeCurrency !== 'string' ||
       !/^[A-Z]{3}$/.test(spec.nativeCurrency) || (Array.isArray(spec.joins) && spec.joins.length)) {
-    throw new SpecError('Native reports require a single invoice or deal currency without joins');
+    throw new SpecError('Native reports require a single invoice, order or deal currency without joins');
   }
   params.nativeCurrency = spec.nativeCurrency;
   where.push('currency = {nativeCurrency:String}');
+}
+
+// Reduce a whole row at once, including intentionally cleared links. Only
+// authoritative snapshots carry ledger_ms. Activity timestamps and replays
+// must never roll back a newer source revision.
+export function ledgerRecords(dataset: 'orders' | 'contacts', currentOnly = false): string {
+  const key = DATASET_KEY[dataset];
+  const columns = Object.keys(CATALOG[dataset].fields).filter(field => field !== key);
+  if (dataset === 'orders') columns.push('base_amount', 'base_currency');
+  const visible = dataset === 'orders' ? "status != 'CANCELLED'" : "event_type != 'contact.deleted_snapshot'";
+  return `(
+    SELECT tenant_id, ${key}, ${columns.map((name, i) => `tupleElement(state, ${i + 1}) AS ${name}`).join(', ')}
+    FROM (
+      SELECT tenant_id, ${key}, argMax(tuple(${columns.join(', ')}), tuple(ledger_ms, ledger_us)) AS state
+      FROM ${CATALOG[dataset].table}
+      WHERE tenant_id = {tenantId:String} AND ${key} != '' AND ledger_ms > 0
+      GROUP BY tenant_id, ${key}
+    )
+    ${currentOnly ? 'WHERE ' + visible : ''}
+  ) AS records`;
 }
 
 export function reportSource(dataset: Dataset, perRecord: unknown): string {
@@ -699,7 +719,7 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
         WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != '' AND e.ledger_ms = 0
       ) AS events`;
     }
-    if (dataset === 'quotes' || dataset === 'leads') {
+    if (dataset === 'quotes' || dataset === 'leads' || dataset === 'orders' || dataset === 'contacts') {
       return `(SELECT * FROM ${def.table} WHERE ledger_ms = 0) AS events`;
     }
     return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
@@ -712,6 +732,9 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
   let having = '';
   let precedence = '0';
   switch (dataset) {
+    case 'orders':
+    case 'contacts':
+      return ledgerRecords(dataset, true);
     case 'deals':
       return dealRecords('open');
     case 'invoices':
@@ -942,7 +965,7 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'deals' ? sql.split(DEAL_MONEY).join('amount') : sql.split(s.dataset === 'orders' ? ORDER_MONEY : INVOICE_MONEY).join('total'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }
@@ -1098,7 +1121,7 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'deals' ? sql.split(DEAL_MONEY).join('amount') : sql.split(s.dataset === 'orders' ? ORDER_MONEY : INVOICE_MONEY).join('total'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }

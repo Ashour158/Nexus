@@ -8,11 +8,11 @@ import { ServiceAdvances } from './ServiceAdvances';
 const post = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api-client', () => ({ apiClients: { finance: { post } } }));
 afterEach(() => { cleanup(); post.mockReset(); });
-function open(actor: string, review = true, status = 'DRAFT') {
+function open(actor: string, review = true, status = 'DRAFT', prework = false) {
   const invoice = { id: 'invoice', currency:'KWD', status, serviceAdvances: [
     { id:'deposit', reference:'REF-1', recordedBy:'recorder', status:'PENDING', amount:'5.125', currency:'KWD', receivedAt:'2026-01-01T09:00:00Z' },
   ] } as Invoice;
-  render(<QueryClientProvider client={new QueryClient()}><ServiceAdvances invoice={invoice} actor={actor} canReview={review} /></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><ServiceAdvances prework={prework} invoice={invoice} actor={actor} canReview={review} /></QueryClientProvider>);
 }
 it('prevents self verification and excess precision', () => {
   open('recorder');
@@ -42,6 +42,13 @@ it.each([['Verify deposit','VERIFIED'], ['Cancel deposit','CANCELLED']])('requir
   fireEvent.click(screen.getByText(label));
   await waitFor(() => expect(post).toHaveBeenCalledWith('/invoices/invoice/service-advances/deposit/decision',
     {decision, reason:'Reviewed statement'}));
+});
+it('keeps reconciliation but suppresses acceptance for a cancelled service order', () => {
+  open('reviewer', true, 'CANCELLED', true);
+  expect(screen.getByRole('status').textContent).toContain('Reconcile');
+  expect(screen.queryByText('Record deposit')).toBeNull();
+  expect(screen.queryByText('Verify deposit')).toBeNull();
+  expect(screen.getByText('Cancel deposit')).toBeTruthy();
 });
 it('locks receipts after issue', () => {
   open('reviewer', true, 'SENT');

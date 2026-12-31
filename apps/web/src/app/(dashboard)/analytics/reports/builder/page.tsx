@@ -50,6 +50,7 @@ import {
   useFieldCatalog,
   useReports,
 } from '@/hooks/use-bi';
+import { DeskPriorityReport } from '@/components/accounts/DeskPriorityReport';
 import { initialReportFields, STARTER_TEMPLATES, type MeasureDraft, type PreviewMode, type ReportTemplate } from './starters';
 import { formatCurrency } from '@/lib/format';
 
@@ -182,7 +183,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
       setResult(null);
       const report = await runAdHocReport(spec);
       if (report.analyticsAvailable === false) {
-        if (!nativeCurrency && (dataset === 'invoices' || dataset === 'deals')) {
+        if (!nativeCurrency && (dataset === 'orders' || dataset === 'invoices' || dataset === 'deals')) {
           throw new Error('No combined total is available. Enter one native currency (for example, AED) and run again. For combined totals, check exchange rates, access and query limits.');
         }
         throw new Error('Report unavailable. Check dataset access and query limits.');
@@ -285,7 +286,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
   function onDatasetChange(next: Dataset) {
     setNativeCurrency('');
     setDataset(next);
-    setPerRecord(false);
+    setPerRecord(next === 'orders' || next === 'contacts');
     setJoins([]);
     const fields = initialReportFields(next);
     setMeasures(fields.measures);
@@ -351,6 +352,7 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
             </button>
           ))}
         </div>
+        <DeskPriorityReport />
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
@@ -366,17 +368,19 @@ function Builder({ initialDataset, template }: { initialDataset: Dataset; templa
               ))}
             </select>
           </label>
-          {STARTER_TEMPLATES.some((tpl) => tpl.dataset === dataset) && (
+          {(dataset === 'orders' || dataset === 'contacts' || STARTER_TEMPLATES.some((tpl) => tpl.dataset === dataset)) && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={perRecord} onChange={(e) => {
                 setPerRecord(e.target.checked);
                 setResult(null);
               }} />
-              {STARTER_TEMPLATES.find((tpl) => tpl.dataset === dataset)?.description}
+              {dataset === 'orders' ? 'One row per order, excluding cancellations' :
+                dataset === 'contacts' ? 'Current contacts, excluding deleted records' :
+                  STARTER_TEMPLATES.find((tpl) => tpl.dataset === dataset)?.description}
             </label>
           )}
 
-          {(dataset === 'deals' || dataset === 'invoices') && (
+          {(dataset === 'orders' || dataset === 'deals' || dataset === 'invoices') && (
             <label className="block text-sm">Single currency (optional)
               <input className={cn(selectCls, 'w-full')} placeholder="e.g. KWD" maxLength={3} value={nativeCurrency}
                 onChange={e => {setNativeCurrency(e.target.value.trim().toUpperCase()); setResult(null);}} />

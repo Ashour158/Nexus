@@ -20,6 +20,17 @@ vi.mock('@/stores/auth.store', () => ({
     }),
 }));
 
+it('shows totals beyond page one without exposing case actions in reporting mode', async () => {
+  mock.grants.add('tickets:create');
+  mock.get.mockResolvedValue({ ...summary, total: 42, priorities: [{ priority: 'HIGH', count: 42 }],
+    expiresAt: new Date(Date.now()+3600000).toISOString() });
+  mount(false, 'en', true);
+  expect(await screen.findByText('100%')).toBeTruthy();
+  expect(screen.getByText('42')).toBeTruthy();
+  expect(screen.getByText(/renewal due/)).toBeTruthy();
+  expect(screen.queryByText('Open a case in Desk')).toBeNull();
+});
+
 const url = '/accounts/account%2Fone/desk';
 const summary = {
   connected: true,
@@ -29,12 +40,12 @@ const summary = {
   total: 0,
   cases: [],
 };
-function mount(intakeOnly = false, locale = 'en') {
+function mount(intakeOnly = false, locale = 'en', reportOnly = false) {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
       <NavigationLocale.Provider value={locale}>
-      <DeskPanel
+      <DeskPanel reportOnly={reportOnly}
         intakeOnly={intakeOnly}
         accountId="account/one"
         deals={[

@@ -28,6 +28,13 @@ it('checks current seats on both sides without restart and fails closed on missi
     expect(read).toThrow();
     save();
     expect(read().crmActors).toEqual(['a','b']);
+    policies[1]!.validUntil = new Date(Date.now() + 30000).toISOString();
+    save();
+    expect(connection('one','acme')!.pair.expiresAt).toBe(policies[1]!.validUntil);
+    policies[1]!.validUntil = new Date(Date.now() - 1).toISOString();
+    save();
+    expect(read).toThrow(expect.objectContaining({ statusCode: 503 }));
+    policies[1]!.validUntil = expiresAt;
     policies[0]!.activeActors = ['b','new'];
     policies[1]!.activeActors = ['a'];
     save();

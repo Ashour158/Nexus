@@ -51,8 +51,12 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           where: { tenantId, status: { in: ['FAILED', 'PROCESSING', 'PENDING'] } },
           orderBy: { createdAt: 'asc' }, select: { createdAt: true },
         });
-        if (page.dataset !== 'leads' && page.dataset !== 'deals') return reply.code(400).send({ success: false });
-        const data = page.dataset === 'leads'
+        if (page.dataset !== 'contacts' && page.dataset !== 'leads' && page.dataset !== 'deals') return reply.code(400).send({ success: false });
+        const data = page.dataset === 'contacts'
+          ? await prisma.contact.findMany({ ...options, where: scope, select: {
+            id: true, accountId: true, ownerId: true, createdAt: true, updatedAt: true, deletedAt: true, isActive: true,
+          } })
+          : page.dataset === 'leads'
           ? await prisma.lead.findMany({ ...options, where: { ...scope, deletedAt: null },
             select: { id: true, createdAt: true, updatedAt: true, status: true, ownerId: true, source: true } })
           : await prisma.deal.findMany({ ...options, where: { ...scope, deletedAt: null },

@@ -1430,3 +1430,18 @@ describe('commercial records use case', () => {
     expect(prisma.cpqTransitionLedger.update).not.toHaveBeenCalled();
   });
 });
+
+it('blocks incorrect manual order creation, edit and confirmation before writing', async () => {
+  const draft = { accountId:'account', ownerId:'owner', currency:'USD', status:'DRAFT' as const, name:'Manual order',
+    subtotal:20, taxAmount:0, discountAmount:0, total:20, lineItems:[{quantity:2,unitPrice:12}], customFields:{} };
+  const create=vi.fn(),update=vi.fn();
+  const { useCase, prisma } = makeUseCase({ prisma: { salesOrder:{create,update,findFirst:vi.fn().mockResolvedValue(draft)} } });
+  await expect(useCase.createOrder(ctx,draft)).rejects.toThrow(/reconcile/);
+  await expect(useCase.createOrder(ctx,{...draft,lineItems:[]})).rejects.toThrow(/line/);
+  await expect(useCase.createOrder(ctx,{...draft,quoteId:' '})).rejects.toThrow(/Quote-derived/);
+  await expect(useCase.updateOrder(ctx,'order',{status:'CONFIRMED'})).rejects.toThrow(/reconcile/);
+  await expect(useCase.updateOrder(ctx,'order',{lineItems:[{quantity:-1,unitPrice:20}]})).rejects.toThrow(/quantity/);
+  expect(create).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+});

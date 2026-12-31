@@ -403,3 +403,44 @@ describe('analytics deal.created deal_id (defect 2)', () => {
 });
 
 
+
+describe('order and contact source registers', () => {
+  const revision = { tenantId: TENANT, id: 'r1', accountId: 'a1', createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z', writtenUs: 1796169600000002 };
+
+  it('keeps order links, currency and state, and refuses to invent partial notice values', async () => {
+    const { consumer, rowsFor } = await start();
+    const event = { source: 'finance-service', tenantId: TENANT, timestamp: revision.updatedAt };
+    const order = { orderId: 'o1', accountId: 'a1', dealId: 'd1', quoteId: 'q1', currency: 'KWD', total: '1.234' };
+    await consumer.deliver({ ...event, type: 'quote.converted_to_order', payload: { ...order } });
+    await consumer.deliver({ ...event, type: 'order.updated', payload: { orderId: 'o1', paymentScheduleId: 's1' } });
+    await consumer.deliver({ ...event, type: 'order.fulfillment.progressed', payload: { ...order, status: 'FULFILLING' } });
+    await consumer.deliver({ ...event, type: 'order.cancelled', payload: { ...order, status: 'CANCELLED' } });
+    const rows = rowsFor('order_events');
+    expect(rows.map(row => row.status)).toEqual(['CONFIRMED', 'FULFILLING', 'CANCELLED']);
+    for (const row of rows) expect(row).toMatchObject({ order_id: 'o1', deal_id: 'd1', quote_id: 'q1',
+      currency: 'KWD', total: '1.234' });
+    const payload = { ...revision, ...order, id: 'o1', status: 'CANCELLED' };
+    await consumer.deliver({ ...event, type: 'reporting.order_snapshot', payload });
+    expect(rowsFor('order_events').at(-1)).toMatchObject({ status: 'CANCELLED', ledger_us: revision.writtenUs });
+    await expect(consumer.deliver({ ...event, type: 'reporting.order_snapshot',
+      payload: { ...payload, tenantId: 'other' } })).rejects.toThrow();
+  });
+
+  it('keeps separate contact identities, transfers, deletes and restores without inserting count deltas', async () => {
+    const { consumer, rowsFor } = await start();
+    const event = { source: 'crm-service', type: 'reporting.contact_snapshot', tenantId: TENANT };
+    const row = { ...revision, ownerId: 'u1', deletedAt: null, isActive: true };
+    for (const [i, change] of [{}, { id: 'r2' }, { accountId: 'a2' }, { deletedAt: revision.updatedAt },
+      { ownerId: 'u2', isActive: false }].entries()) {
+      await consumer.deliver({ ...event, payload: { ...row, ...change, writtenUs: row.writtenUs + i } });
+    }
+    expect(rowsFor('contact_events').map(r => [r.contact_id, r.account_id, r.owner_id, r.event_type])).toEqual([
+      ['r1', 'a1', 'u1', 'contact.active_snapshot'], ['r2', 'a1', 'u1', 'contact.active_snapshot'],
+      ['r1', 'a2', 'u1', 'contact.active_snapshot'], ['r1', 'a1', 'u1', 'contact.deleted_snapshot'],
+      ['r1', 'a1', 'u2', 'contact.inactive_snapshot'],
+    ]);
+    expect(rowsFor('contacts_summary')).toHaveLength(0);
+    await expect(consumer.deliver({ ...event, source: 'other', payload: row })).rejects.toThrow();
+  });
+});

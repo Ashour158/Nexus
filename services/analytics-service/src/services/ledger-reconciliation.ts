@@ -4,9 +4,9 @@ import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { chDateTime } from '../lib/ch-datetime.js';
 import { ratesService } from './rates.service.js';
-import { reportSource } from './query.compiler.js';
+import { ledgerRecords, reportSource } from './query.compiler.js';
 
-const datasets = ['deals', 'leads', 'quotes', 'invoices'] as const;
+const datasets = ['deals', 'leads', 'quotes', 'invoices', 'contacts', 'orders'] as const;
 type Book = typeof datasets[number];
 const id = z.string().min(1).max(256);
 const date = z.string().datetime();
@@ -18,12 +18,16 @@ const schema = {
   deals: z.object({ id, version: z.number().int().positive() }),
   leads: z.object({ id, status: id, source: id, ownerId: z.string(), createdAt: date, updatedAt: date }),
   quotes: money.extend({ dealId: id, createdAt: date }),
+  orders: money.extend({ dealId: id.nullable(), quoteId: id.nullable(), createdAt: date }),
+  contacts: z.object({ id, accountId: id, ownerId: id, isActive: z.boolean(), deletedAt: date.nullable(),
+    createdAt: date, updatedAt: date }),
   invoices: money.extend({ issuedAt: date, sentAt: date.nullable() }),
 };
 type Row = z.infer<typeof schema[Book]>;
 const page = z.object({ success: z.literal(true), oldest: date.nullable(), next: id.nullable(),
   data: z.array(z.unknown()).max(500) });
 type Projected = { record: string; version?: string; total?: string; currency?: string;
+  account_id?: string; quote_id?: string; deal_id?: string; event_type?: string;
   status?: string; source?: string; owner_id?: string; };
 type Convert = Awaited<ReturnType<typeof ratesService.getConverter>>;
 
@@ -33,8 +37,12 @@ export const quoteSnapshotPayload = schema.quotes.extend({
   tenantId: id, archived: z.boolean(), writtenUs: z.number().int().positive().safe(),
 });
 
+const revision = { tenantId: id, writtenUs: z.number().int().positive().safe() };
+export const orderSnapshotPayload = schema.orders.extend(revision);
+export const contactSnapshotPayload = schema.contacts.extend(revision);
+
 async function read(tenantId: string, dataset: Book, after?: string) {
-  const crm = dataset === 'leads' || dataset === 'deals';
+  const crm = dataset === 'contacts' || dataset === 'leads' || dataset === 'deals';
   return callInternalService<unknown>({
     service: crm ? 'crm-service' : 'finance-service',
     baseUrl: crm ? (process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001')
@@ -45,7 +53,14 @@ async function read(tenantId: string, dataset: Book, after?: string) {
 }
 
 export function sameRecord(row: Row, actual?: Projected) {
+  if ('isActive' in row) {
+    if (row.deletedAt) return !actual || actual.event_type === 'contact.deleted_snapshot';
+    return actual?.account_id === row.accountId && actual.owner_id === row.ownerId &&
+      actual.event_type === (row.isActive ? 'contact.active_snapshot' : 'contact.inactive_snapshot');
+  }
   if (!actual) return false;
+  if ('quoteId' in row && (actual.account_id !== row.accountId || actual.quote_id !== (row.quoteId ?? '') ||
+    actual.deal_id !== (row.dealId ?? ''))) return false;
   if ('version' in row) return Number(actual.version) === row.version;
   if ('source' in row) {
     return row.status === actual.status && row.ownerId === actual.owner_id && row.source === actual.source;
@@ -59,15 +74,22 @@ export function sameRecord(row: Row, actual?: Projected) {
 // Recovery is append-only and never produces Kafka events, receipts or notifications.
 // Business time drives report periods. Revision time orders an older snapshot behind
 // a later domain update. Event reports exclude these rows altogether.
-export function snapshot(tenantId: string, row: Row, convert: Convert) {
+export function snapshot(tenantId: string, row: Row, convert?: Convert) {
   if ('version' in row) throw new Error('Deals require their own versioned reconciliation');
   const common = { tenant_id: tenantId, ledger_ms: Date.parse(row.updatedAt) };
+  if ('isActive' in row) return { ...common, contact_id: row.id, account_id: row.accountId,
+    owner_id: row.ownerId, occurred_at: chDateTime(row.createdAt),
+    event_type: row.deletedAt ? 'contact.deleted_snapshot' :
+      row.isActive ? 'contact.active_snapshot' : 'contact.inactive_snapshot' };
   if ('source' in row) return { ...common, lead_id: row.id, owner_id: row.ownerId,
     source: row.source, status: row.status, company: '', occurred_at: chDateTime(row.createdAt),
     event_type: 'lead.snapshot' };
+  if (!convert) throw new Error('Missing reporting currency converter');
   const fx = convert(Number(row.total), row.currency);
   const fields = { ...common, account_id: row.accountId, total: row.total, currency: row.currency,
     base_amount: fx.baseAmount, base_currency: fx.baseCurrency };
+  if ('quoteId' in row) return { ...fields, order_id: row.id, quote_id: row.quoteId ?? '', deal_id: row.dealId ?? '',
+    occurred_at: chDateTime(row.createdAt), status: row.status, event_type: 'order.snapshot' };
   if ('dealId' in row) return { ...fields, quote_id: row.id, deal_id: row.dealId,
     occurred_at: chDateTime(row.createdAt), status: row.status, event_type: 'quote.snapshot' };
   if (!row.sentAt) throw new Error('Cannot infer dispatch from invoice issue');
@@ -77,11 +99,13 @@ export function snapshot(tenantId: string, row: Row, convert: Convert) {
 
 async function compare(client: ClickHouseClient, tenantId: string, dataset: Book, rows: Row[]) {
   const key = dataset.slice(0, -1) + '_id';
-  const fields = dataset === 'leads' ? 'status, source, owner_id' : 'status, currency, toString(total) AS total';
+  const fields = dataset === 'contacts' ? 'account_id, owner_id, event_type'
+    : dataset === 'orders' ? 'account_id, quote_id, deal_id, status, currency, toString(total) AS total'
+    : dataset === 'leads' ? 'status, source, owner_id' : 'status, currency, toString(total) AS total';
   const query = dataset === 'deals'
     ? 'SELECT deal_id AS record, max(deal_version) AS version FROM deal_events ' +
       'WHERE tenant_id = {tenantId:String} AND deal_id IN {ids:Array(String)} GROUP BY deal_id'
-    : `SELECT ${key} AS record, ${fields} FROM ${reportSource(dataset, true)} WHERE ${key} IN {ids:Array(String)}`;
+    : `SELECT ${key} AS record, ${fields} FROM ${dataset === 'orders' || dataset === 'contacts' ? ledgerRecords(dataset) : reportSource(dataset, true)} WHERE ${key} IN {ids:Array(String)}`;
   const result = await client.query({ query, format: 'JSONEachRow',
     query_params: { tenantId, ids: rows.map(r => r.id) }, clickhouse_settings: { max_execution_time: 10 } });
   const found = new Map((await result.json<Projected>()).map(r => [r.record, r]));

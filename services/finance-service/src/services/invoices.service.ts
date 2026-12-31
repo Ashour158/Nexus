@@ -1,3 +1,4 @@
+import { reconcileManualOrder } from '../lib/manual-order.js';
 import { lockDepositOrder, applyAdvances, decideAdvance, recordAdvance } from './service-advances.js';
 import { verifyServiceClearance, assertServiceBilling, reconcileServiceDelivery } from './service-estimates.js';
 import { resolveIssuer } from '../lib/issuer.js';
@@ -393,6 +394,7 @@ export function createInvoicesService(
 
         checkDocumentCurrency(order.currency);
         if (precision(order.currency) !== 2) checkOrderAmounts(order);
+        reconcileManualOrder(order);
         const scheduled = await prisma.paymentSchedule.findFirst({
           where: { tenantId, OR: [{ orderId }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
         });
@@ -573,6 +575,20 @@ export function createInvoicesService(
           throw new BusinessRuleError('The invoice changed. Refresh it before issuing.');
         }
         await verifyInvoiceSource(tx, tenantId, existing);
+        if (existing.orderId && !existing.quoteId) {
+          // A draft created before the line checks shipped must still be safe to issue.
+          await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${existing.orderId} FOR UPDATE`;
+          const order=await tx.salesOrder.findFirst({where:{tenantId,id:existing.orderId}});
+          check(order && !order.quoteId && canInvoiceOrder(order.status) && order.accountId===existing.accountId &&
+            order.currency===existing.currency, 'Review the originating manual order before issuing.');
+          reconcileManualOrder(order);
+          if (!existing.paymentMilestoneId) {
+            reconcileManualOrder({...existing,customFields:order.customFields});
+            check(order.total.eq(existing.total) && order.subtotal.eq(existing.subtotal) &&
+              order.discountAmount.eq(existing.discountAmount) && order.taxAmount.eq(existing.taxAmount),
+              'The invoice differs from the manual order.');
+          }
+        }
         let applyDeposits = false;
         if (existing.quoteId) {
           const release = await tx.serviceEstimate.findFirst({ where: { tenantId, quoteId: existing.quoteId } });

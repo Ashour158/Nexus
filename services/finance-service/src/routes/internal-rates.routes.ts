@@ -67,9 +67,12 @@ export async function registerInternalRatesRoutes(
           where: { tenantId, status: { in: ['FAILED', 'PROCESSING', 'PENDING'] } },
           orderBy: { createdAt: 'asc' }, select: { createdAt: true },
         });
-        if (page.dataset !== 'quotes' && page.dataset !== 'invoices') return reply.code(400).send({ success: false });
+        if (page.dataset !== 'orders' && page.dataset !== 'quotes' && page.dataset !== 'invoices') return reply.code(400).send({ success: false });
         const money = { id: true, accountId: true, currency: true, total: true, status: true, updatedAt: true } as const;
-        const data = page.dataset === 'quotes'
+        const data = page.dataset === 'orders'
+          ? await prisma.salesOrder.findMany({ ...options, where: scope,
+            select: { ...money, dealId: true, quoteId: true, createdAt: true } })
+          : page.dataset === 'quotes'
           ? await prisma.quote.findMany({ ...options, where: { ...scope, archivedAt: null },
             select: { ...money, dealId: true, createdAt: true } })
           : await prisma.invoice.findMany({ ...options, where: { ...scope, issuedAt: { not: null } },

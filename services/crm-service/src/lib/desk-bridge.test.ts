@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { connection } from './desk-bridge.js';
+import { connection, summaryExpiry } from './desk-bridge.js';
 
 it('checks current seats on both sides without restart and fails closed on missing or changed policy', () => {
   const root = mkdtempSync(join(tmpdir(), 'desk-seat-'));
@@ -28,6 +28,13 @@ it('checks current seats on both sides without restart and fails closed on missi
     expect(read).toThrow();
     save();
     expect(read().crmActors).toEqual(['a','b']);
+    policies[1]!.validUntil = new Date(Date.now() + 30000).toISOString();
+    save();
+    expect(connection('one','acme')!.pair.expiresAt).toBe(policies[1]!.validUntil);
+    policies[1]!.validUntil = new Date(Date.now() - 1).toISOString();
+    save();
+    expect(read).toThrow(expect.objectContaining({ statusCode: 503 }));
+    policies[1]!.validUntil = expiresAt;
     policies[0]!.activeActors = ['b','new'];
     policies[1]!.activeActors = ['a'];
     save();
@@ -49,5 +56,16 @@ it('checks current seats on both sides without restart and fails closed on missi
   } finally {
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('bounds the live summary by both peers and rejects invalid or expired Desk deadlines', () => {
+  const soon = new Date(Date.now()+30000).toISOString();
+  const later = new Date(Date.now()+90000).toISOString();
+  expect(summaryExpiry(soon, {deskExpiresAt:later})).toBe(soon);
+  expect(summaryExpiry(later, {deskExpiresAt:soon})).toBe(soon);
+  expect(summaryExpiry(later, {})).toBe(later);
+  for (const deskExpiresAt of ['not-a-date',null,new Date(0).toISOString()]) {
+    expect(()=>summaryExpiry(later,{deskExpiresAt})).toThrow(expect.objectContaining({statusCode:503}));
   }
 });

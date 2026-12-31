@@ -1,32 +1,28 @@
-import { chDateTime } from '../lib/ch-datetime.js';
 import type { ClickHouseClient } from '@clickhouse/client';
-import { ReadModelProjection } from '@nexus/cqrs';
-import type { NexusKafkaEvent } from '@nexus/shared-types';
 
-export class ContactsSummaryProjection extends ReadModelProjection {
-  constructor(client: ClickHouseClient) {
-    super(client as any, 'contacts_summary');
+// Keep the old physical table for rollback. Its grouping key collapsed
+// unrelated contacts, so it is never a source for the new projection.
+export async function ensureContactSummary(client: ClickHouseClient): Promise<void> {
+  const result = await client.query({
+    query: "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'contacts_summary'",
+    format: 'JSONEachRow',
+  });
+  const [existing] = await result.json<{ engine: string }>();
+  if (existing && existing.engine !== 'View') {
+    await client.command({ query: 'RENAME TABLE contacts_summary TO contacts_summary_legacy' });
   }
-
-  async project(event: NexusKafkaEvent): Promise<void> {
-    const p = event.payload as Record<string, unknown>;
-    switch (event.type) {
-      case 'contact.created': {
-        await (this.clickhouse as any).insert({
-          table: this.table,
-          values: [{
-            tenant_id: event.tenantId,
-            account_id: String(p.accountId ?? ''),
-            industry: String(p.industry ?? ''),
-            region: String(p.region ?? ''),
-            contact_count: 1,
-            active_count: 1,
-            updated_at: chDateTime(event.timestamp),
-          }],
-          format: 'JSONEachRow',
-        });
-        break;
-      }
-    }
-  }
+  await client.command({ query: `CREATE OR REPLACE VIEW contacts_summary AS
+SELECT tenant_id, tupleElement(latest, 1) AS account_id, '' AS industry, '' AS region,
+       count() AS contact_count,
+       countIf(tupleElement(latest, 2) = 'contact.active_snapshot') AS active_count,
+       fromUnixTimestamp64Milli(max(revision)) AS updated_at
+FROM (
+  SELECT tenant_id, contact_id,
+         argMax(tuple(account_id, event_type), tuple(ledger_us, ledger_ms)) AS latest,
+         max(ledger_ms) AS revision
+  FROM contact_events WHERE ledger_ms > 0 AND contact_id != ''
+  GROUP BY tenant_id, contact_id
+)
+WHERE tupleElement(latest, 2) != 'contact.deleted_snapshot'
+GROUP BY tenant_id, tupleElement(latest, 1)` });
 }

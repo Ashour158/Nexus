@@ -68,7 +68,7 @@ export function WidgetBuilder({
   const [dataset, setDataset] = useState<Dataset>(initial?.spec.dataset ?? 'deals');
   const [records, setRecords] = useState(initial ? initial.spec.perRecord === true : true);
   const [nativeCurrency, setNativeCurrency] = useState(initial?.spec.nativeCurrency ?? '');
-  const supportsRecords = ['deals', 'quotes', 'tickets', 'invoices', 'commissions', 'leads'].includes(dataset);
+  const supportsRecords = ['deals', 'quotes', 'tickets', 'invoices', 'commissions', 'leads', 'orders', 'contacts'].includes(dataset);
   const [chartType, setChartType] = useState<ChartType>(initial?.chartType ?? 'bar');
   const [measures, setMeasures] = useState<MeasureRow[]>(
     initial?.spec.measures
@@ -231,11 +231,11 @@ export function WidgetBuilder({
 
             {supportsRecords && <Field label="Count and total">
               <select className={cn(selectCls, 'w-full')} value={records ? 'record' : 'event'} onChange={e=>setRecords(e.target.value==='record')}>
-                <option value="record">{dataset === 'deals' ? 'Current open deals only' : 'One row per record'}</option>
+                <option value="record">{dataset === 'deals' ? 'Current open deals only' : dataset === 'orders' ? 'Orders excluding cancellations' : 'One row per record'}</option>
                 <option value="event">Event history (includes repeat changes)</option>
               </select>
             </Field>}
-            {(dataset === 'deals' || dataset === 'invoices') && <Field label="Single currency (optional)">
+            {(dataset === 'orders' || dataset === 'deals' || dataset === 'invoices') && <Field label="Single currency (optional)">
               <input className={cn(selectCls, 'w-full')} placeholder="e.g. EGP" maxLength={3} value={nativeCurrency} onChange={e=>setNativeCurrency(e.target.value.trim().toUpperCase())} />
               <p className="mt-1 text-xs">Leave blank to convert at workspace rates. A code limits this widget to that currency without conversion or joins.</p>
             </Field>}

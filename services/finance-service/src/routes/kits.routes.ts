@@ -1,5 +1,5 @@
 import { catalogPrices, productAvailability } from '../services/product-window.js';
-import { Money, checkDocumentCurrency } from '../lib/settlement-engine.js';
+import { Money, checkDocumentCurrency, precision } from '../lib/settlement-engine.js';
 import type { Prisma } from '../../../../node_modules/.prisma/finance-client/index.js';
 import type { FastifyInstance } from 'fastify';
 import { isOutboxWriteRefusal, withOutboxContext } from '@nexus/outbox';
@@ -52,6 +52,14 @@ function publicOffers(product: {currency:string; customFields:unknown}) {
     .map(({ currency, listPrice, salesStart, salesEnd }) => ({ currency, listPrice, salesStart, salesEnd }));
 }
 
+function kitPrice(value: unknown, currency: string) {
+  const amount = new Money(String(value));
+  if (!amount.isFinite() || amount.lt(0) || amount.dp() > precision(currency) || amount.gte('10000000000000000')) {
+    throw new ValidationError('Check the kit price and currency decimal places.');
+  }
+  return amount;
+}
+
 async function checkProducts(tx:Prisma.TransactionClient, tenantId:string, currency:string, items:Component[]) {
   checkDocumentCurrency(currency);
   const ids=items.map(i=>i.productId);
@@ -64,9 +72,10 @@ async function checkProducts(tx:Prisma.TransactionClient, tenantId:string, curre
     if (!p || productAvailability(p.customFields)) throw new ValidationError('Choose available products in the kit currency.');
     const price = p.currency===currency ? p.listPrice.toString() : publicOffers(p).find(offer=>offer.currency===currency)?.listPrice;
     if (price == null) throw new ValidationError('Choose available products in the kit currency.');
-    if (!item.isOptional) subtotal=subtotal.plus(new Money(price).times(item.quantity??1));
+    if (item.unitPrice != null) kitPrice(item.unitPrice, currency);
+    if (!item.isOptional) subtotal=subtotal.plus(kitPrice(price, currency).times(item.quantity??1));
   }
-  return subtotal.toString();
+  return kitPrice(subtotal, currency).toString();
 }
 
 const IdParam = z.object({ id: z.string().trim().min(1).max(180) });
@@ -87,6 +96,8 @@ async function emitKitEvent(
     data: {
       topic: TOPICS.QUOTES,
       key: kitId,
+      // The relay reconstructs the envelope from headers, not the domain payload.
+      headers: { tenantId, eventType: type, source: 'finance-service' },
       payload: { type, tenantId, occurredAt: new Date().toISOString(), ...payload } as never,
       tenantId,
       aggregateType: 'product_kit',
@@ -122,15 +133,30 @@ export async function registerKitsRoutes(
         const products=await prisma.product.findMany({where:{tenantId:jwt.tenantId,id:{in:productIds}},
           select:{id:true,name:true,sku:true,listPrice:true,currency:true,isActive:true,customFields:true}});
         const byId=new Map(products.map(p=>[p.id,p]));
-        const data=rows.map(kit=>({...kit,items:kit.items.map(item=>{
-          const product=byId.get(item.productId);
-          if (!product || !product.isActive || productAvailability(product.customFields)) return {...item,product:null};
-          const {id,name,sku,listPrice,currency}=product;
-          const dates = product.customFields as Record<string, unknown> | null;
-          return {...item,product:{id,name,sku,listPrice,currency,customFields:{
-            salesStart:dates?.salesStart, salesEnd:dates?.salesEnd, currencyPrices:publicOffers(product),
-          }}};
-        })}));
+        const data=rows.map(kit=>{
+          const derived = kit.allowItemOverride && kit.items.every(item=>item.unitPrice==null);
+          let total = new Money(0);
+          let available = true;
+          const items=kit.items.map(item=>{
+            const product=byId.get(item.productId);
+            if (!product || !product.isActive || productAvailability(product.customFields)) {
+              if (!item.isOptional) available=false;
+              return {...item,product:null};
+            }
+            const {id,name,sku,listPrice,currency}=product;
+            if (derived && !item.isOptional) {
+              const price = currency === kit.currency ? listPrice : publicOffers(product).find(p=>p.currency===kit.currency)?.listPrice;
+              if (price == null) available=false;
+              else total=total.plus(new Money(String(price)).mul(item.quantity));
+            }
+            const dates = product.customFields as Record<string, unknown> | null;
+            return {...item,product:{id,name,sku,listPrice,currency,customFields:{
+              salesStart:dates?.salesStart, salesEnd:dates?.salesEnd, currencyPrices:publicOffers(product),
+            }}};
+          });
+          return { ...kit, items, pricingMode: derived ? 'COMPONENTS' : 'MANAGED',
+            listPrice: derived ? (available ? total.toString() : null) : kit.listPrice };
+        });
         return reply.send({ success: true, data });
       });
 
@@ -140,6 +166,7 @@ export async function registerKitsRoutes(
         if (!result.success) throw new ValidationError('Check the kit name, price and component quantities.', result.error.flatten());
         const parsed=result.data;
         const row=await prisma.$transaction(async tx=>{
+          kitPrice(parsed.listPrice,parsed.currency??'USD');
           const subtotal=await checkProducts(tx,jwt.tenantId,parsed.currency??'USD',parsed.items);
           const row = await tx.productKit.create({
             data: {
@@ -184,7 +211,13 @@ export async function registerKitsRoutes(
           const parts = data.items ?? existing.items;
           let listPrice: string | number | undefined = data.listPrice;
           if (data.items || data.currency || data.isActive || data.listPrice != null || data.allowItemOverride != null) {
-            const total = await checkProducts(tx,jwt.tenantId,data.currency??existing.currency,parts);
+            const currency = data.currency ?? existing.currency;
+            const total = await checkProducts(tx,jwt.tenantId,currency,parts);
+            const managed = !(data.allowItemOverride ?? existing.allowItemOverride) || parts.some(i=>i.unitPrice!=null);
+            if (managed && currency !== existing.currency && (data.listPrice == null || (!data.items && parts.some(i=>i.unitPrice!=null)))) {
+              throw new ValidationError('Supply the managed kit and component prices in the new currency.');
+            }
+            if (managed || data.listPrice != null) kitPrice(data.listPrice ?? existing.listPrice, currency);
             if ((data.allowItemOverride ?? existing.allowItemOverride) && parts.every(i=>i.unitPrice==null)) listPrice=total;
           }
           if (data.items !== undefined) {
@@ -205,8 +238,8 @@ export async function registerKitsRoutes(
             where: { id,tenantId:jwt.tenantId,deletedAt:null },
             data: {
               name: data.name,
-              sku: data.sku ?? undefined,
-              description: data.description ?? undefined,
+              sku: data.sku,
+              description: data.description,
               currency: data.currency,
               listPrice,
               isActive: data.isActive,

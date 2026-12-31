@@ -274,6 +274,7 @@ export function createFulfillmentService(prisma: FinancePrisma, _producer: Nexus
       if (nextStatus !== current.status) {
         await emit(ctx, 'order.fulfillment.progressed', current.id, {
           ...ids, previousStatus: current.status, status: nextStatus,
+          dealId: current.dealId, quoteId: current.quoteId, total: current.total.toString(), currency: current.currency,
           percentDelivered: progress.percentDelivered, percentBilled: progress.percentBilled,
         }, tx);
       }

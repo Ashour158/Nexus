@@ -1093,7 +1093,7 @@ export function createDedupService(prisma: CrmPrisma, producer?: NexusProducer) 
           type: 'lead.updated',
           tenantId,
           payload: master
-            ? { id: master.id, leadId: master.id, ownerId: master.ownerId, status: master.status, changedFields: ['merge'] }
+            ? { id: master.id, leadId: master.id, ownerId: master.ownerId, status: master.status, source: master.source, changedFields: ['merge'] }
             : { id: masterId, leadId: masterId },
         })
         .catch(() => undefined);

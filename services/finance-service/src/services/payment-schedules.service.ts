@@ -1,3 +1,4 @@
+import { reconcileManualOrder } from '../lib/manual-order.js';
 import { checkDocumentCurrency } from '../lib/settlement-engine.js';
 import type { z } from 'zod';
 import { quoteSnapshot } from './quotes.service.js';
@@ -71,7 +72,9 @@ export async function createSchedule(
       }, include,
     });
     await recordSettlement(tx, tenantId, actorId, order ? 'order.updated' : 'quote.updated', id,
-      { orderId, quoteId, paymentScheduleId: schedule.id });
+      { orderId, quoteId, paymentScheduleId: schedule.id,
+        ...('quoteId' in document && { accountId: document.accountId, dealId: document.dealId,
+          total: document.total.toString(), currency: document.currency, status: document.status }) });
     return schedule;
   });
 }
@@ -155,6 +158,7 @@ async function lockedSchedule(tx: SettlementTx, tenantId: string, orderId: strin
   if (!order) throw new NotFoundError('Order', orderId);
   const schedule = await tx.paymentSchedule.findFirst({ where: { tenantId, ...orderFilter(orderId, order.quoteId) }, include });
   if (!schedule) return null;
+  reconcileManualOrder(order);
   check(!schedule.orderId || schedule.orderId === order.id, 'Schedule is already linked to another order.');
   check(order.currency === schedule.currency && order.total.eq(schedule.total), 'Order and payment schedule totals differ.');
   check(['CONFIRMED', 'FULFILLING', 'FULFILLED'].includes(order.status), 'Order is not billable.');

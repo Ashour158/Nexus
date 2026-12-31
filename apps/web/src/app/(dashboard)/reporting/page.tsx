@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, useRef } from 'react';
 import { breakdown, reportLabel } from './breakdown';
 import { SavedDelivery } from './saved-delivery';
 import { CrmBuilder, ExportReport, heading } from './crm-builder';
+import { ReportingIntegrity } from '@/components/ReportingIntegrity';
 import { BarChart3 } from 'lucide-react';
 import {
   CRMEmptyState,
@@ -145,6 +146,7 @@ function AuthorizedReportingPage() {
       </CRMSidePanel>
       }
     >
+        <ReportingIntegrity />
         {!activeReport ? (
           <>
             <CRMPageHeader icon={BarChart3} title="Reports" />

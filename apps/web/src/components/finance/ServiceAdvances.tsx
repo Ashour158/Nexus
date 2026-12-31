@@ -25,6 +25,7 @@ export function ServiceAdvances({ invoice, actor, canReview, prework }: {
   });
   const rows = invoice.serviceAdvances;
   if (!rows || (invoice.status !== 'DRAFT' && !rows.length)) return null;
+  const cancelled = prework && invoice.status === 'CANCELLED';
   const draft = prework || invoice.status === 'DRAFT';
   const canRecord = prework ? ['CONFIRMED','FULFILLING','FULFILLED','CLOSED'].includes(invoice.status) : draft && !invoice.serviceBillingHold;
   const digits = currencyDigits(invoice.currency);
@@ -62,7 +63,9 @@ export function ServiceAdvances({ invoice, actor, canReview, prework }: {
   }
   return <section className="space-y-3 rounded-lg border p-4 text-sm" aria-label={text('Bank deposits')}>
     <h2 className="font-semibold">{text('Service deposits')}</h2>
-    {prework ? <p>{text('Record bank transfers against this accepted order before work starts. Verified deposits carry over to the draft invoice. This screen never transfers funds.')}</p> : canRecord && <p>{text('Record only money already received by bank transfer. A second reviewer must verify it before issue. Issuing applies verified deposits to this invoice.')}</p>}
+    {cancelled ? <p role="status">{arabic
+      ? 'أُلغي الطلب. راجع الحساب البنكي مع قسم المالية قبل رفض أي إيداع معلق أو تسجيل رد مبلغ مؤكد.'
+      : 'Order cancelled. Reconcile with Finance before rejecting a pending entry or recording a verified bank refund.'}</p> : prework ? <p>{text('Record bank transfers against this accepted order before work starts. Verified deposits carry over to the draft invoice. This screen never transfers funds.')}</p> : canRecord && <p>{text('Record only money already received by bank transfer. A second reviewer must verify it before issue. Issuing applies verified deposits to this invoice.')}</p>}
     {rows.map(row => <div key={row.id} className="space-y-2 border-t pt-3">
       <div className="flex flex-wrap justify-between gap-3">
         <strong>{row.reference} · {formatCurrency(Number(row.amount), row.currency)}</strong>
@@ -87,7 +90,7 @@ export function ServiceAdvances({ invoice, actor, canReview, prework }: {
           if (decision === 'VERIFIED' || decision === 'CANCELLED' || decision === 'REFUNDED') void save(e.currentTarget, row.id, decision);
         }}>
           <label className="grow">{text('Review reason')}<input name="reason" minLength={3} maxLength={300} required className={field}/></label>
-          {row.status === 'PENDING' && !invoice.serviceBillingHold && <Button type="submit" value="VERIFIED" disabled={saving}>{text('Verify deposit')}</Button>}
+          {row.status === 'PENDING' && !cancelled && !invoice.serviceBillingHold && <Button type="submit" value="VERIFIED" disabled={saving}>{text('Verify deposit')}</Button>}
           {row.status === 'PENDING' ? <Button type="submit" value="CANCELLED" variant="outline" disabled={saving}>{text('Cancel deposit')}</Button>
             : <Button type="submit" value="REFUNDED" disabled={saving}>{text('Verify refund')}</Button>}
         </form>)}

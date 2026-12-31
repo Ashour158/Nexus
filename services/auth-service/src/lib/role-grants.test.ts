@@ -18,6 +18,8 @@ it('rejects invalid role names, grants and time zones', () => {
     expect(() => validateCustomRole(['*'], {name})).toThrow();
   }
   expect(() => validateCustomRole(['*'], {permissions:['deals:raed']})).toThrow();
+  expect(() => validateCustomRole(['*'], {permissions:['roles:read:team']})).toThrow();
+  expect(() => validateCustomRole(['roles:update'], {permissions:['roles:read']})).toThrow();
   expect(() => validateCustomRole(['*'], {name:'Associate', permissions:['deals:read:own']})).not.toThrow();
   expect(validTimeZone('Not/AZone')).toBe(false);
   expect(validTimeZone('Africa/Cairo')).toBe(true);

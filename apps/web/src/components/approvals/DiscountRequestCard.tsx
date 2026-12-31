@@ -6,6 +6,8 @@ import { CRMSidePanel } from '@/components/ui/crm';
 import { useAuthStore } from '@/stores/auth.store';
 import { apiClients } from '@/lib/api-client';
 import { collectPages } from '@/lib/collect-pages';
+import { currencyDigits } from '@/lib/currency';
+import { previewQuoteDiscount } from '@/lib/quote-discount';
 import type { PaginatedResult } from '@nexus/shared-types';
 import { useQuoteRevisions } from '@/hooks/use-quotes';
 
@@ -49,10 +51,13 @@ export function DiscountRequestCard({ onCreated, dealId, initialQuoteId }: {
   const quoteMessage = drafts.isError ? 'Quotes unavailable' : drafts.isLoading ? 'Loading draft quotes…'
     : needle ? 'No matching drafts' : 'No draft quotes available';
   const pct = Number(form.requestedDiscountPercent);
+  const estimate = selected && previewQuoteDiscount(selected, pct);
+  const digits = currencyDigits(selected?.currency);
   const probability = Number(form.winningProbabilityIfApproved);
   const valid = !drafts.isError && !reasonQuery.isError && !revisionQuery.isError &&
     quoteOptions.some(q => q.id === form.quoteId) && reasons.some(r => r.code === form.reasonCode) &&
-    (selected?.subtotal === undefined || subtotal > 0) && pct > prior && pct >= 0.01 && pct <= 80 && Number.isInteger(probability) && probability >= 1 && probability <= 100 &&
+    (selected?.subtotal === undefined ? pct >= 0.01 && pct <= 80 : estimate?.increasesDiscount) &&
+    Number.isInteger(probability) && probability >= 1 && probability <= 100 &&
     form.reasonNotes.trim().length >= 10 && form.businessImpact.trim().length > 0;
   const createDrq = useMutation({
     mutationFn: async () => {
@@ -98,11 +103,13 @@ export function DiscountRequestCard({ onCreated, dealId, initialQuoteId }: {
           </select>
         </label>
         {selected && Number.isFinite(subtotal) && <div className="rounded-md bg-surface-container-low p-3 text-sm" role="status">
-          <p>Subtotal {selected.currency} {subtotal.toLocaleString(undefined, {maximumFractionDigits: 3})}</p>
+          <p>Subtotal {selected.currency} {subtotal.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}</p>
           <p>Current discount {prior.toFixed(2)}%</p>
           {subtotal <= 0 ? <p>Price the quote before requesting a discount.</p>
-            : pct > prior && pct <= 80 ? <p>Estimated net before tax {selected.currency} {(subtotal * (1 - pct / 100)).toLocaleString(undefined, {maximumFractionDigits: 3})}</p>
-            : <p>Enter a discount above the current rate, up to 80%.</p>}
+            : estimate?.increasesDiscount ? <>
+              <p>Requested discount {selected.currency} {estimate.discountAmount}</p>
+              <p>Estimated net before tax {selected.currency} {estimate.net}</p>
+            </> : <p>Enter a rate up to 80% that increases the discount by at least one minor unit.</p>}
         </div>}
         {initialQuoteId && form.quoteId && !selected && drafts.isSuccess && <p role="alert">This quote is no longer a draft in your scope.</p>}
         <div className="grid grid-cols-2 gap-3">

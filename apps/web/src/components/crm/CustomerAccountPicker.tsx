@@ -9,6 +9,7 @@ import { AccountFormSchema, ContactFormSchema } from '@/lib/customer-input';
 
 export type CustomerKind = 'INDIVIDUAL' | 'ORGANIZATION';
 type Props = {
+  lookupOnly?: boolean;
   kind: CustomerKind;
   selected: string;
   suggestedName?: string;
@@ -20,10 +21,10 @@ export function CustomerAccountPicker(props: Props) {
   const read = useAuthStore(s => s.hasPermission('accounts:read'));
   const write = useAuthStore(s => s.hasPermission('accounts:create'));
   if (!read) return <p role="alert">Account lookup requires account read access.</p>;
-  return <Choices key={props.kind} {...props} write={write} />;
+  return <Choices key={props.kind} {...props} write={write && !props.lookupOnly} />;
 }
 
-function Choices({ kind, selected, onPick, suggestedName, write }: Props & {write:boolean}) {
+function Choices({ kind, selected, onPick, suggestedName, write, lookupOnly }: Props & {write:boolean}) {
   const ownerId = useAuthStore(s => s.userId);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -35,7 +36,7 @@ function Choices({ kind, selected, onPick, suggestedName, write }: Props & {writ
   const rows = useAccounts({customerKind:kind, search, page, limit:50, sortBy:'name',sortDir:'asc'});
   const create = useCreateAccount();
   const available = rows.isPlaceholderData ? [] : (rows.data?.data ?? []).filter(a =>
-    ContactFormSchema.shape.accountId.safeParse(a.id).success &&
+    (lookupOnly ? /^[A-Za-z0-9_-]{1,128}$/.test(a.id) : ContactFormSchema.shape.accountId.safeParse(a.id).success) &&
     (a.accountKind ?? 'ORGANIZATION') === kind && a.status !== 'INACTIVE');
   const person = kind === 'INDIVIDUAL';
   async function add() {

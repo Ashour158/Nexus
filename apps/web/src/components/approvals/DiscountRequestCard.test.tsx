@@ -11,6 +11,27 @@ vi.mock('@/hooks/use-quotes', () => ({
   useQuoteRevisions: (id:string) => ({ data: id ? [{ id: id + '-revision' }] : [] }),
 }));
 
+it.each([
+  ['USD', '303.03', '30.30', '272.73'],
+  ['USD', '303.05', '30.31', '272.74'],
+  ['JPY', '305', '31', '274'],
+  ['KWD', '303.005', '30.301', '272.704'],
+])('previews the rounded discount before net for %s %s', async (currency, subtotal, discount, net) => {
+  mock.get.mockResolvedValue({ page: 1, total: 1, totalPages: 1,
+    data: [{ id: 'q', name: 'Offer', subtotal, currency }] });
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}><DiscountRequestCard initialQuoteId="q" onCreated={vi.fn()} /></QueryClientProvider>);
+  await screen.findByText('Subtotal ' + currency + ' ' + subtotal);
+  const rate = screen.getByLabelText('Discount %');
+  fireEvent.change(rate, {target:{value:'10'}});
+  expect(screen.getByText('Requested discount ' + currency + ' ' + discount)).toBeVisible();
+  expect(screen.getByText('Estimated net before tax ' + currency + ' ' + net)).toBeVisible();
+  fireEvent.change(rate, {target:{value:'80.01'}});
+  expect(screen.queryByText(/Estimated net before tax/)).toBeNull();
+  expect(screen.getByRole('button', {name:'Request approval'})).toBeDisabled();
+  client.clear();
+});
+
 it('searches every accessible draft, requires deliberate estimates and submits separate commercial context', async () => {
   const data = Array.from({length:101}, (_,i) => ({id: 'q'+i, name:'Project '+i}));
   mock.get.mockImplementation(async (_, {params}) => ({
@@ -82,6 +103,9 @@ it('restricts requests to drafts for the selected deal and requires improvement 
   set('Business reason','Pricing pressure');
   set('Business impact','Secure the award');
   set('Discount %','10');
+  expect(screen.getByRole('button',{name:'Request approval'})).toBeDisabled();
+  set('Discount %','10.0001');
+  expect(screen.queryByText(/Estimated net before tax/)).toBeNull();
   expect(screen.getByRole('button',{name:'Request approval'})).toBeDisabled();
   set('Discount %','15');
   expect(screen.getByText(/Estimated net before tax USD 850/)).toBeInTheDocument();

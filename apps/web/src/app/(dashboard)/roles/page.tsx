@@ -9,6 +9,7 @@ import {
   useCreateRole,
   useDeleteRole,
   useRolePermissionsMatrix,
+  useRoleAuthority,
   useRoles,
   useUpdateRole,
 } from '@/hooks/use-roles';
@@ -33,6 +34,7 @@ export default function RolesPage(): JSX.Element {
   const [roleDescription, setRoleDescription] = useState('');
   const [selectedPerms, setSelectedPerms] = useState<Set<string>>(new Set());
 
+  const authority = useRoleAuthority();
   const rolesQuery = useRoles();
   const matrixQuery = useRolePermissionsMatrix();
   const createRole = useCreateRole();
@@ -40,12 +42,21 @@ export default function RolesPage(): JSX.Element {
   const deleteRole = useDeleteRole();
 
   const allPermissions = matrixQuery.data?.permissions ?? [];
+  const grantable = new Set(matrixQuery.data?.grantablePermissions);
   const roles = useMemo(() => rolesQuery.data?.data ?? [], [rolesQuery.data]);
   const filteredRoles = useMemo(() => {
     if (!search.trim()) return roles;
     const s = search.toLowerCase();
     return roles.filter((r) => r.name.toLowerCase().includes(s));
   }, [roles, search]);
+
+  if (!authority.read || rolesQuery.isError || matrixQuery.isError) {
+    return <p role="alert">Role permissions unavailable. Check your access and try again.</p>;
+  }
+
+  const canSave = matrixQuery.isSuccess && (editingRole
+    ? authority.update && roles.some(role => role.id === editingRole && !role.isSystem && role.withinAuthority)
+    : authority.create);
 
   const openCreate = () => {
     setEditingRole(null);
@@ -64,6 +75,7 @@ export default function RolesPage(): JSX.Element {
   };
 
   const handleSave = async () => {
+    if (!canSave) return;
     const name = roleName.trim();
     if (!name) {
       toast({ variant: 'error', title: 'Role name is required' });
@@ -109,7 +121,7 @@ export default function RolesPage(): JSX.Element {
         icon={ShieldCheck}
         title="Roles & Permissions"
         description="Create roles and define what each team member can access."
-        actions={<Button onClick={openCreate}>+ Create Role</Button>}
+        actions={authority.create && <Button onClick={openCreate}>+ Create Role</Button>}
       />
 
       <CRMToolbar>
@@ -159,14 +171,14 @@ export default function RolesPage(): JSX.Element {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
-                      <Button variant="secondary" onClick={() => openEdit(role)} disabled={role.isSystem}>
+                      <Button variant="secondary" onClick={() => openEdit(role)} disabled={!authority.update || role.isSystem || !role.withinAuthority}>
                         Edit
                       </Button>
                       <Button
                         variant="ghost"
                         className="text-error hover:text-error"
                         onClick={() => handleDelete(role.id, role.name)}
-                        disabled={role.isSystem}
+                        disabled={!authority.delete || role.isSystem || !role.withinAuthority}
                       >
                         Delete
                       </Button>
@@ -187,7 +199,7 @@ export default function RolesPage(): JSX.Element {
       </CRMTableShell>
 
       {ConfirmDialog}
-      {modalOpen && (
+      {modalOpen && canSave && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-inverse-surface/50 p-4">
           <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg bg-surface p-6 shadow-xl">
             <h2 className="text-lg font-semibold text-on-surface">
@@ -213,6 +225,7 @@ export default function RolesPage(): JSX.Element {
                         <label key={perm} className="flex items-center gap-2 text-sm text-on-surface">
                           <input
                             type="checkbox"
+                            disabled={!grantable.has(perm)}
                             checked={selectedPerms.has(perm)}
                             onChange={() => togglePerm(perm)}
                             className="rounded border-outline-variant"

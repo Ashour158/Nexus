@@ -69,6 +69,7 @@ vi.mock('@nexus/kafka', () => ({
 // these tests are about, so use fixed EUR/USD conversion and otherwise return the amount unchanged.
 vi.mock('../../services/rates.service.js', () => ({
   ratesService: {
+    getConverter: async () => (amount: number, currency: string) => ({ baseAmount: amount, baseCurrency: currency }),
     convertToBase: async (_tenantId: string, amount: number, currency: string) => ({
       baseAmount: currency === 'EUR' ? amount * 2 : amount,
       baseCurrency: currency === 'EUR' ? 'USD' : currency,
@@ -157,6 +158,80 @@ function typedDealCreated() {
     },
   };
 }
+
+it('stores explicit quote state and recognizes a decision without an explicit status', async () => {
+  const { consumer, rowsFor } = await start();
+  const payload = { quoteId: 'q', accountId: 'a', dealId: 'd', total: 120, currency: 'USD' };
+  await consumer.deliver({ type: 'quote.accepted', tenantId: TENANT, timestamp: '2026-12-11T01:00:00.000Z', payload });
+  await consumer.deliver({ type: 'quote.created', tenantId: TENANT, timestamp: '2026-12-10T01:00:00.000Z',
+    payload: { ...payload, status: 'PENDING_APPROVAL' } });
+  expect(rowsFor('quote_events')).toMatchObject([
+    { status: 'ACCEPTED', occurred_at: '2026-12-11 01:00:00.000' },
+    { status: 'PENDING_APPROVAL', occurred_at: '2026-12-10 01:00:00.000' },
+  ]);
+});
+
+it('keeps Finance snapshots replayable and separate from quote activity', async () => {
+  const { consumer, rowsFor } = await start();
+  const common = { type: 'reporting.quote_snapshot', source: 'finance-service', tenantId: TENANT };
+  const row = { id: 'q', tenantId: TENANT, accountId: 'a', dealId: 'd', archived: false,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z',
+    status: 'DRAFT', currency: 'EGP', total: '6460.000', writtenUs: 1796169600000002 };
+  await consumer.deliver({ ...common, payload: row });
+  await consumer.deliver({ ...common, payload: { ...row, status: 'PENDING_APPROVAL', total: '6800.000',
+    writtenUs: row.writtenUs - 1 } });
+  await consumer.deliver({ ...common, payload: row });
+  const rows = rowsFor('quote_events');
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toEqual(rows[2]);
+  expect(rows[0]).toMatchObject({ ledger_ms: Date.parse(row.updatedAt), ledger_us: row.writtenUs,
+    event_type: 'quote.snapshot', status: 'DRAFT', total: '6460.000', base_amount: 6460,
+    tenant_id: TENANT, quote_id: 'q', occurred_at: '2026-12-01 00:00:00.000' });
+  expect(rows[1]).toMatchObject({ ledger_ms: Date.parse(row.updatedAt), ledger_us: row.writtenUs - 1,
+    status: 'PENDING_APPROVAL', total: '6800.000' });
+  expect(rowsFor('quotes_summary')).toHaveLength(0);
+  await consumer.deliver({ ...common, payload: { ...row, archived: true, writtenUs: row.writtenUs + 1 } });
+  expect(rowsFor('quote_events').at(-1)?.event_type).toBe('quote.archived_snapshot');
+  await expect(consumer.deliver({ ...common, payload: { ...row, tenantId: 'other' } })).rejects.toThrow();
+  await expect(consumer.deliver({ ...common, source: 'other', payload: row })).rejects.toThrow();
+  await expect(consumer.deliver({ ...common, payload: { ...row, total: '6340.0001' } })).rejects.toThrow();
+  expect(rowsFor('quote_events')).toHaveLength(4);
+});
+
+describe('lead lifecycle projection', () => {
+  const envelope = { tenantId: TENANT, timestamp: '2026-12-11T01:00:00.000Z' };
+
+  it('recognizes legacy conversions and keeps source and owner distinct from contact and producer fields', async () => {
+    const { consumer, rowsFor } = await start();
+    const conversion = { ...envelope, type: 'lead.converted', source: 'crm-service' };
+    const links = { leadId: 'l', ownerId: 'o', accountId: 'a', contactId: 'c' };
+    await consumer.deliver({ ...conversion, payload: links });
+    await consumer.deliver({ ...conversion, payload: { ...links, source: 'EVENT', status: 'CONVERTED' } });
+    expect(rowsFor('lead_events')).toMatchObject([
+      { tenant_id: TENANT, lead_id: 'l', status: 'CONVERTED', owner_id: 'o', source: '' },
+      { tenant_id: TENANT, lead_id: 'l', status: 'CONVERTED', owner_id: 'o', source: 'EVENT' },
+    ]);
+  });
+
+  it('retains corrections and handles sparse lifecycle events without guessing missing attributes', async () => {
+    const { consumer, rowsFor } = await start();
+    for (const type of ['lead.updated', 'lead.qualified', 'lead.unqualified', 'lead.archived', 'lead.restored']) {
+      const payload = type === 'lead.updated' ? { id: 'l', source: 'EVENT', ownerId: 'o', to: 'WORKING' } : { leadId: 'l' };
+      await consumer.deliver({ ...envelope, type, payload });
+    }
+    for (const module of ['contact', 'lead']) {
+      await consumer.deliver({ ...envelope, type: 'record.reassigned', payload: { module, recordId: 'l', newOwnerId: 'new' } });
+    }
+    expect(rowsFor('lead_events')).toMatchObject([
+      { lead_id: 'l', status: 'WORKING', source: 'EVENT', owner_id: 'o' },
+      { status: 'QUALIFIED' },
+      { status: 'UNQUALIFIED' },
+      { event_type: 'lead.archived', status: '' },
+      { event_type: 'lead.restored', status: '' },
+      { lead_id: 'l', owner_id: 'new', status: '', source: '' },
+    ]);
+  });
+});
 
 describe('analytics deal.created deal_id (defect 2)', () => {
   beforeEach(() => {
@@ -328,3 +403,44 @@ describe('analytics deal.created deal_id (defect 2)', () => {
 });
 
 
+
+describe('order and contact source registers', () => {
+  const revision = { tenantId: TENANT, id: 'r1', accountId: 'a1', createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z', writtenUs: 1796169600000002 };
+
+  it('keeps order links, currency and state, and refuses to invent partial notice values', async () => {
+    const { consumer, rowsFor } = await start();
+    const event = { source: 'finance-service', tenantId: TENANT, timestamp: revision.updatedAt };
+    const order = { orderId: 'o1', accountId: 'a1', dealId: 'd1', quoteId: 'q1', currency: 'KWD', total: '1.234' };
+    await consumer.deliver({ ...event, type: 'quote.converted_to_order', payload: { ...order } });
+    await consumer.deliver({ ...event, type: 'order.updated', payload: { orderId: 'o1', paymentScheduleId: 's1' } });
+    await consumer.deliver({ ...event, type: 'order.fulfillment.progressed', payload: { ...order, status: 'FULFILLING' } });
+    await consumer.deliver({ ...event, type: 'order.cancelled', payload: { ...order, status: 'CANCELLED' } });
+    const rows = rowsFor('order_events');
+    expect(rows.map(row => row.status)).toEqual(['CONFIRMED', 'FULFILLING', 'CANCELLED']);
+    for (const row of rows) expect(row).toMatchObject({ order_id: 'o1', deal_id: 'd1', quote_id: 'q1',
+      currency: 'KWD', total: '1.234' });
+    const payload = { ...revision, ...order, id: 'o1', status: 'CANCELLED' };
+    await consumer.deliver({ ...event, type: 'reporting.order_snapshot', payload });
+    expect(rowsFor('order_events').at(-1)).toMatchObject({ status: 'CANCELLED', ledger_us: revision.writtenUs });
+    await expect(consumer.deliver({ ...event, type: 'reporting.order_snapshot',
+      payload: { ...payload, tenantId: 'other' } })).rejects.toThrow();
+  });
+
+  it('keeps separate contact identities, transfers, deletes and restores without inserting count deltas', async () => {
+    const { consumer, rowsFor } = await start();
+    const event = { source: 'crm-service', type: 'reporting.contact_snapshot', tenantId: TENANT };
+    const row = { ...revision, ownerId: 'u1', deletedAt: null, isActive: true };
+    for (const [i, change] of [{}, { id: 'r2' }, { accountId: 'a2' }, { deletedAt: revision.updatedAt },
+      { ownerId: 'u2', isActive: false }].entries()) {
+      await consumer.deliver({ ...event, payload: { ...row, ...change, writtenUs: row.writtenUs + i } });
+    }
+    expect(rowsFor('contact_events').map(r => [r.contact_id, r.account_id, r.owner_id, r.event_type])).toEqual([
+      ['r1', 'a1', 'u1', 'contact.active_snapshot'], ['r2', 'a1', 'u1', 'contact.active_snapshot'],
+      ['r1', 'a2', 'u1', 'contact.active_snapshot'], ['r1', 'a1', 'u1', 'contact.deleted_snapshot'],
+      ['r1', 'a1', 'u2', 'contact.inactive_snapshot'],
+    ]);
+    expect(rowsFor('contacts_summary')).toHaveLength(0);
+    await expect(consumer.deliver({ ...event, source: 'other', payload: row })).rejects.toThrow();
+  });
+});

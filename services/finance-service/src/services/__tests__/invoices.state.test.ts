@@ -286,3 +286,13 @@ describe('invoice issuance evidence', () => {
     expect(issued.prisma.invoice.update).not.toHaveBeenCalled();
   });
 });
+
+it('blocks issue of an old order invoice with inconsistent source lines', async () => {
+  const row=invoiceRow({orderId:'legacy'});
+  const { service, prisma } = serviceFor(row);
+  Object.assign(prisma,{salesOrder:{findFirst:vi.fn().mockResolvedValue({
+    ...row,id:'legacy',status:'CONFIRMED',lineItems:[{quantity:1,unitPrice:50}],
+  })}});
+  await expect(service.sendInvoice(TENANT,'inv_1')).rejects.toThrow(/reconcile/);
+  expect(prisma.invoice.update).not.toHaveBeenCalled();
+});

@@ -311,6 +311,7 @@ const CATALOG: Record<Dataset, DatasetDef> = {
     table: 'quote_events',
     fields: {
       quote_id: { expr: 'quote_id', label: 'Quote', type: 'string', measurable: true, dimensionable: true, filterable: true },
+      status: { expr: 'status', label: 'Quote Status', type: 'string', dimensionable: true, filterable: true },
       deal_id: { expr: 'deal_id', label: 'Deal', type: 'string', dimensionable: true, filterable: true },
       account_id: { expr: 'account_id', label: 'Account', type: 'string', dimensionable: true, filterable: true },
       event_type: { expr: 'event_type', label: 'Event Type', type: 'string', dimensionable: true, filterable: true },
@@ -673,15 +674,37 @@ function createSpecContext(
 // A native amount is only meaningful inside one bound currency and one table.
 function nativeScope(spec: Record<string, unknown>, params: Record<string,unknown>, where: string[]) {
   if (spec.nativeCurrency === undefined) return;
-  if ((spec.dataset !== 'deals' && spec.dataset !== 'invoices') || typeof spec.nativeCurrency !== 'string' ||
+  if ((spec.dataset !== 'deals' && spec.dataset !== 'invoices' && spec.dataset !== 'orders') || typeof spec.nativeCurrency !== 'string' ||
       !/^[A-Z]{3}$/.test(spec.nativeCurrency) || (Array.isArray(spec.joins) && spec.joins.length)) {
-    throw new SpecError('Native reports require a single invoice or deal currency without joins');
+    throw new SpecError('Native reports require a single invoice, order or deal currency without joins');
   }
   params.nativeCurrency = spec.nativeCurrency;
   where.push('currency = {nativeCurrency:String}');
 }
 
-function reportSource(dataset: Dataset, perRecord: unknown): string {
+// Reduce a whole row at once, including intentionally cleared links. Only
+// authoritative snapshots carry ledger_ms. Activity timestamps and replays
+// must never roll back a newer source revision.
+export function ledgerRecords(dataset: 'orders' | 'contacts', currentOnly = false, restrictIds = false): string {
+  const key = DATASET_KEY[dataset];
+  const columns = Object.keys(CATALOG[dataset].fields).filter(field => field !== key);
+  if (dataset === 'orders') columns.push('base_amount', 'base_currency');
+  const visible = dataset === 'orders' ? "status != 'CANCELLED'" : "event_type != 'contact.deleted_snapshot'";
+  return `(
+    SELECT tenant_id, ${key}, latest_revision, ${columns.map((name, i) => `tupleElement(state, ${i + 1}) AS ${name}`).join(', ')}
+    FROM (
+      SELECT tenant_id, ${key}, max(ledger_us) AS latest_revision,
+             argMax(tuple(${columns.join(', ')}), tuple(ledger_us, ledger_ms)) AS state
+      FROM ${CATALOG[dataset].table}
+      WHERE tenant_id = {tenantId:String} AND ${key} != '' AND ledger_ms > 0
+        ${restrictIds ? `AND ${key} IN {ids:Array(String)}` : ''}
+      GROUP BY tenant_id, ${key}
+    )
+    ${currentOnly ? 'WHERE ' + visible : ''}
+  ) AS records`;
+}
+
+export function reportSource(dataset: Dataset, perRecord: unknown): string {
   const def = CATALOG[dataset];
   if (perRecord === undefined || perRecord === false) {
     // Rebuilding current state must never manufacture extra activity in event reports.
@@ -695,8 +718,11 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
                argMaxIf(e.currency, e.occurred_at, e.event_type = 'invoice.created')
                  OVER (PARTITION BY e.tenant_id, e.invoice_id) AS currency
         FROM invoice_events AS e
-        WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != ''
+        WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != '' AND e.ledger_ms = 0
       ) AS events`;
+    }
+    if (dataset === 'quotes' || dataset === 'leads' || dataset === 'orders' || dataset === 'contacts') {
+      return `(SELECT * FROM ${def.table} WHERE ledger_ms = 0) AS events`;
     }
     return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
   }
@@ -708,18 +734,22 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
   let having = '';
   let precedence = '0';
   switch (dataset) {
+    case 'orders':
+    case 'contacts':
+      return ledgerRecords(dataset, true);
     case 'deals':
       return dealRecords('open');
     case 'invoices':
       // Invoice issuance is distinct from collections. invoice.sent carries
       // the issued net amount and the creation event carries the currency.
-      condition.currency = "e.event_type = 'invoice.created'";
+      condition.currency = "(e.event_type = 'invoice.created' OR e.ledger_ms > 0)";
       condition.event_type = condition.status = condition.total = condition.occurred_at =
         "e.event_type = 'invoice.sent'";
       having = "HAVING countIf(e.event_type = 'invoice.sent') > 0";
       break;
     case 'quotes':
-      condition.total = condition.currency = "e.event_type IN ('quote.created', 'quote.created_from_rfq')";
+      condition.total = condition.currency = "(e.event_type IN ('quote.created', 'quote.created_from_rfq') OR e.ledger_ms > 0)";
+      having = "HAVING argMax(e.event_type, ORDER_KEY) != 'quote.archived_snapshot'";
       precedence = "multiIf(e.event_type IN ('quote.accepted', 'quote.rejected'), 2, e.event_type = 'quote.sent', 1, 0)";
       break;
     case 'commissions':
@@ -730,8 +760,9 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
       precedence = "e.event_type != 'ticket.created'";
       break;
     case 'leads':
-      condition.source = condition.occurred_at = "e.event_type IN ('lead.created', 'lead.captured')";
-      having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured')) > 0";
+      // Preserve acquisition time while taking source corrections from the latest non-empty row.
+      condition.occurred_at = "(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0)";
+      having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0) > 0";
       break;
     default:
       throw new SpecError('perRecord is unavailable on this dataset');
@@ -744,10 +775,15 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
     fields.push('base_amount', 'base_currency');
     condition.base_amount = condition.base_currency = monetaryEvent;
   }
-  const order = `tuple(e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
+  // Quote snapshots cover every financial write. A delayed sales event can
+  // have a newer publication time while carrying an older amount or status.
+  const clock = dataset === 'quotes' ? 'e.ledger_ms, e.ledger_us, ' : ['leads', 'invoices'].includes(dataset)
+    ? 'greatest(toUnixTimestamp64Milli(e.occurred_at), e.ledger_ms), e.ledger_ms, '
+    : '';
+  const order = `tuple(${clock}e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
   const projected = fields.map((name) => {
     const predicate = condition[name] ?? (def.fields[name].type === 'string' ? `e.${name} != ''` : '1');
-    const aggregate = dataset === 'leads' && condition[name] ? 'argMinIf' : 'argMaxIf';
+    const aggregate = dataset === 'leads' && name === 'occurred_at' ? 'argMinIf' : 'argMaxIf';
     return `${aggregate}(e.${name}, ${order}, ${predicate}) AS ${name}`;
   });
   return `(
@@ -931,7 +967,7 @@ export function compileReportSpec(spec: unknown, tenantId: string): CompiledQuer
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'deals' ? sql.split(DEAL_MONEY).join('amount') : sql.split(s.dataset === 'orders' ? ORDER_MONEY : INVOICE_MONEY).join('total'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }
@@ -1087,7 +1123,7 @@ export function compileDrillDown(spec: unknown, tenantId: string): CompiledQuery
     .join('\n');
 
   if (params.nativeCurrency) {
-    return { sql: s.dataset === 'invoices' ? sql.split(INVOICE_MONEY).join('total') : sql.split(DEAL_MONEY).join('amount'), params, columns, nativeCurrency: String(params.nativeCurrency) };
+    return { sql: s.dataset === 'deals' ? sql.split(DEAL_MONEY).join('amount') : sql.split(s.dataset === 'orders' ? ORDER_MONEY : INVOICE_MONEY).join('total'), params, columns, nativeCurrency: String(params.nativeCurrency) };
   }
   return { sql, params, columns };
 }

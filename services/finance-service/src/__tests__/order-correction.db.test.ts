@@ -95,8 +95,10 @@ it.skipIf(!url).each(['KWD', 'OMR', 'BHD', 'JPY', 'KRW', 'USD'])(
           expect(a.advance.invoiceId).toBeNull();
           const key = a.advance.id;
           const review = (by:string) => invoices.orderDecision(tenantId,order.id,by,key,{decision:'VERIFIED',reason:'Bank matched'});
+          await expect(commercial.cancelOrder(ctx, order.id, 'Waiting on bank')).rejects.toThrow(/deposits/);
           await expect(review('operator')).rejects.toThrow(/Another reviewer/);
           await review('checker');
+          await expect(commercial.cancelOrder(ctx, order.id, 'Deposit held')).rejects.toThrow(/deposits/);
           if (currency === 'OMR') {
             const refundAt = new Date().toISOString();
             const refund = (refundReference='BACK-29') => invoices.orderDecision(tenantId,order.id,'operator',key,

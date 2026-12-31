@@ -16,6 +16,7 @@ type Summary = {
   expiresAt?: string;
   create: boolean;
   referrals: boolean;
+  priorities?: { priority: string; count: number }[];
   total: number;
   asOf: string;
   cases: { id: string; number: string | number; priority: string; status: string; updatedAt: string }[];
@@ -53,8 +54,10 @@ function ScopedDeskPanel({
   accountName,
   deals,
   intakeOnly = false,
+  reportOnly = false,
 }: {
   intakeOnly?: boolean;
+  reportOnly?: boolean;
   accountId: string;
   accountName?: string;
   deals: { id: string; name: string; ownerId?: string | null; amount?: string | number | null; currency?: string | null; status?: string }[];
@@ -89,7 +92,7 @@ function ScopedDeskPanel({
   const queue = useQuery({
     ...options,
     queryKey: [...key, 'referrals'],
-    enabled: options.enabled && review && !!summary.data?.referrals && summary.isSuccess,
+    enabled: options.enabled && !reportOnly && review && !!summary.data?.referrals && summary.isSuccess,
     queryFn: ({ signal }) =>
       api.get<Referral[]>(url + '/referrals' + (suffix ? '?' + suffix : ''), { signal }),
   });
@@ -102,7 +105,7 @@ function ScopedDeskPanel({
     const deadline = data?.expiresAt;
     if (!deadline) return;
     function expire() {
-      if (Date.parse(deadline!) <= Date.now()) setExpired(true);
+      setExpired(Date.parse(deadline!) <= Date.now());
     }
     expire();
     const interval = setInterval(expire, 1000);
@@ -236,12 +239,19 @@ function ScopedDeskPanel({
           {deskFailure(t, summary.error, t('Desk access is unavailable or restricted.'))}{' '}
           <button onClick={() => void summary.refetch()}>{t('Retry')}</button>
         </p>
-        {!intakeOnly && settings}
+        {!reportOnly && !intakeOnly && settings}
       </>
     );
-  if (!data?.connected) return null;
+  if (!data?.connected) return reportOnly
+    ? <p role="status">{summary.isLoading ? 'Checking Desk connection…' : 'No Desk connection for this account.'}</p>
+    : null;
   return (
     <section aria-label="Nexus Desk" className="mb-6 space-y-3 border-b border-outline-variant pb-5 text-sm">
+      {data.expiresAt && Date.parse(data.expiresAt) - Date.now() < 7 * 86400000 && (
+        <p role="status" className="font-medium text-amber-800">
+          {ar ? 'تنتهي صلاحية اتصال المكتب قريباً' : 'Desk connection renewal due'} · {new Date(data.expiresAt).toLocaleString(locale)}
+        </p>
+      )}
       {!!data.contacts?.length && (
         <label className="flex items-center gap-3">
           {t('Desk contact')}
@@ -265,7 +275,26 @@ function ScopedDeskPanel({
           </select>
         </label>
       )}
-      {(!data.contacts?.length || contactId) && (
+      {reportOnly && (!data.contacts?.length || contactId) && (
+        <section aria-label="Desk priority report" className="space-y-2">
+          <p>{data.total} cases · Checked {new Date(data.asOf).toLocaleString(locale)}{' '}
+            <button type="button" className="underline" onClick={() => void summary.refetch()}>Refresh</button>
+          </p>
+          {!data.priorities ? <p role="status">This Desk connection does not yet provide priority totals.</p>
+            : data.total === 0 ? <p>No cases for this requester.</p> : (
+              <table className="w-full text-left">
+                <thead><tr><th scope="col">Priority</th><th scope="col">Cases</th><th scope="col">Share</th></tr></thead>
+                <tbody>{data.priorities.map(row => (
+                  <tr key={row.priority}>
+                    <th scope="row">{code(row.priority)}</th><td>{row.count}</td>
+                    <td><meter value={row.count} max={data.total} aria-label={code(row.priority)} /> {Math.round(100 * row.count / data.total)}%</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            )}
+        </section>
+      )}
+      {!reportOnly && (!data.contacts?.length || contactId) && (
         <div key={contactId} className="space-y-3">
           {intakeOnly ? <p>{t('You can submit a request for this contact. Support history stays private.')}</p> : <>
           <h2 className="font-bold">
@@ -320,6 +349,14 @@ function ScopedDeskPanel({
               )}
             </div>
           ))}
+          {data.priorities && (
+            <section aria-label="Desk priorities">
+              <strong>{ar ? 'حسب الأولوية لكل الصفحات' : 'By priority across all pages'}</strong>
+              <ul className="flex flex-wrap gap-4">
+                {data.priorities.map(row => <li key={row.priority}>{code(row.priority)} · {row.count}</li>)}
+              </ul>
+            </section>
+          )}
           {data.total === 0 && <p>{t('No Desk cases for this linked requester.')}</p>}
           <div className="flex gap-4">
             {page > 1 && <button onClick={() => setPage(page - 1)}>{t('Previous')}</button>}
@@ -424,7 +461,7 @@ function ScopedDeskPanel({
           <p role="status">{notice}</p>
         </div>
       )}
-      {settings}
+      {!reportOnly && settings}
       <h2 className="font-bold">{t('CRM tickets')}</h2>
     </section>
   );

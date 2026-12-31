@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { previewQuoteDiscount } from '@/lib/quote-discount';
 import {
   DEV_PREVIEW_ENABLED,
   apiError,
@@ -103,9 +104,10 @@ export async function POST(req: NextRequest) {
         { status: 422 }
       );
     }
+    const requestedDiscountPercent = Number(body.discountRequest?.requestedDiscountPercent ?? 0);
+    const preview = body.discountRequest && previewQuoteDiscount(quote, requestedDiscountPercent);
     state.quotes.unshift(quote);
-    if (body.discountRequest) {
-      const requestedDiscountPercent = Number(body.discountRequest.requestedDiscountPercent ?? 0);
+    if (preview?.increasesDiscount) {
       const reasonCode = String(body.discountRequest.reasonCode ?? 'COMPETITIVE_MATCH');
       state.discountRequests.unshift({
         id: createId('drq'),
@@ -119,7 +121,7 @@ export async function POST(req: NextRequest) {
         reasonNotes: body.discountRequest.reasonNotes ?? null,
         currentDiscountPercent: '0',
         requestedDiscountPercent: String(requestedDiscountPercent),
-        requestedDiscountAmount: String((Number(quote.subtotal) * requestedDiscountPercent) / 100),
+        requestedDiscountAmount: preview.discountAmount,
         winningProbabilityIfApproved: Number(body.discountRequest.winningProbabilityIfApproved ?? 0),
         businessImpact: body.discountRequest.businessImpact ?? null,
         competitorName: body.discountRequest.competitorName ?? null,

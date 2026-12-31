@@ -171,7 +171,7 @@ export const PATH_SEGMENT_ALIASES: Readonly<Record<string, string>> = {
   views: 'data',
   recycle: 'data',
   // Auth / administration
-  roles: 'users',
+  roles: 'users', // Nested membership routes only. The role catalog has its own grants below.
   'api-keys': 'users',
   departments: 'users',
   levels: 'users',
@@ -235,6 +235,17 @@ export function resolveRouteRequirement(method: string, rawPath: string): RouteR
   const kind = methodKind(method);
   const resources: string[] = [];
   const segments = literalSegments(rawPath);
+  // Role definitions apply to the entire tenant. Match the role handlers here,
+  // before resolving the legacy /users/:id/roles membership alias.
+  if (segments[0] === 'roles') {
+    const grants = PERMISSIONS.ROLES;
+    if (kind === 'read') {
+      return { enforced: true, kind, resources: ['roles'], read: [grants.READ + ':all'], write: [] };
+    }
+    const action = method.toUpperCase();
+    const grant = action === 'POST' ? grants.CREATE : action === 'DELETE' ? grants.DELETE : grants.UPDATE;
+    return { enforced: true, kind, resources: ['roles'], read: [], write: [grant + ':all'] };
+  }
   // Personal calendar endpoints remain scoped to the authenticated subject.
   // Never extend these grants to the connector catalog or management routes.
   const calendarPath = rawPath.split(/[?#]/)[0]?.replace(/^\/api\/v1/, '');

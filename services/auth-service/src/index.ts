@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startTracing } from '@nexus/service-utils/tracing';
 
 import {
-  checkDatabase, publishAccessState,
+  checkDatabase,
   createService,
   globalErrorHandler,
   optionalEnv,
@@ -11,6 +11,7 @@ import {
   startService,
 } from '@nexus/service-utils';
 import { registerAuthLimits } from './auth-limits.js';
+import { registerSessionVersionGuard } from './lib/session-version.js';
 import { NexusProducer } from '@nexus/kafka';
 import { UnifiedAuditLogger } from './lib/unified-audit.js';
 import { PrismaClient } from '../../../node_modules/.prisma/auth-client/index.js';
@@ -164,21 +165,7 @@ app.addHook('preHandler', async (request) => {
   }
 });
 
-app.addHook('preHandler', async (request, reply) => {
-  const member = request.user as { sub: string; tenantId: string; accessVersion?: number; email?: string; type?: string } | undefined;
-  if (!member) return;
-  if (member.type === 'mfa_challenge' || member.type === 'refresh') return reply.code(401).send();
-  if (member.accessVersion === undefined && !member.email) return;
-  if (!member.sub || !member.tenantId) return reply.code(401).send();
-  const row = await scopedPrisma.user.findFirst({
-    where: { id: member.sub, tenantId: member.tenantId, isActive:true, tenant:{ isActive:true } },
-    select: { accessVersion:true }
-  });
-  if (!row || row.accessVersion !== (member.accessVersion ?? 0)) {
-    return reply.code(401).send({success:false,error:{code:'SESSION_REVOKED',message:'Please sign in again.',requestId:request.id}});
-  }
-  await publishAccessState(member,true).catch(() => request.log.warn('Access cache unavailable'));
-});
+registerSessionVersionGuard(app, scopedPrisma);
 app.get('/api/v1/auth/session-state', async (request,reply) => {
   if (!(request.user as {sub?:string})?.sub) return reply.code(401).send();
   return reply.header('Cache-Control','no-store').code(204).send();

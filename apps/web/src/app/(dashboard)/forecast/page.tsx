@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirm } from '@/hooks/use-confirm';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ReportingIntegrity } from '@/components/ReportingIntegrity';
 import { useAuthStore } from '@/stores/auth.store';
 import { forecastPeriod } from '@/lib/forecast-period';
 import { notify } from '@/lib/toast';
@@ -363,6 +364,7 @@ function AuthorizedForecastPage() {
 
   return (
     <CRMModuleShell>
+      <ReportingIntegrity />
       {ConfirmDialog}
       <CRMPageHeader
         icon={Gauge}

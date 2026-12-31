@@ -70,6 +70,12 @@ export interface LeadConversionResult {
 const conversionKey = (leadId: string) => 'lead-conversion/' + leadId;
 type ConversionLinks = { accountId: string; contactId: string; dealId: string | null };
 
+// Keep the CRM user id distinct from assignedTo (a sales rep id) and the
+// owner of a potentially reused contact. Use the saved state after each write.
+function leadState(lead: Lead) {
+  return { leadId: lead.id, ownerId: lead.ownerId, status: lead.status, source: lead.source };
+}
+
 function buildWhere(
   tenantId: string,
   filters: LeadListFilters
@@ -464,15 +470,12 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           tenantId,
           payload: {
             id: created.id,
-            leadId: created.id,
+            ...leadState(created),
             ...{routingManagedByCrm: manual || Boolean(data.directory) || isTerritoryRoutingEnabled()},
             firstName: created.firstName,
             lastName: created.lastName,
             company: created.company ?? undefined,
             email: created.email ?? undefined,
-            status: created.status,
-            ownerId: created.ownerId,
-            source: created.source,
             rating: created.rating,
             country: created.country ?? undefined,
           },
@@ -496,9 +499,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             type: 'lead.assigned',
             tenantId,
             payload: {
-              leadId: created.id,
+              ...leadState(created),
               tenantId,
-              ownerId: assignment.userId,
               territoryId: assignment.territoryId,
             },
           })
@@ -583,9 +585,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
                   type: 'lead.assigned',
                   tenantId,
                   payload: {
-                    leadId: created.id,
+                    ...leadState(created),
                     tenantId,
-                    ownerId: nextOwnerId,
                     territoryId: routing.territoryId,
                   },
                 })
@@ -755,13 +756,11 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           tenantId,
           payload: {
             id: updated.id,
-            leadId: updated.id,
+            ...leadState(updated),
             firstName: updated.firstName,
             lastName: updated.lastName,
             company: updated.company ?? undefined,
             email: updated.email ?? undefined,
-            status: updated.status,
-            ownerId: updated.ownerId,
             score: updated.score,
             changedFields: Object.keys(update),
           },
@@ -811,10 +810,8 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             type: status === 'QUALIFIED' ? 'lead.qualified' : 'lead.unqualified',
             tenantId,
             payload: {
-              leadId: updated.id,
+              ...leadState(updated),
               tenantId,
-              ownerId: updated.ownerId,
-              status: updated.status,
               qualified: status === 'QUALIFIED',
               qualifiedBy: changedBy,
             },
@@ -830,23 +827,20 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
       deletedBy?: string,
       deletedByName?: string
     ): Promise<void> {
-      const existing = await loadOrThrow(tenantId, id);
-      await prisma.$transaction(async tx => {
+      await loadOrThrow(tenantId, id);
+      const archived = await prisma.$transaction(async tx => {
         const row = await tx.lead.update({
           where: { id, tenantId, deletedAt: null },
           data: { deletedAt: new Date(), deletedBy: deletedBy ?? null, deletedByName: deletedByName ?? null },
         });
         await syncCapacity(tx, tenantId, row.assignedTo);
+        return row;
       });
       await producer
         .publish(TOPICS.LEADS, {
           type: 'lead.archived',
           tenantId,
-          payload: {
-            leadId: existing.id,
-            ownerId: existing.ownerId,
-            status: existing.status,
-          },
+          payload: leadState(archived),
         })
         .catch(() => undefined);
     },
@@ -879,11 +873,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
         .publish(TOPICS.LEADS, {
           type: 'lead.restored',
           tenantId,
-          payload: {
-            leadId: restored.id,
-            ownerId: restored.ownerId,
-            status: restored.status,
-          },
+          payload: leadState(restored),
         })
         .catch(() => undefined);
       return restored;
@@ -1088,11 +1078,10 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
           type: 'lead.converted',
           tenantId,
           payload: {
-            leadId: result.lead.id,
+            ...leadState(result.lead),
             accountId: result.account.id,
             contactId: result.contact.id,
             dealId: result.deal?.id,
-            ownerId: result.lead.ownerId,
           },
         })
         .catch(() => undefined);

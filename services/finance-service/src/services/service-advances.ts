@@ -34,6 +34,28 @@ export async function lockDepositOrder(tx: Tx, tenantId:string, id:string) {
 }
 
 type Tx = Prisma.TransactionClient;
+
+// The caller holds the same SalesOrder row lock as recording and review.
+// Refunded or rejected entries remain in the ledger as immutable evidence.
+// A partial cancellation keeps the delivered balance billable. Carry forward
+// only independently verified, unapplied funds covered by that balance.
+export async function requireCoveredAdvances(tx: Pick<Tx,'serviceAdvance'>, tenantId:string, orderId:string, currency:string, total:string) {
+  const rows=await tx.serviceAdvance.findMany({
+    where:{tenantId,orderId,status:{notIn:['CANCELLED','REFUNDED']}},
+  });
+  check(rows.every(row=>row.status==='VERIFIED' && row.verifiedBy && row.verifiedBy!==row.recordedBy &&
+      !row.invoiceId && row.currency===currency) &&
+    rows.reduce((sum,row)=>sum.plus(row.amount.toString()),new Money(0)).lte(total),
+    'Reconcile service deposits against the delivered balance before cancelling the remainder.');
+}
+
+export async function requireSettledAdvances(tx: Pick<Tx, 'serviceAdvance'>, tenantId: string, orderId: string) {
+  const unresolved = await tx.serviceAdvance.findFirst({
+    where: { tenantId, orderId, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+    select: { id: true },
+  });
+  check(!unresolved, 'Reconcile all service deposits and verify bank refunds before cancelling an order or its remainder.');
+}
 export async function serviceInvoice(tx: Pick<Tx,'serviceEstimate'>, invoice: Invoice) {
   if (!invoice.orderId || !invoice.quoteId) return false;
   const release = await tx.serviceEstimate.findFirst({
@@ -138,8 +160,12 @@ export async function decideAdvance(tx: Tx, outbox: OutboxWriter, invoice: Sourc
   }
   check(draft && row.status === 'PENDING',
     'Only unapplied deposits on a draft can be changed.');
-  if (!cancel) await verifyBeforeService(tx,invoice);
-  return audit(tx, outbox, await tx.serviceAdvance.update({ where: { id, tenantId, ...target },
+  if (!cancel) {
+    check('invoiceNumber' in invoice || ['CONFIRMED','FULFILLING','FULFILLED','CLOSED'].includes(invoice.status),
+      'Cannot verify a deposit on an inactive order. Reconcile the bank evidence first.');
+    await verifyBeforeService(tx,invoice);
+  }
+  return audit(tx, outbox, await tx.serviceAdvance.update({ where: { id, tenantId, ...target, status: 'PENDING' },
     data: { status: decision, ...(cancel ? { cancelledBy: actor, cancellation: reason, cancelledAt: new Date() }
       : { verifiedBy: actor, verification: reason, verifiedAt: new Date() }) } }), actor);
 }

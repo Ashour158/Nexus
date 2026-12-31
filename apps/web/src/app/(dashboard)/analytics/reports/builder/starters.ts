@@ -55,8 +55,8 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
   },
   {
     id: 'quote-conversion',
-    name: 'Quotes by Latest Event',
-    description: 'Original quote value grouped by the latest recorded event',
+    name: 'Quotes by Status',
+    description: 'Current quote value grouped by the latest known status',
     dataset: 'quotes',
     perRecord: true,
     preview: 'hbar',
@@ -64,13 +64,13 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
       { mode: 'agg', field: 'total', agg: 'sum', formula: '', alias: 'quote_value' },
       { mode: 'agg', field: 'quote_id', agg: 'count', formula: '', alias: 'quote_count' },
     ],
-    dimensions: [{ field: 'event_type' }],
+    dimensions: [{ field: 'status' }],
     filters: [],
   },
   {
     id: 'lead-sources',
     name: 'Lead Source Breakdown',
-    description: 'One lead per acquisition, grouped by original source',
+    description: 'One record per lead, grouped by current source',
     dataset: 'leads',
     perRecord: true,
     preview: 'hbar',
@@ -81,7 +81,7 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
   {
     id: 'ticket-sla',
     name: 'Support Tickets by Priority',
-    description: 'One ticket per latest known priority',
+    description: 'CRM tickets only. For linked Desk cases, use the live Desk report below.',
     dataset: 'tickets',
     perRecord: true,
     preview: 'bar',
@@ -107,7 +107,7 @@ export const STARTER_TEMPLATES: ReportTemplate[] = [
 
 // Event datasets can contain creation and completion for the same record.
 // Distinct IDs keep the initial report useful without requiring perRecord,
-// which the compiler only supports on the six curated templates.
+// including datasets that only support history.
 export function initialReportFields(dataset: Dataset): Pick<ReportTemplate, 'measures' | 'dimensions'> {
   return {
     measures: [{ mode: 'agg', field: DATASET_KEY[dataset], agg: 'count_distinct', formula: '',

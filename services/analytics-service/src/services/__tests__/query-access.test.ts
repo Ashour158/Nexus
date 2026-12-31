@@ -100,3 +100,16 @@ it('adds owner scope alongside the selected filters for staff activity reports',
   scopeActivityReport({...jwt,roles:['ADMIN']}, admin);
   expect(admin.filters).toEqual([]);
 });
+
+it('sums one row per non-cancelled order using the selected currency and original precision', async () => {
+  const query = vi.fn().mockResolvedValue({ json: async () => [{ order_total: '125.123' }] });
+  const engine = createQueryAnalyticsService({ query } as never);
+  const spec = { dataset: 'orders', perRecord: true, nativeCurrency: 'KWD',
+    measures: [{ field: 'total', agg: 'sum', alias: 'order_total' }] };
+  expect(await engine.runReport('tenant', spec)).toMatchObject({ baseCurrency: 'KWD', rows: [{ order_total: 125.123 }] });
+  const sent = query.mock.calls[0][0];
+  expect(sent.query).toContain('GROUP BY tenant_id, order_id');
+  expect(sent.query).toContain("status != 'CANCELLED'");
+  expect(sent.query).toContain('currency = {nativeCurrency:String}');
+  expect(sent.query_params).toMatchObject({ tenantId: 'tenant', nativeCurrency: 'KWD' });
+});

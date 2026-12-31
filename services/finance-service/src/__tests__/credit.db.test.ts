@@ -35,7 +35,7 @@ describe.skipIf(!url)('Credit hold on isolated PostgreSQL', () => {
     const orders = createCommercialRecordsUseCase({ prisma } as Parameters<typeof createCommercialRecordsUseCase>[0]);
     const order = () => orders.createOrder(ctx, {
       accountId, name: 'QA order', ownerId: 'sales', currency: 'EGP', status: 'DRAFT',
-      lineItems: [], customFields: {}, total: 60, subtotal: 60, taxAmount: 0, discountAmount: 0,
+      lineItems: [{ description: 'Credit test', quantity: 1, unitPrice: 60 }], customFields: {}, total: 60, subtotal: 60, taxAmount: 0, discountAmount: 0,
     });
     try {
       await runInTenantScope({ tenantId }, async () => {
@@ -90,7 +90,7 @@ describe.skipIf(!url)('Credit hold on isolated PostgreSQL', () => {
           await profile.ingestAging(tenantId, { ...snapshot, accountId: erpFirst, externalOpenArBalance: '90' });
           const create = () => orders.createOrder(ctx, {
             accountId: erpFirst, name: 'ERP first', ownerId: 'sales', currency: 'EGP', status: 'DRAFT',
-            lineItems: [], customFields: {}, total: 20, subtotal: 20, taxAmount: 0, discountAmount: 0,
+            lineItems: [{ description: 'Credit test', quantity: 1, unitPrice: 20 }], customFields: {}, total: 20, subtotal: 20, taxAmount: 0, discountAmount: 0,
           });
           await expect(create()).rejects.toMatchObject({ code: 'CREDIT_HOLD' });
           const [blocked] = await profile.listHolds(tenantId, { accountId: erpFirst, limit: 1, page: 1 });

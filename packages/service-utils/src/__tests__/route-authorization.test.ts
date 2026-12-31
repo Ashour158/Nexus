@@ -20,6 +20,22 @@ it('routes seller statements and disputes without granting plan read or payroll 
 });
 
 describe('resolveRouteRequirement', () => {
+  it('separates role catalog operations from user administration across both guards', () => {
+    for (const url of ['/api/v1/roles', '/api/v1/roles/permissions/matrix', '/api/v1/roles/custom']) {
+      expect(evaluateRouteAccess(['roles:read'], 'GET', url).allowed).toBe(true);
+      for (const grant of ['users:*', 'roles:update', 'roles:read:own', 'roles:read:team']) {
+        expect(evaluateRouteAccess([grant], 'GET', url).allowed).toBe(false);
+      }
+    }
+    for (const [method, grant] of [['POST', 'create'], ['PATCH', 'update'], ['DELETE', 'delete']] as const) {
+      const path = '/api/v1/roles' + (method === 'POST' ? '' : '/custom');
+      expect(evaluateRouteAccess(['roles:' + grant], method, path).allowed).toBe(true);
+      expect(evaluateRouteAccess(['roles:read', 'users:*'], method, path).allowed).toBe(false);
+    }
+    expect(evaluateRouteAccess(['roles:*'], 'PATCH', '/api/v1/users/actor/roles').allowed).toBe(false);
+    expect(evaluateRouteAccess(['users:manage_roles'], 'PATCH', '/api/v1/users/actor/roles').allowed).toBe(true);
+  });
+
   it('permits sales to advance a record without granting blueprint design access', () => {
     const run = '/api/v1/blueprints/records/:module/:recordId/transition';
     for (const role of ['SALES_REP', 'SALES_MANAGER']) {

@@ -11,6 +11,7 @@ import { CustomerLabel } from '@/components/finance/customer-label';
 import { useDeal } from '@/hooks/use-deals';
 import { useProduct } from '@/hooks/use-products';
 import { useQuote } from '@/hooks/use-quotes';
+import { currencyDigits } from '@/lib/currency';
 import { Decimal } from 'decimal.js';
 import { useAuthStore } from '@/stores/auth.store';
 import { RecordTab } from '@/components/layout/record-tabs';
@@ -334,11 +335,11 @@ function AuthorizedOrderDetailPage(): JSX.Element {
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
                   {order.lineItems.map((item, i) => {
-                    const pricing = orderLinePricing(item);
+                    const pricing = orderLinePricing(item, order.currency);
                     return (
                     <tr key={item.id ?? i}>
                       <td className="px-4 py-2 text-on-surface"><ProductLabel item={item} index={i} /></td>
-                      <td className="px-4 py-2 text-right text-on-surface-variant">{item.quantity ?? '—'}</td>
+                      <td className="px-4 py-2 text-right text-on-surface-variant">{item.quantity ?? (item.qty != null ? String(item.qty) : '—')}</td>
                       <td className="px-4 py-2 text-right text-on-surface-variant">
                         {formatCurrency(pricing.listPrice, order.currency)}
                       </td>
@@ -384,9 +385,17 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
   );
 }
 
-function orderLinePricing(item: OrderLineItem) {
-  const quantity = finiteAmount(item.quantity);
+function orderLinePricing(item: OrderLineItem, currency: string) {
+  const quantity = finiteAmount(item.quantity ?? item.qty);
   const netUnitPrice = finiteAmount(item.unitPrice);
+  if (item.listPrice == null && quantity > 0) {
+    const digits = currencyDigits(currency);
+    const gross = new Decimal(netUnitPrice).times(quantity).toDP(digits);
+    const reduction = gross.times(finiteAmount(item.discountPercent)).div(100).toDP(digits);
+    const net = gross.minus(reduction);
+    return { listPrice: netUnitPrice, lineDiscount: reduction.toNumber(),
+      netUnitPrice: net.div(quantity).toNumber(), netLineTotal: net.toNumber() };
+  }
   const listPrice = item.listPrice == null ? netUnitPrice : finiteAmount(item.listPrice);
   const explicitDiscount = Number(item.discountAmount);
   const lineDiscount = Number.isFinite(explicitDiscount)

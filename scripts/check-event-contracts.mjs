@@ -982,6 +982,21 @@ export async function run(argv = process.argv.slice(2)) {
       constantsByService.get(serviceName(options.root, file)) ?? new Map(),
     ));
   }
+  // Read literal topic and event columns from reporting outbox triggers.
+  for (const [service, migration] of [
+    ['finance-service', '20270107110000_quote_reporting_snapshot'],
+    ['finance-service', '20270108110000_reporting_order_snapshot'],
+    ['crm-service', '20270108110000_reporting_contact_snapshot'],
+  ]) {
+    const trigger = resolve(sourceRoot, service, 'prisma/migrations', migration, 'migration.sql');
+    if (!await exists(trigger)) continue;
+    const sql = await readFile(trigger, 'utf8');
+    const row = /INSERT INTO "OutboxMessage" \(id, topic, "eventType",[\s\S]*?VALUES \(gen_random_uuid\(\)::text, '([\w.]+)', '([\w.]+)'/.exec(sql);
+    if (!row) throw new Error('Cannot resolve reporting trigger ' + migration);
+    extracted.push({ consumerUnits: [], graphScopes: [], unsupported: [], publishers: [
+      { service, topic: row[1], event: row[2], ...sourceRecord(options.root, trigger, sql, row.index) },
+    ] });
+  }
   const startup = startedConsumerUnits(extracted);
   const drains = options.root === DEFAULT_ROOT ? registry.filter(r => r.drainConsumer) : [];
   const result = analyze(topics, extracted, startup, allowlist, drains);

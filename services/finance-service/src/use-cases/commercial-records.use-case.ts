@@ -1,3 +1,5 @@
+import { requireCoveredAdvances, requireSettledAdvances } from '../services/service-advances.js';
+import { reconcileManualOrder } from '../lib/manual-order.js';
 import { resolveIssuer } from '../lib/issuer.js';
 import { deliveredOrder } from '../services/order-remainder.js';
 import { packageEvidence, deliveredPackage, verifyRecipient } from '../services/quote-package.js';
@@ -33,7 +35,7 @@ import type {
 import { buildQuoteDocxBuffer } from '../lib/docx-generator.js';
 import { generatePDF } from '../lib/pdf-generator.js';
 import type { DiscountRequestsService } from '../services/discount-requests.service.js';
-import { currentPolicy, assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
+import { currentPolicy, assertBoundDecision, proposedDiscount, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
 import { callInternalService } from '@nexus/service-utils';
 import { guardDealAcceptance, replaceQuoteLines } from '../services/quotes.service.js';
 import type { QuotesService } from '../services/quotes.service.js';
@@ -1910,8 +1912,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       );
       const discountRequest =
         pricing.approvalRequired && data.discountRequest &&
-          data.discountRequest.requestedDiscountPercent > (Number(quote.subtotal) > 0 ?
-            Number(quote.discountAmount) / Number(quote.subtotal) * 100 : 0)
+          proposedDiscount(quote, data.discountRequest.requestedDiscountPercent).increasesDiscount
           ? await discountRequests.createDiscountRequest(
               tenantId,
               {
@@ -2734,6 +2735,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             quoteNumber: quote.quoteNumber,
             rfqId: rfq.id,
             rfqNumber: rfq.rfqNumber,
+            status: quote.status,
             accountId: rfq.accountId,
             contactId: rfq.contactId,
             dealId: rfq.dealId,
@@ -2785,7 +2787,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
 
     async createOrder(ctx: EngineContext, data: CreateOrderInput) {
       const tenantId = actor(ctx).tenantId;
-      if (hasText(data.quoteId)) {
+      if (data.quoteId != null) {
         throw new BusinessRuleError('Quote-derived orders must be created through quote.CONVERT_TO_ORDER');
       }
       if (data.customFields?.remainderCancellation !== undefined) throw new BusinessRuleError('Reserved order audit field.');
@@ -2795,6 +2797,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       }
       checkDocumentCurrency(data.currency);
       checkOrderAmounts(data);
+      reconcileManualOrder(data);
       if (!['DRAFT', 'PENDING_APPROVAL', 'CONFIRMED'].includes(data.status)) {
         throw new BusinessRuleError('New orders cannot start fulfilled, closed or cancelled.');
       }
@@ -2890,6 +2893,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       if (wantsAmountEdit || data.status === 'CONFIRMED') {
         checkDocumentCurrency(order.currency);
         checkOrderAmounts({ ...order, ...data });
+        reconcileManualOrder({ ...order, ...data });
       }
       if (data.customFields?.remainderCancellation !== undefined) throw new BusinessRuleError('Reserved order audit field.');
       if (data.customFields && ['legalEntityId', 'category', 'taxClassification'].some(key =>
@@ -2940,6 +2944,25 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           const row = await tx.salesOrder.update({ where, data: update });
           if (trigger) await processOrderMilestones(tx, tenantId, row.id, actor(ctx).userId, trigger, ctx.now);
           return row;
+        }, async tx => {
+          if (!wantsAmountEdit && trigger !== 'ON_ACCEPTANCE') return null;
+          // Schedule creation takes this same lock. Check terms after waiting for a
+          // concurrent creator, before the credit gate can persist an unrelated hold.
+          await tx.$queryRaw`SELECT id FROM "SalesOrder" WHERE "tenantId"=${tenantId} AND id=${order.id} FOR UPDATE`;
+          const plans = await tx.paymentSchedule.findMany({
+            where: { tenantId, OR: [{ orderId: order.id }, ...(order.quoteId ? [{ quoteId: order.quoteId }] : [])] },
+            select: { currency: true, total: true, orderId: true },
+          });
+          const plan = plans[0];
+          if (plans.length > 1 || (plan && (
+            (plan.orderId !== null && plan.orderId !== order.id) ||
+            plan.currency !== order.currency || !plan.total.eq(data.total ?? order.total)
+          ))) {
+            throw new BusinessRuleError(
+              'The order must match its payment schedule. Keep the scheduled currency and total or create a new draft with revised payment terms.'
+            );
+          }
+          return null;
         })
         : await prisma.salesOrder.update({ where, data: update });
       await emitCommercialEvent(ctx, {
@@ -2950,6 +2973,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           orderId: updated.id,
           orderNumber: updated.orderNumber,
           accountId: updated.accountId,
+          dealId: updated.dealId, quoteId: updated.quoteId,
           previousStatus: current,
           status: updated.status,
           draftInvoice: current !== 'CONFIRMED' && updated.status === 'CONFIRMED' &&
@@ -2982,6 +3006,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           const prior = customFieldsOf(locked.customFields);
           if (locked.status === 'FULFILLED' && prior.remainderCancellation) return locked;
           const { lines, totals, changes, fulfillmentIds } = await deliveredOrder(tx, locked);
+          await requireCoveredAdvances(tx, tenantId, id, locked.currency, totals.total);
           const audit = { reason, actorId: actor(ctx).userId, at: ctx.now.toISOString(), changes, fulfillmentIds,
             originalLines: locked.lineItems, originalSubtotal: locked.subtotal.toString(), originalTotal: locked.total.toString(),
             originalDiscount: locked.discountAmount.toString(), originalTax: locked.taxAmount.toString() };
@@ -2993,7 +3018,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
           await emitCommercialEvent(ctx, {
             type: 'order.updated', aggregateType: 'order', aggregateId: id,
             payload: { orderId: id, orderNumber: locked.orderNumber, accountId: locked.accountId, quoteId: locked.quoteId,
-              previousStatus: locked.status, status: posted.status, reason, changes, fulfillmentIds,
+              dealId: posted.dealId, previousStatus: locked.status, status: posted.status, reason, changes, fulfillmentIds,
               action: 'CANCEL_REMAINDER', total: Number(posted.total), currency: posted.currency },
           }, tx);
           return posted;
@@ -3014,6 +3039,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             await tx.orderFulfillment.findFirst({ where: { tenantId, orderId: order.id, status: { not: 'CANCELLED' } } })) {
           throw new BusinessRuleError('Reconcile active invoices and deliveries before cancelling this order.');
         }
+        await requireSettledAdvances(tx, tenantId, id);
         if (await tx.subscription.findFirst({ where: {
           tenantId, accountId: order.accountId, customFields: { path: ['sourceOrderId'], equals: order.id },
           status: { notIn: ['CANCELLED','EXPIRED'] },
@@ -3038,6 +3064,8 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
             orderId: updated.id,
             orderNumber: updated.orderNumber,
             accountId: updated.accountId,
+            dealId: updated.dealId, quoteId: updated.quoteId,
+            currency: updated.currency, total: updated.total.toString(),
             previousStatus: current,
             status: 'CANCELLED',
             reason,
@@ -3182,6 +3210,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
               quoteNumber: quote.quoteNumber,
               orderId: created.id,
               orderNumber: created.orderNumber,
+              status: created.status,
               accountId: created.accountId,
               contactId: created.contactId,
               dealId: created.dealId,

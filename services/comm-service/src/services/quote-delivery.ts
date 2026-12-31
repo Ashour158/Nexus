@@ -27,7 +27,9 @@ export async function queueQuoteDelivery(deps: TriggerConsumerDeps, tenantId: st
   const id = deliveryKey(tenantId, quoteId);
   const db = deps.prisma.commOutbox;
   const existing = await db.findFirst({ where: { tenantId, id } });
-  if (existing && !(retry && existing.status === 'FAILED')) {
+  // A delayed event or a lost acknowledgement is not evidence of a failed send.
+  if (retry && existing?.status !== 'FAILED') return;
+  if (existing && !retry) {
     if (existing.status === 'QUEUED') await deps.outbox.processQueue(tenantId);
     return;
   }
@@ -66,12 +68,17 @@ export async function queueQuoteDelivery(deps: TriggerConsumerDeps, tenantId: st
   if (message) await deps.outbox.processQueue(tenantId);
 }
 
-export function registerQuoteDelivery(app: FastifyInstance, deps: TriggerConsumerDeps) {
+export function registerQuoteDelivery(app: FastifyInstance, deps: TriggerConsumerDeps,
+  missingStatus: 'PENDING' | 'DISABLED' | 'UNAVAILABLE') {
   const path = '/api/v1/quote-delivery/:id';
   const receipt = async (tenantId: string, id: string) => {
     const row = await deps.prisma.commOutbox.findFirst({ where: { tenantId, id: deliveryKey(tenantId, id) },
       select: { status: true, to: true, sentAt: true, errorMessage: true } });
-    return { success: true, data: row ?? { status: 'PENDING' } };
+    // The worker can be disabled or fail startup while receipt reads still work.
+    // Never replace an actual transport outcome with the current worker state.
+    return { success: true, data: row
+      ? { ...row, ...(missingStatus === 'DISABLED' && { deliveryDisabled: true }) }
+      : { status: missingStatus } };
   };
   app.get(path, { preHandler: requirePermission(PERMISSIONS.QUOTES.READ) }, async req =>
     receipt((req.user as { tenantId: string }).tenantId, z.object({ id: z.string().cuid() }).parse(req.params).id));

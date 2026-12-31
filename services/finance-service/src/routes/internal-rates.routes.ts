@@ -51,6 +51,46 @@ export async function registerInternalRatesRoutes(
         if (tenantId) enterTenantScope({ tenantId });
       });
 
+      // Reporting snapshots are read-only. Do not expose line items, buyer details or payment data.
+      r.get('/internal/reporting/ledger', async (request, reply) => {
+        if (!verifyInternalServiceToken(request.headers['x-service-token'])) return reply.code(401).send({ success: false });
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) return reply.code(400).send({ success: false });
+        const page = request.query as { dataset?: string; after?: string };
+        if (page.after !== undefined && (typeof page.after !== 'string' || !page.after || page.after.length > 256)) {
+          return reply.code(400).send({ success: false });
+        }
+        const take = 500;
+        const options = { take, orderBy: { id: 'asc' as const } };
+        const scope = { tenantId, ...(page.after ? { id: { gt: page.after } } : {}) };
+        const oldest = page.after ? null : await prisma.outboxMessage.findFirst({
+          where: { tenantId, status: { in: ['FAILED', 'PROCESSING', 'PENDING'] } },
+          orderBy: { createdAt: 'asc' }, select: { createdAt: true },
+        });
+        if (page.dataset !== 'orders' && page.dataset !== 'quotes' && page.dataset !== 'invoices') return reply.code(400).send({ success: false });
+        const money = { id: true, accountId: true, currency: true, total: true, status: true, updatedAt: true } as const;
+        if (page.dataset === 'orders' && !page.after) {
+          const checks = await prisma.$queryRaw<Array<{ ready: boolean }>>`
+            SELECT count(*) = 2 AS ready FROM pg_trigger
+            WHERE tgrelid = '"SalesOrder"'::regclass AND tgenabled IN ('O','A')
+              AND tgname IN ('reporting_order_guarded_revision', 'reporting_order_delta')`;
+          if (!checks[0]?.ready) return reply.code(503).send({ success: false });
+        }
+        const data = page.dataset === 'orders'
+          ? await prisma.$queryRaw<Array<{ id: string }>>`
+              SELECT id, "accountId", "quoteId", "dealId", "createdAt", "updatedAt", currency, total::text AS total,
+                status::text AS status, "reportingRevision"::text AS "sourceRevision"
+              FROM "SalesOrder" WHERE "tenantId" = ${tenantId} AND id > ${page.after ?? ''}
+              ORDER BY id ASC LIMIT ${take}`
+          : page.dataset === 'quotes'
+          ? await prisma.quote.findMany({ ...options, where: { ...scope, archivedAt: null },
+            select: { ...money, dealId: true, createdAt: true } })
+          : await prisma.invoice.findMany({ ...options, where: { ...scope, issuedAt: { not: null } },
+            select: { ...money, issuedAt: true, sentAt: true } });
+        return reply.send({ success: true, data, oldest: oldest?.createdAt ?? null,
+          next: data.length === take ? data[take - 1]?.id : null });
+      });
+
       // Only settled, order-linked invoices count. Re-reading the ledger lets
       // payment and bounce events arrive out of order without double counting.
       r.get('/internal/rates/commission-receipts', async (request, reply) => {

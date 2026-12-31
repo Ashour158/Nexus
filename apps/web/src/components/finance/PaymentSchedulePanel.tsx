@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Decimal } from 'decimal.js';
+import { currencyDigits } from '@/lib/currency';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { apiClients } from '@/lib/api-client';
@@ -57,8 +58,7 @@ function ScheduleForm({ document, plan, onSave, saving }: {
     date: m.dueAt?.slice(0, 10) ?? '', originalDate: m.dueAt,
   })) : initialRows);
   const [mode, setMode] = useState<'percentage' | 'amount'>(percent ? 'percentage' : 'amount');
-  const decimals = ['KWD', 'BHD', 'OMR'].includes(document.currency) ? 3
-    : ['JPY', 'KRW'].includes(document.currency) ? 0 : 2;
+  const decimals = currencyDigits(document.currency);
   const byPercent = mode === 'percentage';
   const unit = byPercent ? '%' : document.currency;
   const target = new Decimal(byPercent ? '100' : document.total);
@@ -151,6 +151,7 @@ export function ScheduleHistory({ snapshot }: { snapshot: Record<string, unknown
 export function PaymentSchedulePanel({ source, document }: { source: Source; document: Document }) {
   const [editing, setEditing] = useState(false);
   const [revision, setRevision] = useState<{ plan: Schedule; version: number }>();
+  const [rejected, setRejected] = useState<{ quoteId: string; version: number }>();
   const qc = useQueryClient();
   const query = usePaymentSchedule(source, document.id);
   const schedule = query.isError ? null : query.data;
@@ -172,11 +173,17 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
       setRevision(undefined);
       await Promise.all(['payment-schedule', 'invoices', 'quotes'].map(key => qc.invalidateQueries({ queryKey: [key] })));
     },
-    onError: () => {
+    onError: (error: Error & { response?: { status?: number } }) => {
+      if (revision && (error.response?.status === 409 || error.response?.status === 412)) {
+        // A schedule refresh can finish before the quote refresh, or the latter can fail.
+        setRejected({ quoteId: document.id, version: revision.version });
+      }
       void query.refetch();
       if (revision) void qc.invalidateQueries({ queryKey: ['quotes'] });
     },
   });
+  const waitingForQuote = rejected?.quoteId === document.id && rejected.version === document.version;
+  const outdated = revision && (revision.version !== document.version || revision.plan.id !== schedule?.id);
   if (query.isLoading || (!query.isError && !schedule && !canCreate)) return null;
   const canRun = canInvoice && source === 'orders' && schedule?.acceptedAt &&
     ['CONFIRMED', 'FULFILLING', 'FULFILLED'].includes(document.status) &&
@@ -192,7 +199,7 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
             {editing ? 'Cancel' : 'Split into milestones'}
           </Button>
         ) : canRevise && schedule ? (
-          <Button variant="secondary" size="sm" disabled={mutation.isPending} onClick={() => {
+          <Button variant="secondary" size="sm" disabled={mutation.isPending || (!revision && (waitingForQuote || query.isFetching))} onClick={() => {
             mutation.reset();
             setRevision(revision ? undefined : { plan: schedule, version: document.version! });
           }}>{revision ? 'Cancel revision' : 'Revise milestones'}</Button>
@@ -207,7 +214,8 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
         Schedule total {schedule.currency} {schedule.total} differs from {document.currency} {document.total}.
         {canRevise && ' Revise milestones before release.'}
       </p>}
-      {revision && canRevise && (revision.version !== document.version || revision.plan.id !== schedule?.id
+      {waitingForQuote ? <p role="alert">The quote changed. Your edits were not saved. Refresh the page and review the latest terms.</p>
+        : revision && canRevise && (outdated
         ? <p role="alert">The quote changed. Cancel this revision and review the latest terms.</p>
         : <ScheduleForm document={document} plan={revision.plan} saving={mutation.isPending}
             onSave={body => mutation.mutate({ run: false, patch: true,
@@ -226,7 +234,8 @@ export function PaymentSchedulePanel({ source, document }: { source: Source; doc
         </ul>
       ) : editing && canCreate && !query.isError && <ScheduleForm document={document} saving={mutation.isPending}
         onSave={body => mutation.mutate({ run: false, body })} />}
-      {mutation.error && <p role="alert" className="mt-2 text-error">{mutation.error.message}</p>}
+      {mutation.error && !waitingForQuote && !(outdated && canRevise) &&
+        <p role="alert" className="mt-2 text-error">{mutation.error.message}</p>}
     </section>
   );
 }

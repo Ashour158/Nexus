@@ -49,10 +49,13 @@ it.skipIf(!url)('serializes recovery, quote expiry and void events on disposable
       expect(a.voidedAt).toEqual(b.voidedAt);
       const events = await db.outboxMessage.findMany({ where: { tenantId } });
       const types = events.map(e => (e.headers as { eventType: string }).eventType);
-      expect(types.filter(type => type !== 'notification.requested').sort()).toEqual(['invoice.overdue', 'invoice.voided', 'quote.expired']);
+      expect(types.filter(type => !['notification.requested', 'reporting.quote_snapshot'].includes(type)).sort())
+        .toEqual(['invoice.overdue', 'invoice.voided', 'quote.expired']);
       // Only the tenant job installs the SQL triggers. The root db-push job
       // verifies the same lifecycle without installing database functions.
       if (!process.env.NEXUS_TEST_FINANCE_APP_DATABASE_URL) return;
+      const snapshots = events.filter(e => e.eventType === 'reporting.quote_snapshot');
+      expect(snapshots.map(e => (e.payload as { status: string }).status).sort()).toEqual(['EXPIRED', 'SENT']);
       const schedules = events.filter(e => e.topic === 'nexus.platform.notifications').map(e => e.payload);
       expect(schedules).toHaveLength(2);
       expect(schedules).toEqual(expect.arrayContaining([
@@ -130,7 +133,11 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         const removed=await catalog.inject({method:'DELETE',url:itemUrl});
         expect(removed.statusCode,removed.body).toBe(200);
         expect((await catalog.inject(url)).json().data).toEqual([]);
-        expect(await db.outboxMessage.count({where:{tenantId,aggregateType:'product_kit'}})).toBe(3);
+        const kitEvents = await db.outboxMessage.findMany({ where: { tenantId, aggregateType: 'product_kit' } });
+        expect(kitEvents.map(row => row.eventType).sort()).toEqual(['kit.created','kit.deleted','kit.updated']);
+        for (const row of kitEvents) {
+          expect(row.headers).toMatchObject({ tenantId, eventType: row.eventType, source: 'finance-service' });
+        }
       } finally {await catalog.close();}
       const quote = await db.quote.create({ data: {
         lineItems: [1,2].map(() => ({ productId:recurring.id, quantity:1, unitPrice:50 })),

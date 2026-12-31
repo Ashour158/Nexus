@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { NexusError } from '@nexus/service-utils';
 import { Decimal } from 'decimal.js';
 import { formatMoney } from './money.js';
@@ -26,10 +29,15 @@ let idle: ReturnType<typeof setTimeout> | undefined;
 let tail = Promise.resolve();
 let pending = 0;
 
-async function render(html: string): Promise<Buffer> {
-  clearTimeout(idle);
-  if (!browser?.connected) {
-    browser = await puppeteer.launch({
+async function startBrowser() {
+  // Chromium needs writable XDG paths even for a headless, in-memory PDF.
+  // The service user may have no writable home in a container.
+  const profile = await mkdtemp(join(tmpdir(), 'finance-chromium-'));
+  const cleanup = () => rm(profile, { recursive: true, force: true, maxRetries: 3 })
+    .catch(() => console.warn('Failed to remove temporary PDF browser configuration'));
+  try {
+    const instance = await puppeteer.launch({
+      env: { ...process.env, XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile },
       args: CHROMIUM_ARGS,
       defaultViewport: null,
       executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser',
@@ -37,7 +45,17 @@ async function render(html: string): Promise<Buffer> {
       protocolTimeout: 6000,
       headless: true,
     });
+    instance.once('disconnected', () => { void cleanup(); });
+    return instance;
+  } catch (error) {
+    await cleanup();
+    throw error;
   }
+}
+
+async function render(html: string): Promise<Buffer> {
+  clearTimeout(idle);
+  if (!browser?.connected) browser = await startBrowser();
   const context = await browser.createBrowserContext();
   try {
     const page = await context.newPage();

@@ -112,6 +112,7 @@ export function useUpdateProduct() {
     onSuccess: (_d, { id }) => {
       qc.invalidateQueries({ queryKey: productKeys.detail(id) });
       qc.invalidateQueries({ queryKey: productKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['product-kits'] });
       notify.success('Product updated');
     },
     onError: (err) => {
@@ -127,6 +128,7 @@ export function useDeleteProduct() {
     onSuccess: (_d, id) => {
       qc.removeQueries({ queryKey: productKeys.detail(id) });
       qc.invalidateQueries({ queryKey: productKeys.lists() });
+      qc.invalidateQueries({ queryKey: ['product-kits'] });
       notify.success('Product deactivated');
     },
     onError: (err) => {

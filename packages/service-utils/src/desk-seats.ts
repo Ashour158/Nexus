@@ -29,7 +29,7 @@ type Actors = { crmActors: string[]; deskActors?: string[] };
 
 // Read a local, protected, atomically replaced snapshot on every authorization.
 // No positive cache. A missing/unreadable policy must never restore issued seats.
-export function currentDeskSeats(pair: Grant, link: Actors): Actors | undefined {
+export function currentDeskSeats(pair: Grant, link: Actors, onDeadline?: (date: string) => void): Actors | undefined {
   const path = process.env.NEXUS_DESK_ROSTER_PATH;
   if (!path) return pair.rosterDigest ? undefined : link;
   try {
@@ -54,6 +54,7 @@ export function currentDeskSeats(pair: Grant, link: Actors): Actors | undefined 
       if (actors.size !== policy.activeActors.length) return;
       const field = side === 'crm' ? 'crmActors' : 'deskActors';
       result[field] = (link[field] ?? []).filter((a) => actors.has(a));
+      onDeadline?.(policy.validUntil);
       policies.push([policy.terms, policy.origin]);
     }
     // Bind the exact steward decision, terms and destinations to the issued grant.

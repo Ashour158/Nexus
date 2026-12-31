@@ -44,6 +44,9 @@ export function sameRecord(row: Row, actual?: Projected) {
   if ('source' in row) {
     return row.status === actual.status && row.ownerId === actual.owner_id && row.source === actual.source;
   }
+  // Quote state can change without a price change. Invoices intentionally
+  // represent issuance, even when collections have since changed the status.
+  if ('dealId' in row && actual.status !== row.status) return false;
   return actual.currency === row.currency && actual.total != null && new Decimal(row.total).eq(actual.total);
 }
 
@@ -60,7 +63,7 @@ export function snapshot(tenantId: string, row: Row, convert: Convert) {
   const fields = { ...common, account_id: row.accountId, total: row.total, currency: row.currency,
     base_amount: fx.baseAmount, base_currency: fx.baseCurrency };
   if ('dealId' in row) return { ...fields, quote_id: row.id, deal_id: row.dealId,
-    occurred_at: chDateTime(row.createdAt), event_type: 'quote.' + row.status.toLowerCase() };
+    occurred_at: chDateTime(row.createdAt), status: row.status, event_type: 'quote.snapshot' };
   if (!row.sentAt) throw new Error('Cannot infer dispatch from invoice issue');
   return { ...fields, invoice_id: row.id, occurred_at: chDateTime(row.sentAt),
     status: 'SENT', event_type: 'invoice.sent' };
@@ -68,7 +71,7 @@ export function snapshot(tenantId: string, row: Row, convert: Convert) {
 
 async function compare(client: ClickHouseClient, tenantId: string, dataset: Book, rows: Row[]) {
   const key = dataset.slice(0, -1) + '_id';
-  const fields = dataset === 'leads' ? 'status, source, owner_id' : 'currency, toString(total) AS total';
+  const fields = dataset === 'leads' ? 'status, source, owner_id' : 'status, currency, toString(total) AS total';
   const query = dataset === 'deals'
     ? 'SELECT deal_id AS record, max(deal_version) AS version FROM deal_events ' +
       'WHERE tenant_id = {tenantId:String} AND deal_id IN {ids:Array(String)} GROUP BY deal_id'

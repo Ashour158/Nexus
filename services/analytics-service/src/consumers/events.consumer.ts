@@ -349,12 +349,18 @@ export async function startAnalyticsConsumer(client: ClickHouseClient): Promise<
 
   const projectQuoteEvent = async (event: NexusKafkaEvent): Promise<void> => {
     const p = asObj(event.payload);
+    // Creation can already be pending approval. Leave an unknown state empty
+    // so a register comparison can supply it without guessing a decision.
+    const status = typeof p.status === 'string' && p.status ? p.status :
+      event.type === 'quote.accepted' ? 'ACCEPTED' : event.type === 'quote.rejected' ? 'REJECTED' :
+        event.type === 'quote.sent' ? 'SENT' : '';
     const { baseAmount, baseCurrency } = await attachBaseAmount(event, 'total');
     await client.insert({
       table: 'quote_events',
       values: [{
         tenant_id: event.tenantId,
         quote_id: String(p.quoteId ?? p.id ?? ''),
+        status,
         deal_id: String(p.dealId ?? ''),
         account_id: String(p.accountId ?? ''),
         event_type: event.type,

@@ -158,6 +158,18 @@ function typedDealCreated() {
   };
 }
 
+it('stores explicit quote state and recognizes a decision without an explicit status', async () => {
+  const { consumer, rowsFor } = await start();
+  const payload = { quoteId: 'q', accountId: 'a', dealId: 'd', total: 120, currency: 'USD' };
+  await consumer.deliver({ type: 'quote.accepted', tenantId: TENANT, timestamp: '2026-12-11T01:00:00.000Z', payload });
+  await consumer.deliver({ type: 'quote.created', tenantId: TENANT, timestamp: '2026-12-10T01:00:00.000Z',
+    payload: { ...payload, status: 'PENDING_APPROVAL' } });
+  expect(rowsFor('quote_events')).toMatchObject([
+    { status: 'ACCEPTED', occurred_at: '2026-12-11 01:00:00.000' },
+    { status: 'PENDING_APPROVAL', occurred_at: '2026-12-10 01:00:00.000' },
+  ]);
+});
+
 describe('analytics deal.created deal_id (defect 2)', () => {
   beforeEach(() => {
     kafka.FakeNexusConsumer.instances.length = 0;

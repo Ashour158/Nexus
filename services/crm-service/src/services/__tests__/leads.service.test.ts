@@ -241,12 +241,12 @@ describe('leads service hardening', () => {
 
   it('records field history and publishes lead.updated on update', async () => {
     ctx.prisma.lead.findFirst.mockResolvedValue(makeLead({ status: 'NEW', score: 60 }));
-    ctx.prisma.lead.update.mockResolvedValue(makeLead({ status: 'QUALIFIED', score: 82 }));
+    ctx.prisma.lead.update.mockResolvedValue(makeLead({ status: 'QUALIFIED', score: 82, source: 'EVENT' }));
 
     const result = await ctx.service.updateLead(
       TENANT,
       'lead_1',
-      { status: 'QUALIFIED', score: 82 } as never,
+      { status: 'QUALIFIED', score: 82, source: 'EVENT' } as never,
       'user_1',
       'Sales Manager'
     );
@@ -267,7 +267,8 @@ describe('leads service hardening', () => {
         tenantId: TENANT,
         payload: expect.objectContaining({
           leadId: 'lead_1',
-          changedFields: expect.arrayContaining(['status', 'score']),
+          source: 'EVENT',
+          changedFields: expect.arrayContaining(['status', 'score', 'source']),
         }),
       })
     );

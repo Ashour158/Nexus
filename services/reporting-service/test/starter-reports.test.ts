@@ -54,10 +54,17 @@ describe('Report Studio starter contracts', () => {
           expect(sql).toContain("e.priority != '') AS priority");
           break;
         case 'leads':
-          expect(sql).toContain('argMinIf(e.source');
+          expect(template.description).toContain('current source');
+          expect(sql).toContain('argMaxIf(e.source');
+          expect(sql).toContain("e.source != '') AS source");
+          expect(sql).toContain('argMinIf(e.occurred_at');
           break;
         case 'quotes':
-          expect(sql).toContain('argMaxIf(e.event_type');
+          expect(template.dimensions).toEqual([{ field: 'status' }]);
+          expect(template.description).toContain('Current quote value');
+          expect(sql).toContain('argMaxIf(e.status');
+          expect(sql).toContain("e.status != '') AS status");
+          expect(sql).toContain('e.ledger_ms > 0)) AS total');
           break;
         case 'commissions':
           expect(sql).toContain("e.event_type = 'commission.calculated') AS amount");

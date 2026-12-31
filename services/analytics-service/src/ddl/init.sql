@@ -40,6 +40,7 @@ PARTITION BY toYYYYMM(occurred_at);
 
 CREATE TABLE IF NOT EXISTS quote_events (
   ledger_ms Int64 DEFAULT 0,
+  status       String DEFAULT '',
   event_id     UUID DEFAULT generateUUIDv4(),
   tenant_id    String,
   quote_id     String,

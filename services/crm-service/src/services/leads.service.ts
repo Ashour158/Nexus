@@ -762,6 +762,7 @@ export function createLeadsService(prisma: CrmPrisma, producer: NexusProducer) {
             email: updated.email ?? undefined,
             status: updated.status,
             ownerId: updated.ownerId,
+            source: updated.source,
             score: updated.score,
             changedFields: Object.keys(update),
           },

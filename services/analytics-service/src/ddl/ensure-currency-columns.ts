@@ -87,6 +87,8 @@ export async function ensureCurrencyColumns(client: ClickHouseClient): Promise<v
   for (const table of ['lead_events', 'invoice_events', 'quote_events']) {
     statements.push(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ledger_ms Int64 DEFAULT 0`);
   }
+  // Old creation events cannot establish whether the quote was already under review.
+  statements.push(`ALTER TABLE quote_events ADD COLUMN IF NOT EXISTS status String DEFAULT ''`);
   statements.push(...SUMMARY_ALTERS);
   // Widen existing event storage too. Increasing precision preserves the
   // integer range of Decimal64(2) while admitting three fractional digits.

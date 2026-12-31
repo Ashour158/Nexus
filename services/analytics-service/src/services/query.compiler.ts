@@ -311,6 +311,7 @@ const CATALOG: Record<Dataset, DatasetDef> = {
     table: 'quote_events',
     fields: {
       quote_id: { expr: 'quote_id', label: 'Quote', type: 'string', measurable: true, dimensionable: true, filterable: true },
+      status: { expr: 'status', label: 'Quote Status', type: 'string', dimensionable: true, filterable: true },
       deal_id: { expr: 'deal_id', label: 'Deal', type: 'string', dimensionable: true, filterable: true },
       account_id: { expr: 'account_id', label: 'Account', type: 'string', dimensionable: true, filterable: true },
       event_type: { expr: 'event_type', label: 'Event Type', type: 'string', dimensionable: true, filterable: true },
@@ -733,7 +734,8 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
       precedence = "e.event_type != 'ticket.created'";
       break;
     case 'leads':
-      condition.source = condition.occurred_at = "(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0)";
+      // Preserve acquisition time while taking source corrections from the latest non-empty row.
+      condition.occurred_at = "(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0)";
       having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0) > 0";
       break;
     default:
@@ -753,7 +755,7 @@ export function reportSource(dataset: Dataset, perRecord: unknown): string {
   const order = `tuple(${clock}e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
   const projected = fields.map((name) => {
     const predicate = condition[name] ?? (def.fields[name].type === 'string' ? `e.${name} != ''` : '1');
-    const aggregate = dataset === 'leads' && condition[name] ? 'argMinIf' : 'argMaxIf';
+    const aggregate = dataset === 'leads' && name === 'occurred_at' ? 'argMinIf' : 'argMaxIf';
     return `${aggregate}(e.${name}, ${order}, ${predicate}) AS ${name}`;
   });
   return `(

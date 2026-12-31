@@ -18,8 +18,31 @@ describe('source register reconciliation', () => {
   it('compares native currency and exact three-decimal totals', () => {
     expect(sameRecord(quote, { record: 'q', total: '16.66', currency: 'KWD' })).toBe(false);
     expect(sameRecord(quote, { record: 'q', total: '16.666', currency: 'USD' })).toBe(false);
-    expect(sameRecord(quote, { record: 'q', total: '16.666', currency: 'KWD' })).toBe(true);
+    expect(sameRecord(quote, { record: 'q', total: '16.666', currency: 'KWD', status: 'DRAFT' })).toBe(true);
     expect(sameRecord(lead, { record: 'l', owner_id: 'o', status: 'CONVERTED', source: 'EVENT' })).toBe(false);
+  });
+  it('detects a missed quote decision at the same price and repairs status without inventing a decision event', async () => {
+    const accepted = { ...quote, status: 'ACCEPTED' };
+    const amount = { record: quote.id, total: quote.total, currency: quote.currency };
+    expect(sameRecord(accepted, amount)).toBe(false);
+    expect(sameRecord(accepted, { ...amount, status: 'SENT' })).toBe(false);
+    const query = vi.fn().mockResolvedValueOnce({ json: async () => [{ ...amount, status: 'SENT' }] })
+      .mockResolvedValueOnce({ json: async () => [{ ...amount, status: 'ACCEPTED' }] });
+    const insert = vi.fn();
+    const client = { query, insert } as unknown as ClickHouseClient;
+    const result = await reconcileLedgers(client, tenant, true, async (_, ds) => ({
+      success: true, oldest: null, next: null, data: ds === 'quotes' ? [accepted] : [],
+    }), async () => fx);
+    expect(query.mock.calls[0][0].query).toMatch(/SELECT quote_id AS record, [^\n]*status/);
+    expect(insert.mock.calls[0][0].values[0]).toMatchObject({
+      status: 'ACCEPTED', event_type: 'quote.snapshot', total: '16.666', ledger_ms: Date.parse(updatedAt),
+    });
+    expect(result).toMatchObject({ checked: 1, repaired: 1, mismatches: 0 });
+  });
+  it('checks invoice issuance independently of later payment status', () => {
+    const invoice = { ...quote, status: 'PAID', issuedAt: createdAt, sentAt: createdAt };
+    const { dealId, ...issued } = invoice;
+    expect(sameRecord(issued, { record: 'q', total: quote.total, currency: quote.currency, status: 'SENT' })).toBe(true);
   });
   it('does not invent historical sales, date missing dispatches or publish business events', () => {
     expect(snapshot(tenant, quote, fx)).toMatchObject({ total: '16.666', occurred_at: '2026-01-18 12:00:00.000',
@@ -34,7 +57,7 @@ describe('source register reconciliation', () => {
   });
   it('reads before writing, rechecks before claiming repair and is repeatable', async () => {
     let visible = false;
-    const query = vi.fn(async () => ({ json: async () => visible ? [{record:'q',total:'16.666',currency:'KWD'}] : [] }));
+    const query = vi.fn(async () => ({ json: async () => visible ? [{record:'q',total:'16.666',currency:'KWD',status:'DRAFT'}] : [] }));
     const insert = vi.fn(async () => { visible = true; });
     const client = { query, insert } as unknown as ClickHouseClient;
     const check = (apply: boolean) => reconcileLedgers(client,tenant,apply,read,async () => fx);

@@ -48,7 +48,8 @@ export function ReportingIntegrity() {
   const issue = result.stalled || result.mismatches > 0;
   return <section className={issue ? 'rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950' : 'px-3 py-2 text-sm text-on-surface-variant'}
     aria-label="Report coverage" role={issue ? 'alert' : 'status'}>
-    {issue ? <strong>Reports may be incomplete. </strong> : <>Checked {result.checked} source records. </>}
+    {issue ? <strong>Reports may be incomplete. </strong> : <>Checked {result.checked} current source records. </>}
+    This check excludes historical activity and records found only in reporting.{' '}
     {result.repaired > 0 && <>Refreshed {result.repaired} records. Rerun open reports. </>}
     {result.stalled && <>Some changes have been waiting over two minutes. Ask operations to check event delivery. </>}
     {result.mismatches > 0 && <>{result.mismatches} records need reconciliation. </>}

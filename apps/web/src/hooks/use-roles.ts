@@ -15,7 +15,9 @@ export interface RoleRef {
 /** Role definitions are tenant-wide. Do not infer authority from a role's name. */
 export function useRoleAuthority() {
   const permissions = useAuthStore(s => s.permissions);
-  const can = (action: string) => permissions.includes('*') || grantsPermission(permissions, 'roles:' + action + ':all');
+  // A partially restored session must not display role actions or fetch the matrix.
+  const can = (action: string) => Array.isArray(permissions) && permissions.length > 0
+    && (permissions.includes('*') || grantsPermission(permissions, 'roles:' + action + ':all'));
   return { read: can('read'), create: can('create'), update: can('update'), delete: can('delete') };
 }
 

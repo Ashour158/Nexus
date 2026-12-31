@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
   const clickhouseResult = { json: vi.fn().mockResolvedValue([{ '1': 1 }]) };
   const clickhouse = {
     query: vi.fn().mockResolvedValue(clickhouseResult),
+    command: vi.fn().mockResolvedValue({}),
     close: vi.fn().mockResolvedValue(undefined),
   };
 

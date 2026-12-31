@@ -108,3 +108,25 @@ describe('orders and contacts reconciliation', () => {
     }
   });
 });
+
+it('backfills missing contact and order rows, then re-checks the projected links without publishing activity', async () => {
+  const books: Record<string, unknown[]> = {
+    orders: [{ ...quote, quoteId: null, id: 'o' }],
+    contacts: [{ id: 'r1', ownerId: 'u1', accountId: 'a1', deletedAt: null, createdAt, updatedAt, isActive: true }],
+  };
+  const query = vi.fn()
+    .mockResolvedValueOnce({ json: async () => [] })
+    .mockResolvedValueOnce({ json: async () => [{ record: 'r1', account_id: 'a1', owner_id: 'u1', event_type: 'contact.active_snapshot' }] })
+    .mockResolvedValueOnce({ json: async () => [] })
+    .mockResolvedValueOnce({ json: async () => [{ record: 'o', account_id: 'a', quote_id: '', deal_id: 'd', status: 'DRAFT',
+      total: '16.666', currency: 'KWD' }] });
+  const insert = vi.fn();
+  const client = { query, insert } as unknown as ClickHouseClient;
+  const result = await reconcileLedgers(client, tenant, true,
+    async (_, ds) => ({ success: true, oldest: null, next: null, data: books[ds] ?? [] }), async () => fx);
+  expect(result).toMatchObject({ checked: 2, repaired: 2, mismatches: 0 });
+  expect(insert.mock.calls[0][0]).toMatchObject({ table: 'contact_events', values: [{
+    contact_id: 'r1', account_id: 'a1', owner_id: 'u1', ledger_ms: Date.parse(updatedAt) }] });
+  expect(insert.mock.calls[1][0]).toMatchObject({ table: 'order_events', values: [{
+    order_id: 'o', quote_id: '', deal_id: 'd', currency: 'KWD', total: '16.666', ledger_ms: Date.parse(updatedAt) }] });
+});

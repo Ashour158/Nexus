@@ -26,6 +26,7 @@ async function exercise() {
   const tenantId = randomUUID(),
     accountId = randomUUID(),
     actorId = 'operator';
+  const deskExpiresAt = new Date(Date.now() + 50000).toISOString();
   const pair = {
     crmTenantId: tenantId,
     deskTenantId: 'desk',
@@ -108,7 +109,7 @@ async function exercise() {
         });
       if (beforeResponse) await beforeResponse();
       if (call.operation === 'summary')
-        return Response.json({ contactId: call.payload.contactId, accountId, cases: [item], total: 1 });
+        return Response.json({ contactId: call.payload.contactId, accountId, cases: [item], total: 1, deskExpiresAt });
       const message = {
         id: 'm1',
         body: 'Hello',
@@ -479,6 +480,8 @@ async function exercise() {
     const summary = await selected(contactId);
     assert.equal(summary.statusCode, 200, summary.body);
     assert.equal(summary.json().data.pending.length, 0);
+    assert.equal(summary.json().data.deskExpiresAt, deskExpiresAt);
+    assert.equal(summary.json().data.expiresAt, deskExpiresAt);
     Object.assign(body, { requestId: randomUUID(), operation: 'account', payload: { contactId } });
     assert.equal((await send()).json().contactId, contactId);
     await seed.contact.update({ where: { id: contactId }, data: { isActive: false } });

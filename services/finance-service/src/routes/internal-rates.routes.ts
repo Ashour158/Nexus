@@ -73,7 +73,7 @@ export async function registerInternalRatesRoutes(
           const checks = await prisma.$queryRaw<Array<{ ready: boolean }>>`
             SELECT count(*) = 2 AS ready FROM pg_trigger
             WHERE tgrelid = '"SalesOrder"'::regclass AND tgenabled IN ('O','A')
-              AND tgname IN ('reporting_order_revision', 'reporting_order_delta')`;
+              AND tgname IN ('reporting_order_guarded_revision', 'reporting_order_delta')`;
           if (!checks[0]?.ready) return reply.code(503).send({ success: false });
         }
         const data = page.dataset === 'orders'

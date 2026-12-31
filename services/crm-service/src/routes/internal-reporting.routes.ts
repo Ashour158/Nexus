@@ -56,7 +56,7 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
           const checks = await prisma.$queryRaw<Array<{ ready: boolean }>>`
             SELECT count(*) = 2 AS ready FROM pg_trigger
             WHERE tgrelid = '"Contact"'::regclass AND tgenabled IN ('O','A')
-              AND tgname IN ('reporting_contact_revision', 'reporting_contact_delta')`;
+              AND tgname IN ('reporting_contact_guarded_revision', 'reporting_contact_delta')`;
           if (!checks[0]?.ready) return reply.code(503).send({ success: false });
         }
         const data = page.dataset === 'contacts'

@@ -15,7 +15,7 @@ import type { CrmPrisma } from '../prisma.js';
 import { maskFieldPermissions } from '../lib/write-guards.js';
 import { filterReadableRecords, canReadAccountDetail } from '../lib/sharing.js';
 import { resolveSubordinateIds } from '../lib/access-context.js';
-import { ensureLinked, BridgeError, connection, dispatch, receive } from '../lib/desk-bridge.js';
+import { ensureLinked, BridgeError, connection, dispatch, receive, summaryExpiry } from '../lib/desk-bridge.js';
 
 export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
   // Include early authorization failures and binary responses. A cached denial
@@ -238,7 +238,7 @@ export async function registerDeskBridge(app: FastifyInstance, db: CrmPrisma) {
           checkPermission((req.user as JwtPayload).permissions ?? [], P.QUOTES.READ),
         conversation: grant.link.scopes.includes('conversation'),
         reply: grant.link.scopes.includes('reply') && checkPermission((req.user as JwtPayload).permissions ?? [], P.TICKETS.UPDATE),
-        expiresAt: grant.pair.expiresAt,
+        expiresAt: summaryExpiry(current.grant.pair.expiresAt, result),
         create: grant.link.scopes.includes('create') && checkPermission((req.user as JwtPayload).permissions ?? [], P.TICKETS.CREATE),
         referrals: !!stats,
         asOf: new Date().toISOString(),

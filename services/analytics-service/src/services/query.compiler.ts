@@ -685,17 +685,19 @@ function nativeScope(spec: Record<string, unknown>, params: Record<string,unknow
 // Reduce a whole row at once, including intentionally cleared links. Only
 // authoritative snapshots carry ledger_ms. Activity timestamps and replays
 // must never roll back a newer source revision.
-export function ledgerRecords(dataset: 'orders' | 'contacts', currentOnly = false): string {
+export function ledgerRecords(dataset: 'orders' | 'contacts', currentOnly = false, restrictIds = false): string {
   const key = DATASET_KEY[dataset];
   const columns = Object.keys(CATALOG[dataset].fields).filter(field => field !== key);
   if (dataset === 'orders') columns.push('base_amount', 'base_currency');
   const visible = dataset === 'orders' ? "status != 'CANCELLED'" : "event_type != 'contact.deleted_snapshot'";
   return `(
-    SELECT tenant_id, ${key}, ${columns.map((name, i) => `tupleElement(state, ${i + 1}) AS ${name}`).join(', ')}
+    SELECT tenant_id, ${key}, latest_revision, ${columns.map((name, i) => `tupleElement(state, ${i + 1}) AS ${name}`).join(', ')}
     FROM (
-      SELECT tenant_id, ${key}, argMax(tuple(${columns.join(', ')}), tuple(ledger_us, ledger_ms)) AS state
+      SELECT tenant_id, ${key}, max(ledger_us) AS latest_revision,
+             argMax(tuple(${columns.join(', ')}), tuple(ledger_us, ledger_ms)) AS state
       FROM ${CATALOG[dataset].table}
       WHERE tenant_id = {tenantId:String} AND ${key} != '' AND ledger_ms > 0
+        ${restrictIds ? `AND ${key} IN {ids:Array(String)}` : ''}
       GROUP BY tenant_id, ${key}
     )
     ${currentOnly ? 'WHERE ' + visible : ''}

@@ -134,10 +134,12 @@ export function connection(tenantId: string, accountId: string) {
         .filter((other) => other.contactId === r.contactId).length === 1,
     );
   }
+  let deadlines = 0;
   const seats = currentDeskSeats(active.pair, active.link, date => {
+    deadlines += 1;
     if (Date.parse(date) < Date.parse(active.pair.expiresAt)) active.pair.expiresAt = new Date(date).toISOString();
   });
-  check(seats, 503);
+  check(seats && (!process.env.NEXUS_DESK_ROSTER_PATH || deadlines === 2), 503);
   active.link.crmActors = seats.crmActors;
   active.link.deskActors = seats.deskActors ?? [];
   return active;
@@ -324,6 +326,16 @@ export async function receive(db: CrmPrisma, body: unknown, signature: unknown, 
     return { contactId, accountId, referralId: row.id, status: row.status };
   });
 }
+// Older peers remain readable during a rolling update, but the deployment
+// gate separately requires proof of the Desk horizon before declaring readiness.
+export function summaryExpiry(local: string, result: unknown) {
+  const peer = z.object({deskExpiresAt: z.string().datetime().optional()}).safeParse(result);
+  check(peer.success, 503);
+  const earliest = Math.min(Date.parse(local), peer.data.deskExpiresAt ? Date.parse(peer.data.deskExpiresAt) : Infinity);
+  check(earliest > Date.now(), 503);
+  return new Date(earliest).toISOString();
+}
+
 export async function dispatch(
   db: CrmPrisma,
   tenantId: string,
@@ -492,6 +504,7 @@ export async function dispatch(
         .object({
           accountId: z.literal(accountId),
           cases: z.array(ticket).max(50),
+          deskExpiresAt: z.string().datetime().optional(),
           total: z.number().int().nonnegative(),
           priorities: z.array(z.object({ priority: id, count: z.number().int().positive() })).max(32).optional(),
         })

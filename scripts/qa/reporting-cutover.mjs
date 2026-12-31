@@ -7,12 +7,20 @@ const books = ['deals', 'leads', 'quotes', 'invoices', 'contacts', 'orders'];
 const count = n => Number.isSafeInteger(n) && n >= 0;
 export function inspect(body, tenant, post = false) {
   const row = body?.data;
-  if (body?.success !== true || row?.tenantId !== tenant || row.revision !== 2 ||
+  if (body?.success !== true || row?.tenantId !== tenant || row.revision !== 3 ||
       row.stalled !== false || !books.every(key => count(row.books?.[key])) ||
       ![row.checked, row.repaired, row.mismatches, row.dealMismatches].every(count) ||
       row.checked !== books.reduce((total, key) => total + row.books[key], 0) ||
       row.checked < row.mismatches + row.repaired || row.dealMismatches || (!post && row.repaired)) {
     throw Error('Reporting preflight failed. Check tenant, schema version, deal baseline and outbox.');
+  }
+  for (const key of ['contacts', 'orders']) {
+    const totals = row.coverage?.[key];
+    if (!count(totals?.source) || !count(totals?.projected) ||
+        (key === 'orders' ? totals.source !== row.books[key] : totals.source > row.books[key]) ||
+        (!row.mismatches && totals.source !== totals.projected)) {
+      throw Error('Reporting identity coverage failed');
+    }
   }
   return row;
 }
@@ -23,11 +31,11 @@ export async function cutover(read, tenant, repair) {
   if (after.mismatches) throw Error('Unresolved reporting mismatches. Repair and verify before traffic.');
   for (let i = 0; i < 2; i++) {
     const verify = inspect(await read('GET'), tenant);
-    if (verify.mismatches || books.some(k => verify.books[k] !== before.books[k])) {
+    if (verify.mismatches || books.some(k => verify.books[k] !== before.books[k] || verify.coverage[k]?.source !== before.coverage[k]?.source)) {
       throw Error('Verification drift. Keep traffic paused and repeat the full scan.');
     }
   }
-  return { checked: before.checked, repaired: after.repaired, books: before.books, verified: true };
+  return { checked: before.checked, repaired: after.repaired, books: before.books, coverage: after.coverage, verified: true };
 }
 
 async function main() {

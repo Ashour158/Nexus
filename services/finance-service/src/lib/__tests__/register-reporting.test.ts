@@ -13,11 +13,13 @@ it('queues source revisions atomically, including transfers, restore, hard delet
       const service = kind === 'order' ? 'finance-service' : 'crm-service';
       const init = migration(service, '00000000000000_init');
       const ddl = migration(service, '20270108110000_reporting_' + kind + '_snapshot');
+      const guard = migration(service, '20270108130000_reporting_' + kind + '_clock_guard');
       const patch = migration(service, '20270108120000_reporting_' + kind + '_revision');
       await pg.exec(/CREATE TABLE "OutboxMessage" \([\s\S]*?\n\);/.exec(init)![0]);
       if (kind === 'order') {
         await pg.exec(/CREATE TYPE "SalesOrderStatus" AS ENUM [^;]+;/.exec(init)![0]);
-        const patch = migration(service, '20270108120000_reporting_' + kind + '_revision');
+        const guard = migration(service, '20270108130000_reporting_' + kind + '_clock_guard');
+      const patch = migration(service, '20270108120000_reporting_' + kind + '_revision');
       await pg.exec(/CREATE TABLE "SalesOrder" \([\s\S]*?\n\);/.exec(init)![0]);
         await pg.exec('ALTER TABLE "SalesOrder" ALTER COLUMN total TYPE decimal(19,3)');
         await pg.exec(ddl);
@@ -26,9 +28,13 @@ it('queues source revisions atomically, including transfers, restore, hard delet
             VALUES ('o','tenant','account','user','001','Private','KWD', 12.345, now());
         `);
         await pg.exec(patch);
+        await pg.exec(guard);
         const previous = await pg.query<{ revision: string }>('SELECT "reportingRevision"::text AS revision FROM "SalesOrder"');
         await pg.exec(`UPDATE "SalesOrder" SET status = 'CONFIRMED', "quoteId" = 'q'`);
         const current = await pg.query<{ revision: string }>('SELECT "reportingRevision"::text AS revision FROM "SalesOrder"');
+        await pg.exec(`UPDATE "SalesOrder" SET name = 'Changed', "updatedAt" = now()`);
+        const renamed = await pg.query<{ revision: string }>('SELECT "reportingRevision"::text AS revision FROM "SalesOrder"');
+        expect(renamed.rows).toEqual(current.rows);
         expect(Number(previous.rows[0]!.revision) + 1).toBeLessThan(Number(current.rows[0]!.revision));
         await pg.exec(`BEGIN; UPDATE "SalesOrder" SET total = 999; ROLLBACK;`);
         await pg.exec(`UPDATE "SalesOrder" SET status = 'CANCELLED'`);
@@ -40,8 +46,14 @@ it('queues source revisions atomically, including transfers, restore, hard delet
           INSERT INTO "Contact" VALUES ('c','tenant','a','u',true,now(),now(),null,'private');
         `);
         await pg.exec(patch);
+        await pg.exec(guard);
         await pg.exec(`
           UPDATE "Contact" SET "accountId" = 'b', "ownerId" = 'v';
+        `);
+        const before = await pg.query('SELECT "reportingRevision"::text FROM "Contact"');
+        await pg.exec(`UPDATE "Contact" SET email = null, "updatedAt" = now()`);
+        expect((await pg.query('SELECT "reportingRevision"::text FROM "Contact"')).rows).toEqual(before.rows);
+        await pg.exec(`
           UPDATE "Contact" SET "deletedAt" = now();
           UPDATE "Contact" SET "deletedAt" = null;
           DELETE FROM "Contact";

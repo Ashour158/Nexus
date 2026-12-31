@@ -1292,10 +1292,10 @@ jobs:
           severity: 'HIGH,CRITICAL'
           exit-code: '1'
         env:
-          # The default ghcr.io DB endpoint rate-limits shared runners, which
-          # kills the scan before it produces any SARIF. Use the ECR mirrors.
-          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db
-          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db
+          # Both registries can throttle shared runners. Try the official
+          # upstream after ECR and keep a failed scan release-blocking.
+          TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db,ghcr.io/aquasecurity/trivy-db
+          TRIVY_JAVA_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-java-db,ghcr.io/aquasecurity/trivy-java-db
       - name: Upload Trivy scan results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@v3
         if: always()

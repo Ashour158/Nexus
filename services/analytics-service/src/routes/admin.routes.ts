@@ -46,7 +46,7 @@ export async function registerAdminRoutes(app: FastifyInstance, clickhouse: Clic
           if (repair || data.mismatches || data.stalled) {
             request.log.info({ tenantId, repair, ...data }, 'Reporting source reconciliation');
           }
-          return reply.send({ success: true, data: { ...data, tenantId, revision: 2 } });
+          return reply.send({ success: true, data: { ...data, tenantId, revision: 3 } });
         } catch (err) {
           request.log.error({ tenantId, err }, 'Reporting source check failed');
           return reply.code(503).send({ success: false, error: { code: 'LEDGER_CHECK_FAILED', requestId: request.id } });

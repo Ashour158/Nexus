@@ -30,7 +30,7 @@ const schema = {
 type Row = z.infer<typeof schema[Book]>;
 const page = z.object({ success: z.literal(true), oldest: date.nullable(), next: id.nullable(),
   data: z.array(z.unknown()).max(500) });
-type Projected = { record: string; version?: string; total?: string; currency?: string;
+type Projected = { record: string; revision?: string; version?: string; total?: string; currency?: string;
   account_id?: string; quote_id?: string; deal_id?: string; event_type?: string;
   status?: string; source?: string; owner_id?: string; };
 type Convert = Awaited<ReturnType<typeof ratesService.getConverter>>;
@@ -56,8 +56,15 @@ async function read(tenantId: string, dataset: Book, after?: string) {
 }
 
 export function sameRecord(row: Row, actual?: Projected) {
+  if ('sourceRevision' in row) {
+    // A → B → A can look correct while B is still in flight. A live
+    // revision or its reserved repair slot must already be visible.
+    const source = Number(row.sourceRevision);
+    const revision = Number(actual?.revision);
+    if (revision !== source && revision !== source + 1) return false;
+  }
   if ('isActive' in row) {
-    if (row.deletedAt) return !actual || actual.event_type === 'contact.deleted_snapshot';
+    if (row.deletedAt) return actual?.event_type === 'contact.deleted_snapshot';
     return actual?.account_id === row.accountId && actual.owner_id === row.ownerId &&
       actual.event_type === (row.isActive ? 'contact.active_snapshot' : 'contact.inactive_snapshot');
   }
@@ -106,28 +113,46 @@ export function snapshot(tenantId: string, row: Row | z.infer<typeof orderSnapsh
 
 async function compare(client: ClickHouseClient, tenantId: string, dataset: Book, rows: Row[]) {
   const key = dataset.slice(0, -1) + '_id';
-  const fields = dataset === 'contacts' ? 'account_id, owner_id, event_type'
-    : dataset === 'orders' ? 'account_id, quote_id, deal_id, status, currency, toString(total) AS total'
+  const fields = dataset === 'contacts' ? 'account_id, owner_id, event_type, toString(latest_revision) AS revision'
+    : dataset === 'orders' ? 'account_id, quote_id, deal_id, status, currency, toString(total) AS total, toString(latest_revision) AS revision'
     : dataset === 'leads' ? 'status, source, owner_id' : 'status, currency, toString(total) AS total';
   const query = dataset === 'deals'
     ? 'SELECT deal_id AS record, max(deal_version) AS version FROM deal_events ' +
       'WHERE tenant_id = {tenantId:String} AND deal_id IN {ids:Array(String)} GROUP BY deal_id'
-    : `SELECT ${key} AS record, ${fields} FROM ${dataset === 'orders' || dataset === 'contacts' ? ledgerRecords(dataset) : reportSource(dataset, true)} WHERE ${key} IN {ids:Array(String)}`;
-  const result = await client.query({ query, format: 'JSONEachRow',
-    query_params: { tenantId, ids: rows.map(r => r.id) }, clickhouse_settings: { max_execution_time: 10 } });
-  const found = new Map((await result.json<Projected>()).map(r => [r.record, r]));
+    : `SELECT ${key} AS record, ${fields} FROM ${dataset === 'orders' || dataset === 'contacts' ? ledgerRecords(dataset, false, true) : reportSource(dataset, true)} WHERE ${key} IN {ids:Array(String)}`;
+  // ClickHouse HTTP parameters travel in the URI. A page of 500 long
+  // imported keys can exceed server/proxy limits even with bound parameters.
+  const found = new Map<string, Projected>();
+  const batches: string[][] = [];
+  let size = 0;
+  for (const row of rows) {
+    const bytes = encodeURIComponent(row.id).length + 12;
+    if (!batches.length || size + bytes > 7000) { batches.push([]); size = 0; }
+    batches[batches.length - 1]!.push(row.id);
+    size += bytes;
+  }
+  for (const ids of batches) {
+    const result = await client.query({ query, format: 'JSONEachRow',
+      query_params: { tenantId, ids }, clickhouse_settings: { max_execution_time: 10 } });
+    for (const projected of await result.json<Projected>()) {
+      if (!ids.includes(projected.record) || found.has(projected.record)) throw new Error('Unexpected projection key');
+      found.set(projected.record, projected);
+    }
+  }
   return rows.filter(row => !sameRecord(row, found.get(row.id)));
 }
 
 export async function reconcileLedgers(client: ClickHouseClient, tenantId: string, repair: boolean,
   readPage = read, getConverter = () => ratesService.getConverter(tenantId)) {
   const books = { deals: 0, leads: 0, quotes: 0, invoices: 0, contacts: 0, orders: 0 };
-  const result = { books, checked: 0, repaired: 0, mismatches: 0, stalled: false, dealMismatches: 0 };
+  const coverage = { contacts: { source: 0, projected: 0 }, orders: { source: 0, projected: 0 } };
+  const result = { books, coverage, checked: 0, repaired: 0, mismatches: 0, stalled: false, dealMismatches: 0 };
   let convert: Convert | undefined;
   const deadline = Date.now() + 50_000;
   for (const dataset of datasets) {
     let after: string | undefined;
     const seen = new Set<string>();
+    const priorMismatches = result.mismatches;
     do {
       if (Date.now() > deadline) throw new Error('Reconciliation deadline reached');
       const batch = page.parse(await readPage(tenantId, dataset, after));
@@ -137,6 +162,8 @@ export async function reconcileLedgers(client: ClickHouseClient, tenantId: strin
       for (const row of rows) {
         if (seen.has(row.id)) throw new Error('Duplicate ledger record');
         seen.add(row.id);
+        if ('isActive' in row && !row.deletedAt) coverage.contacts.source++;
+        if ('quoteId' in row) coverage.orders.source++;
       }
       after = batch.next ?? undefined;
       if (!rows.length) break;
@@ -157,6 +184,24 @@ export async function reconcileLedgers(client: ClickHouseClient, tenantId: strin
       }
       result.mismatches += missing.length;
     } while (after);
+    if (dataset === 'orders' || dataset === 'contacts') {
+      // Each expected ID has been checked above, including soft-deletion
+      // tombstones. Equal cardinality then proves there are no extra live
+      // identities. Scan even when the source is completely empty.
+      const counts = await client.query({
+        query: `SELECT toString(count()) AS projected FROM ${ledgerRecords(dataset, dataset === 'contacts')}`,
+        format: 'JSONEachRow', query_params: { tenantId }, clickhouse_settings: { max_execution_time: 10 },
+      });
+      const count = (await counts.json<{ projected: string }>())[0]?.projected;
+      if (typeof count !== 'string' || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) {
+        throw new Error('Missing projection count');
+      }
+      const book = coverage[dataset];
+      book.projected = Number(count);
+      if (result.mismatches === priorMismatches && book.source !== book.projected) {
+        throw new Error('Unmatched projected records in ' + dataset);
+      }
+    }
   }
   return result;
 }

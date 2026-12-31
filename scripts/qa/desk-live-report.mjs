@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 export function inspect(data, now = Date.now(), horizon = 7 * 86400000) {
   if (!data?.connected) throw Error('account not linked');
   const expiry = Date.parse(data.expiresAt);
-  if (!(expiry > now + horizon)) throw Error('renew both grants and roster policies');
+  const peer = Date.parse(data.deskExpiresAt);
+  if (!Number.isFinite(peer)) throw Error('Desk has not attested its expiry');
+  if (!(expiry <= peer && expiry > now + horizon)) throw Error('renew both grants and roster policies');
   if (!(Math.abs(now - Date.parse(data.asOf)) < 120000)) throw Error('stale Desk summary');
   const rows = data.priorities;
   if (!Array.isArray(rows) || !Number.isSafeInteger(data.total) || data.total < 0 ||

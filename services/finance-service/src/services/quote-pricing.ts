@@ -8,6 +8,14 @@ import { evaluateMarginGuardrails, loadTenantMarginRules } from '../cpq/margin-g
 import { computeQuoteMetrics, evaluateMatrix } from '../lib/approval-matrix.js';
 import { resolveDiscountTier } from '../lib/discount-approval.js';
 import { Money, check, precision, storable } from '../lib/settlement-engine.js';
+import { quoteDiscount } from '@nexus/shared-types/quote-discount';
+
+// Both CPQ routing and standalone discount requests must compare the same
+// rounded amounts. A fractional rate increase may buy no additional minor unit.
+export function proposedDiscount(quote: Pick<Quote, 'subtotal' | 'currency' | 'discountAmount'>, percent: number) {
+  const { discountAmount, net } = quoteDiscount(Money, quote.subtotal.toString(), percent, quote.currency);
+  return { discountAmount, net, increasesDiscount: discountAmount.gt(quote.discountAmount.toString()) };
+}
 
 export function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

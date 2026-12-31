@@ -69,6 +69,7 @@ const quote = {
   tenantId: 'tenant-1',
   status: 'DRAFT',
   subtotal: new Prisma.Decimal('1000.01'),
+  lineItems: [{ listPrice: 1000.01, quantity: 1, taxPercent: 0 }],
   discountAmount: new Prisma.Decimal(0),
   quoteNumber: 'Q-1',
   accountId: 'acc-1',

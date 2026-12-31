@@ -3,10 +3,42 @@ import type { JwtPayload } from '@nexus/shared-types';
 import { PERMISSIONS, requirePermission } from '@nexus/service-utils';
 import type { ClickHouseClient } from '@clickhouse/client';
 import { rebuildDealBaseline } from '../services/deal-baseline.js';
+import { reconcileLedgers } from '../services/ledger-reconciliation.js';
 
 export async function registerAdminRoutes(app: FastifyInstance, clickhouse: ClickHouseClient) {
   const crmUrl = process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001';
   const serviceToken = process.env.INTERNAL_SERVICE_TOKEN ?? '';
+  const active = new Set<string>();
+  for (const method of ['GET', 'POST'] as const) {
+    app.route({
+      method, url: '/api/v1/analytics/admin/ledgers',
+      preHandler: requirePermission(PERMISSIONS.SETTINGS.UPDATE),
+      async handler(request, reply) {
+        const { tenantId } = request.user as JwtPayload;
+        if (!tenantId) return reply.code(403).send({ success: false });
+        const repair = method === 'POST';
+        if (repair && request.headers['x-confirm-reconciliation'] !== 'ledgers') {
+          return reply.code(400).send({ success: false });
+        }
+        reply.header('Cache-Control', 'no-store');
+        if (active.has(tenantId)) return reply.code(409).send({ success: false });
+        active.add(tenantId);
+        try {
+          const data = await reconcileLedgers(clickhouse, tenantId, repair);
+          if (repair || data.mismatches || data.stalled) {
+            request.log.info({ tenantId, repair, ...data }, 'Reporting source reconciliation');
+          }
+          return reply.send({ success: true, data });
+        } catch (err) {
+          request.log.error({ tenantId, err }, 'Reporting source check failed');
+          return reply.code(503).send({ success: false, error: { code: 'LEDGER_CHECK_FAILED', requestId: request.id } });
+        } finally {
+          active.delete(tenantId);
+        }
+      },
+    });
+  }
+
 
   app.post(
     '/api/v1/analytics/admin/rebuild',

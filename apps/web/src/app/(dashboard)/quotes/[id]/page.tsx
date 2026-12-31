@@ -1,4 +1,5 @@
 'use client';
+import { previewQuoteDiscount } from '@/lib/quote-discount';
 
 import { recordUnavailable } from '@/lib/finance-read';
 
@@ -175,6 +176,7 @@ export default function QuoteDetailPage(): JSX.Element {
   }
 
   const quote: Quote = q.data;
+  const estimate = previewQuoteDiscount(quote, Number(requestedDiscountPercent));
   const lines: QuoteLine[] = Array.isArray(quote.lineItems) ? quote.lineItems : [];
   const subtotal = Number(quote.subtotal);
   const total = Number(quote.total);
@@ -205,6 +207,7 @@ export default function QuoteDetailPage(): JSX.Element {
 
   function onSubmitDiscountRequest(e: FormEvent) {
     e.preventDefault();
+    if (!estimate?.increasesDiscount) return;
     if (!latestRevision?.id) {
       notify.error('Discount request blocked', 'A current quote revision is required before requesting a discount.');
       return;
@@ -589,6 +592,12 @@ export default function QuoteDetailPage(): JSX.Element {
                 onChange={(e) => setRequestedDiscountPercent(e.target.value)}
               />
             </label>
+            <div role="status" className="text-sm">
+              {estimate?.increasesDiscount ? <>
+                <p>Requested discount {quote.currency} {estimate.discountAmount}</p>
+                <p>Estimated net before tax {quote.currency} {estimate.net}</p>
+              </> : 'Enter a rate up to 80% that increases the discount by at least one minor unit.'}
+            </div>
             <label className="text-xs font-medium uppercase tracking-wide text-on-surface-variant">
               Prevalidated reason
               <select
@@ -626,7 +635,7 @@ export default function QuoteDetailPage(): JSX.Element {
             </label>
             <Button
               type="submit"
-              disabled={createDiscountRequest.isPending || !['DRAFT', 'PENDING_APPROVAL'].includes(quote.status)}
+              disabled={!estimate?.increasesDiscount || createDiscountRequest.isPending || !['DRAFT', 'PENDING_APPROVAL'].includes(quote.status)}
               isLoading={createDiscountRequest.isPending}
             >
               Submit DRQ

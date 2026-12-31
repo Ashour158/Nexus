@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { previewQuoteDiscount } from '@/lib/quote-discount';
 import {
   DEV_PREVIEW_ENABLED,
   apiError,
@@ -63,7 +64,7 @@ export async function POST(req: NextRequest) {
   const winningProbabilityIfApproved = Number(body.winningProbabilityIfApproved);
   if (!body.quoteId) errors.quoteId = 'Quote is required.';
   if (!REASON_LABELS[reasonCode]) errors.reasonCode = 'Choose a prevalidated discount reason.';
-  if (!Number.isFinite(requestedDiscountPercent) || requestedDiscountPercent <= 0 || requestedDiscountPercent > 80) {
+  if (!Number.isFinite(requestedDiscountPercent) || requestedDiscountPercent < 0.01 || requestedDiscountPercent > 80) {
     errors.requestedDiscountPercent = 'Requested discount percent must be between 0.01 and 80.';
   }
   if (!Number.isFinite(winningProbabilityIfApproved) || winningProbabilityIfApproved < 1 || winningProbabilityIfApproved > 100) {
@@ -83,11 +84,9 @@ export async function POST(req: NextRequest) {
     }
 
     const subtotal = Number(quote.subtotal ?? 0);
-    if (!Number.isFinite(requestedDiscountPercent) || requestedDiscountPercent <= 0 || requestedDiscountPercent > 80) {
-      return NextResponse.json(apiError('Requested discount percent must be between 0.01 and 80', 'VALIDATION_ERROR'), { status: 422 });
-    }
-    if (subtotal <= 0) {
-      return NextResponse.json(apiError('Discount request requires a positive subtotal', 'VALIDATION_ERROR'), { status: 422 });
+    const preview = previewQuoteDiscount(quote, requestedDiscountPercent);
+    if (!preview?.increasesDiscount) {
+      return NextResponse.json(apiError('Requested discount must increase the discount on a priced quote', 'VALIDATION_ERROR'), { status: 422 });
     }
 
     const now = new Date().toISOString();
@@ -103,7 +102,7 @@ export async function POST(req: NextRequest) {
       reasonNotes: body.reasonNotes ?? null,
       currentDiscountPercent: String(subtotal > 0 ? (Number(quote.discountTotal ?? 0) / subtotal) * 100 : 0),
       requestedDiscountPercent: String(requestedDiscountPercent),
-      requestedDiscountAmount: String((subtotal * requestedDiscountPercent) / 100),
+      requestedDiscountAmount: preview.discountAmount,
       winningProbabilityIfApproved: Number(body.winningProbabilityIfApproved ?? 0),
       businessImpact: body.businessImpact ?? null,
       competitorName: body.competitorName ?? null,

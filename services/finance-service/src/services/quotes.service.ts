@@ -24,7 +24,7 @@ import type {
   Quote,
   QuoteStatus,
 } from '../../../../node_modules/.prisma/finance-client/index.js';
-import { approvalPolicy, fields, repriceDiscount, requestQuoteDecision } from './quote-pricing.js';
+import { approvalPolicy, fields, proposedDiscount, repriceDiscount, requestQuoteDecision } from './quote-pricing.js';
 import type { FinancePrisma } from '../prisma.js';
 import { toPaginatedResult } from '@nexus/shared-types';
 
@@ -571,7 +571,7 @@ export function createQuotesService(
         // A proposed deeper discount gets its own request first. Only the
         // resulting repriced revision may enter final quote approval.
         const deeper = pricingResult.approvalRequired && data.discountRequest &&
-          data.discountRequest.requestedDiscountPercent > policy.metrics.discountPct;
+          proposedDiscount(created, data.discountRequest.requestedDiscountPercent).increasesDiscount;
         if (created.approvalRequired && !deeper) {
           return dispatchPendingQuote(prisma, tenantId, created, data.requestedById ?? data.ownerId);
         }

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { Decimal } from 'decimal.js';
+import { currencyDigits } from '@/lib/currency';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { apiClients } from '@/lib/api-client';
@@ -57,8 +58,7 @@ function ScheduleForm({ document, plan, onSave, saving }: {
     date: m.dueAt?.slice(0, 10) ?? '', originalDate: m.dueAt,
   })) : initialRows);
   const [mode, setMode] = useState<'percentage' | 'amount'>(percent ? 'percentage' : 'amount');
-  const decimals = ['KWD', 'BHD', 'OMR'].includes(document.currency) ? 3
-    : ['JPY', 'KRW'].includes(document.currency) ? 0 : 2;
+  const decimals = currencyDigits(document.currency);
   const byPercent = mode === 'percentage';
   const unit = byPercent ? '%' : document.currency;
   const target = new Decimal(byPercent ? '100' : document.total);

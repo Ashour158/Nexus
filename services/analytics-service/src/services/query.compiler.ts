@@ -681,7 +681,7 @@ function nativeScope(spec: Record<string, unknown>, params: Record<string,unknow
   where.push('currency = {nativeCurrency:String}');
 }
 
-function reportSource(dataset: Dataset, perRecord: unknown): string {
+export function reportSource(dataset: Dataset, perRecord: unknown): string {
   const def = CATALOG[dataset];
   if (perRecord === undefined || perRecord === false) {
     // Rebuilding current state must never manufacture extra activity in event reports.
@@ -695,8 +695,11 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
                argMaxIf(e.currency, e.occurred_at, e.event_type = 'invoice.created')
                  OVER (PARTITION BY e.tenant_id, e.invoice_id) AS currency
         FROM invoice_events AS e
-        WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != ''
+        WHERE e.tenant_id = {tenantId:String} AND e.invoice_id != '' AND e.ledger_ms = 0
       ) AS events`;
+    }
+    if (dataset === 'quotes' || dataset === 'leads') {
+      return `(SELECT * FROM ${def.table} WHERE ledger_ms = 0) AS events`;
     }
     return def.table === 'deal_events' ? '(SELECT * FROM deal_events WHERE is_baseline = 0) AS events' : def.table;
   }
@@ -713,13 +716,13 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
     case 'invoices':
       // Invoice issuance is distinct from collections. invoice.sent carries
       // the issued net amount and the creation event carries the currency.
-      condition.currency = "e.event_type = 'invoice.created'";
+      condition.currency = "(e.event_type = 'invoice.created' OR e.ledger_ms > 0)";
       condition.event_type = condition.status = condition.total = condition.occurred_at =
         "e.event_type = 'invoice.sent'";
       having = "HAVING countIf(e.event_type = 'invoice.sent') > 0";
       break;
     case 'quotes':
-      condition.total = condition.currency = "e.event_type IN ('quote.created', 'quote.created_from_rfq')";
+      condition.total = condition.currency = "(e.event_type IN ('quote.created', 'quote.created_from_rfq') OR e.ledger_ms > 0)";
       precedence = "multiIf(e.event_type IN ('quote.accepted', 'quote.rejected'), 2, e.event_type = 'quote.sent', 1, 0)";
       break;
     case 'commissions':
@@ -730,8 +733,8 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
       precedence = "e.event_type != 'ticket.created'";
       break;
     case 'leads':
-      condition.source = condition.occurred_at = "e.event_type IN ('lead.created', 'lead.captured')";
-      having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured')) > 0";
+      condition.source = condition.occurred_at = "(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0)";
+      having = "HAVING countIf(e.event_type IN ('lead.created', 'lead.captured') OR e.ledger_ms > 0) > 0";
       break;
     default:
       throw new SpecError('perRecord is unavailable on this dataset');
@@ -744,7 +747,10 @@ function reportSource(dataset: Dataset, perRecord: unknown): string {
     fields.push('base_amount', 'base_currency');
     condition.base_amount = condition.base_currency = monetaryEvent;
   }
-  const order = `tuple(e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
+  const clock = ['leads', 'quotes', 'invoices'].includes(dataset)
+    ? 'greatest(toUnixTimestamp64Milli(e.occurred_at), e.ledger_ms), e.ledger_ms, '
+    : '';
+  const order = `tuple(${clock}e.occurred_at, ${precedence}, ${fields.map((f) => 'e.' + f).join(', ')})`;
   const projected = fields.map((name) => {
     const predicate = condition[name] ?? (def.fields[name].type === 'string' ? `e.${name} != ''` : '1');
     const aggregate = dataset === 'leads' && condition[name] ? 'argMinIf' : 'argMaxIf';

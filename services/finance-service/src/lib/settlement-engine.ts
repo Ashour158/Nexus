@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { currencyDigits as precision } from '@nexus/shared-types/quote-discount';
 import { BusinessRuleError } from '@nexus/service-utils';
 import { z } from 'zod';
 
@@ -43,9 +44,7 @@ export function checkOrderAmounts(order: {
     'Order total must equal subtotal less discounts plus tax.');
 }
 
-export function precision(currency = 'USD') {
-  return ['KWD', 'BHD', 'OMR'].includes(currency) ? 3 : ['JPY', 'KRW'].includes(currency) ? 0 : 2;
-}
+export { precision };
 
 export function storable(amount: Decimal, currency: string) {
   check(amount.isFinite() && amount.gte(0) && amount.dp() <= precision(currency) && (precision(currency) === 2 || ledgerCurrencyEnabled(currency)),

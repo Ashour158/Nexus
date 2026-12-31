@@ -1,5 +1,5 @@
 import { customerLabel } from './commercial-labels.js';
-import { approvalLines } from './quote-pricing.js';
+import { approvalLines, discountLines, proposedDiscount } from './quote-pricing.js';
 import { precision } from '../lib/settlement-engine.js';
 import { TOPICS, type NexusProducer } from '@nexus/kafka';
 import { BusinessRuleError, NotFoundError, callInternalService } from '@nexus/service-utils';
@@ -90,12 +90,6 @@ function toDecimal(value: number): Prisma.Decimal {
   return new Prisma.Decimal(value);
 }
 
-function currentDiscountPercent(subtotal: Prisma.Decimal, discount: Prisma.Decimal) {
-  const subtotalNumber = Number(subtotal);
-  if (subtotalNumber <= 0) return 0;
-  return (Number(discount) / subtotalNumber) * 100;
-}
-
 export function createDiscountRequestsService(
   prisma: FinancePrisma,
   producer: NexusProducer
@@ -163,14 +157,9 @@ export function createDiscountRequestsService(
       if (data.quoteRevisionId && !await prisma.quoteRevision.findFirst({
         where: { id: data.quoteRevisionId, tenantId, quoteId: quote.id, version: quote.version },
       })) throw new BusinessRuleError('Discount request must reference the current quote revision.');
-      const requestedDiscountAmount = quote.subtotal
-        .times(data.requestedDiscountPercent)
-        .div(100).toDecimalPlaces(precision(quote.currency));
-      const currentPercent = currentDiscountPercent(
-        quote.subtotal,
-        quote.discountAmount
-      );
-      if (data.requestedDiscountPercent <= currentPercent) {
+      const proposal = proposedDiscount(quote, data.requestedDiscountPercent);
+      const currentPercent = quote.discountAmount.times(100).div(quote.subtotal).toNumber();
+      if (!proposal.increasesDiscount) {
         throw new BusinessRuleError(
           'Requested discount must be greater than the current quote discount'
         );
@@ -187,6 +176,10 @@ export function createDiscountRequestsService(
       const reasonLabel =
         DISCOUNT_REASON_LABELS[data.reasonCode] ?? data.reasonCode;
 
+      // Preview the same allocation and line tax used when the decision is
+      // applied. Keep the current quote untouched until approval.
+      const preview = discountLines(quote, proposal.discountAmount.toString());
+      const requestedDiscountAmount = new Prisma.Decimal(preview.discountAmount);
       const customerName = await customerLabel(tenantId, quote.accountId);
       const withApproval = await prisma.$transaction(async (tx) => {
         const request = await tx.discountRequest.create({
@@ -232,21 +225,22 @@ export function createDiscountRequestsService(
           requestedById,
           data: {
             quoteId: quote.id,
-            customerName, reviewLines: approvalLines(quote.lineItems), currentTaxAmount: quote.taxAmount?.toString(),
+            customerName, reviewLines: approvalLines(preview.lines), currentTaxAmount: quote.taxAmount?.toString(),
+            taxAmount: preview.taxAmount, total: preview.total,
             quoteNumber: quote.quoteNumber, quoteVersion: quote.version, ownerId: quote.ownerId,
             accountId: quote.accountId,
             contactId: quote.contactId,
             dealId: quote.dealId,
             currency: quote.currency,
-            subtotal: quote.subtotal.toString(),
+            subtotal: quote.subtotal.toFixed(precision(quote.currency)),
             currentDiscountPercent: currentPercent,
             discountPercent: data.requestedDiscountPercent,
-            discountAmount: requestedDiscountAmount.toString(),
+            discountAmount: preview.discountAmount,
             reason: data.reasonNotes ?? reasonLabel,
-            amount: Number(quote.subtotal.minus(requestedDiscountAmount)),
-            amountExact: quote.subtotal.minus(requestedDiscountAmount).toString(),
+            amount: preview.net.toNumber(),
+            amountExact: preview.net.toFixed(precision(quote.currency)),
             requestedDiscountPercent: data.requestedDiscountPercent,
-            requestedDiscountAmount: requestedDiscountAmount.toString(),
+            requestedDiscountAmount: preview.discountAmount,
             reasonCode: data.reasonCode,
             reasonLabel,
             reasonNotes: data.reasonNotes,

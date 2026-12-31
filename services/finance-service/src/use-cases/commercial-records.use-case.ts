@@ -33,7 +33,7 @@ import type {
 import { buildQuoteDocxBuffer } from '../lib/docx-generator.js';
 import { generatePDF } from '../lib/pdf-generator.js';
 import type { DiscountRequestsService } from '../services/discount-requests.service.js';
-import { currentPolicy, assertBoundDecision, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
+import { currentPolicy, assertBoundDecision, proposedDiscount, repriceDiscount, canSubmitQuote, requestQuoteDecision } from '../services/quote-pricing.js';
 import { callInternalService } from '@nexus/service-utils';
 import { guardDealAcceptance, replaceQuoteLines } from '../services/quotes.service.js';
 import type { QuotesService } from '../services/quotes.service.js';
@@ -1910,8 +1910,7 @@ export function createCommercialRecordsUseCase(deps: CommercialRecordsUseCaseDep
       );
       const discountRequest =
         pricing.approvalRequired && data.discountRequest &&
-          data.discountRequest.requestedDiscountPercent > (Number(quote.subtotal) > 0 ?
-            Number(quote.discountAmount) / Number(quote.subtotal) * 100 : 0)
+          proposedDiscount(quote, data.discountRequest.requestedDiscountPercent).increasesDiscount
           ? await discountRequests.createDiscountRequest(
               tenantId,
               {

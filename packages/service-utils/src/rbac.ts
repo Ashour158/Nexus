@@ -103,6 +103,7 @@ export const PERMISSIONS = {
   },
   REPORTS: { READ: 'reports:read' },
   ANALYTICS: { READ: 'analytics:read', EXPORT: 'analytics:export' },
+  ROLES: { READ: 'roles:read', CREATE: 'roles:create', UPDATE: 'roles:update', DELETE: 'roles:delete' },
   USERS: {
     READ: 'users:read',
     INVITE: 'users:invite',

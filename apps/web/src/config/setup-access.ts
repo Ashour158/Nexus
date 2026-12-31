@@ -10,7 +10,7 @@ export function setupAccess(roles: string[], admin: boolean, can: (permission: s
     if (section === 'company' && child === 'pipelines') return roles.includes('SUPER_ADMIN');
     if (admin) return true;
     if (section === 'users') return can('users:read') && can('users:invite');
-    if (section === 'roles') return can('roles:read') && can('roles:update');
+    if (section === 'roles') return can('roles:read');
     if (section === 'approval-processes') return can('settings:update');
     return false;
   };

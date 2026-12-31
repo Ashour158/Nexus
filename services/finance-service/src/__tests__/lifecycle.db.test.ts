@@ -130,7 +130,11 @@ it.skipIf(!url)('allows one order and one conversion for competing requests on a
         const removed=await catalog.inject({method:'DELETE',url:itemUrl});
         expect(removed.statusCode,removed.body).toBe(200);
         expect((await catalog.inject(url)).json().data).toEqual([]);
-        expect(await db.outboxMessage.count({where:{tenantId,aggregateType:'product_kit'}})).toBe(3);
+        const kitEvents = await db.outboxMessage.findMany({ where: { tenantId, aggregateType: 'product_kit' } });
+        expect(kitEvents.map(row => row.eventType).sort()).toEqual(['kit.created','kit.deleted','kit.updated']);
+        for (const row of kitEvents) {
+          expect(row.headers).toMatchObject({ tenantId, eventType: row.eventType, source: 'finance-service' });
+        }
       } finally {await catalog.close();}
       const quote = await db.quote.create({ data: {
         lineItems: [1,2].map(() => ({ productId:recurring.id, quantity:1, unitPrice:50 })),

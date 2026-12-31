@@ -35,6 +35,32 @@ export async function registerInternalReportingRoutes(app: FastifyInstance, pris
         return reply.send({ success: true, data });
       });
 
+      // Minimal, tenant-bound snapshot. No personal contact fields or arbitrary user filters.
+      r.get('/internal/reporting/ledger', async (request, reply) => {
+        if (!verifyServiceToken(request)) return reply.code(401).send({ success: false });
+        const tenantId = tenantIdFromRequest(request);
+        if (!tenantId) return reply.code(400).send({ success: false });
+        const page = request.query as { dataset?: string; after?: string };
+        if (page.after !== undefined && (typeof page.after !== 'string' || !page.after || page.after.length > 256)) {
+          return reply.code(400).send({ success: false });
+        }
+        const take = 500;
+        const options = { take, orderBy: { id: 'asc' as const } };
+        const scope = { tenantId, ...(page.after ? { id: { gt: page.after } } : {}) };
+        const oldest = page.after ? null : await prisma.outboxMessage.findFirst({
+          where: { tenantId, status: { in: ['FAILED', 'PROCESSING', 'PENDING'] } },
+          orderBy: { createdAt: 'asc' }, select: { createdAt: true },
+        });
+        if (page.dataset !== 'leads' && page.dataset !== 'deals') return reply.code(400).send({ success: false });
+        const data = page.dataset === 'leads'
+          ? await prisma.lead.findMany({ ...options, where: { ...scope, deletedAt: null },
+            select: { id: true, createdAt: true, updatedAt: true, status: true, ownerId: true, source: true } })
+          : await prisma.deal.findMany({ ...options, where: { ...scope, deletedAt: null },
+            select: { id: true, version: true } });
+        return reply.send({ success: true, data, oldest: oldest?.createdAt ?? null,
+          next: data.length === take ? data[take - 1]?.id : null });
+      });
+
       /** Deal rows for funnel, snapshots, — filter by tenant + dates. */
       r.get('/internal/reporting/deals', async (req, reply) => {
         if (!verifyServiceToken(req)) return reply.code(401).send({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized', requestId: req.id } });

@@ -10,6 +10,10 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
+    "./quote-discount": {
+      "types": "./dist/quote-discount.d.ts",
+      "import": "./dist/quote-discount.js"
+    },
     "./report-values": {
       "types": "./dist/report-values.d.ts",
       "import": "./dist/report-values.js"

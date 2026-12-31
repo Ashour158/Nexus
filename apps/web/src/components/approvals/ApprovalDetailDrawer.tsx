@@ -196,7 +196,7 @@ export function ApprovalDetailDrawer({ requestId, onClose, currentUserId, isAdmi
                 {Object.entries({ quoteReference: 'Quote', quoteNumber: 'Quote number', quoteName: 'Name', customerName: 'Customer', amount: request.module === 'quote.discount_request' ? 'Requested net before tax' : 'Amount', currency: 'Currency',
                   subtotal: 'Subtotal', taxAmount: 'Tax', currentTaxAmount: 'Current tax before requested discount', total: 'Total', discountAmount: 'Discount', discountPercent: 'Discount (%)',
                   marginPct: 'Margin (%)', marginTotal: 'Margin', marginPercent: 'Margin (%)', quoteVersion: 'Revision', reason: 'Reason' }).map(([key, label]) => {
-                  const value = request.data?.[key];
+                  const value = key === 'amount' ? request.data?.amountExact ?? request.data?.amount : request.data?.[key];
                   return typeof value === 'string' || typeof value === 'number'
                     ? <Meta key={key} label={label} value={String(value)} /> : null;
                 })}

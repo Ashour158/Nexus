@@ -1,0 +1,120 @@
+import type { ClickHouseClient } from '@clickhouse/client';
+import { callInternalService } from '@nexus/service-utils';
+import { Decimal } from 'decimal.js';
+import { z } from 'zod';
+import { chDateTime } from '../lib/ch-datetime.js';
+import { ratesService } from './rates.service.js';
+import { reportSource } from './query.compiler.js';
+
+const datasets = ['deals', 'leads', 'quotes', 'invoices'] as const;
+type Book = typeof datasets[number];
+const id = z.string().min(1).max(256);
+const date = z.string().datetime();
+const money = z.object({
+  id, accountId: id, currency: z.string().regex(/^[A-Z]{3}$/),
+  total: z.string().regex(/^-?\d+(?:\.\d{1,3})?$/), status: id, updatedAt: date,
+});
+const schema = {
+  deals: z.object({ id, version: z.number().int().positive() }),
+  leads: z.object({ id, status: id, source: id, ownerId: z.string(), createdAt: date, updatedAt: date }),
+  quotes: money.extend({ dealId: id, createdAt: date }),
+  invoices: money.extend({ issuedAt: date, sentAt: date.nullable() }),
+};
+type Row = z.infer<typeof schema[Book]>;
+const page = z.object({ success: z.literal(true), oldest: date.nullable(), next: id.nullable(),
+  data: z.array(z.unknown()).max(500) });
+type Projected = { record: string; version?: string; total?: string; currency?: string;
+  status?: string; source?: string; owner_id?: string; };
+type Convert = Awaited<ReturnType<typeof ratesService.getConverter>>;
+
+async function read(tenantId: string, dataset: Book, after?: string) {
+  const crm = dataset === 'leads' || dataset === 'deals';
+  return callInternalService<unknown>({
+    service: crm ? 'crm-service' : 'finance-service',
+    baseUrl: crm ? (process.env.CRM_SERVICE_URL ?? 'http://crm-service:3001')
+      : (process.env.FINANCE_SERVICE_URL ?? 'http://finance-service:3002'),
+    path: '/api/v1/internal/reporting/ledger', tenantId, method: 'GET',
+    query: { dataset, ...(after ? { after } : {}) }, timeoutMs: 8000,
+  });
+}
+
+export function sameRecord(row: Row, actual?: Projected) {
+  if (!actual) return false;
+  if ('version' in row) return Number(actual.version) === row.version;
+  if ('source' in row) {
+    return row.status === actual.status && row.ownerId === actual.owner_id && row.source === actual.source;
+  }
+  return actual.currency === row.currency && actual.total != null && new Decimal(row.total).eq(actual.total);
+}
+
+// Recovery is append-only and never produces Kafka events, receipts or notifications.
+// Business time drives report periods. Revision time orders an older snapshot behind
+// a later domain update. Event reports exclude these rows altogether.
+export function snapshot(tenantId: string, row: Row, convert: Convert) {
+  if ('version' in row) throw new Error('Deals require their own versioned reconciliation');
+  const common = { tenant_id: tenantId, ledger_ms: Date.parse(row.updatedAt) };
+  if ('source' in row) return { ...common, lead_id: row.id, owner_id: row.ownerId,
+    source: row.source, status: row.status, company: '', occurred_at: chDateTime(row.createdAt),
+    event_type: 'lead.snapshot' };
+  const fx = convert(Number(row.total), row.currency);
+  const fields = { ...common, account_id: row.accountId, total: row.total, currency: row.currency,
+    base_amount: fx.baseAmount, base_currency: fx.baseCurrency };
+  if ('dealId' in row) return { ...fields, quote_id: row.id, deal_id: row.dealId,
+    occurred_at: chDateTime(row.createdAt), event_type: 'quote.' + row.status.toLowerCase() };
+  if (!row.sentAt) throw new Error('Cannot infer dispatch from invoice issue');
+  return { ...fields, invoice_id: row.id, occurred_at: chDateTime(row.sentAt),
+    status: 'SENT', event_type: 'invoice.sent' };
+}
+
+async function compare(client: ClickHouseClient, tenantId: string, dataset: Book, rows: Row[]) {
+  const key = dataset.slice(0, -1) + '_id';
+  const fields = dataset === 'leads' ? 'status, source, owner_id' : 'currency, toString(total) AS total';
+  const query = dataset === 'deals'
+    ? 'SELECT deal_id AS record, max(deal_version) AS version FROM deal_events ' +
+      'WHERE tenant_id = {tenantId:String} AND deal_id IN {ids:Array(String)} GROUP BY deal_id'
+    : `SELECT ${key} AS record, ${fields} FROM ${reportSource(dataset, true)} WHERE ${key} IN {ids:Array(String)}`;
+  const result = await client.query({ query, format: 'JSONEachRow',
+    query_params: { tenantId, ids: rows.map(r => r.id) }, clickhouse_settings: { max_execution_time: 10 } });
+  const found = new Map((await result.json<Projected>()).map(r => [r.record, r]));
+  return rows.filter(row => !sameRecord(row, found.get(row.id)));
+}
+
+export async function reconcileLedgers(client: ClickHouseClient, tenantId: string, repair: boolean,
+  readPage = read, getConverter = () => ratesService.getConverter(tenantId)) {
+  const result = { checked: 0, repaired: 0, mismatches: 0, stalled: false, dealMismatches: 0 };
+  let convert: Convert | undefined;
+  const deadline = Date.now() + 50_000;
+  for (const dataset of datasets) {
+    let after: string | undefined;
+    const seen = new Set<string>();
+    do {
+      if (Date.now() > deadline) throw new Error('Reconciliation deadline reached');
+      const batch = page.parse(await readPage(tenantId, dataset, after));
+      const rows = batch.data.map(r => schema[dataset].parse(r));
+      if (batch.oldest && Date.now() - Date.parse(batch.oldest) > 120_000) result.stalled = true;
+      if (batch.next && batch.next !== rows.at(-1)?.id) throw new Error('Inconsistent ledger cursor');
+      for (const row of rows) {
+        if (seen.has(row.id)) throw new Error('Duplicate ledger record');
+        seen.add(row.id);
+      }
+      after = batch.next ?? undefined;
+      if (!rows.length) break;
+      result.checked += rows.length;
+      let missing = await compare(client, tenantId, dataset, rows);
+      if (dataset === 'deals') result.dealMismatches += missing.length;
+      else if (repair && missing.length) {
+        const writable = missing.filter(r => !('sentAt' in r) || !!r.sentAt);
+        if (writable.length) {
+          const fx = convert ??= await getConverter();
+          await client.insert({ table: dataset.slice(0, -1) + '_events',
+            values: writable.map(row => snapshot(tenantId, row, fx)), format: 'JSONEachRow' });
+          const remaining = await compare(client, tenantId, dataset, missing);
+          result.repaired += missing.length - remaining.length;
+          missing = remaining;
+        }
+      }
+      result.mismatches += missing.length;
+    } while (after);
+  }
+  return result;
+}

@@ -87,6 +87,8 @@ async function emitKitEvent(
     data: {
       topic: TOPICS.QUOTES,
       key: kitId,
+      // The relay reconstructs the envelope from headers, not the domain payload.
+      headers: { tenantId, eventType: type, source: 'finance-service' },
       payload: { type, tenantId, occurredAt: new Date().toISOString(), ...payload } as never,
       tenantId,
       aggregateType: 'product_kit',

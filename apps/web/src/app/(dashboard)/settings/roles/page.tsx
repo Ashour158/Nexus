@@ -1,35 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useAuthStore } from '@/stores/auth.store';
+import { useMemo, useState } from 'react';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { useRolePermissionsMatrix } from '@/hooks/use-roles';
+import {
+  useCreateRole, useDeleteRole, useRoleAuthority, useRolePermissionsMatrix,
+  useRoles, useUpdateRole, type RoleRef,
+} from '@/hooks/use-roles';
 
-// Fallbacks used only until the backend permission matrix loads. The live
-// catalog (every module + action) is derived from GET /roles/permissions/matrix.
-const DEFAULT_RESOURCES = [
-  'leads', 'contacts', 'accounts', 'deals', 'quotes', 'activities',
-  'reports', 'documents', 'settings', 'users', 'roles', 'integrations',
-  'workflows', 'invoices',
-] as const;
-const DEFAULT_ACTIONS = ['read', 'create', 'update', 'delete'] as const;
 // Canonical ordering so common CRUD actions line up left-to-right.
 const ACTION_ORDER = ['read', 'create', 'update', 'delete', 'manage', 'export', 'import', 'approve'];
 
-interface Role {
-  id: string;
-  name: string;
-  description?: string | null;
-  permissions: string[];
-  isSystem?: boolean;
-}
-
 export default function AdminRolesPage() {
-  const accessToken = useAuthStore((s) => s.accessToken);
-  const [roles, setRoles] = useState<Role[]>([]);
+  const authority = useRoleAuthority();
+  const rolesQuery = useRoles();
+  const create = useCreateRole();
+  const update = useUpdateRole();
+  const removeRole = useDeleteRole();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [perms, setPerms] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
+  const [draft, setDraft] = useState<{ id: string; permissions: Set<string> } | null>(null);
   const [msg, setMsg] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
@@ -37,8 +25,13 @@ export default function AdminRolesPage() {
   const { confirm, ConfirmDialog } = useConfirm();
   const matrixQuery = useRolePermissionsMatrix();
 
-  // Derive the full resource × action grid from the backend permission catalog
-  // so every module (not just the legacy 14) is selectable.
+  const roles = rolesQuery.data?.data ?? [];
+  const selected = roles.find(role => role.id === selectedId) ?? roles[0];
+  const perms = draft && draft.id === selected?.id ? draft.permissions : new Set(selected?.permissions);
+  const grantable = new Set(matrixQuery.data?.grantablePermissions);
+  const catalog = new Set(matrixQuery.data?.permissions);
+  const canEdit = authority.update && !selected?.isSystem && selected?.withinAuthority && !update.isPending;
+
   const { resources, actions } = useMemo(() => {
     const perms = matrixQuery.data?.permissions ?? [];
     const resSet = new Set<string>();
@@ -58,54 +51,18 @@ export default function AdminRolesPage() {
       return ia - ib;
     });
     return {
-      resources: resSet.size ? Array.from(resSet).sort() : [...DEFAULT_RESOURCES],
-      actions: actSet.size ? sortedActions : [...DEFAULT_ACTIONS],
+      resources: Array.from(resSet).sort(),
+      actions: sortedActions,
     };
   }, [matrixQuery.data]);
 
-  const authHeaders = useCallback(
-    (): Record<string, string> => ({
-      'Content-Type': 'application/json',
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    }),
-    [accessToken]
-  );
+  if (!authority.read || rolesQuery.isError || matrixQuery.isError) {
+    return <p role="alert">Role permissions unavailable. Check your access and try again.</p>;
+  }
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/bff/auth/roles?limit=100', { headers: authHeaders() });
-      if (!res.ok) throw new Error(String(res.status));
-      const json = await res.json();
-      const raw = json?.data?.data ?? json?.data ?? [];
-      const list: Role[] = (Array.isArray(raw) ? raw : []).map((r: Role) => ({
-        ...r,
-        permissions: Array.isArray(r.permissions) ? r.permissions : [],
-      }));
-      setRoles(list);
-      setSelectedId((cur) => {
-        const next = cur && list.some((r) => r.id === cur) ? cur : list[0]?.id ?? null;
-        const sel = list.find((r) => r.id === next);
-        if (sel) setPerms(new Set(sel.permissions));
-        return next;
-      });
-      setMsg('');
-    } catch {
-      setMsg('Failed to load roles — check that you have roles:read permission.');
-    } finally {
-      setLoading(false);
-    }
-  }, [authHeaders]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const selected = roles.find((r) => r.id === selectedId) ?? null;
-
-  function selectRole(r: Role) {
-    setSelectedId(r.id);
-    setPerms(new Set(r.permissions));
+  function selectRole(role: RoleRef) {
+    setSelectedId(role.id);
+    setDraft(null);
     setMsg('');
   }
 
@@ -115,53 +72,36 @@ export default function AdminRolesPage() {
   }
 
   function toggle(perm: string, value: boolean) {
-    setPerms((prev) => {
-      const next = new Set(prev);
-      if (value) next.add(perm);
-      else next.delete(perm);
-      return next;
+    if (!selected || !canEdit || !grantable.has(perm) || !catalog.has(perm)) return;
+    const next = new Set(perms);
+    if (value) next.add(perm);
+    else next.delete(perm);
+    setDraft({ id: selected.id, permissions: next });
+  }
+
+  function save() {
+    if (!selected || !canEdit) return;
+    update.mutate({ id: selected.id, data: { permissions: [...perms] } }, {
+      onSuccess: () => { setDraft(null); setMsg('Saved'); },
+      onError: error => setMsg(error.message),
     });
   }
 
-  async function save() {
-    if (!selected) return;
-    if (selected.isSystem) {
-      setMsg('System roles cannot be modified.');
-      return;
-    }
-    setMsg('Saving…');
-    const res = await fetch(`/bff/auth/roles/${selected.id}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ permissions: [...perms] }),
+  function createRole() {
+    if (!authority.create || !newName.trim()) return;
+    create.mutate({ name: newName.trim(), description: newDesc.trim() || undefined, permissions: [] }, {
+      onSuccess: role => {
+        setShowCreate(false);
+        setNewName('');
+        setNewDesc('');
+        selectRole(role);
+      },
+      onError: error => setMsg(error.message),
     });
-    setMsg(res.ok ? 'Saved ✓' : 'Save failed');
-    if (res.ok) void load();
   }
 
-  async function createRole() {
-    if (!newName.trim()) return;
-    const res = await fetch('/bff/auth/roles', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        name: newName.trim(),
-        description: newDesc.trim() || undefined,
-        permissions: [],
-      }),
-    });
-    if (res.ok) {
-      setShowCreate(false);
-      setNewName('');
-      setNewDesc('');
-      void load();
-    } else {
-      setMsg('Create failed');
-    }
-  }
-
-  async function remove(r: Role) {
-    if (r.isSystem) return;
+  async function remove(r: RoleRef) {
+    if (!authority.delete || r.isSystem || !r.withinAuthority) return;
     const ok = await confirm({
       title: 'Delete role',
       description: `Delete role "${r.name}"? This cannot be undone.`,
@@ -169,16 +109,10 @@ export default function AdminRolesPage() {
       danger: true,
     });
     if (!ok) return;
-    const res = await fetch(`/bff/auth/roles/${r.id}`, {
-      method: 'DELETE',
-      headers: authHeaders(),
+    removeRole.mutate(r.id, {
+      onSuccess: () => { setDraft(null); setSelectedId(null); },
+      onError: error => setMsg(error.message),
     });
-    if (res.ok) {
-      setSelectedId(null);
-      void load();
-    } else {
-      setMsg('Delete failed');
-    }
   }
 
   return (
@@ -186,15 +120,15 @@ export default function AdminRolesPage() {
       {ConfirmDialog}
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Roles &amp; Permissions</h1>
-        <button
+        {authority.create && <button
           onClick={() => setShowCreate(true)}
           className="rounded bg-primary px-3 py-2 text-sm hover:bg-primary"
         >
           Create custom role
-        </button>
+        </button>}
       </div>
 
-      {loading ? (
+      {rolesQuery.isLoading || matrixQuery.isLoading ? (
         <div className="text-sm text-on-surface-variant">Loading roles…</div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
@@ -204,14 +138,14 @@ export default function AdminRolesPage() {
               <div
                 key={r.id}
                 className={`flex items-center justify-between rounded px-3 py-2 text-sm ${
-                  r.id === selectedId ? 'bg-primary/40' : 'hover:bg-surface-container-highest'
+                  r.id === selected?.id ? 'bg-primary/40' : 'hover:bg-surface-container-highest'
                 }`}
               >
                 <button className="flex-1 text-left" onClick={() => selectRole(r)}>
                   {r.name}
                   {r.isSystem ? <span className="ml-2 text-[10px] text-on-surface-variant">system</span> : null}
                 </button>
-                {!r.isSystem && (
+                {authority.delete && !r.isSystem && r.withinAuthority && (
                   <button
                     onClick={() => remove(r)}
                     className="ml-2 text-on-surface-variant hover:text-error"
@@ -237,7 +171,7 @@ export default function AdminRolesPage() {
                   </div>
                   <button
                     onClick={save}
-                    disabled={selected.isSystem}
+                    disabled={!canEdit}
                     className="rounded bg-success px-3 py-2 text-sm hover:bg-success disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     Save permissions
@@ -259,6 +193,7 @@ export default function AdminRolesPage() {
                           <td className="px-3 py-2 font-medium capitalize">{res}</td>
                           {actions.map((a) => {
                             const perm = `${res}:${a}`;
+                            if (!catalog.has(perm)) return <td key={a} />;
                             const scope = a === 'read' && !has(perm)
                               ? ['all','team','own'].find(s => perms.has(perm + ':' + s)) : undefined;
                             return (
@@ -267,7 +202,7 @@ export default function AdminRolesPage() {
                                   type="checkbox"
                                   aria-label={res + ' ' + a}
                                   checked={has(perm) || Boolean(scope)}
-                                  disabled={selected.isSystem || Boolean(scope) || perms.has('*') || perms.has(`${res}:*`)}
+                                  disabled={!canEdit || !grantable.has(perm) || Boolean(scope) || perms.has('*') || perms.has(`${res}:*`)}
                                   onChange={(e) => toggle(perm, e.target.checked)}
                                 />
                                 {scope && <span className="ms-1 text-xs">{scope}</span>}
@@ -288,7 +223,7 @@ export default function AdminRolesPage() {
         </div>
       )}
 
-      {showCreate && (
+      {showCreate && authority.create && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-on-surface/50 p-4">
           <div className="w-full max-w-lg rounded-xl border border-outline-variant bg-surface p-4">
             <h3 className="text-lg font-semibold">Create custom role</h3>
@@ -314,6 +249,7 @@ export default function AdminRolesPage() {
                 Cancel
               </button>
               <button
+                disabled={create.isPending}
                 onClick={createRole}
                 className="rounded bg-primary px-3 py-1.5 text-sm hover:bg-primary"
               >
